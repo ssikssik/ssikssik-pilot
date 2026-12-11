@@ -113,6 +113,13 @@ function ensure_python_package {
 }
 
 function bootstrap_runtime_dependencies {
+  # The Carrot camera widgets import DMA-BUF frames through EGL. AGNOS 20.8
+  # also ships a CPU-only raylib that imports successfully but has no EGL display.
+  if [[ -f /AGNOS ]] && grep -aq 'comma mici' /sys/firmware/devicetree/base/model; then
+    ensure_python_package "pyray; from raylib._backend import BACKEND_LINK_ARGS, COMMA; assert '-lEGL' in BACKEND_LINK_ARGS[COMMA]" \
+      "comma-deps-raylib==6.0.0.1.post103" 1 || return 1
+  fi
+
   if ! ensure_python_package serial pyserial 1 || \
      ! ensure_python_package msgpack msgpack 1 || \
      ! ensure_python_package aiohttp aiohttp 1 1 || \
