@@ -93,7 +93,7 @@ class MiciHomeLayout(Widget):
     self._experimental_mode = False
 
     self._settings_icon = IconWidget("icons_mici/settings.png", (48, 48), opacity=0.9)
-    self._carrot_web_icon = IconWidget("icons/carrot_web.png", (48, 48), opacity=0.9)
+    self._carrot_web_icon = IconWidget("icons_mici/settings/device/language.png", (48, 48), opacity=0.9)
     self._experimental_icon = IconWidget("icons_mici/experimental_mode.png", (48, 48))
     self._mic_icon = IconWidget("icons_mici/microphone.png", (32, 46))
 
