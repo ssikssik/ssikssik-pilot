@@ -11,6 +11,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SsikJetlinkProgress", {CLEAR_ON_MANAGER_START, JSON}},
     {"SsikJetlinkSpec", {PERSISTENT, JSON}},
     {"SsikJetlinkModel", {PERSISTENT, JSON}},
+    {"SsikssikJetlinkNextModel", {PERSISTENT, JSON}},
     {"SsikssikJetlinkWifi", {PERSISTENT, JSON}},
     {"SsikssikJetlinkWifiStatus", {CLEAR_ON_MANAGER_START, JSON}},
     {"AdbEnabled", {PERSISTENT, BOOL}},

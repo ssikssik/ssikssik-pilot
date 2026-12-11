@@ -496,11 +496,16 @@ function renderJetlinkSettings(status) {
   if (status.error) return renderDeviceInfoRow("Jetlink USB", status.error);
   const library = status.library || {};
   const link = status.jetlink || {};
+  const choice = library.orin_next_model || library.orin_model;
   const options = (library.orin_models || []).map(([id, name]) =>
-    `<option value="${escapeHtml(id)}" ${id === library.orin_model ? "selected" : ""}>${escapeHtml(name)}</option>`
+    `<option value="${escapeHtml(id)}" ${id === choice ? "selected" : ""}>${escapeHtml(name)}</option>`
   ).join("");
   const enabled = library.orin_enabled === true;
   const editable = library.orin_editable === true;
+  const modelEditable = (library.orin_can_schedule ?? editable) && enabled;
+  const next = (library.orin_models || []).find(([id]) => id === library.orin_next_model);
+  const note = next ? `${getUIText("model_library_orin_next", "Next drive")}: ${next[1]}`
+    : modelEditable && !editable ? getUIText("model_library_orin_schedule_help", "Your choice is saved for the next drive.") : "";
   const state = link.reason || link.state || (enabled ? "—" : "OFF");
   return `<div class="setting device-setting"><div class="settingTop">
     <div><label class="title" for="jetlinkUsb">Jetlink USB</label>
@@ -508,8 +513,9 @@ function renderJetlinkSettings(status) {
     <div class="ctrl"><label class="c-switch" for="jetlinkUsb"><input id="jetlinkUsb" class="c-switch__input" type="checkbox"
       ${enabled ? "checked" : ""} ${editable ? "" : "disabled"}><span class="c-switch__track" aria-hidden="true"></span></label></div>
   </div></div><div class="setting device-setting"><div class="settingTop">
-    <label class="title" for="jetlinkModel">${escapeHtml(getUIText("jetlink_model", "Jetson model"))}</label>
-    <div class="ctrl"><select id="jetlinkModel" class="input-text device-select" ${editable && enabled && options ? "" : "disabled"}>
+    <div><label class="title" for="jetlinkModel">${escapeHtml(getUIText("jetlink_model", "Jetson model"))}</label>
+      ${note ? `<div class="muted" role="status">${escapeHtml(note)}</div>` : ""}</div>
+    <div class="ctrl"><select id="jetlinkModel" class="input-text device-select" ${modelEditable && options ? "" : "disabled"}>
       ${options}</select></div>
   </div></div>`;
 }

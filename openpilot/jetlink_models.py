@@ -3,7 +3,7 @@ from jetlink.openpilot.models import Models
 from jetlink.registry.index import NetworkError, Pointer, RegistryError, VerifyError
 from jetlink.registry.lfs import lfs_download
 from jetlink.spec import N16_BYTES, N16_KR5_SHA, N16_KR8_SHA, N16_SHA, N16_SHAS
-from openpilot.jetlink_adapter import MODEL_KEY, USB_KEY
+from openpilot.jetlink_adapter import MODEL_KEY, NEXT_MODEL_KEY, USB_KEY
 
 FAIRY = "be6030a8b0c6a5a0d8b77675c6f1bd652ccfc32c818fbb914b2bc4a8799345b7"
 BEHAVIOR_SOURCE = "ef60867c007aae2da342f84fb5689e2801a1ff9affacecb32acd9f0a89614332"
@@ -113,11 +113,17 @@ def n16_selected(params) -> bool:
   return selected_sha(params) in N16_SHAS
 
 
+def requested_sha(params) -> str | None:
+  request = params.get(NEXT_MODEL_KEY)
+  sha = request.get("sha256") if isinstance(request, dict) else None
+  return sha if isinstance(sha, str) and sha in MODELS else None
+
+
 def choose_model(params, sha: str) -> bool:
-  # Recheck at the click, including a dialog that outlived an ignition transition.
-  if sha not in MODELS or not params.get_bool(USB_KEY) or not params.get_bool("IsOffroad"):
+  from openpilot.common.big_model_catalog import boot_id
+  if sha not in MODELS or not params.get_bool(USB_KEY) or not (params.get_bool("IsOffroad") or params.get_bool("IsOnroad")):
     return False
-  params.put(MODEL_KEY, {"sha256": sha, "displayName": MODELS[sha][0]})
+  params.put(NEXT_MODEL_KEY, {"sha256": sha, "boot": boot_id()})
   return True
 
 

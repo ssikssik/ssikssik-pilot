@@ -187,3 +187,30 @@ test('Jetson choices appear first and unlock when offroad with USB enabled', asy
   renderLibrary({ ...firstOnly, orin_models });
   assert.equal(editor.querySelector('select').children.length, 39);
 });
+
+test('onroad requests show the next drive separately and leave the live model and USB toggle alone', async t => {
+  const old = { document: globalThis.document, postJson: globalThis.postJson };
+  t.after(() => Object.assign(globalThis, old));
+  const { editor, root } = setupDocument();
+  const [current, next] = ['a'.repeat(64), 'b'.repeat(64)];
+  const library = { ...data, orin_models: [[current, 'Current', current], [next, 'Other', next]], orin_model: current,
+    orin_next_model: null, orin_can_schedule: true, orin_editable: false, orin_enabled: true };
+  globalThis.postJson = async (url, body) => {
+    assert.equal(url, '/api/egpu/model/library');
+    assert.equal(body.action, 'orin');
+    return { library: { ...library, orin_next_model: body.model === current ? null : body.model } };
+  };
+  renderLibrary(library);
+  for (const id of [next, current]) {
+    const picker = editor.querySelector('select');
+    assert.equal(picker.disabled, false);
+    assert.equal(editor.querySelector('button').disabled, true);
+    picker.value = id;
+    await picker.events.change();
+    assert.equal(editor.querySelector('select').value, id);
+    assert.equal(root.querySelector('strong').textContent, 'Jetson · Current');
+    assert.equal(editor.children.some(e => e.textContent === 'Next drive: Other'), id === next);
+  }
+  renderLibrary({ ...library, orin_enabled: false });
+  assert.ok(editor.querySelector('select').disabled);
+});

@@ -115,10 +115,13 @@ def jetson_library():
   from openpilot.selfdrive.modeld.model_library import status
   result = status()
   if HAS_PARAMS:
-    from openpilot.jetlink_models import MODELS, USB_KEY, selected_sha
+    from openpilot.jetlink_models import MODELS, USB_KEY, requested_sha, selected_sha
     params = Params()
-    result.update(orin_model=selected_sha(params), orin_models=[[sha, row[0], sha] for sha, row in MODELS.items()],
-                  orin_enabled=params.get_bool(USB_KEY), orin_editable=params.get_bool('IsOffroad'))
+    active, requested = selected_sha(params), requested_sha(params)
+    offroad = params.get_bool('IsOffroad')
+    result.update(orin_model=active, orin_next_model=requested if requested != active else None,
+                  orin_models=[[sha, row[0], sha] for sha, row in MODELS.items()], orin_enabled=params.get_bool(USB_KEY),
+                  orin_editable=offroad, orin_can_schedule=offroad or params.get_bool('IsOnroad'))
   return result
 
 
@@ -199,9 +202,9 @@ async def api_library(request: web.Request) -> web.Response:
         raise ValueError('Jetlink settings are unavailable')
       from openpilot.jetlink_models import FAIRY, N16_SHA, N16_KR8_SHA, USB_KEY, choose_model
       params = Params()
-      if not params.get_bool('IsOffroad'):
-        raise ValueError('Jetlink settings require offroad')
       if action == 'orin_usb' and isinstance(key, bool):
+        if not params.get_bool('IsOffroad'):
+          raise ValueError('Jetlink USB settings require offroad')
         params.put_bool(USB_KEY, key)
       elif action == 'orin' and isinstance(key, str):
         sha = {'default': FAIRY, 'n16': N16_SHA, 'n16-kr-v8': N16_KR8_SHA}.get(key, key)

@@ -24,7 +24,7 @@ from jetlink.transport.base import LinkError, LinkTimeout
 from openpilot import jetlink_adapter as bridge
 from openpilot.common.params import Params
 from openpilot.jetlink_models import (BEHAVIOR, BEHAVIOR_SOURCE, FAIRY, MODELS, MODEL_GROUPS, N16_SHA,
-                                      _bind_behavior, choose_model, n16_selected, selected_sha)
+                                      _bind_behavior, choose_model, n16_selected, requested_sha, selected_sha)
 
 
 class TestPicker(unittest.TestCase):
@@ -41,8 +41,10 @@ class TestPicker(unittest.TestCase):
     p.put_bool(bridge.USB_KEY, True)
     self.assertFalse(choose_model(p, N16_SHA))
     p.put_bool("IsOffroad", True)
+    session = bridge.DriveModelSelection()
     for sha, (name, size, _) in MODELS.items():
       self.assertTrue(choose_model(p, sha))
+      session.update(p, False)
       self.assertEqual(n16_selected(p), name.startswith("N16 "))
       row = self.parts.models.selected_model()
       self.assertEqual((row['oid'], row['size'], row['name']), (sha, size, name))
@@ -51,6 +53,55 @@ class TestPicker(unittest.TestCase):
     self.assertFalse(choose_model(p, "b" * 64))
     p.put(bridge.MODEL_KEY, {"sha256": ["bad"]})
     self.assertEqual(selected_sha(p), FAIRY)
+
+  def test_next_drive_keeps_the_live_slot_and_owner_marks_stable(self):
+    p = self.params
+    p.put_bool(bridge.USB_KEY, True)
+    p.put_bool("IsOnroad", True)
+    p.put(bridge.MODEL_KEY, {"sha256": FAIRY})
+    marks = self.parts.settings.marks()
+    session = bridge.DriveModelSelection()
+    session.update(p, True)
+    for sha in (N16_SHA, N16_KR8_SHA, FAIRY, N16_KR5_SHA):
+      self.assertTrue(choose_model(p, sha))
+      session.update(p, True)
+      self.assertEqual(requested_sha(p), sha)
+      self.assertEqual(self.parts.models.selected_model()['oid'], FAIRY)
+      self.assertEqual(marks, self.parts.settings.marks())
+    # Restarting the manager or reconnecting the Jetson during this drive must not consume it.
+    session = bridge.DriveModelSelection()
+    session.update(p, True)
+    self.assertEqual(selected_sha(p), FAIRY)
+    p.put_bool("IsOnroad", False)
+    p.put_bool("IsOffroad", True)
+    session.update(p, False)
+    self.assertEqual(selected_sha(p), N16_KR5_SHA)
+    parked_marks = self.parts.settings.marks()
+    session.update(p, False)
+    self.assertEqual(self.parts.settings.marks(), parked_marks)
+    session.update(p, True)
+    self.assertEqual(self.parts.models.selected_model()['oid'], N16_KR5_SHA)
+
+  def test_request_at_start_boundary_and_cold_boot(self):
+    p = self.params
+    p.put_bool(bridge.USB_KEY, True)
+    p.put_bool("IsOffroad", True)
+    session = bridge.DriveModelSelection()
+    session.update(p, False)
+    self.assertTrue(choose_model(p, N16_SHA))
+    session.update(p, True)
+    self.assertEqual(selected_sha(p), N16_SHA)
+    with patch("openpilot.common.big_model_catalog.boot_id", return_value="first"):
+      self.assertTrue(choose_model(p, N16_KR8_SHA))
+      bridge.DriveModelSelection().update(p, True)
+      self.assertEqual(selected_sha(p), N16_SHA)
+    with patch("openpilot.common.big_model_catalog.boot_id", return_value="second"):
+      bridge.DriveModelSelection().update(p, True)
+      self.assertEqual(selected_sha(p), N16_KR8_SHA)
+    p.put(bridge.NEXT_MODEL_KEY, {"sha256": ["broken"], "boot": "first"})
+    session.update(p, False)
+    self.assertIsNone(requested_sha(p))
+    self.assertEqual(selected_sha(p), N16_KR8_SHA)
 
   def test_catalog_has_distinct_choices_and_cache_files(self):
     keys = [sha for group in MODEL_GROUPS.values() for sha in group]

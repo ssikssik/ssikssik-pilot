@@ -323,6 +323,7 @@ def test_internal_choice_api_saves_pending_without_live_switch(feature, monkeypa
 
 def test_jetlink_web_selection_matches_the_device_store(feature, monkeypatch, tmp_path):
   from openpilot.common.params import Params
+  from openpilot.jetlink_adapter import DriveModelSelection
   from openpilot.jetlink_models import FAIRY, MODELS, N16_SHAS, USB_KEY, selected_sha
   params = Params(str(tmp_path))
   monkeypatch.setenv('CARROT_BIG_MODEL_DIR', str(tmp_path / 'models'))
@@ -340,14 +341,32 @@ def test_jetlink_web_selection_matches_the_device_store(feature, monkeypatch, tm
   assert request('orin', next(iter(N16_SHAS))).status == 409
   assert request('orin_usb', True).status == 200
   assert params.get_bool(USB_KEY)
+  session = DriveModelSelection()
   for sha in MODELS:
+    active = selected_sha(params)
     response = request('orin', sha)
     assert response.status == 200
     data = json.loads(response.body)['library']
     assert len(data['orin_models']) == len(MODELS) == 39
-    assert data['orin_model'] == selected_sha(params) == sha
+    assert data['orin_model'] == active
+    assert (data['orin_next_model'] or active) == sha
+    session.update(params, False)
+    assert selected_sha(params) == sha
   assert len(N16_SHAS) == 3
   assert request('orin', 'unknown-model').status == 409
   params.put_bool('IsOffroad', False)
-  assert request('orin', FAIRY).status == 409
+  assert request('orin', FAIRY).status == 409  # no known session
+  params.put_bool('IsOnroad', True)
+  session.update(params, True)
+  active = selected_sha(params)
+  assert active != FAIRY
+  for requested in (FAIRY, active, FAIRY):
+    data = json.loads(request('orin', requested).body)['library']
+    assert data['orin_can_schedule'] and not data['orin_editable']
+    assert data['orin_next_model'] == (requested if requested != active else None)
+    session.update(params, True)
+    assert data['orin_model'] == selected_sha(params) == active
   assert request('orin_usb', False).status == 409
+  assert request('orin', 'unknown-model').status == 409
+  session.update(params, False)
+  assert selected_sha(params) == FAIRY

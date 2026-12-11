@@ -4,9 +4,36 @@ from pathlib import Path
 
 USB_KEY = "SsikJetlinkUSB"
 MODEL_KEY = "SsikJetlinkModel"
+NEXT_MODEL_KEY = "SsikssikJetlinkNextModel"
 WIFI_KEY = "SsikssikJetlinkWifi"
 WIFI_STATUS = "SsikssikJetlinkWifiStatus"
 OWNER = "jetlinkd"
+
+
+class DriveModelSelection:
+  """Only the manager publishes a requested model to the live Jetlink slot."""
+  def __init__(self):
+    self.started = None
+
+  def update(self, params, started):
+    previous, self.started = self.started, started
+    if (started and previous is True) or not params.get_bool(USB_KEY):
+      return
+    request = params.get(NEXT_MODEL_KEY)
+    if not isinstance(request, dict):
+      return
+    if started and previous is None:
+      # A manager restart during the same drive is not a new drive.
+      from openpilot.common.big_model_catalog import boot_id
+      origin = request.get("boot")
+      boot = boot_id()
+      if not origin or origin == boot or "desktop" in (origin, boot):
+        return
+    from openpilot.jetlink_models import MODELS, selected_sha
+    sha = request.get("sha256")
+    if isinstance(sha, str) and sha in MODELS and sha != selected_sha(params):
+      params.put(MODEL_KEY, {"sha256": sha, "displayName": MODELS[sha][0]})
+    # Writers only update NEXT_MODEL_KEY. Do not remove a newer concurrent request.
 
 
 @cache

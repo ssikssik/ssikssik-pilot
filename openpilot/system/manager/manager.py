@@ -7,6 +7,7 @@ import sys
 import time
 import traceback
 
+from openpilot.jetlink_adapter import DriveModelSelection
 from openpilot.cereal import log
 import openpilot.cereal.messaging as messaging
 import openpilot.system.sentry as sentry
@@ -198,6 +199,7 @@ def manager_thread(update_status: UpdateStatus) -> None:
   sm = messaging.SubMaster(['deviceState', 'carParams', 'pandaStates', 'selfdriveState', 'modelV2', 'carState'], poll='deviceState')
   pm = messaging.PubMaster(['managerState'])
   xiaoge_startup = XiaogeStartupGate()
+  jetlink_selection = DriveModelSelection()
 
   write_onroad_params(False, params)
   ensure_running(managed_processes.values(), False, params=params, CP=sm['carParams'], not_run=ignore)
@@ -222,6 +224,12 @@ def manager_thread(update_status: UpdateStatus) -> None:
     ignition = any(ps.ignitionLine or ps.ignitionCan for ps in sm['pandaStates'] if ps.pandaType != log.PandaState.PandaType.unknown)
     if ignition and not ignition_prev:
       clear_ignition_on_params(params)
+
+    if sm.updated['deviceState'] and sm.valid['deviceState']:
+      try:
+        jetlink_selection.update(params, started)
+      except (OSError, ValueError):
+        cloudlog.exception("Could not apply the requested Jetlink model")
 
     # update onroad params, which drives pandad's safety setter thread
     if started != started_prev:
