@@ -66,7 +66,7 @@ A full reset or a backup from another vehicle can change many values at once. Sa
 
 ### Per-setting detailed guides
 
-Select the body of a setting, outside its value control, to open its detail screen. The information box below the existing setting box always shows **Description**, **Popular**, and **History** tabs, with **Description** selected by default. A tab remains available and shows an empty state when it has no data.
+Use switches directly in the list. Tap any other setting row to open its editor. Select an option, drag the numeric ruler or enter a value. Open history or additional settings from the editor. The detail screen includes Description, Popular and History tabs.
 
 - **Description** first uses the setting guide for the current language from the validated GitHub published content.
 - Content is shown only when both the published index and guide-page hashes match.
@@ -120,34 +120,32 @@ Ignoring `x0.01`, `x0.001`, `cm`, `km/h`, or `%` can make a value appear one hun
 
 ## Settings map
 
-The current `carrot_settings.json` contains **304 parameters**. This branch includes Joongyu Lab and ej menus in addition to the upstream menu groups:
+Carrot Web lists 304 settings. The four WIP-FR categories come first, followed by **ssikssik extras**. The visible settings depend on the vehicle and device.
 
-| Category | Count | Groups |
+| Category | Settings | Contents |
 |---|---:|---|
-| Driving control | 164 | Startup and auto, Tesla, buttons and presets, steering, speed and deceleration, Stock Navi (vNAVI), cruise and following gap |
-| ATC · Auto Turn | 20 | General ATC, Stock Navi ATC |
-| Vehicle and hardware | 20 | Hyundai/Kia, CAN FD/HDA, radar, driver monitoring, vehicle assistance, device hardware |
-| Display | 35 | Information, path, brightness/on-road view, external HUD |
-| System | 11 | Recording/power, network/map, sound, software |
-| ej | 20 | Branch-specific settings |
-| Joongyu Lab | 34 | Branch-specific settings |
+| Driving | 140 | Startup, buttons, steering, speed and deceleration, cruise and following gap |
+| Vehicle & Hardware | 17 | Vehicle, CAN FD, radar, driver monitoring and device hardware |
+| Display | 36 | Information, path, brightness, driving view and external HUD |
+| System | 11 | Recording, power, camera, navigation, sound and software |
+| ssikssik extras | 100 | Stock navigation ATC and curves, additional vehicle settings, clocks, Joongyu Lab and ej |
 
-
+Open **Settings → Device → ssikssik extras** to see Jetlink USB status and the selected Jetson model. USB and model selection are available while parked. On C4, open **Settings → ssikssik**.
 
 ## ATC · Auto Turn
 
-Open either card directly under **ATC · Auto Turn** at the top of the first settings screen. Existing saved values and defaults are preserved.
+Find shared ATC settings under **Driving → Steering → Lane Change**. Additional settings are under **ssikssik extras → General ATC** and **ssikssik extras → Stock Navi ATC**.
 
 | Menu | Settings |
 |---|---|
-| General ATC | `AutoTurnControl`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange`, `AtcPreLaneChange`; `AutoTurnControlRightLaneChange` remains in the `AutoTurnControl` detail screen |
+| General ATC | `AutoTurnControl`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange`, `AtcPreLaneChange`; `AutoTurnControlRightLaneChange` is available under **ssikssik extras → General ATC** |
 | Stock Navi ATC | `VehicleNaviRouteDrive`, `VehicleNaviAtcSeparateSettings`, `VehicleNaviAtcMode`, `VehicleNaviAtcTurnSpeed`, `VehicleNaviAtcHighwaySpeed`, `UseHiPass`, `VehicleNaviAtcTurnEnd`, `VehicleNaviAtcMapChange`, `VehicleNaviAtcRightLaneChange`, `VehicleNaviAtcPreLaneChange` |
 
 With **ATC Settings Source** off, stock navigation follows General ATC values; with it on, dedicated stock-navigation values apply. Ordinary lane-change torque, delay, lane-line and BSD settings remain under **Driving → Steering → Lane Change**. See [ATC behavior and limits](lane-change.md).
 
 ## Driving control
 
-These 131 top-level settings (143 including detail and search-only entries) can affect driving behavior. Change one item at a time.
+The Driving category contains 140 settings. The sections below also describe related entries from ssikssik extras. Change one item at a time.
 
 <a id="start-auto"></a>
 ### Startup and auto — 9 settings; Tesla — 6 settings
@@ -223,7 +221,7 @@ Previously ignored ID.4 values now take effect. For example, with `CustomSR=0`, 
 
 Disabling turns off this NNFF option without changing the separate `NNFFLite` value. Changes apply at the next onroad start or after a device reboot, rather than immediately during a drive. An absent startup notice alone does not establish whether NNFF is active.
 
-In Carrot Web **Settings → Driving → Steering → Wide Model Input**, select `ModelWideFov`: stock (about 59°), 65°, 70°, 75°, or 80°. It changes only the calibrated wide camera input in about 0.25 seconds. Stock restores the original projection; the narrow input and camera display are unchanged. Vehicle steering and braking behavior are unvalidated.
+In Carrot Web **Settings → ssikssik extras → Steering → Wide Model Input**, select `ModelWideFov`: stock (about 59°), 65°, 70°, 75°, or 80°. It changes only the calibrated wide camera input in about 0.25 seconds. Stock restores the original projection; the narrow input and camera display are unchanged. Vehicle steering and braking behavior are unvalidated.
 
 #### Steering recovery after driver intervention
 
@@ -262,7 +260,7 @@ Route geometry checks small isolated kinks against a wider section and plans bra
 <a id="vnavi"></a>
 ### Stock Navi (vNAVI) — 12 top-level + 5 cancel-detail settings
 
-This card contains stock-navigation camera, section and curve deceleration settings. Open route-driving and turn-guidance settings through **Settings → ATC · Auto Turn → Stock Navi ATC**.
+Stock-navigation camera and section limits are under **Driving → Speed and deceleration**. Open **ssikssik extras → Stock Navi (vNAVI)** for curves and junctions or **ssikssik extras → Stock Navi ATC** for route and turn guidance.
 
 | Section | Parameters | Purpose |
 |---|---|---|
@@ -375,7 +373,7 @@ A saved change takes effect at the **next vehicle-parameter initialization**; it
 <a id="display"></a>
 ## Display
 
-Display contains 35 settings. External-HUD settings control the layout and output of separate display hardware.
+Display contains 36 settings. External-HUD settings control the layout and output of separate display hardware.
 
 `ClusterHud` (External HUD Display) switches a **direct USB HUD** on or off. A HUD connected to Jetson starts automatically even when this value is `0`, and normally turns its display off with ignition. Use the existing always-on `ClusterHudDebug` modes to keep it visible offroad. Brightness and layout settings also apply to the Jetson HUD.
 
@@ -466,7 +464,7 @@ The Replay event timeline also identifies Carrot Navi connection and route-sessi
 <a id="system"></a>
 ## System
 
-The 12 system settings cover recording, power, network, maps, sound, and software menus.
+The 11 system settings cover recording, power, network, maps, sound, and software menus.
 
 | Group | Parameters | Purpose |
 |---|---|---|
@@ -552,7 +550,7 @@ USB-CAN requests the initial blink; the existing vehicle indicator-hold function
 
 A hold-start request without confirmed lamp activation expires after four seconds, allowing the next button press to start a new request.
 
-`AutoTurnControlRightLaneChange` under ATC details adds to modes 1 and 2 and triggers the physical right indicator before a TBT right turn or right fork, at 10km/h or above and within the configured distance, until turning starts. It requires the supported USB2CAN indicator setup, a right lane, fresh OEM BSD and right-front gaps of at least 5 m both now and after three seconds; existing manual/Bluetooth lane-change behavior is unchanged. The maximum setting is 2000m, with a 500m cap on local roads or when road information is unknown. See [lane changes](lane-change.md).
+`AutoTurnControlRightLaneChange` under General ATC adds to modes 1 and 2 and triggers the physical right indicator before a TBT right turn or right fork, at 10km/h or above and within the configured distance, until turning starts. It requires the supported USB2CAN indicator setup, a right lane, fresh OEM BSD and right-front gaps of at least 5 m both now and after three seconds; existing manual/Bluetooth lane-change behavior is unchanged. The maximum setting is 2000m, with a 500m cap on local roads or when road information is unknown. See [lane changes](lane-change.md).
 
 Right ATC waiting rechecks valid ordinary/composite dashed-line, space, BSD and traffic conditions and can start without torque (`LaneChangeNeedTorque=0`). Each next lane requires an observed previous crossing/completion and a fresh check; the lane-change announcement follows the actual start. This announcement does not play for a lane change initiated by the driver's ordinary turn signal, even when navigation points in the same direction.
 

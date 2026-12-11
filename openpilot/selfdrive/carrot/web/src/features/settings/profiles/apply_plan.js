@@ -37,6 +37,14 @@ export function selectProfileApplyValues(preview, profileValues) {
  * re-confirmed as `apply` minus the ones it reported as failed. This is what
  * the page announces so caches and other views update to the stored value.
  */
+export function collectApplyFailures(applyResult) {
+  // What the server could not write, so the page says so instead of "applied"
+  // (a pair that could not be put back says it may be mixed).
+  return (applyResult?.result?.fails || [])
+    .filter((entry) => entry && entry.key != null)
+    .map((entry) => ({ key: String(entry.key), err: String(entry.err || "") }));
+}
+
 export function collectRestoredValues(applyResult) {
   const failed = new Set(
     (applyResult?.result?.fails || [])

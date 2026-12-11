@@ -1,8 +1,9 @@
-import { localVoice } from './local_voice.js';
+import { localVoice } from "./local_voice.js";
+import { openAssistantDialog } from "./assistant.js";
 "use strict";
 
 import { handleWebAutoUpdateStatus, openWebSettingsDialog } from "./web_settings/controller.js";
-import { openAssistantDialog } from "./assistant.js";
+import { runPowerMenu } from "./power_menu.js";
 import {
   bindToolsDeviceInfoCopy,
   buildToolsDeviceInfoDialog,
@@ -24,6 +25,7 @@ let uiWarmupTimer = null;
 let toolsLogHistoryClosing = false;
 
 function isToolsPortraitMode() {
+  if (window.matchMedia?.("(max-width: 999px)")?.matches) return true;
   if (window.CarrotLayout?.isWide?.()) return false;
   return Boolean(window.matchMedia?.("(max-width: 640px), (aspect-ratio < 13/10) and (max-width: 639px), (aspect-ratio < 13/10) and (max-height: 649px)")?.matches);
 }
@@ -306,8 +308,19 @@ function renderGitPullStatus(status = {}) {
   button.classList.toggle("is-current", !hasUpdates && !hasError && !waiting);
   button.classList.toggle("has-git-error", !hasUpdates && hasError);
   badge.hidden = false;
-  badge.textContent = label;
+  badge.textContent = hasUpdates ? getUIText("tools_commit_count", "{count}", { count: label }) : label;
+  const leadLabel = document.getElementById("btnGitPullLabel");
+  if (leadLabel) {
+    leadLabel.textContent = waiting
+      ? getUIText("tools_update_checking", "Checking for updates")
+      : (hasUpdates ? getUIText("tools_new_commits", "New commits")
+        : (hasError ? getUIText("tools_update_error", "Update check failed") : getUIText("tools_update_current", "Up to date")));
+  }
+  const leadAction = document.getElementById("btnGitPullAction");
+  if (leadAction) leadAction.textContent = getUIText("tools_pull_action", "Get");
   badge.dataset.state = waiting ? "waiting" : (hasUpdates ? "updates" : (hasError ? "error" : "current"));
+
+  renderGitPullNotes(hasUpdates ? status.notes : null);
 
   if (navButton) {
     navButton.classList.toggle("has-git-updates", hasUpdates);
@@ -326,6 +339,73 @@ function renderGitPullStatus(status = {}) {
   } else {
     button.title = "Up to date";
   }
+}
+
+// Plain-language notes for the waiting commits (server services/update_notes.py): the described changes first, then
+// the commits nobody described yet behind a fold with their English subjects. Built with textContent only.
+function renderGitPullNotes(notes) {
+  const box = document.getElementById("gitPullNotes");
+  if (!box) return;
+  const items = Array.isArray(notes?.items) ? notes.items : [];
+  const undescribed = Array.isArray(notes?.undescribed) ? notes.undescribed : [];
+  const undescribedCount = Math.max(undescribed.length, Number(notes?.undescribed_count) || 0);
+  const lang = (typeof LANG !== "undefined" && LANG) ? String(LANG) : "ko";
+  const texts = items
+    .map((item) => String((lang === "ko" ? item?.ko : item?.en) || item?.ko || item?.en || "").trim())
+    .filter(Boolean);
+  if (!texts.length && !undescribedCount) {
+    box.hidden = true;
+    box.textContent = "";
+    box.dataset.key = "";
+    return;
+  }
+  const key = JSON.stringify([lang, texts, notes?.more_items || 0, undescribedCount, undescribed]);
+  if (box.dataset.key === key && !box.hidden) return;  // polling must not fold an opened list again
+  box.dataset.key = key;
+  box.textContent = "";
+
+  const title = document.createElement("div");
+  title.className = "git-pull-notes__title";
+  title.textContent = getUIText("tools_update_notes_title", "What's in this update");
+  box.appendChild(title);
+
+  if (texts.length) {
+    const list = document.createElement("ul");
+    list.className = "git-pull-notes__list";
+    for (const text of texts) {
+      const row = document.createElement("li");
+      row.textContent = text;
+      list.appendChild(row);
+    }
+    const moreItems = Math.max(0, Number(notes?.more_items) || 0);
+    if (moreItems) {
+      const row = document.createElement("li");
+      row.className = "git-pull-notes__more-items";
+      row.textContent = getUIText("tools_update_notes_more", "and {count} more", { count: moreItems });
+      list.appendChild(row);
+    }
+    box.appendChild(list);
+  }
+
+  if (undescribedCount) {
+    const fold = document.createElement("details");
+    fold.className = "git-pull-notes__fold";
+    const summary = document.createElement("summary");
+    summary.textContent = getUIText("tools_update_notes_undescribed", "{count} changes without a description", {
+      count: undescribedCount,
+    });
+    fold.appendChild(summary);
+    const list = document.createElement("ul");
+    list.className = "git-pull-notes__commits";
+    for (const commit of undescribed) {
+      const row = document.createElement("li");
+      row.textContent = String(commit?.subject || commit?.hash || "").trim();
+      list.appendChild(row);
+    }
+    fold.appendChild(list);
+    box.appendChild(fold);
+  }
+  box.hidden = false;
 }
 
 async function refreshGitPullStatus(options = {}) {
@@ -416,6 +496,59 @@ function getAvailableWebLanguages() {
     .filter(Boolean);
 }
 
+// Light / dark for this browser (Tools > 화면 테마). "auto" follows the phone; the choice lives in localStorage
+// and index.html applies it before the first paint. Drive and Terminal stay dark either way.
+const TOOLS_THEME_KEY = "carrot_theme";
+
+function getToolsTheme() {
+  try {
+    const value = localStorage.getItem(TOOLS_THEME_KEY);
+    return value === "light" || value === "dark" ? value : "auto";
+  } catch (_e) {
+    return "auto";
+  }
+}
+
+function toolsThemeLabel(theme) {
+  if (theme === "light") return getUIText("tools_theme_light", "Light");
+  if (theme === "dark") return getUIText("tools_theme_dark", "Dark");
+  return getUIText("tools_theme_auto", "Automatic (follow the phone)");
+}
+
+function applyToolsTheme(theme) {
+  const root = document.documentElement;
+  if (theme === "light" || theme === "dark") root.dataset.theme = theme;
+  else delete root.dataset.theme;
+  try {
+    if (theme === "light" || theme === "dark") localStorage.setItem(TOOLS_THEME_KEY, theme);
+    else localStorage.removeItem(TOOLS_THEME_KEY);
+  } catch (_e) {}
+  syncToolsThemeTile();
+}
+
+function syncToolsThemeTile() {
+  const sub = document.getElementById("toolsThemeSub");
+  if (sub) sub.textContent = toolsThemeLabel(getToolsTheme());
+}
+
+globalThis.syncToolsThemeTile = syncToolsThemeTile;
+
+async function openToolsThemeDialog() {
+  const current = getToolsTheme();
+  const selected = await openAppDialog({
+    mode: "choice",
+    title: getUIText("tools_theme", "Theme"),
+    message: getUIText("tools_theme_note", "Drive and Terminal always stay dark."),
+    choiceLayout: "list",
+    choices: ["auto", "light", "dark"].map((theme) => ({
+      label: toolsThemeLabel(theme),
+      value: theme,
+      selected: theme === current,
+    })),
+  });
+  if (selected && selected !== current) applyToolsTheme(selected);
+}
+
 async function openToolsLanguageDialog() {
   const languages = getAvailableWebLanguages();
   const current = languages.find((item) => item.lang === LANG) || languages[0];
@@ -471,10 +604,16 @@ function formatToolsMetaAgo(value) {
 }
 
 function syncToolsUpdateAgo() {
+  const ago = formatToolsMetaAgo(toolsMetaLastValues?.GitPullTime);
+  const agoText = ago ? `${getUIText("update_ago_label", "Updated")} ${ago}` : "";
+  const sub = document.getElementById("btnGitPullSub");
+  if (sub) {
+    const branch = String(toolsMetaLastValues?.GitBranch || "").trim();
+    sub.textContent = [branch, agoText].filter(Boolean).join(" · ");
+  }
   const el = document.getElementById("toolsUpdateAgo");
   if (!el) return;
-  const ago = formatToolsMetaAgo(toolsMetaLastValues?.GitPullTime);
-  el.textContent = ago ? `${getUIText("update_ago_label", "Updated")} ${ago}` : "";
+  el.textContent = agoText;
   el.hidden = !ago;
 }
 
@@ -500,6 +639,8 @@ function renderToolsMeta() {
   const track = document.createElement("span");
   track.className = "tools-meta__statusTrack";
   track.textContent = toolsMetaStatusText || "-";
+  // At rest the line under the title is just the branch and commit; a running job's status joins it.
+  statusEl.classList.toggle("is-idle", !toolsMetaStatusText || toolsMetaStatusText === getUIText("ready", "Ready"));
   statusEl.appendChild(track);
   window.CarrotToolsNotifications?.bindStatusGesture?.(statusEl, {
     setExpanded: setToolsLogExpanded,
@@ -514,16 +655,18 @@ function renderToolsMeta() {
     const page = document.getElementById("pageTools");
     setToolsLogExpanded(!page?.classList.contains("tools-log-expanded"));
   });
-  // The last-update time keeps the left slot (the log-title spot) so it is
-  // always visible, even when the status text next to it has to truncate.
-  const agoEl = document.createElement("span");
-  agoEl.id = "toolsUpdateAgo";
-  agoEl.className = "tools-meta__update";
-  agoEl.title = formatToolsMetaDateTime(toolsMetaLastValues?.GitPullTime) || "";
-  meta.appendChild(agoEl);
+  // Under the title: the branch and commit ("WIP-FR · db696a3"), then the live status.
+  const infoEl = document.createElement("span");
+  infoEl.className = "tools-meta__info";
+  const branch = String(toolsMetaLastValues?.GitBranch || "").trim();
+  const commit = String(toolsMetaLastValues?.GitCommit || "").trim().slice(0, 7);
+  infoEl.textContent = [branch, commit].filter(Boolean).join(" · ");
+  infoEl.hidden = !infoEl.textContent;
+  meta.appendChild(infoEl);
 
   meta.appendChild(statusEl);
   syncToolsUpdateAgo();
+  syncToolsShortcutDetails();
   if (!meta.dataset.metaTapBound) {
     meta.dataset.metaTapBound = "1";
     meta.addEventListener("click", (event) => {
@@ -534,6 +677,24 @@ function renderToolsMeta() {
   }
   ensureToolsUpdateAgoTicker();
   requestToolsMetaTickerSync();
+}
+
+// The second line of each shortcut tile and the branch on its row.
+function syncToolsShortcutDetails() {
+  const set = (id, text) => {
+    const node = document.getElementById(id);
+    if (node) node.textContent = text || "";
+  };
+  const values = toolsMetaLastValues || {};
+  const car = String(values.CarSelected3 || values.CarName || "").trim();
+  set("toolsCarSelectSub", car || getUIText("tools_car_select_sub", "Choose the car"));
+  const languageNames = { ko: "한국어", en: "English", zh: "中文" };
+  set("toolsLanguageSub", languageNames[typeof LANG === "string" ? LANG : ""] || "");
+  set("toolsWebSettingsSub", getUIText("tools_web_settings_sub", "Screen and start page"));
+  set("toolsDeviceInfoSub", getUIText("tools_info_sub", "Version and network"));
+  set("toolsBluetoothSub", getUIText("tools_bluetooth_sub", "Remote buttons"));
+  set("toolsNavigationSub", getUIText("tools_nav_sub", "Find a destination"));
+  set("toolsBranchValue", String(values.GitBranch || "").trim());
 }
 
 function renderToolsShortcuts() {
@@ -687,7 +848,8 @@ function rerenderPageLangUi() {
   renderToolsMeta();
   renderToolsShortcuts();
   globalThis.CarrotEgpuModel?.render?.();
-  globalThis.CarrotJoystick?.render?.();
+  globalThis.CarrotInternalModel?.render?.();
+  globalThis.CarrotTuningAdvice?.render?.();
   refreshToolsMetaInfo().catch(() => {});
   if (CURRENT_PAGE === "logs") {
     globalThis.CarrotLogsRuntime?.dashcam.render?.({ animate: false });
@@ -735,7 +897,7 @@ async function refreshToolsMetaInfo(options = {}) {
   }
 
   toolsMetaLoadPromise = (async () => {
-    const values = await bulkGet(["GitBranch", "GitCommit", "GitCommitDate", "GitRemote", "DeviceType", "DongleId", "HardwareSerial", "GitPullTime", "DevicePosition"]);
+    const values = await bulkGet(["GitBranch", "GitCommit", "GitCommitDate", "GitRemote", "DeviceType", "DongleId", "HardwareSerial", "GitPullTime", "DevicePosition", "CarSelected3", "CarName"]);
     toolsMetaInfoText = buildToolsMetaInfo(values);
     toolsMetaInfoDialogText = buildToolsMetaInfoDialog(values);
     toolsMetaLoadedAt = Date.now();
@@ -835,8 +997,9 @@ function toolsProgressSet(percent = null, opts = {}) {
   const active = opts.active !== false;
   const indeterminate = Boolean(opts.indeterminate);
   if (!active) {
-    host.hidden = false;
-    host.setAttribute("aria-hidden", "false");
+    // Idle: no empty track under the title (2026-11-27 design); it appears while a job runs.
+    host.hidden = true;
+    host.setAttribute("aria-hidden", "true");
     host.classList.remove("is-indeterminate");
     bar.style.width = "0%";
     return;
@@ -1120,8 +1283,8 @@ function initToolsPage() {
   initToolsGroups();
   initToolsLogPanel();
   globalThis.CarrotEgpuModel?.init?.();
-  globalThis.CarrotBluetooth?.init?.();
   globalThis.CarrotJoystick?.init?.();
+  globalThis.CarrotBluetooth?.init?.();
 
   bindOnce("btnToolsCarSelect", () => {
     if (typeof window.openCarPickerFlow === "function") window.openCarPickerFlow();
@@ -1132,10 +1295,25 @@ function initToolsPage() {
     openToolsLanguageDialog().catch((e) => showError("language", e));
   });
 
+  bindOnce("btnToolsAssistant", openAssistantDialog);
+  bindOnce("btnToolsTheme", () => {
+    openToolsThemeDialog().catch((e) => showError("theme", e));
+  });
+
+  bindOnce("btnToolsPower", () => {
+    runPowerMenu({
+      openDialog: openAppDialog,
+      post: postJson,
+      toast: showAppToast,
+      text: getUIText,
+      button: document.getElementById("btnToolsPower"),
+    }).catch((e) => showError("power", e));
+  });
+  syncToolsThemeTile();
+
   bindOnce("btnToolsWebSettings", () => {
     if (typeof openWebSettingsDialog === "function") openWebSettingsDialog();
   });
-  bindOnce("btnToolsAssistant", openAssistantDialog);
 
   bindOnce("btnDeviceInfo", async () => {
     let values = toolsMetaLastValues || {};

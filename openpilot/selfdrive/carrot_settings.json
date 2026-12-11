@@ -2,236 +2,6 @@
   "apilot": 20220111,
   "menu": [
     {
-      "id": "ATC",
-      "ko": "ATC · 자동회전",
-      "en": "ATC · Auto Turn",
-      "zh": "ATC · 自动转向",
-      "groups": [
-        {
-          "id": "ATC_GENERAL",
-          "ko": "공통 ATC",
-          "en": "General ATC",
-          "zh": "通用 ATC",
-          "params": [
-            "AutoTurnControl",
-            "AutoTurnControlRightLaneChange",
-            "AutoTurnControlSpeedTurn",
-            "AutoTurnControlTurnEnd",
-            "AutoTurnMapChange",
-            "AtcPreLaneChange",
-            "AtcPreLaneChangeDistance",
-            "AtcCityPreLaneChangeDistance"
-          ]
-        },
-        {
-          "id": "ATC_VNAVI",
-          "ko": "순정 내비 ATC",
-          "en": "Stock Navi ATC",
-          "zh": "原车导航 ATC",
-          "groups": [
-            {
-              "id": "VNAVI_SETTINGS",
-              "ko": "ATC 설정 출처",
-              "en": "ATC Settings Source",
-              "zh": "ATC 设置来源",
-              "params": [
-                "VehicleNaviAtcSeparateSettings"
-              ]
-            },
-            {
-              "id": "VNAVI_TBT",
-              "ko": "TBT · ATC 연동",
-              "en": "TBT & ATC",
-              "zh": "TBT · ATC 联动",
-              "params": [
-                "VehicleNaviRouteDrive",
-                "VehicleNaviAtcMode",
-                "VehicleNaviAtcTurnSpeed",
-                "VehicleNaviAtcHighwaySpeed",
-                "UseHiPass",
-                "VehicleNaviAtcTurnEnd",
-                "VehicleNaviAtcMapChange",
-                "VehicleNaviAtcRightLaneChange",
-                "VehicleNaviAtcPreLaneChange",
-                "VehicleNaviAtcPreLaneChangeDistance",
-                "VehicleNaviAtcCityPreLaneChangeDistance"
-              ]
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "id": "LAB",
-      "ko": "Joongyu Lab",
-      "en": "Joongyu Lab",
-      "zh": "Joongyu Lab",
-      "groups": [
-        {
-          "id": "LAB_BLINKER_TEST",
-          "ko": "램프 테스트",
-          "en": "Lamp Tests",
-          "zh": "灯光测试",
-          "groups": [
-            {
-              "id": "LAB_BLINKER_TEST_SPAS",
-              "ko": "[CAN-FD] SPAS·주차ECU 경로",
-              "en": "[CAN-FD] SPAS · parking ECU path",
-              "zh": "[CAN-FD] SPAS·泊车ECU路径",
-              "params": [
-                "CanfdBlinkerMenuTest",
-                "CanfdBlinkerSpas2Only",
-                "CanfdAprkDiag"
-              ]
-            },
-            {
-              "id": "LAB_BLINKER_TEST_CGW1",
-              "ko": "[CAN] CGW1 (팰리세이드 등)",
-              "en": "[CAN] CGW1 (Palisade etc.)",
-              "zh": "[CAN] CGW1 (帕里斯帝等)",
-              "params": [
-                "PalisadeBlinkerTest"
-              ]
-            },
-            {
-              "id": "LAB_BLINKER_TEST_STALK",
-              "ko": "[CAN-FD·CAN] 레버·상향등 (0x3C1·CGW1)",
-              "en": "[CAN-FD·CAN] Lever·High Beam (0x3C1·CGW1)",
-              "zh": "[CAN-FD·CAN] 拨杆·远光 (0x3C1·CGW1)",
-              "params": [
-                "BlinkerStalkTest"
-              ]
-            },
-            {
-              "id": "LAB_BLINKER_TEST_HAZARD",
-              "ko": "[CAN-FD] 비상등",
-              "en": "[CAN-FD] Hazard",
-              "zh": "[CAN-FD] 危险警示灯",
-              "params": [
-                "CanfdHazardTest"
-              ]
-            }
-          ]
-        },
-        {
-          "id": "LAB_BLINKER",
-          "ko": "방향지시등 설정",
-          "en": "Turnlight Settings",
-          "zh": "转向灯设置",
-          "groups": [
-            {
-              "id": "LAB_BLINKER_KICK",
-              "ko": "[CAN-FD·CAN] Kick — 핸들로 차선을 넘으면 깜빡이",
-              "en": "[CAN-FD·CAN] Kick — blink when steering across a lane line",
-              "zh": "[CAN-FD·CAN] Kick — 转向越过车道线时闪烁",
-              "params": [
-                "CanfdBlinkerKick",
-                "CanfdBlinkerKickMode",
-                "CanfdBlinkerKickModelMode"
-              ]
-            },
-            {
-              "id": "LAB_BLINKER_EXT",
-              "ko": "[CAN-FD] 외부장치 Jetson·B1",
-              "en": "[CAN-FD] External device Jetson·B1",
-              "zh": "[CAN-FD] 外部设备 Jetson·B1",
-              "params": [
-                "AutoBlinkerControl",
-                "ManualLaneChangeIndicator",
-                "ManualTurnIndicator",
-                "ModelDesireIndicator",
-                "ModelPathIndicator"
-              ]
-            },
-            {
-              "id": "LAB_BLINKER_LEVER",
-              "ko": "[CAN-FD] 레버 판단 (0x3C1 읽기)",
-              "en": "[CAN-FD] Lever reading (0x3C1)",
-              "zh": "[CAN-FD] 拨杆判断 (读取 0x3C1)",
-              "params": [
-                "BlinkerLatchedTurn",
-                "LaneChangeLeverWait"
-              ]
-            },
-            {
-              "id": "LAB_BLINKER_HOLD",
-              "ko": "[CCNC] 차선변경 보류",
-              "en": "[CCNC] Lane change hold",
-              "zh": "[CCNC] 变道保留",
-              "params": [
-                "TunnelLaneChangeHold",
-                "RoundaboutLaneChangeHold"
-              ]
-            }
-          ]
-        },
-        {
-          "id": "LAB_CRUISE",
-          "ko": "크루즈·속도",
-          "en": "Cruise & Speed",
-          "zh": "巡航·速度",
-          "params": [
-            "AutoRoadSpeedOnEngage",
-            "PaddleSignalPriority",
-            "StopGoLongAssist"
-          ]
-        },
-        {
-          "id": "LAB_BVM",
-          "ko": "[CAN-FD] 사각지대 카메라",
-          "en": "[CAN-FD] Blind-Spot Camera",
-          "zh": "[CAN-FD] 盲区摄像头",
-          "params": [
-            "CanfdBvmReverse",
-            "CanfdBvmView",
-            "CanfdBvmAltTime"
-          ]
-        },
-        {
-          "id": "LAB_TEST",
-          "ko": "시험·진단",
-          "en": "Tests & Diagnostics",
-          "zh": "测试·诊断",
-          "groups": [
-            {
-              "id": "LAB_TEST_STEER",
-              "ko": "[CAN-FD] 조향 시험",
-              "en": "[CAN-FD] Steering tests",
-              "zh": "[CAN-FD] 转向测试",
-              "params": [
-                "SpasSteerAssist",
-                "SpasSteerTest",
-                "SteerAngleTest"
-              ]
-            },
-            {
-              "id": "LAB_TEST_CLUSTER",
-              "ko": "[CCNC] 계기판 시험",
-              "en": "[CCNC] Cluster tests",
-              "zh": "[CCNC] 仪表测试",
-              "params": [
-                "ClusterLaneTest",
-                "ClusterLaneTestValue",
-                "ClusterLaneTestFrom",
-                "ClusterLaneTestTo",
-                "Ioniq9ClusterTest"
-              ]
-            }
-          ]
-        },
-        {
-          "id": "LAB_DEVICE",
-          "ko": "기기",
-          "en": "Device",
-          "zh": "设备",
-          "params": [
-            "ScreenOn",
-            "RadarCutInLoadShed"
-          ]
-        }
-      ]
-    },
-    {
       "id": "DRIVING",
       "ko": "주행 제어",
       "en": "Driving",
@@ -266,28 +36,6 @@
                 "AutoGasCancelSpeed",
                 "AutoGasSyncSpeed",
                 "CruiseOnDist"
-              ]
-            }
-          ]
-        },
-        {
-          "id": "TESLA",
-          "ko": "Tesla 전용",
-          "en": "Tesla",
-          "zh": "特斯拉专用",
-          "groups": [
-            {
-              "id": "TESLA_FEATURES",
-              "ko": "Tesla 기능",
-              "en": "Tesla Features",
-              "zh": "特斯拉功能",
-              "params": [
-                "TeslaAutoTurnSignals",
-                "TeslaCanTrafficStop",
-                "TeslaManualLaneSignals",
-                "TeslaModelDesireSignals",
-                "TeslaModelPathSignals",
-                "TeslaAutoSpeedLimit"
               ]
             }
           ]
@@ -369,21 +117,18 @@
               ]
             },
             {
-              "id": "STEER_MODEL_WIDE",
-              "ko": "광각 모델 입력",
-              "en": "Wide Model Input",
-              "zh": "广角模型输入",
-              "params": [
-                "ModelWideFov"
-              ]
-            },
-            {
               "id": "STEER_CENTER",
               "ko": "중앙 보정",
               "en": "Centering",
               "zh": "居中校正",
               "params": [
-                "CameraYawTrimDeg"
+                "PathOffset",
+                "CameraYawTrimDeg",
+                "ClampEnable",
+                "ClampMinDistLane",
+                "ClampMinDistEdge",
+                "ClampSteerGain",
+                "ClampSteerAlert"
               ]
             },
             {
@@ -393,13 +138,11 @@
               "zh": "转向手感",
               "params": [
                 "SteerActuatorDelay",
-                "CenterToFrontRatio",
                 "LatSmoothSec",
                 "LatSuspendAngleDeg",
                 "CustomSR",
                 "SteerRatioRate",
-                "SteerRatioHighSpeedRate",
-                "EV4ShudderDamping"
+                "LatJerkMax"
               ]
             },
             {
@@ -412,19 +155,29 @@
                 "LaneChangeDelay",
                 "LaneChangeBsd",
                 "LaneLineCheck",
-                "AutoTurnControlHighwaySpeed",
-                "MapCarHeading",
-                "NavModelCommand",
-                "AutoOvertakeEnabled",
-                "AutoOvertakeMinSpeed",
-                "AutoOvertakeSpeedDropPct",
-                "AutoOvertakeMaxDropPct",
-                "AutoOvertakeFastSpeedDiff",
-                "AutoOvertakeSlowTime",
-                "AutoOvertakeCooldown",
-                "AutoOvertakeReturnEnabled",
-                "KeepRightLaneTime",
-                "CenterlineReturnGuard"
+                "BlinkerLatchedTurn",
+                "LaneChangeLeverWait",
+                "AutoTurnControl",
+                "AutoTurnControlSpeedTurn",
+                "AutoTurnControlTurnEnd",
+                "AutoTurnMapChange"
+              ]
+            },
+            {
+              "id": "STEER_LANEMODE",
+              "ko": "레인모드",
+              "en": "Lane Mode",
+              "zh": "车道模式",
+              "params": [
+                "LatMpcPathCost",
+                "LatMpcMotionCost",
+                "LatMpcAccelCost",
+                "LatMpcJerkCost",
+                "LatMpcSteeringRateCost",
+                "LatMpcInputOffset",
+                "UseLaneLineSpeed",
+                "UseLaneLineCurveSpeed",
+                "AdjustLaneOffset"
               ]
             },
             {
@@ -467,50 +220,6 @@
           ]
         },
         {
-          "id": "LANEMODE",
-          "ko": "레인모드",
-          "en": "Lane Mode",
-          "zh": "车道模式",
-          "groups": [
-            {
-              "id": "LANEMODE_BASIC",
-              "ko": "기본·보정",
-              "en": "Basic & Offset",
-              "zh": "基础与偏移",
-              "params": [
-                "UseLaneLineSpeed",
-                "UseLaneLineCurveSpeed",
-                "AdjustLaneOffset",
-                "PathOffset"
-              ]
-            },
-            {
-              "id": "LANEMODE_MPC",
-              "ko": "MPC 튜닝",
-              "en": "MPC Tuning",
-              "zh": "MPC 调优",
-              "params": [
-                "LatMpcPathCost",
-                "LatMpcMotionCost",
-                "LatMpcAccelCost",
-                "LatMpcJerkCost",
-                "LatMpcSteeringRateCost",
-                "LatMpcInputOffset"
-              ]
-            },
-            {
-              "id": "LANEMODE_PATH",
-              "ko": "경로 표시",
-              "en": "Path Display",
-              "zh": "路径显示",
-              "params": [
-                "ShowPathModeLane",
-                "ShowPathColorLane"
-              ]
-            }
-          ]
-        },
-        {
           "id": "SPEED",
           "ko": "속도·감속",
           "en": "Speed & Decel",
@@ -522,12 +231,22 @@
               "en": "Speed Camera",
               "zh": "测速摄像头",
               "params": [
+                "VehicleNaviCanControl",
+                "VehicleNaviSchoolZoneControl",
+                "VehicleNaviDecelCancel",
+                "VehicleNaviDecelCancelBox",
+                "VehicleNaviDecelCancelMobileZone",
+                "VehicleNaviDecelCancelBump",
+                "VehicleNaviDecelCancelUnknown",
+                "VehicleNaviDecelCancelEarlyWarning",
+                "VehicleNaviSectionAvgControl",
+                "VehicleSpeedCameraControlMode",
+                "VehicleSpeedCameraDistanceTime",
                 "AutoNaviSpeedCtrlMode",
                 "AutoNaviSpeedCtrlEnd",
                 "AutoNaviRearCameraHoldDistance",
                 "AutoNaviSpeedDecelRate",
-                "AutoNaviSpeedSafetyFactor",
-                "AutoNaviCountDownMode"
+                "AutoNaviSpeedSafetyFactor"
               ]
             },
             {
@@ -538,7 +257,8 @@
               "params": [
                 "AutoRoadSpeedLimitOffset",
                 "AutoRoadSpeedAdjust",
-                "AutoSpeedUptoRoadSpeedLimit"
+                "AutoSpeedUptoRoadSpeedLimit",
+                "ApplyModelSpeed"
               ]
             },
             {
@@ -559,11 +279,9 @@
               "zh": "弯道与转弯",
               "params": [
                 "AutoCurveSpeedFactor",
-                "AutoCurveSpeedResponse",
                 "AutoCurveSpeedLowerLimit",
                 "TurnSpeedControlMode",
-                "MapTurnSpeedFactor",
-                "ApplyModelSpeed"
+                "MapTurnSpeedFactor"
               ]
             },
             {
@@ -574,49 +292,7 @@
               "params": [
                 "TrafficLightDetectMode",
                 "SignalAssistMode",
-                "LeadBrakeLights",
                 "TrafficStopDistanceAdjust"
-              ]
-            }
-          ]
-        },
-        {
-          "id": "VNAVI",
-          "ko": "순정 내비 (vNAVI)",
-          "en": "Stock Navi (vNAVI)",
-          "zh": "原车导航 (vNAVI)",
-          "groups": [
-            {
-              "id": "VNAVI_CAMERA",
-              "ko": "카메라·구간·스쿨존",
-              "en": "Camera, Section & School Zone",
-              "zh": "测速·区间·学区",
-              "params": [
-                "VehicleNaviCanControl",
-                "VehicleSpeedCameraControlMode",
-                "VehicleSpeedCameraDistanceTime",
-                "VehicleNaviSectionAvgControl",
-                "VehicleNaviSchoolZoneControl",
-                "VehicleNaviDecelCancel",
-                "VehicleNaviDecelCancelBox",
-                "VehicleNaviDecelCancelMobileZone",
-                "VehicleNaviDecelCancelBump",
-                "VehicleNaviDecelCancelUnknown",
-                "VehicleNaviDecelCancelEarlyWarning"
-              ]
-            },
-            {
-              "id": "VNAVI_CURVE",
-              "ko": "커브·램프·분기",
-              "en": "Curve, Ramp & Junction",
-              "zh": "弯道·匝道·分流",
-              "params": [
-                "VehicleNaviCurveControl",
-                "VehicleNaviCurveMppControl",
-                "VehicleNaviRampCurveControl",
-                "VehicleNaviCurveSpeedFactor",
-                "VehicleNaviCurveCtrlEnd",
-                "VehicleNaviJunctionAssist"
               ]
             }
           ]
@@ -701,8 +377,6 @@
                 "LeadAccelResponseTF3",
                 "LeadAccelResponseTF4",
                 "DynamicTFollowLC",
-                "LaneChangeFastAccel",
-                "LaneChangeIgnoreLead",
                 "SpeedTFFactor",
                 "TFollowDecelBoost"
               ]
@@ -737,7 +411,8 @@
           "params": [
             "HyundaiCameraSCC",
             "IsLdwsCar",
-            "HapticFeedbackWhenSpeedCamera"
+            "HapticFeedbackWhenSpeedCamera",
+            "MaxAngleFrames"
           ]
         },
         {
@@ -747,7 +422,6 @@
           "zh": "CANFD·HDA",
           "params": [
             "CanfdHDA2",
-            "CcncLaneTypeDetection",
             "HyundaiCanfdClusterDirectTx",
             "CanfdDebug",
             "HDPuse"
@@ -771,10 +445,7 @@
           "zh": "驾驶员监控",
           "params": [
             "DriverMonitoringEnabled",
-            "DriverMonitoringMode",
-            "CarrotVisionEnabled",
-            "MuteDoor",
-            "MuteSeatbelt"
+            "DriverMonitoringMode"
           ]
         },
         {
@@ -783,8 +454,9 @@
           "en": "Vehicle Aux",
           "zh": "车辆辅助",
           "params": [
-            "MaxAngleFrames",
-            "SpeedFromPCM"
+            "SpeedFromPCM",
+            "MuteDoor",
+            "MuteSeatbelt"
           ]
         },
         {
@@ -793,7 +465,6 @@
           "en": "Device Hardware",
           "zh": "设备硬件",
           "params": [
-            "CommaPedalEnabled",
             "HardwareC3xLite"
           ]
         }
@@ -821,8 +492,7 @@
             "ShowLaneInfo",
             "ShowRadarInfo",
             "ShowRouteInfo",
-            "ShowPlotMode",
-            "MochiScreensaver"
+            "ShowPlotMode"
           ]
         },
         {
@@ -834,7 +504,9 @@
             "CarrotTireTrajectory",
             "ShowPathMode",
             "ShowPathColor",
-            "ShowPathColorCruiseOff"
+            "ShowPathColorCruiseOff",
+            "ShowPathModeLane",
+            "ShowPathColorLane"
           ]
         },
         {
@@ -936,7 +608,8 @@
           "en": "Camera",
           "zh": "摄像头",
           "params": [
-            "UseWideCamera"
+            "UseWideCamera",
+            "CarrotVisionEnabled"
           ]
         },
         {
@@ -957,17 +630,8 @@
           "params": [
             "SoundLanguageSetting",
             "SoundVolumeAdjust",
-            "SoundVolumeAdjustEngage"
-          ]
-        },
-        {
-          "id": "SYS_PERF",
-          "ko": "성능·클럭",
-          "en": "Performance & Clock",
-          "zh": "性能与频率",
-          "params": [
-            "CpuClockMode",
-            "GpuClockMode"
+            "SoundVolumeAdjustEngage",
+            "AutoNaviCountDownMode"
           ]
         },
         {
@@ -982,29 +646,390 @@
       ]
     },
     {
-      "id": "EJ",
-      "ko": "ej",
-      "en": "ej",
-      "zh": "ej",
+      "id": "SSIKSSIK",
+      "ko": "ssikssik 전용",
+      "en": "ssikssik extras",
+      "zh": "ssikssik 专用",
       "groups": [
         {
-          "id": "EJ_CLAMP",
-          "ko": "최소거리 클램프",
-          "en": "Min-distance clamp",
-          "zh": "最小距离钳制",
+          "id": "ATC_GENERAL",
+          "ko": "공통 ATC",
+          "en": "General ATC",
+          "zh": "通用 ATC",
           "params": [
-            "ClampEnable",
-            "ClampMinDistLane",
-            "ClampMinDistEdge",
-            "ClampSteerGain",
-            "ClampSteerAlert"
+            "AutoTurnControlRightLaneChange",
+            "AtcPreLaneChange",
+            "AtcPreLaneChangeDistance",
+            "AtcCityPreLaneChangeDistance"
+          ]
+        },
+        {
+          "id": "ATC_VNAVI",
+          "ko": "순정 내비 ATC",
+          "en": "Stock Navi ATC",
+          "zh": "原车导航 ATC",
+          "groups": [
+            {
+              "id": "VNAVI_SETTINGS",
+              "ko": "ATC 설정 출처",
+              "en": "ATC Settings Source",
+              "zh": "ATC 设置来源",
+              "params": [
+                "VehicleNaviAtcSeparateSettings"
+              ]
+            },
+            {
+              "id": "VNAVI_TBT",
+              "ko": "TBT · ATC 연동",
+              "en": "TBT & ATC",
+              "zh": "TBT · ATC 联动",
+              "params": [
+                "VehicleNaviRouteDrive",
+                "VehicleNaviAtcMode",
+                "VehicleNaviAtcTurnSpeed",
+                "VehicleNaviAtcHighwaySpeed",
+                "UseHiPass",
+                "VehicleNaviAtcTurnEnd",
+                "VehicleNaviAtcMapChange",
+                "VehicleNaviAtcRightLaneChange",
+                "VehicleNaviAtcPreLaneChange",
+                "VehicleNaviAtcPreLaneChangeDistance",
+                "VehicleNaviAtcCityPreLaneChangeDistance"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "LAB_BLINKER_TEST",
+          "ko": "Joongyu Lab · 램프 테스트",
+          "en": "Joongyu Lab · Lamp Tests",
+          "zh": "Joongyu Lab · 灯光测试",
+          "groups": [
+            {
+              "id": "LAB_BLINKER_TEST_SPAS",
+              "ko": "[CAN-FD] SPAS·주차ECU 경로",
+              "en": "[CAN-FD] SPAS · parking ECU path",
+              "zh": "[CAN-FD] SPAS·泊车ECU路径",
+              "params": [
+                "CanfdBlinkerMenuTest",
+                "CanfdBlinkerSpas2Only",
+                "CanfdAprkDiag"
+              ]
+            },
+            {
+              "id": "LAB_BLINKER_TEST_CGW1",
+              "ko": "[CAN] CGW1 (팰리세이드 등)",
+              "en": "[CAN] CGW1 (Palisade etc.)",
+              "zh": "[CAN] CGW1 (帕里斯帝等)",
+              "params": [
+                "PalisadeBlinkerTest"
+              ]
+            },
+            {
+              "id": "LAB_BLINKER_TEST_STALK",
+              "ko": "[CAN-FD·CAN] 레버·상향등 (0x3C1·CGW1)",
+              "en": "[CAN-FD·CAN] Lever·High Beam (0x3C1·CGW1)",
+              "zh": "[CAN-FD·CAN] 拨杆·远光 (0x3C1·CGW1)",
+              "params": [
+                "BlinkerStalkTest"
+              ]
+            },
+            {
+              "id": "LAB_BLINKER_TEST_HAZARD",
+              "ko": "[CAN-FD] 비상등",
+              "en": "[CAN-FD] Hazard",
+              "zh": "[CAN-FD] 危险警示灯",
+              "params": [
+                "CanfdHazardTest"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "LAB_BLINKER",
+          "ko": "Joongyu Lab · 방향지시등 설정",
+          "en": "Joongyu Lab · Turnlight Settings",
+          "zh": "Joongyu Lab · 转向灯设置",
+          "groups": [
+            {
+              "id": "LAB_BLINKER_KICK",
+              "ko": "[CAN-FD·CAN] Kick — 핸들로 차선을 넘으면 깜빡이",
+              "en": "[CAN-FD·CAN] Kick — blink when steering across a lane line",
+              "zh": "[CAN-FD·CAN] Kick — 转向越过车道线时闪烁",
+              "params": [
+                "CanfdBlinkerKick",
+                "CanfdBlinkerKickMode",
+                "CanfdBlinkerKickModelMode"
+              ]
+            },
+            {
+              "id": "LAB_BLINKER_EXT",
+              "ko": "[CAN-FD] 외부장치 Jetson·B1",
+              "en": "[CAN-FD] External device Jetson·B1",
+              "zh": "[CAN-FD] 外部设备 Jetson·B1",
+              "params": [
+                "AutoBlinkerControl",
+                "ManualLaneChangeIndicator",
+                "ManualTurnIndicator",
+                "ModelDesireIndicator",
+                "ModelPathIndicator"
+              ]
+            },
+            {
+              "id": "LAB_BLINKER_HOLD",
+              "ko": "[CCNC] 차선변경 보류",
+              "en": "[CCNC] Lane change hold",
+              "zh": "[CCNC] 变道保留",
+              "params": [
+                "TunnelLaneChangeHold",
+                "RoundaboutLaneChangeHold"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "LAB_CRUISE",
+          "ko": "Joongyu Lab · 크루즈·속도",
+          "en": "Joongyu Lab · Cruise & Speed",
+          "zh": "Joongyu Lab · 巡航·速度",
+          "params": [
+            "AutoRoadSpeedOnEngage",
+            "PaddleSignalPriority",
+            "StopGoLongAssist"
+          ]
+        },
+        {
+          "id": "LAB_BVM",
+          "ko": "Joongyu Lab · [CAN-FD] 사각지대 카메라",
+          "en": "Joongyu Lab · [CAN-FD] Blind-Spot Camera",
+          "zh": "Joongyu Lab · [CAN-FD] 盲区摄像头",
+          "params": [
+            "CanfdBvmReverse",
+            "CanfdBvmView",
+            "CanfdBvmAltTime"
+          ]
+        },
+        {
+          "id": "LAB_TEST",
+          "ko": "Joongyu Lab · 시험·진단",
+          "en": "Joongyu Lab · Tests & Diagnostics",
+          "zh": "Joongyu Lab · 测试·诊断",
+          "groups": [
+            {
+              "id": "LAB_TEST_STEER",
+              "ko": "[CAN-FD] 조향 시험",
+              "en": "[CAN-FD] Steering tests",
+              "zh": "[CAN-FD] 转向测试",
+              "params": [
+                "SpasSteerAssist",
+                "SpasSteerTest",
+                "SteerAngleTest"
+              ]
+            },
+            {
+              "id": "LAB_TEST_CLUSTER",
+              "ko": "[CCNC] 계기판 시험",
+              "en": "[CCNC] Cluster tests",
+              "zh": "[CCNC] 仪表测试",
+              "params": [
+                "ClusterLaneTest",
+                "ClusterLaneTestValue",
+                "ClusterLaneTestFrom",
+                "ClusterLaneTestTo",
+                "Ioniq9ClusterTest"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "LAB_DEVICE",
+          "ko": "Joongyu Lab · 기기",
+          "en": "Joongyu Lab · Device",
+          "zh": "Joongyu Lab · 设备",
+          "params": [
+            "ScreenOn",
+            "RadarCutInLoadShed"
+          ]
+        },
+        {
+          "id": "TESLA",
+          "ko": "Tesla 전용",
+          "en": "Tesla",
+          "zh": "特斯拉专用",
+          "groups": [
+            {
+              "id": "TESLA_FEATURES",
+              "ko": "Tesla 기능",
+              "en": "Tesla Features",
+              "zh": "特斯拉功能",
+              "params": [
+                "TeslaAutoTurnSignals",
+                "TeslaCanTrafficStop",
+                "TeslaManualLaneSignals",
+                "TeslaModelDesireSignals",
+                "TeslaModelPathSignals",
+                "TeslaAutoSpeedLimit"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "SSIKSSIK_STEER",
+          "ko": "차량 조향",
+          "en": "Steering",
+          "zh": "转向",
+          "groups": [
+            {
+              "id": "STEER_MODEL_WIDE",
+              "ko": "광각 모델 입력",
+              "en": "Wide Model Input",
+              "zh": "广角模型输入",
+              "params": [
+                "ModelWideFov"
+              ]
+            },
+            {
+              "id": "SSIKSSIK_STEER_FEEL",
+              "ko": "조향감",
+              "en": "Steering Feel",
+              "zh": "转向手感",
+              "params": [
+                "CenterToFrontRatio",
+                "SteerRatioHighSpeedRate",
+                "EV4ShudderDamping"
+              ]
+            },
+            {
+              "id": "SSIKSSIK_STEER_LANECHANGE",
+              "ko": "차로 변경 (자동 턴)",
+              "en": "Lane Change (Auto Turn)",
+              "zh": "变道 (自动转向)",
+              "params": [
+                "AutoTurnControlHighwaySpeed",
+                "MapCarHeading",
+                "NavModelCommand",
+                "AutoOvertakeEnabled",
+                "AutoOvertakeMinSpeed",
+                "AutoOvertakeSpeedDropPct",
+                "AutoOvertakeMaxDropPct",
+                "AutoOvertakeFastSpeedDiff",
+                "AutoOvertakeSlowTime",
+                "AutoOvertakeCooldown",
+                "AutoOvertakeReturnEnabled",
+                "KeepRightLaneTime",
+                "CenterlineReturnGuard"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "SSIKSSIK_SPEED",
+          "ko": "속도·감속",
+          "en": "Speed & Decel",
+          "zh": "速度与减速",
+          "groups": [
+            {
+              "id": "SSIKSSIK_SPEED_CURVE",
+              "ko": "커브·턴",
+              "en": "Curve & Turn",
+              "zh": "弯道与转弯",
+              "params": [
+                "AutoCurveSpeedResponse"
+              ]
+            },
+            {
+              "id": "SSIKSSIK_SPEED_TRAFFIC",
+              "ko": "신호감지",
+              "en": "Traffic Light",
+              "zh": "信号灯",
+              "params": [
+                "LeadBrakeLights"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "VNAVI",
+          "ko": "순정 내비 (vNAVI)",
+          "en": "Stock Navi (vNAVI)",
+          "zh": "原车导航 (vNAVI)",
+          "groups": [
+            {
+              "id": "VNAVI_CURVE",
+              "ko": "커브·램프·분기",
+              "en": "Curve, Ramp & Junction",
+              "zh": "弯道·匝道·分流",
+              "params": [
+                "VehicleNaviCurveControl",
+                "VehicleNaviCurveMppControl",
+                "VehicleNaviRampCurveControl",
+                "VehicleNaviCurveSpeedFactor",
+                "VehicleNaviCurveCtrlEnd",
+                "VehicleNaviJunctionAssist"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "SSIKSSIK_CRUISE",
+          "ko": "크루즈·차간",
+          "en": "Cruise & Gap",
+          "zh": "巡航与车距",
+          "groups": [
+            {
+              "id": "SSIKSSIK_CRUISE_GAP",
+              "ko": "차간거리",
+              "en": "Follow Gap",
+              "zh": "车距",
+              "params": [
+                "LaneChangeFastAccel",
+                "LaneChangeIgnoreLead"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "SSIKSSIK_VEH_CANFD",
+          "ko": "CANFD·HDA",
+          "en": "CANFD·HDA",
+          "zh": "CANFD·HDA",
+          "params": [
+            "CcncLaneTypeDetection"
+          ]
+        },
+        {
+          "id": "SSIKSSIK_VEH_DEVICE",
+          "ko": "기기 하드웨어",
+          "en": "Device Hardware",
+          "zh": "设备硬件",
+          "params": [
+            "CommaPedalEnabled"
+          ]
+        },
+        {
+          "id": "SSIKSSIK_DISP_SCREEN",
+          "ko": "정보 표시",
+          "en": "On-screen Info",
+          "zh": "信息显示",
+          "params": [
+            "MochiScreensaver"
+          ]
+        },
+        {
+          "id": "SYS_PERF",
+          "ko": "성능·클럭",
+          "en": "Performance & Clock",
+          "zh": "性能与频率",
+          "params": [
+            "CpuClockMode",
+            "GpuClockMode"
           ]
         },
         {
           "id": "EJ_CENTER",
-          "ko": "차선 중앙 유지",
-          "en": "Lane Centering",
-          "zh": "车道居中",
+          "ko": "ej · 차선 중앙 유지",
+          "en": "ej · Lane Centering",
+          "zh": "ej · 车道居中",
           "params": [
             "LaneCenterEnable",
             "LaneCenterMinSpeed",
@@ -1015,30 +1040,29 @@
         },
         {
           "id": "EJ_OFFSET",
-          "ko": "카메라 오프셋",
-          "en": "Camera offset",
-          "zh": "摄像头偏移",
+          "ko": "ej · 카메라 오프셋",
+          "en": "ej · Camera offset",
+          "zh": "ej · 摄像头偏移",
           "params": [
             "CameraOffset"
           ]
         },
         {
           "id": "EJ_LATACCEL",
-          "ko": "횡가속 한도",
-          "en": "Lateral accel limits",
-          "zh": "横向加速度限制",
+          "ko": "ej · 횡가속 한도",
+          "en": "ej · Lateral accel limits",
+          "zh": "ej · 横向加速度限制",
           "params": [
             "LatAccelMaxLow",
             "LatAccelMaxHigh",
-            "LatJerkMax",
             "LatEntryLead"
           ]
         },
         {
           "id": "EJ_BRAKE",
-          "ko": "제동",
-          "en": "Braking",
-          "zh": "制动",
+          "ko": "ej · 제동",
+          "en": "ej · Braking",
+          "zh": "ej · 制动",
           "params": [
             "ComfortBrake",
             "SmoothLeadStop",
@@ -1047,9 +1071,9 @@
         },
         {
           "id": "EJ_UI",
-          "ko": "UI",
-          "en": "UI",
-          "zh": "UI",
+          "ko": "ej · UI",
+          "en": "ej · UI",
+          "zh": "ej · UI",
           "params": [
             "RobotFaceUI",
             "RobotFaceTest"
@@ -2435,7 +2459,6 @@
       "unit": 50,
       "control": "slider",
       "risk": "high",
-      "detail_parent": "AutoTurnControl",
       "display_unit": "distanceM"
     },
     {

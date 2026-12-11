@@ -35,7 +35,9 @@
   --z-toast: 200;
   --z-overlay: 220;
 
-  --font-sans: "Roboto", system-ui, -apple-system, sans-serif;
+  /* Wanted Sans everywhere (user request 2026-11-27; bundled in /assets/fonts), then the system face. */
+  --font-sans: "Wanted Sans Variable", "Wanted Sans", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo",
+    "Pretendard Variable", "Pretendard", "Noto Sans KR", "Roboto", system-ui, sans-serif;
   --font-mono: ui-monospace, "Roboto Mono", SFMono-Regular, Menlo, monospace;
   --fs-headline: 24px;
   --fs-title-lg: 20px;

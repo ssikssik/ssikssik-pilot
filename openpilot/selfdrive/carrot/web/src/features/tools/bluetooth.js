@@ -302,7 +302,8 @@ globalThis.CarrotBluetooth = {
     const syncButton = () => {
       const button = document.getElementById("btnToolsBluetooth");
       if (button) {
-        button.textContent = t("title");
+        const label = button.querySelector("#toolsBluetoothLabel") || button;
+        label.textContent = t("title");
         button.onclick = open;
       }
     };

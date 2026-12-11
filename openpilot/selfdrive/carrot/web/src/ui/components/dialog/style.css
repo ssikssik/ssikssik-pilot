@@ -201,6 +201,68 @@
   line-height: 1.2;
 }
 
+/* Upload Logs: the uploader's note (what went wrong, the moment), WIP-FR log receiver only. */
+.app-dialog__reason {
+  display: grid;
+  gap: var(--sp-sm);
+  min-width: 0;
+  margin-top: var(--sp-sm);
+  padding-top: var(--sp-sm);
+  border-top: 1px solid var(--md-outline-var);
+}
+
+.app-dialog__reasonTitle {
+  color: var(--md-on-surface);
+  font-size: var(--fs-label-md);
+  font-weight: 800;
+}
+
+.app-dialog__reasonTags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-xs);
+}
+
+.app-dialog__reasonTag {
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--md-stroke-soft);
+  border-radius: 999px;
+  background: var(--popup-item-bg);
+  color: var(--md-on-surface-var);
+  font: inherit;
+  font-size: var(--fs-label-sm);
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.app-dialog__reasonTag.is-selected {
+  border-color: color-mix(in srgb, var(--md-primary) 56%, var(--md-stroke-soft));
+  background: color-mix(in srgb, var(--md-surface-cont-hh) 74%, var(--md-primary-state));
+  color: var(--md-primary);
+  font-weight: 850;
+}
+
+.app-dialog__reasonText {
+  width: 100%;
+  min-width: 0;
+}
+
+.app-dialog__reasonAt {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-xs);
+  color: var(--md-on-surface-var);
+  font-size: var(--fs-label-sm);
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.app-dialog__reasonAt input {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
 .app-dialog__metaResultList {
   display: flex;
   flex-direction: column;
@@ -436,21 +498,21 @@
 }
 
 #appDialogConfirm.btn--filled {
-  background: var(--md-action-filled);
-  border-color: color-mix(in srgb, var(--md-action-filled) 78%, var(--md-outline-var));
-  color: var(--md-on-action-filled);
+  background: var(--md-on-surface);
+  border-color: transparent;
+  color: var(--md-surface-cont);
   box-shadow: none;
 }
 
 #appDialogConfirm.btn--filled:hover,
 #appDialogConfirm.btn--filled:focus-visible {
-  background: color-mix(in srgb, var(--md-action-filled) 88%, #fff);
-  border-color: color-mix(in srgb, var(--md-action-filled) 84%, var(--md-outline-var));
-  color: var(--md-on-action-filled);
+  background: color-mix(in srgb, var(--md-on-surface) 88%, var(--md-surface-cont));
+  border-color: transparent;
+  color: var(--md-surface-cont);
 }
 
 #appDialogConfirm.btn--filled:active {
-  background: color-mix(in srgb, var(--md-action-filled) 86%, #2a1204);
+  background: color-mix(in srgb, var(--md-on-surface) 80%, var(--md-surface-cont));
 }
 
 @media (max-width: 640px) and (aspect-ratio < 13/10) {
@@ -532,4 +594,47 @@ html[data-kb-open="1"] .app-dialog--input {
 
 .app-dialog__inputError[hidden] {
   display: none !important;
+}
+
+/* 2026-11-27 design: soft sheets, a quiet title, choices on the shared fill with an ink check for the current one,
+   pill buttons (the confirm button is ink). */
+.app-dialog__title {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+
+.app-dialog__choices--list .app-dialog__choiceBtn--action {
+  color: var(--md-on-surface);
+  font-weight: 600;
+}
+
+.app-dialog__choices--list .app-dialog__choiceBtn--action:hover,
+.app-dialog__choices--list .app-dialog__choiceBtn--action:focus-visible {
+  border-color: transparent;
+  background: var(--c-fill-press);
+}
+
+.app-dialog__choices--list .app-dialog__choiceBtn--action.is-current {
+  color: var(--md-on-surface);
+  font-weight: 750;
+}
+
+.app-dialog__choices--list .app-dialog__choiceBtn--action.is-current::after {
+  border-right-color: currentColor;
+  border-bottom-color: currentColor;
+}
+
+.app-dialog__choiceBtn.is-current {
+  border-color: transparent;
+  background: var(--md-on-surface);
+  color: var(--md-surface-cont);
+}
+
+.app-dialog__actions .smallBtn,
+.app-dialog__actions .btn {
+  min-width: 72px;
+  padding: 0 18px;
+  border-radius: 999px;
+  font-weight: 650;
 }

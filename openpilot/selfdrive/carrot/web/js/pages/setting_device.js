@@ -256,7 +256,10 @@ function renderDeviceGroups(options = {}) {
     if (animateGroups) button.style.setProperty("--i", String(index));
     if (group.id === CURRENT_DEVICE_GROUP) button.classList.add("active");
     button.dataset.deviceGroup = group.id;
-    button.innerHTML = `<span class="setting-group-label">${escapeHtml(label)}</span>`;
+    // A short line about what the group holds, like the counts on the carrotpilot tiles.
+    const meta = getUIText(`device_group_meta_${group.id}`, "");
+    button.innerHTML = `<span class="setting-group-label">${escapeHtml(label)}</span>`
+      + (meta ? `<span class="setting-group-meta">${escapeHtml(meta)}</span>` : "");
     button.onclick = () => selectDeviceGroup(group.id);
     groupContainer.appendChild(button);
   });
@@ -398,6 +401,13 @@ async function refreshDeviceSshPanel() {
 }
 
 async function getDeviceGroupValues(groupId) {
+  if (groupId === "Jetson") {
+    try {
+      return await getJson("/api/egpu/model");
+    } catch (error) {
+      return { error: error.message };
+    }
+  }
   if (groupId === "Network") {
     await loadDeviceNetwork(true);
     return deviceParamValues;
@@ -482,7 +492,30 @@ async function renderDeviceItems(groupId, showItemsScreen = true, options = {}) 
   syncDeviceSshRefresh();
 }
 
+function renderJetlinkSettings(status) {
+  if (status.error) return renderDeviceInfoRow("Jetlink USB", status.error);
+  const library = status.library || {};
+  const link = status.jetlink || {};
+  const options = (library.orin_models || []).map(([id, name]) =>
+    `<option value="${escapeHtml(id)}" ${id === library.orin_model ? "selected" : ""}>${escapeHtml(name)}</option>`
+  ).join("");
+  const enabled = library.orin_enabled === true;
+  const editable = library.orin_editable === true;
+  const state = link.reason || link.state || (enabled ? "—" : "OFF");
+  return `<div class="setting device-setting"><div class="settingTop">
+    <div><label class="title" for="jetlinkUsb">Jetlink USB</label>
+      <div class="muted" role="status">${escapeHtml(state)}</div></div>
+    <div class="ctrl"><label class="c-switch" for="jetlinkUsb"><input id="jetlinkUsb" class="c-switch__input" type="checkbox"
+      ${enabled ? "checked" : ""} ${editable ? "" : "disabled"}><span class="c-switch__track" aria-hidden="true"></span></label></div>
+  </div></div><div class="setting device-setting"><div class="settingTop">
+    <label class="title" for="jetlinkModel">${escapeHtml(getUIText("jetlink_model", "Jetson model"))}</label>
+    <div class="ctrl"><select id="jetlinkModel" class="input-text device-select" ${editable && enabled && options ? "" : "disabled"}>
+      ${options}</select></div>
+  </div></div>`;
+}
+
 function renderDeviceGroupItems(groupId, values) {
+  if (groupId === "Jetson") return renderJetlinkSettings(values);
   const data = { ...deviceParamValues, ...(values || {}) };
 
   if (groupId === "Device") {

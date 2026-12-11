@@ -1,6 +1,24 @@
 "use strict";
 
 function bindDeviceTabEvents(container) {
+  const usb = container.querySelector("#jetlinkUsb");
+  const model = container.querySelector("#jetlinkModel");
+  if (usb && model) {
+    const save = async (action, value) => {
+      usb.disabled = true;
+      model.disabled = true;
+      try {
+        await postJson("/api/egpu/model/library", { action, model: value });
+      } catch (error) {
+        showAppToast(error.message, { tone: "error" });
+      }
+      if (CURRENT_SETTING_TAB === "device" && CURRENT_DEVICE_GROUP === "Jetson" && usb.isConnected) {
+        await renderDeviceItems("Jetson", false);
+      }
+    };
+    usb.onchange = () => save("orin_usb", usb.checked);
+    model.onchange = () => save("orin", model.value);
+  }
   bindDeviceDisabledControls(container);
   bindDeviceToggleRows(container);
   bindDevicePersonality(container);

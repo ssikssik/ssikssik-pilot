@@ -1,5 +1,6 @@
 import asyncio
 import os
+import time
 from typing import Any
 
 from aiohttp import web
@@ -118,10 +119,68 @@ def is_drive_engaged(request: web.Request) -> bool:
   return False
 
 
-def _reject_if_engaged(request: web.Request) -> web.Response | None:
-  if not is_drive_engaged(request):
+# Reboot, power off and recalibrate stop openpilot at once (manager exits its
+# loop as soon as DoReboot/DoShutdown is set). The cached live snapshot is only
+# refreshed while a page polls /api/live_runtime, so it can be empty or minutes
+# old. These actions poll again and need positive, fresh, valid evidence of
+# being disengaged: a selfdriveState that is not enabled, or a deviceState that
+# is not started and was published after the last selfdriveState seen
+# (selfdrived only runs while started; manager follows the same flag). Anything
+# else, including a missing, invalid or unreadable message, is refused.
+ENGAGEMENT_SERVICES = ("selfdriveState", "deviceState")
+_SELFDRIVE_MAX_AGE_NS = 1_000_000_000
+_DEVICE_STATE_MAX_AGE_NS = 2_000_000_000  # hardwared publishes at 2 Hz
+
+
+def _fresh_engagement(sm: Any, now_ns: int) -> str:
+  """'engaged', 'disengaged' or 'unknown' from the SubMaster's latest messages."""
+  def evidence(name: str, max_age_ns: int) -> bool:
+    # valid=False is the message default; the driver camera preview publishes such selfdriveStates.
+    if not sm.seen.get(name) or not sm.valid.get(name):
+      return False
+    age_ns = now_ns - int(sm.logMonoTime[name])
+    return 0 <= age_ns <= max_age_ns
+
+  try:
+    if evidence("selfdriveState", _SELFDRIVE_MAX_AGE_NS):
+      return "engaged" if bool(sm.data["selfdriveState"].enabled) else "disengaged"
+    if evidence("deviceState", _DEVICE_STATE_MAX_AGE_NS) and not bool(sm.data["deviceState"].started):
+      # Offroad only counts if it was reported after the last drive state this server saw.
+      last_drive_ns = int(sm.logMonoTime["selfdriveState"]) if sm.seen.get("selfdriveState") else -1
+      if int(sm.logMonoTime["deviceState"]) > last_drive_ns:
+        return "disengaged"
+  except Exception:
+    pass
+  return "unknown"
+
+
+async def _current_engagement(request: web.Request) -> str:
+  broker: RealtimeBroker | None = request.app.get("realtime_broker")
+  if broker is None:
+    return "unknown"
+
+  def poll_and_read() -> str:
+    broker.poll(0)
+    return _fresh_engagement(broker.sm, time.monotonic_ns())
+
+  lock = request.app.get("realtime_broker_poll_lock")
+  try:
+    if lock is not None:
+      async with lock:
+        return await asyncio.to_thread(poll_and_read)
+    return await asyncio.to_thread(poll_and_read)
+  except Exception:
+    return "unknown"
+
+
+async def _reject_if_engaged(request: web.Request) -> web.Response | None:
+  state = await _current_engagement(request)
+  if state == "disengaged":
     return None
-  return web.json_response({"ok": False, "error": "Disengage first"}, status=409)
+  if state == "engaged":
+    return web.json_response({"ok": False, "error": "Disengage first", "error_code": "engaged"}, status=409)
+  return web.json_response({"ok": False, "error": "Drive state unavailable", "error_code": "drive_state_unknown"},
+                           status=409)
 
 
 async def api_heartbeat_status(request: web.Request) -> web.Response:
@@ -183,7 +242,7 @@ async def api_live_runtime(request: web.Request) -> web.Response:
 
 
 async def api_reboot(request: web.Request) -> web.Response:
-  blocked = _reject_if_engaged(request)
+  blocked = await _reject_if_engaged(request)
   if blocked is not None:
     return blocked
   try:
@@ -271,7 +330,7 @@ async def api_regulatory(request: web.Request) -> web.Response:
 
 
 async def api_poweroff(request: web.Request) -> web.Response:
-  blocked = _reject_if_engaged(request)
+  blocked = await _reject_if_engaged(request)
   if blocked is not None:
     return blocked
   if not HAS_PARAMS:
@@ -284,7 +343,7 @@ async def api_poweroff(request: web.Request) -> web.Response:
 
 
 async def api_recalibrate(request: web.Request) -> web.Response:
-  blocked = _reject_if_engaged(request)
+  blocked = await _reject_if_engaged(request)
   if blocked is not None:
     return blocked
   if not HAS_PARAMS:

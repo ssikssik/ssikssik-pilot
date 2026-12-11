@@ -574,6 +574,7 @@ function renderGroups(options = {}) {
   });
   const restoreSearchFocus = settingInlineSearchView.isFocused();
   settingViewRuntime.renderGroupList(box, plan, { animate: animateGroups });
+  decorateSettingGroupList(box);
   mountSettingInlineSearch();
   if (restoreSearchFocus) settingInlineSearchView.focus();
   scheduleSettingOverflowSync(box);
@@ -794,7 +795,7 @@ function getSettingControlConfig(p) {
   const override = SETTING_CONTROL_KINDS.includes(p?.control) ? { kind: p.control } : {};
   const min = Number(p?.min);
   const max = Number(p?.max);
-  const unit = Math.max(1, Number(p?.unit) || 1);
+  const unit = Number(p?.unit) > 0 ? Number(p.unit) : 1;
   const optionCount = Number.isFinite(min) && Number.isFinite(max) ? Math.floor(max - min + 1) : 0;
   let kind = override.kind || "slider";
 
@@ -890,11 +891,666 @@ function formatSettingRangeMeta(p) {
   if (p?.options && getDeclaredSettingOptionLabel(p.name, p.default) !== null) {
     return `${getUIText("default_value", "Default")}: ${formatSettingDisplayValue(p, p.default)}`;
   }
-  return [
-    `min=${formatSettingDisplayValue(p, p?.min)}`,
-    `max=${formatSettingDisplayValue(p, p?.max)}`,
-    `default=${formatSettingDisplayValue(p, p?.default)}`,
-  ].join(", ");
+  // One short line (user request 2026-11-26: "the values should be visible at a glance"), was min=…, max=…, default=…
+  return `${getUIText("setting_range", "Range")} ${formatSettingDisplayValue(p, p?.min)}~${formatSettingDisplayValue(p, p?.max)}`
+    + ` · ${getUIText("setting_default_short", "Default")} ${formatSettingDisplayValue(p, p?.default)}`;
+}
+
+// Settings list, third pass (user request 2026-11-26: "it still doesn't read at a glance", "ugly, looks like AI slop,
+// mind the UX"). A list row is a line of a spec sheet: the title on the left, the current value on the right, and
+// for a changed value its default under it. Nothing else: no description, key, range or per-row buttons. Tapping a
+// row opens the value sheet, which holds the row's own control (moved in while open), the range with its default,
+// the reset, the description and a link to the detail screen. Switches stay in the row.
+
+// Kept until the page reloads (not stored): a filter left on from an earlier visit would look like missing settings.
+let settingChangedOnly = false;
+
+function isSettingChangedOnly() {
+  return settingChangedOnly;
+}
+
+function syncSettingListToolbar(itemsBox) {
+  if (!itemsBox?.querySelector) return;
+  const all = itemsBox.querySelector(".setting-filter__count--all");
+  const changed = itemsBox.querySelector(".setting-filter__count--changed");
+  if (all) all.textContent = String(itemsBox.querySelectorAll(".setting.setting--row").length);
+  if (changed) changed.textContent = String(itemsBox.querySelectorAll(".setting.setting--row.is-changed").length);
+  if (itemsBox.id === "items") syncSettingItemsSubtitle(itemsBox);
+}
+
+function appendSettingListFilter(itemsBox) {
+  const bar = document.createElement("div");
+  bar.className = "setting-filter";
+  bar.setAttribute("role", "radiogroup");
+  bar.setAttribute("aria-label", getUIText("setting_list_view", "List view"));
+  itemsBox.dataset.settingList = "1";
+  itemsBox.dataset.changedEmpty = getUIText("setting_changed_none", "Everything here is at its default");
+  const options = [
+    { changedOnly: false, label: getUIText("setting_filter_all", "All"), countClass: "setting-filter__count--all" },
+    { changedOnly: true, label: getUIText("setting_filter_changed", "Changed"), countClass: "setting-filter__count--changed" },
+  ];
+  const buttons = options.map((option) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "setting-filter__option";
+    button.setAttribute("role", "radio");
+    const label = document.createElement("span");
+    label.textContent = option.label;
+    const count = document.createElement("span");
+    count.className = `setting-filter__count ${option.countClass}`;
+    button.append(label, count);
+    button.onclick = (event) => {
+      event.stopPropagation();
+      settingChangedOnly = option.changedOnly;
+      apply();
+    };
+    bar.appendChild(button);
+    return { button, option };
+  });
+  function apply() {
+    itemsBox.classList.toggle("setting-items--changed-only", settingChangedOnly);
+    buttons.forEach(({ button, option }) => {
+      const checked = option.changedOnly === settingChangedOnly;
+      button.setAttribute("aria-checked", checked ? "true" : "false");
+      button.tabIndex = checked ? 0 : -1;
+    });
+  }
+  bar.addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    event.preventDefault();
+    settingChangedOnly = !settingChangedOnly;
+    apply();
+    buttons.find(({ option }) => option.changedOnly === settingChangedOnly)?.button.focus();
+  });
+  apply();
+  itemsBox.appendChild(bar);
+}
+
+function formatSettingRowValue(item, value) {
+  if (!item) return String(value ?? "");
+  if (String(item.name) === "SoundLanguageSetting" || getDeclaredSettingOptionLabel(item.name, value) !== null) {
+    return getSettingOptionLabel(item.name, value);
+  }
+  return formatSettingDisplayValue(item, value);
+}
+
+let settingSheetState = null;
+let settingSheetPopstateBound = false;
+
+function closeSettingSheet(options = {}) {
+  const state = settingSheetState;
+  if (!state) return;
+  settingSheetState = null;
+  state.restore();
+  document.removeEventListener("keydown", state.onKey, true);
+  state.backdrop.classList.remove("is-open");
+  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  window.setTimeout(() => state.backdrop.remove(), reduced ? 0 : 200);
+  if (options.returnFocus !== false && state.row?.isConnected) state.row.focus({ preventScroll: true });
+}
+
+const SETTING_RULER_PX = 11;
+
+function trimSettingRulerNumber(value) {
+  return String(Number(Number(value).toFixed(6)));
+}
+
+// The ruler under a number: ticks one step apart, a longer tick and a label every fifth step, a dot on the default,
+// and the value under the fixed needle in the middle. Only the ticks around the value are drawn.
+function renderSettingSheetRuler(state, value) {
+  const ruler = state.ruler;
+  if (!ruler || ruler.hidden) return;
+  const item = state.item;
+  const units = getSettingUnits(item);
+  const step = settingSheetRulerStep(state);
+  const min = units.toDisplay(item.min);
+  const max = units.toDisplay(item.max);
+  const current = units.toDisplay(value);
+  const ticks = ruler.querySelector(".setting-sheet__ticks");
+  if (!ticks || !Number.isFinite(current)) return;
+  const width = ruler.clientWidth || 360;
+  const half = Math.ceil(width / 2 / SETTING_RULER_PX) + 2;
+  const baseIndex = Math.round(current / step);
+  const offset = ((baseIndex * step - current) / step) * SETTING_RULER_PX;
+  const fragment = document.createDocumentFragment();
+  for (let k = -half; k <= half; k += 1) {
+    const index = baseIndex + k;
+    const at = Number((index * step).toFixed(6));
+    if ((Number.isFinite(min) && at < min - 1e-9) || (Number.isFinite(max) && at > max + 1e-9)) continue;
+    const left = `calc(50% + ${k * SETTING_RULER_PX + offset}px)`;
+    const tick = document.createElement("span");
+    const major = index % 5 === 0;
+    tick.className = major ? "setting-sheet__tick is-major" : "setting-sheet__tick";
+    tick.style.left = left;
+    fragment.appendChild(tick);
+    if (major) {
+      const label = document.createElement("span");
+      label.className = "setting-sheet__tick-label";
+      label.style.left = left;
+      label.textContent = trimSettingRulerNumber(at);
+      fragment.appendChild(label);
+    }
+  }
+  const fallback = units.toDisplay(item.default);
+  if (Number.isFinite(fallback)) {
+    const left = ((fallback - current) / step) * SETTING_RULER_PX;
+    if (Math.abs(left) < width / 2) {
+      const dot = document.createElement("span");
+      dot.className = "setting-sheet__default-dot";
+      dot.style.left = `calc(50% + ${left}px)`;
+      fragment.appendChild(dot);
+    }
+  }
+  ticks.replaceChildren(fragment);
+}
+
+// The ruler ticks at the setting's own unit (5 for a value stepped in fives), so a drag lands on real values.
+function settingSheetRulerStep(state) {
+  const unit = Math.abs(Number(state.item?.unit) || 0);
+  return unit > 0 ? unit * getSettingUnits(state.item).step : (Math.abs(Number(state.getStep?.()) || 0) || 1);
+}
+
+function syncSettingSheet(row, value) {
+  const state = settingSheetState;
+  if (!state || state.row !== row) return;
+  const changed = row.classList.contains("is-changed");
+  state.sheet.classList.toggle("is-changed", changed);
+  if (state.reset) state.reset.hidden = !changed;
+  renderSettingSheetRuler(state, value);
+}
+
+function openSettingSheet(options) {
+  closeSettingSheet({ returnFocus: false });
+  const { row, item, title, kicker, descr, ctrl, unitBtn, controlKind, onReset, onDetail, getStep, commitValue } = options;
+  const detailCount = Math.max(0, Number(options.detailCount) || 0);
+  if (!settingSheetPopstateBound) {
+    // Back, another page or another group: the sheet belongs to the list it was opened from.
+    settingSheetPopstateBound = true;
+    window.addEventListener("popstate", () => closeSettingSheet({ returnFocus: false }));
+    window.addEventListener("carrot:pagechange", () => closeSettingSheet({ returnFocus: false }));
+  }
+  const backdrop = document.createElement("div");
+  backdrop.className = "setting-sheet-backdrop";
+  const sheet = document.createElement("section");
+  sheet.className = "setting-sheet";
+  sheet.tabIndex = -1;
+  sheet.setAttribute("role", "dialog");
+  sheet.setAttribute("aria-modal", "true");
+  sheet.setAttribute("aria-labelledby", "settingSheetTitle");
+  sheet.innerHTML = `
+    <div class="setting-sheet__grip" aria-hidden="true"></div>
+    <header class="setting-sheet__head">
+      <div class="setting-sheet__heading">
+        <div class="setting-sheet__kicker"></div>
+        <h2 class="setting-sheet__title" id="settingSheetTitle"></h2>
+      </div>
+      <button type="button" class="setting-sheet__close">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+          <path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+        </svg>
+      </button>
+    </header>
+    <div class="setting-sheet__control"></div>
+    <div class="setting-sheet__meta"></div>
+    <div class="setting-sheet__ruler" hidden aria-hidden="true">
+      <div class="setting-sheet__ticks"></div>
+      <span class="setting-sheet__needle"></span>
+    </div>
+    <div class="setting-sheet__tools"></div>
+    <p class="setting-sheet__descr"></p>
+    <div class="setting-sheet__key"></div>
+    <div class="setting-sheet__acts"></div>
+  `;
+  sheet.querySelector(".setting-sheet__title").textContent = title;
+  const kickerNode = sheet.querySelector(".setting-sheet__kicker");
+  if (kicker && kicker !== title) kickerNode.textContent = kicker;
+  else kickerNode.remove();
+  sheet.querySelector(".setting-sheet__key").textContent = item.name;
+  const close = sheet.querySelector(".setting-sheet__close");
+  close.setAttribute("aria-label", getUIText("setting_sheet_close", "Close"));
+  close.onclick = () => closeSettingSheet();
+  const descrNode = sheet.querySelector(".setting-sheet__descr");
+  if (descr) descrNode.textContent = descr;
+  else descrNode.remove();
+  const acts = sheet.querySelector(".setting-sheet__acts");
+  const detail = document.createElement("button");
+  detail.type = "button";
+  detail.className = "setting-sheet__detail";
+  // A setting with its own sub-settings (ONNX lane/BSD: the region editor and 6 more; stock navi decel cancel: 5)
+  // opens them on the same detail screen as its history, so say so instead of "History".
+  if (detailCount > 0) {
+    detail.classList.add("setting-sheet__detail--more");
+    detail.textContent = getUIText("setting_sheet_more", "More settings ({count})", { count: detailCount });
+  } else {
+    detail.textContent = getUIText("setting_sheet_detail", "History and guide");
+  }
+  detail.onclick = () => {
+    closeSettingSheet({ returnFocus: false });
+    onDetail();
+  };
+
+  // The row's own control moves in while the sheet is open, so its wiring (hold-to-repeat, choices, switch) and
+  // syncSettingControlState keep working unchanged.
+  const control = sheet.querySelector(".setting-sheet__control");
+  control.classList.add(`setting-sheet__control--${controlKind}`);
+  const labels = [...ctrl.querySelectorAll(".setting-segment")].map((button) => button.textContent.trim());
+  if (labels.length > 4 || labels.some((label) => label.length > 3)) control.classList.add("setting-sheet__control--list");
+  const home = ctrl.parentNode;
+  const homeNext = ctrl.nextSibling;
+  control.appendChild(ctrl);
+
+  let reset = null;
+  if (item.default !== undefined && item.default !== null) {
+    reset = document.createElement("button");
+    reset.type = "button";
+    reset.className = "setting-sheet__reset";
+    reset.textContent = getUIText("setting_sheet_reset", "Reset to default ({value})", {
+      value: formatSettingRowValue(item, item.default),
+    });
+    reset.onclick = () => onReset();
+    acts.appendChild(reset);
+  }
+  acts.appendChild(detail);
+
+  const tools = sheet.querySelector(".setting-sheet__tools");
+  const unitHome = null;
+  if (unitBtn && controlKind === "stepper" && Array.isArray(UNIT_CYCLE) && UNIT_CYCLE.length > 1) {
+    // How much one − / + press moves: 1, 5 or 10 (plus the current choice if it is another one).
+    const label = document.createElement("span");
+    label.className = "setting-sheet__tools-label";
+    label.textContent = getUIText("setting_sheet_step", "Step");
+    const chips = document.createElement("div");
+    chips.className = "setting-sheet__steps";
+    chips.setAttribute("role", "radiogroup");
+    chips.setAttribute("aria-label", label.textContent);
+    const current = getSettingUnitValue(item.name);
+    const values = [1, 5, 10].filter((v) => UNIT_CYCLE.includes(v));
+    if (!values.includes(current) && UNIT_CYCLE.includes(current)) values.push(current);
+    values.sort((a, b) => a - b);
+    const buttons = values.map((value) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "setting-sheet__step";
+      chip.setAttribute("role", "radio");
+      chip.textContent = String(value);
+      chip.onclick = () => {
+        const index = UNIT_CYCLE.indexOf(value);
+        if (index < 0) return;
+        UNIT_INDEX[item.name] = index;
+        saveSettingUnitIndex(item.name, index);
+        setSettingUnitButtonLabel(unitBtn, item.name);
+        buttons.forEach((other) => other.setAttribute("aria-checked", other === chip ? "true" : "false"));
+      };
+      chip.setAttribute("aria-checked", value === current ? "true" : "false");
+      return chip;
+    });
+    chips.append(...buttons);
+    tools.append(label, chips);
+  }
+  if (!tools.children.length) tools.remove();
+
+  const meta = sheet.querySelector(".setting-sheet__meta");
+  const defaultLabel = item.default !== undefined && item.default !== null
+    ? `${getUIText("setting_default_short", "Default")} ${formatSettingRowValue(item, item.default)}`
+    : "";
+  const ruler = sheet.querySelector(".setting-sheet__ruler");
+  if (controlKind === "stepper") {
+    const range = Number.isFinite(Number(item.min)) && Number.isFinite(Number(item.max))
+      ? `${formatSettingDisplayValue(item, item.min)}–${formatSettingDisplayValue(item, item.max)}`
+      : "";
+    meta.textContent = [defaultLabel, range].filter(Boolean).join(" · ");
+    ruler.hidden = false;
+  } else if (defaultLabel) {
+    meta.textContent = defaultLabel;
+  } else {
+    meta.remove();
+  }
+
+  backdrop.appendChild(sheet);
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) closeSettingSheet();
+  });
+  const onKey = (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeSettingSheet();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const focusable = [...sheet.querySelectorAll("button, input, [tabindex]:not([tabindex='-1'])")]
+      .filter((node) => !node.disabled && !node.hidden && node.offsetParent !== null);
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && (document.activeElement === first || document.activeElement === sheet)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+  document.addEventListener("keydown", onKey, true);
+  document.body.appendChild(backdrop);
+
+  settingSheetState = {
+    row,
+    item,
+    sheet,
+    backdrop,
+    reset,
+    onKey,
+    ruler: ruler.hidden ? null : ruler,
+    getStep,
+    restore() {
+      if (home && row.isConnected) home.insertBefore(ctrl, homeNext && homeNext.parentNode === home ? homeNext : null);
+      else ctrl.remove();
+      void unitHome;
+    },
+  };
+  const valueNode = ctrl.querySelector(".val");
+  const current = valueNode?.dataset.rawValue ?? item.default;
+  if (!ruler.hidden && typeof commitValue === "function") bindSettingSheetRuler(settingSheetState, valueNode, commitValue);
+  syncSettingSheet(row, current);
+  void backdrop.offsetWidth;
+  backdrop.classList.add("is-open");
+  sheet.focus({ preventScroll: true });
+  // The ruler is measured after the sheet is laid out.
+  requestAnimationFrame(() => syncSettingSheet(row, valueNode?.dataset.rawValue ?? item.default));
+}
+
+// Dragging the ruler previews the value under the needle and writes it once, on release.
+function bindSettingSheetRuler(state, valueNode, commitValue) {
+  const { ruler, row, item } = state;
+  const units = getSettingUnits(item);
+  let drag = null;
+  const min = Number(item.min);
+  const max = Number(item.max);
+  const finish = async (event, cancelled) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const { start, preview } = drag;
+    drag = null;
+    ruler.classList.remove("is-dragging");
+    if (cancelled || preview === start) {
+      if (preview !== start) syncSettingControlState(row, start);
+      return;
+    }
+    await commitValue(preview);
+    const committed = valueNode?.dataset.committedValue;
+    if (committed !== undefined && settingValuesDiffer(committed, preview)) syncSettingControlState(row, committed);
+  };
+  ruler.addEventListener("pointerdown", (event) => {
+    const start = Number(valueNode?.dataset.rawValue ?? item.default);
+    if (!Number.isFinite(start)) return;
+    drag = { id: event.pointerId, x: event.clientX, start, preview: start };
+    ruler.setPointerCapture?.(event.pointerId);
+    ruler.classList.add("is-dragging");
+  });
+  ruler.addEventListener("pointermove", (event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const step = settingSheetRulerStep(state);
+    const steps = Math.round((drag.x - event.clientX) / SETTING_RULER_PX);
+    let next = units.toRaw(units.toDisplay(drag.start) + steps * step);
+    if (Number.isFinite(min)) next = Math.max(min, next);
+    if (Number.isFinite(max)) next = Math.min(max, next);
+    next = normalizeSettingNumericValue(next, item, drag.start);
+    if (next === drag.preview) return;
+    drag.preview = next;
+    syncSettingControlState(row, next);
+  });
+  ruler.addEventListener("pointerup", (event) => { finish(event, false); });
+  ruler.addEventListener("pointercancel", (event) => { finish(event, true); });
+}
+
+// Booleans come back from params as True/False and sit in the catalog as 1/0; compare both as numbers, or a switch
+// left at its default would count as changed.
+function normalizeSettingCompareValue(value) {
+  if (value === true) return 1;
+  if (value === false) return 0;
+  const text = String(value ?? "").trim();
+  const lower = text.toLowerCase();
+  if (lower === "true" || lower === "on" || text === "켜짐") return 1;
+  if (lower === "false" || lower === "off" || text === "꺼짐") return 0;
+  const num = Number(text);
+  return text !== "" && Number.isFinite(num) ? num : text;
+}
+
+function settingValuesDiffer(value, fallback) {
+  const a = normalizeSettingCompareValue(value);
+  const b = normalizeSettingCompareValue(fallback);
+  if (typeof a === "number" && typeof b === "number") return Math.abs(a - b) > 1e-9;
+  return String(a) !== String(b);
+}
+
+function isSettingItemChanged(item, value) {
+  if (!item || item.default === undefined || item.default === null || value === undefined || value === null) return false;
+  return settingValuesDiffer(value, item.default);
+}
+
+// Rows whose value differs from the declared default get .is-changed (highlighted value, reset button shown).
+function markSettingChanged(row, value) {
+  const name = row?.dataset?.settingName || "";
+  const item = findSettingItemByName(name)?.item;
+  if (!row || !item || item.default === undefined || item.default === null) return;
+  row.classList.toggle("is-changed", isSettingItemChanged(item, value));
+  syncSettingListToolbar(row.closest?.("[data-setting-list]"));
+}
+
+// Catalog titles carry their default in brackets ("가속도설정 1 : 10km/h(160)"). The list shows "기본 160" under a
+// changed value, so a bracket that is exactly the default is dropped there; anything else in brackets stays.
+function settingListTitle(item, title) {
+  const text = String(title || "");
+  if (!item || item.default === undefined || item.default === null) return text;
+  const cleaned = text.replace(/\s*\(([^()]*)\)/g, (match, inner) => {
+    // "(160)", "(켜짐)" or a number with its unit, "(0cm)", "(30%)"
+    const withUnit = inner.trim().match(/^(-?\d+(?:\.\d+)?)\s*[a-z%/°]*$/i);
+    const value = withUnit ? Number(withUnit[1]) : normalizeSettingCompareValue(inner.trim());
+    return typeof value === "number" && !settingValuesDiffer(value, item.default) ? " " : match;
+  }).replace(/\s{2,}/g, " ").replace(/\s*:\s*$/, "").trim();
+  return cleaned || text;
+}
+
+// Shorter still for the favourites strip: no trailing scale factor ("x0.01", "*0.01deg") or leading marker.
+function settingShortTitle(item, title) {
+  return settingListTitle(item, title)
+    .replace(/\s*[x×*]\s*\d*\.?\d+\s*[a-z%°]*$/i, "")
+    .replace(/^[_*]+/, "")
+    .trim() || String(title || "");
+}
+
+function getSettingGroupChangeSummary(group) {
+  // The rows the group's list shows (detail-only children excluded), so the tile and the list agree.
+  const names = getSettingItemEntriesForGroup(group).map((entry) => entry.item?.name).filter(Boolean);
+  const peek = settingValueRepository.peekValues?.(names);
+  if (!peek?.complete) return { names, total: names.length, changed: null };
+  let changed = 0;
+  names.forEach((name) => {
+    if (isSettingItemChanged(findSettingItemByName(name)?.item, peek.values[name])) changed += 1;
+  });
+  return { names, total: names.length, changed };
+}
+
+function decorateSettingFavoritesButton(button) {
+  const names = getValidSettingFavoriteNames();
+  button.classList.add("groupBtn--strip");
+  let meta = button.querySelector(".setting-group-meta");
+  if (!meta) {
+    meta = document.createElement("span");
+    meta.className = "setting-group-meta";
+    button.appendChild(meta);
+  }
+  meta.textContent = names.length
+    ? getUIText("setting_favorites_edit", "Edit")
+    : getUIText("setting_favorites_add_hint", "Long press a setting to add it");
+  let strip = button.querySelector(".setting-fav-strip");
+  if (!names.length) {
+    strip?.remove();
+    return;
+  }
+  if (!strip) {
+    strip = document.createElement("span");
+    strip.className = "setting-fav-strip";
+    button.appendChild(strip);
+  }
+  const peek = settingValueRepository.peekValues?.(names);
+  const chips = names.slice(0, 12).map((name) => {
+    const item = findSettingItemByName(name)?.item;
+    const value = peek?.values?.[name] ?? item?.default;
+    const chip = document.createElement("span");
+    chip.className = "setting-fav";
+    const label = document.createElement("span");
+    label.className = "setting-fav__k";
+    label.textContent = settingShortTitle(item, formatItemText(item, "title", "etitle", name));
+    const shown = document.createElement("span");
+    shown.className = "setting-fav__v";
+    shown.textContent = item ? formatSettingRowValue(item, value) : String(value ?? "");
+    const note = document.createElement("span");
+    note.className = "setting-fav__d";
+    const changed = isSettingItemChanged(item, value);
+    chip.classList.toggle("is-changed", changed);
+    note.textContent = changed
+      ? `${getUIText("setting_default_short", "Default")} ${formatSettingRowValue(item, item.default)}`
+      : getUIText("setting_group_default", "Default");
+    chip.append(label, shown, note);
+    return chip;
+  });
+  strip.replaceChildren(...chips);
+}
+
+function decorateSettingGroupList(box = document.getElementById("groupList")) {
+  if (!box) return;
+  const allNames = new Set();
+  box.querySelectorAll(".groupBtn[data-group]").forEach((button) => {
+    const group = button.dataset.group;
+    if (isSettingFavoritesGroup(group)) {
+      decorateSettingFavoritesButton(button);
+      return;
+    }
+    if (getSettingProfileByGroup(group)) return;
+    const summary = getSettingGroupChangeSummary(group);
+    summary.names.forEach((name) => allNames.add(name));
+    let meta = button.querySelector(".setting-group-meta");
+    if (!meta) {
+      meta = document.createElement("span");
+      meta.className = "setting-group-meta";
+      button.appendChild(meta);
+    }
+    const count = getUIText("setting_group_count", "{count} settings", { count: summary.total });
+    meta.replaceChildren(document.createTextNode(count));
+    if (summary.changed) {
+      const changed = document.createElement("b");
+      changed.textContent = getUIText("setting_group_changed", "{count} changed", { count: summary.changed });
+      meta.append(" · ", changed);
+    }
+    button.classList.toggle("has-changes", Boolean(summary.changed));
+  });
+  // A category label stays in "changed only" mode only while one of its groups has a change.
+  let divider = null;
+  let dividerHasChanges = false;
+  [...box.children].forEach((child) => {
+    if (child.classList.contains("setting-category-divider")) {
+      divider?.classList.toggle("has-changes", dividerHasChanges);
+      divider = child;
+      dividerHasChanges = false;
+    } else if (child.classList.contains("has-changes")) {
+      dividerHasChanges = true;
+    }
+  });
+  divider?.classList.toggle("has-changes", dividerHasChanges);
+
+  syncSettingHomeSubtitle(allNames.size);
+
+  // One card above the groups: how many settings differ from their defaults, and a switch to show only those
+  // (the same switch as "Changed" above each list, kept while the page stays open).
+  const names = [...allNames];
+  const peek = settingValueRepository.peekValues?.(names);
+  let card = box.querySelector(".setting-changed-card");
+  if (!peek?.complete || !names.length) {
+    card?.remove();
+    return;
+  }
+  const total = names.filter((name) => isSettingItemChanged(findSettingItemByName(name)?.item, peek.values[name])).length;
+  if (!card) {
+    card = document.createElement("button");
+    card.type = "button";
+    card.className = "setting-changed-card";
+    card.innerHTML = '<span class="setting-changed-card__n"></span>'
+      + '<span class="setting-changed-card__t"><span class="setting-changed-card__title"></span>'
+      + '<small class="setting-changed-card__hint"></small></span><span class="setting-changed-card__state"></span>'
+      + '<span class="setting-changed-card__chev" aria-hidden="true"></span>';
+    card.onclick = () => {
+      settingChangedOnly = !settingChangedOnly;
+      decorateSettingGroupList(box);
+    };
+    const slot = box.querySelector(".setting-inline-search-slot");
+    if (slot) slot.insertAdjacentElement("afterend", card);
+    else box.prepend(card);
+  }
+  card.querySelector(".setting-changed-card__n").textContent = String(total);
+  card.querySelector(".setting-changed-card__title").textContent = getUIText("setting_changed_card_title", "Changed settings");
+  card.querySelector(".setting-changed-card__hint").textContent = settingChangedOnly
+    ? getUIText("setting_changed_card_on", "Showing only changed ones · tap for all")
+    : getUIText("setting_changed_card_hint", "Tap to show only what you changed");
+  card.querySelector(".setting-changed-card__state").textContent = settingChangedOnly
+    ? getUIText("setting_changed_card_state_on", "On")
+    : "";
+  card.setAttribute("aria-pressed", settingChangedOnly ? "true" : "false");
+  box.classList.toggle("is-changed-only", settingChangedOnly);
+}
+
+// "트래버스 · 설정 224개" under the carrotpilot / device tabs.
+function syncSettingHomeSubtitle(total) {
+  const tabBar = document.getElementById("settingTabBar");
+  if (!tabBar) return;
+  let sub = document.getElementById("settingHomeSub");
+  if (!sub) {
+    sub = document.createElement("p");
+    sub.id = "settingHomeSub";
+    sub.className = "setting-home-sub";
+    tabBar.insertAdjacentElement("afterend", sub);
+  }
+  const car = typeof currentCarLastKnownLabel === "string" ? currentCarLastKnownLabel.trim() : "";
+  sub.textContent = car
+    ? getUIText("setting_home_sub", "{car} · {count} settings", { car, count: total })
+    : getUIText("setting_home_sub_nocar", "{count} settings", { count: total });
+  sub.hidden = !total;
+}
+
+// "38개 중 17개 바꿈" under a group's title; the count is in the accent.
+function syncSettingItemsSubtitle(itemsBox) {
+  const header = document.querySelector("#settingScreenItems > .row-between");
+  if (!header) return;
+  let sub = document.getElementById("settingItemsSub");
+  if (!sub) {
+    sub = document.createElement("p");
+    sub.id = "settingItemsSub";
+    sub.className = "setting-items-sub";
+    header.insertAdjacentElement("afterend", sub);
+  }
+  const box = itemsBox?.querySelectorAll ? itemsBox : document.getElementById("items");
+  const total = box ? box.querySelectorAll(".setting.setting--row").length : 0;
+  const changed = box ? box.querySelectorAll(".setting.setting--row.is-changed").length : 0;
+  sub.replaceChildren();
+  sub.hidden = !total;
+  if (!total) return;
+  if (!changed) {
+    sub.textContent = getUIText("setting_items_all_default", "{total} · all at default", { total });
+    return;
+  }
+  const template = getUIText("setting_items_summary", "{changed} of {total} changed", { total });
+  const [before, after = ""] = template.split("{changed}");
+  const count = document.createElement("b");
+  count.textContent = getUIText("setting_items_count", "{count}", { count: changed });
+  sub.append(before, count, after);
+}
+
+let settingGroupDecorRaf = 0;
+function scheduleSettingGroupDecor() {
+  if (settingGroupDecorRaf) return;
+  settingGroupDecorRaf = requestAnimationFrame(() => {
+    settingGroupDecorRaf = 0;
+    decorateSettingGroupList();
+  });
 }
 
 function formatSettingPopularValue(p, raw) {
@@ -915,7 +1571,7 @@ function formatSettingPopularValue(p, raw) {
 function popularCompareOptions(p) {
   return {
     formatValue: (raw) => formatSettingPopularValue(p, raw),
-    locale: LANG === "zh" ? "zh-CN" : LANG === "ko" ? "ko-KR" : undefined,
+    locale: LANG === "ko" ? "ko-KR" : undefined,
   };
 }
 
@@ -968,7 +1624,7 @@ function formatSettingPopularUpdated(epochSec) {
   const sec = Number(epochSec || 0);
   if (!Number.isFinite(sec) || sec <= 0) return "";
   try {
-    return new Date(sec * 1000).toLocaleString(LANG === "zh" ? "zh-CN" : LANG === "ko" ? "ko-KR" : undefined, {
+    return new Date(sec * 1000).toLocaleString(LANG === "ko" ? "ko-KR" : undefined, {
       year: "numeric", month: "2-digit", day: "2-digit",
       hour: "2-digit", minute: "2-digit", second: "2-digit",
     });
@@ -1077,8 +1733,9 @@ function settingChevronSvg(direction = "left") {
 function setSettingItemsTitle(label) {
   if (!itemsTitle) return;
   const safeLabel = escapeHtml(label || "");
+  const backLabel = escapeHtml(UI_STRINGS[LANG]?.setting || getUIText("setting", "Setting"));
   itemsTitle.innerHTML = `
-    <span class="setting-title-backIcon" aria-hidden="true">${settingChevronSvg("left")}</span>
+    <span class="setting-title-back"><span class="setting-title-backIcon" aria-hidden="true">${settingChevronSvg("left")}</span><span class="setting-title-backLabel">${backLabel}</span></span>
     <span class="setting-title-text">${safeLabel}</span>
   `;
 }
@@ -1148,21 +1805,28 @@ function getSettingOptionLabel(name, value) {
 
 function syncSettingControlState(row, value) {
   if (!row) return;
+  markSettingChanged(row, value);
   const text = String(value);
-  const valueButton = row.querySelector(".val");
+  const rowValue = row.querySelector(".setting-row-value__text");
+  if (rowValue) rowValue.textContent = formatSettingRowValue(findSettingItemByName(row.dataset.settingName || "")?.item, value);
+  // While the value sheet is open the row's control lives there.
+  const sheetRoot = settingSheetState?.row === row ? settingSheetState.sheet : null;
+  const pick = (selector) => row.querySelector(selector) || sheetRoot?.querySelector(selector) || null;
+  const pickAll = (selector) => [...row.querySelectorAll(selector), ...(sheetRoot ? sheetRoot.querySelectorAll(selector) : [])];
+  const valueButton = pick(".val");
   if (valueButton) {
     const displayText = formatSettingDisplayValue({ name: row.dataset.settingName || "" }, value);
     valueButton.textContent = displayText;
     valueButton.dataset.rawValue = text;
   }
 
-  const toggle = row.querySelector(".c-switch__input");
+  const toggle = pick(".c-switch__input");
   if (toggle) toggle.checked = Number(value) === 1;
 
-  const slider = row.querySelector(".setting-slider__input");
+  const slider = pick(".setting-slider__input");
   if (slider) slider.value = text;
 
-  const segments = row.querySelectorAll(".setting-segment");
+  const segments = pickAll(".setting-segment");
   segments.forEach((button) => {
     button.classList.toggle("is-active", String(button.dataset.value) === text);
     button.setAttribute("aria-pressed", String(button.dataset.value) === text ? "true" : "false");
@@ -1170,7 +1834,7 @@ function syncSettingControlState(row, value) {
   if (segments.length) {
     // Selection moved, so the keyboard entry point has to move with it.
     // create() returns the already-mounted controller and re-syncs it.
-    const group = row.querySelector(".setting-segments");
+    const group = pick(".setting-segments");
     if (group) {
       window.CarrotUI?.segmentedControl?.create(group, {
         itemSelector: ".setting-segment",
@@ -1179,7 +1843,7 @@ function syncSettingControlState(row, value) {
     }
   }
 
-  const select = row.querySelector(".setting-select");
+  const select = pick(".setting-select");
   if (select) {
     select.value = text;
     if (select.tagName === "BUTTON") {
@@ -1187,6 +1851,7 @@ function syncSettingControlState(row, value) {
       select.textContent = getSettingOptionLabel(row.dataset.settingName || "", value);
     }
   }
+  syncSettingSheet(row, value);
 }
 
 let settingGroupTransitionLock = false;
@@ -1261,7 +1926,7 @@ function formatSettingProfileDate(value) {
   const date = new Date(raw);
   if (Number.isNaN(date.getTime())) return raw;
   try {
-    return date.toLocaleString(LANG === "zh" ? "zh-CN" : LANG === "ko" ? "ko-KR" : undefined, {
+    return date.toLocaleString(LANG === "ko" ? "ko-KR" : undefined, {
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
@@ -1360,7 +2025,15 @@ async function applySettingProfile(profile) {
         }));
       });
     }
-    showAppToast(getUIText("setting_profile_apply_done", "Profile applied"));
+    const failures = carrotSettingsRuntime.profiles.collectApplyFailures?.(result) || [];
+    if (failures.length) {
+      showAppToast(getUIText("setting_profile_apply_partial", "{count} settings were not applied: {detail}", {
+        count: failures.length,
+        detail: failures.map((entry) => entry.err ? `${entry.key} (${entry.err})` : entry.key).join(", "),
+      }), { tone: "error" });
+    } else {
+      showAppToast(getUIText("setting_profile_apply_done", "Profile applied"));
+    }
   } catch (e) {
     showAppToast(e?.message || getUIText("setting_profile_apply_failed", "Failed to apply profile"), { tone: "error" });
   }
@@ -2122,6 +2795,30 @@ function focusSettingItem(name, behavior = "smooth") {
   return true;
 }
 
+// Jump from another page (the tools page's tuning advice card) straight to one setting row: open the settings
+// page, wait for its catalog, then take the same path as a search hit (group, detail parent, search-only rows).
+async function openSettingByName(name) {
+  const key = String(name || "");
+  if (!key) return false;
+  if (CURRENT_PAGE !== "setting" && typeof showPage === "function") showPage("setting", true);
+  try {
+    await loadSettings();
+  } catch (_) {
+    return false;
+  }
+  const entries = rebuildSettingSearchEntries();
+  const entry = entries.find((item) => item.name === key && item.source !== "profile")
+    || entries.find((item) => item.name === key);
+  if (!entry) {
+    showAppToast(getUIText("setting_jump_missing", "This setting is not shown for this car: {name}").replace("{name}", key), { tone: "error" });
+    return false;
+  }
+  await selectSettingSearchEntry(entry);
+  return true;
+}
+
+window.openSettingByName = openSettingByName;
+
 function closeSettingSearchPanel(options = {}) {
   const syncHistory = Boolean(options.syncHistory);
   const fromHistory = Boolean(options.fromHistory);
@@ -2228,7 +2925,7 @@ if (btnSettingFabFingerprint) {
       const historyHtml = carrotSettingsRuntime.history.renderHtml(settingChanges, {
         escape: escapeHtml,
         text: getUIText,
-        locale: LANG === "zh" ? "zh-CN" : LANG === "ko" ? "ko-KR" : undefined,
+        locale: LANG === "ko" ? "ko-KR" : undefined,
         withName: true,
         displayName: (record) => {
           const item = findSettingItemByName(record?.name)?.item;
@@ -2568,6 +3265,7 @@ async function renderItems(group, options = {}) {
   // container (single-column layout); everything else owns the items screen.
   const itemsBox = options.container || document.getElementById("items");
   const renderToken = ++settingRenderToken;
+  if (!options.container) closeSettingSheet({ returnFocus: false });
   const detailName = String(options.detailName || "").trim();
   const detailMode = Boolean(detailName);
   const scrollMode = options.scrollMode || "top";
@@ -2621,6 +3319,8 @@ async function renderItems(group, options = {}) {
   // here on every debounced keystroke, and emptying the list up front made
   // each keystroke flash like a full refresh.
   itemsBox.innerHTML = "";
+  itemsBox.classList.remove("setting-items--changed-only");
+  delete itemsBox.dataset.settingList;
   delete itemsBox.dataset.renderedGroup;
   delete itemsBox.dataset.renderedDetail;
   itemsBox.dataset.renderedSearchQuery = group === SETTING_INLINE_SEARCH_GROUP ? settingInlineSearchQuery : "";
@@ -2631,6 +3331,7 @@ async function renderItems(group, options = {}) {
       description: detailName,
     });
     itemsBox.dataset.renderedGroup = group;
+    if (itemsBox.id === "items") syncSettingItemsSubtitle(itemsBox);
     itemsBox.dataset.renderedDetail = detailName;
     requestAnimationFrame(resetSettingItemsViewport);
     return;
@@ -2645,11 +3346,13 @@ async function renderItems(group, options = {}) {
       ),
     });
     itemsBox.dataset.renderedGroup = group;
+    if (itemsBox.id === "items") syncSettingItemsSubtitle(itemsBox);
     requestAnimationFrame(resetSettingItemsViewport);
     return;
   }
 
   if (profile && !detailMode) appendSettingProfileHeader(profile, itemsBox);
+  if (!detailMode && list.length > 1) appendSettingListFilter(itemsBox);
 
   if (!list.length && group === SETTING_INLINE_SEARCH_GROUP) {
     settingViewRuntime.renderEmptyState(itemsBox, {
@@ -2657,6 +3360,7 @@ async function renderItems(group, options = {}) {
       description: getUIText("setting_inline_search_hint", "Search names, descriptions and groups · Up to 20 results"),
     });
     itemsBox.dataset.renderedGroup = group;
+    if (itemsBox.id === "items") syncSettingItemsSubtitle(itemsBox);
     requestAnimationFrame(resetSettingItemsViewport);
     return;
   }
@@ -2698,11 +3402,12 @@ async function renderItems(group, options = {}) {
     const descr = formatItemText(p, "descr", "edescr", "");
     const rangeMeta = formatSettingRangeMeta(p);
     const rangeMetaHtml = rangeMeta
-      ? `<div class="muted mt-sm">${escapeHtml(rangeMeta)}</div>`
+      ? `<div class="muted setting-range-meta">${escapeHtml(rangeMeta)}</div>`
       : "";
 
     const el = document.createElement("div");
     el.className = animateItems ? "setting ui-stagger-item" : "setting";
+    if (!detailMode) el.classList.add("setting--row");
     if (animateItems) el.style.setProperty("--i", String(index));
     el.dataset.settingName = name;
     el.dataset.settingGroup = originGroup;
@@ -2722,7 +3427,8 @@ async function renderItems(group, options = {}) {
     // badge next to its title — declared in data, so no code change is needed
     // to mark a parameter risky.
     const riskBadge = carrotSettingsRuntime.risk.renderBadge(p, { escape: escapeHtml, text: getUIText });
-    left.innerHTML = `
+    const defaultText = formatSettingDisplayValue(p, p.default);
+    left.innerHTML = detailMode ? `
       <div class="setting-title-row">
         ${settingMarqueeHtml(title, "title")}
         ${riskBadge}
@@ -2730,20 +3436,29 @@ async function renderItems(group, options = {}) {
       </div>
       ${settingMarqueeHtml(name, "name")}
       ${rangeMetaHtml}
+    ` : `
+      <div class="setting-title-row">
+        ${settingMarqueeHtml(settingListTitle(p, title), "title")}
+        ${riskBadge}
+        ${renderSettingFavoriteMark(name)}
+      </div>
     `;
 
     const controlConfig = getSettingControlConfig(p);
-    top.classList.toggle("settingTop--choices", controlConfig.kind === "segmented" && Boolean(p.options));
     const compactNumeric = controlConfig.kind === "slider";
+    let controlKind = compactNumeric ? "stepper" : controlConfig.kind;
+    // In the list every choice is picked in the value sheet, where the options can be listed in full.
+    if (!detailMode && controlKind === "select") controlKind = "segmented";
+    top.classList.toggle("settingTop--choices", controlKind === "segmented" && Boolean(p.options));
     // The markup comes from the shared component; this file keeps the wiring.
     const control = window.CarrotUI.settingRow.createControl({
       document,
-      kind: compactNumeric ? "stepper" : controlConfig.kind,
+      kind: controlKind,
       label: title || name,
       valueLabel: getUIText("setting_value_edit", "Edit value"),
       previousLabel: getUIText("setting_value_previous", "Previous value"),
       nextLabel: getUIText("setting_value_next", "Next value"),
-      optionValues: controlConfig.kind === "segmented" ? getSettingOptionValues(name, controlConfig) : [],
+      optionValues: controlKind === "segmented" ? getSettingOptionValues(name, controlConfig) : [],
       optionLabel: (optionValue) => getSettingOptionLabel(name, optionValue),
       min: controlConfig.min,
       max: controlConfig.max,
@@ -2767,14 +3482,28 @@ async function renderItems(group, options = {}) {
     const popularHtml = renderSettingPopularChipHtml(p, popularEntry);
 
     top.appendChild(left);
-    top.appendChild(ctrl);
+    if (detailMode || controlKind === "toggle") {
+      top.appendChild(ctrl);
+    } else {
+      const rowValue = document.createElement("div");
+      rowValue.className = "setting-row-value";
+      rowValue.innerHTML = `<span class="setting-row-value__text"></span>
+        <span class="setting-row-value__default">${escapeHtml(getUIText("setting_default_short", "Default"))}
+          ${escapeHtml(formatSettingRowValue(p, p.default))}</span>`;
+      top.appendChild(rowValue);
+      const holder = document.createElement("div");
+      holder.className = "setting-row-ctrl-holder";
+      holder.hidden = true;
+      holder.appendChild(ctrl);
+      el.appendChild(holder);
+    }
 
     const d = document.createElement("div");
-    d.className = "descr";
+    d.className = detailMode ? "descr" : "descr setting-row-descr";
     d.textContent = descr;
 
-    el.appendChild(top);
-    el.appendChild(d);
+    el.insertBefore(top, el.firstChild);
+    if (detailMode) el.appendChild(d);
 
     const popularTopValues = Array.isArray(popularEntry?.top_values) ? popularEntry.top_values : [];
     let contextPanel = null;
@@ -2851,10 +3580,10 @@ async function renderItems(group, options = {}) {
     }
     const defaultBtn = document.createElement("button");
     defaultBtn.type = "button";
-    defaultBtn.className = "setting-default-reset";
+    defaultBtn.className = "setting-default-reset setting-reset-default";
     defaultBtn.textContent = getUIText("setting_reset_default", "Default");
     defaultBtn.setAttribute("aria-label", getUIText("setting_reset_default_aria", "Reset to default"));
-    defaultBtn.onclick = async (event) => {
+    const resetToDefault = async (event) => {
       event.stopPropagation();
       const normalizedDefault = normalizeSettingValue(p.default);
       const target = normalizedDefault === null ? p.default : normalizedDefault;
@@ -2877,9 +3606,13 @@ async function renderItems(group, options = {}) {
       await commitSettingValue(target);
       showAppToast(getUIText("setting_reset_default_done", "Restored to default"));
     };
+    defaultBtn.onclick = resetToDefault;
     actions.appendChild(defaultBtn);
-    el.classList.add("setting--has-actions");
-    el.appendChild(actions);
+    if (detailMode) {
+      // The list keeps rows to one line; unit steps, popular values and the reset button live on the detail screen.
+      el.classList.add("setting--has-actions");
+      el.appendChild(actions);
+    }
 
     currentItemContainer.appendChild(el);
     if (contextPanel) {
@@ -2983,10 +3716,12 @@ async function renderItems(group, options = {}) {
         val.dataset.committedValue = String(next);
         if (!profile) {
           cacheSettingValue(name, next, group);
+          scheduleSettingGroupDecor();
           if (originGroup !== group) cacheSettingValue(name, next, originGroup);
           refreshSettingHistory();
         }
       } catch (e) {
+        if (val.dataset.committedValue !== undefined) syncSettingControlState(el, val.dataset.committedValue);
         showAppToast((UI_STRINGS[LANG].set_failed || "set failed: ") + e.message, { tone: "error" });
       }
     }
@@ -3164,17 +3899,53 @@ async function renderItems(group, options = {}) {
     }
 
     if (!detailMode) {
-      el.onclick = (event) => {
-        if (el.dataset.settingSuppressClick === "1") return;
-        if (isSettingValueControlHit(event, el)) return;
-        if (isSettingInlineControlTarget(event.target)) return;
+      const openDetail = () => {
         selectSettingDetail(group === SETTING_INLINE_SEARCH_GROUP ? group : originGroup, name).catch(() => {});
       };
+      const openSheet = () => openSettingSheet({
+        row: el,
+        item: p,
+        title: settingListTitle(p, title) || name,
+        kicker: el.closest(".setting-section-block")?.querySelector(".setting-group-card__title")?.textContent?.trim()
+          || getSettingGroupLabel(originGroup),
+        descr,
+        ctrl,
+        unitBtn,
+        controlKind,
+        getStep: () => getSettingUnits(p).step * getSettingUnitValue(name),
+        commitValue: async (raw) => {
+          const next = normalizeSettingValue(raw);
+          if (next === null || String(next) === String(val.dataset.committedValue ?? val.dataset.rawValue)) return;
+          await commitSettingValue(next);
+        },
+        onReset: async () => {
+          const normalizedDefault = normalizeSettingValue(p.default);
+          await commitSettingValue(normalizedDefault === null ? p.default : normalizedDefault);
+        },
+        onDetail: openDetail,
+        detailCount: getSettingDetailEntries(group === SETTING_INLINE_SEARCH_GROUP ? group : originGroup, name).length - 1,
+      });
+      el.tabIndex = 0;
+      if (controlKind !== "toggle") {
+        el.setAttribute("role", "button");
+        el.setAttribute("aria-haspopup", "dialog");
+      }
+      el.onclick = (event) => {
+        if (el.dataset.settingSuppressClick === "1") return;
+        if (isSettingInlineControlTarget(event.target)) return;
+        openSheet();
+      };
+      el.addEventListener("keydown", (event) => {
+        if (event.target !== el || (event.key !== "Enter" && event.key !== " ")) return;
+        event.preventDefault();
+        openSheet();
+      });
     }
   });
 
   itemsBox.dataset.renderedGroup = group;
   if (detailMode) itemsBox.dataset.renderedDetail = detailName;
+  if (itemsBox.id === "items") syncSettingItemsSubtitle(itemsBox);
   scheduleSettingOverflowSync(itemsBox);
   window.CarrotSettingsExtensions?.sync?.({ group, detailMode, detailName, root: itemsBox });
   // Legacy panels are migrated into CarrotSettingsExtensions in later phases.
