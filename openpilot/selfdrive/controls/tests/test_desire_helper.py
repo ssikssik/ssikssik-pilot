@@ -186,7 +186,8 @@ class TestAtcPreLaneMove:
     self.helper.laneChangeBsd = 0
     self.helper.laneLineCheck = 0
     self.helper.laneChangeDelay = 0.0
-    self.helper.right_pre_lane_distance = 1500
+    self.helper.atcPreLaneChangeDistance = 2000
+    self.helper.atcCityPreLaneChangeDistance = 500
     self.helper.atcPreLaneChange = True
     for side in (self.helper.left, self.helper.right):
       side.lane_available = True
@@ -250,6 +251,7 @@ class TestAtcPreLaneMove:
     state, _ = self.run(**kwargs)
     assert state == log.LaneChangeState.off
 
+  @pytest.mark.parametrize("atc_type", ["fork right prepare", "fork left prepare"])
   @pytest.mark.parametrize("stock,separate,shared,stock_distance,dist,expected", [
     (True, True, 0, 1000, 1000, True),
     (True, True, 2000, 1000, 1001, False),
@@ -257,15 +259,39 @@ class TestAtcPreLaneMove:
     (True, False, 750, 0, 750, True),
     (False, True, 750, 2000, 751, False),
     (False, False, 0, 2000, 1, False),
+    (False, False, 3000, 0, 2800, True),
   ])
-  def test_right_preparation_obeys_active_distance(self, stock, separate, shared, stock_distance, dist, expected):
+  def test_freeway_preparation_obeys_active_distance(self, atc_type, stock, separate, shared, stock_distance, dist, expected):
     self.helper.vehicleNaviAtcSeparateSettings = separate
     self.helper.vehicleNaviAtcPreLaneChange = True
-    self.helper.right_pre_lane_distance = shared
-    self.helper.stock_right_pre_lane_distance = stock_distance
-    state, _ = self.run("fork right prepare", dist, stock_atc=stock)
+    self.helper.atcPreLaneChangeDistance = shared
+    self.helper.vehicleNaviAtcPreLaneChangeDistance = stock_distance
+    state, _ = self.run(atc_type, dist, stock_atc=stock)
     assert self.helper.atc_pre_lane_move == expected
     assert (state == log.LaneChangeState.laneChangeStarting) == expected
+
+  @pytest.mark.parametrize("stock,separate,shared,stock_distance,dist,expected", [
+    (False, False, 300, 0, 300, True),
+    (False, False, 300, 0, 301, False),
+    (False, False, 0, 500, 200, False),
+    (True, True, 200, 700, 650, True),
+    (True, True, 700, 300, 350, False),
+    (True, False, 700, 200, 650, True),
+  ])
+  def test_city_preparation_obeys_active_distance(self, stock, separate, shared, stock_distance, dist, expected):
+    self.helper.vehicleNaviAtcSeparateSettings = separate
+    self.helper.vehicleNaviAtcPreLaneChange = True
+    self.helper.atcCityPreLaneChangeDistance = shared
+    self.helper.vehicleNaviAtcCityPreLaneChangeDistance = stock_distance
+    car = make_car_state()
+    car.vehicleNaviControlledAccessRoad = False
+    car.vehicleNaviCurrentLane, car.vehicleNaviLaneCount = 2, 3
+    car.naviTunnel = car.naviRoundabout = car.cruiseCancelState = False
+    nav = SimpleNamespace(atcType="turn right prepare", xTurnInfo=2, xDistToTurn=dist,
+                          carrotCmdIndex=0, carrotCmd="", carrotArg="", vehicleNaviAtcActive=stock)
+    for _ in range(10):
+      self.step(car, nav)
+    assert (self.helper.lane_change_state == log.LaneChangeState.laneChangeStarting) == expected
 
   def test_stops_in_last_lane_and_respects_blindspot(self):
     self.helper.right.lane_exist_count.counter = 0

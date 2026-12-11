@@ -508,6 +508,10 @@ def test_atc_is_directly_accessible_and_stock_settings_source_is_first(settings)
   assert "VehicleNaviAtcPreLaneChange" in tbt["items"]
   assert by_name["VehicleNaviAtcPreLaneChange"]["default"] == 0
   assert '{"VehicleNaviAtcPreLaneChange", {PERSISTENT, BOOL, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+  assert "VehicleNaviAtcPreLaneChangeDistance" in tbt["items"]
+  assert by_name["VehicleNaviAtcPreLaneChangeDistance"]["default"] == 2000
+  assert "VehicleNaviAtcCityPreLaneChangeDistance" in tbt["items"]
+  assert by_name["VehicleNaviAtcCityPreLaneChangeDistance"]["default"] == 500
 
   names = [name for group in (card, stock) for section in group["sections"] for name in section["items"]]
   assert len(names) == len(set(names))
@@ -521,10 +525,10 @@ def test_atc_is_directly_accessible_and_stock_settings_source_is_first(settings)
   assert not {"AutoTurnControl", "AutoTurnControlSpeedTurn", "AutoTurnControlTurnEnd", "AutoTurnMapChange", "AtcPreLaneChange", "UseHiPass"}.intersection(lane_change["items"])
   assert set(general["sections"][0]["items"]) == {
     "AutoTurnControl", "AutoTurnControlRightLaneChange", "AutoTurnControlSpeedTurn", "AutoTurnControlTurnEnd",
-    "AutoTurnMapChange", "AtcPreLaneChange",
+    "AutoTurnMapChange", "AtcPreLaneChange", "AtcPreLaneChangeDistance", "AtcCityPreLaneChangeDistance",
   }
   assert by_name["AutoTurnControlRightLaneChange"]["detail_parent"] == "AutoTurnControl"
-  assert (general["count"], stock["count"]) == (5, 10)
+  assert (general["count"], stock["count"]) == (7, 12)
   assert "UseHiPass" in tbt["items"]
   assert "UseHiPass" not in lane_change["items"]
   assert by_name["UseHiPass"]["default"] == 0

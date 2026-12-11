@@ -16,7 +16,7 @@ def drive(monkeypatch):
   monkeypatch.setattr('openpilot.selfdrive.controls.lib.desire_helper.read_json', lambda *a: {})
   helper = DesireHelper()
   helper._update_params_periodic = lambda: None
-  helper.right_pre_lane_distance = 1500
+  helper.atcPreLaneChangeDistance = 2000
   helper._check_desire_state = lambda *args: None
   cs = car.CarState.new_message(
     canValid=True, gearShifter='drive', vEgo=20.0, tbtRearInputsAvailable=True, tbtRightRearBlocked=False, leftLaneLine=11, rightLaneLine=21
@@ -357,7 +357,7 @@ def test_ev4_navi_last_lane_arms_atc_and_middle_lane_survives_vision_flicker(dri
   md.laneLineProbs = [1.0, 1.0, 1.0, 0.0]
   md.laneLines[3].y = [2.2] * 33
   md.roadEdges[1].y = [2.2] * 33
-  h.right_pre_lane_distance = 1000
+  h.atcPreLaneChangeDistance = 1000
   nav.atcType, nav.xDistToTurn = 'fork right prepare', 1001
   drive.step(10)
   assert not h.atc_pre_lane_move

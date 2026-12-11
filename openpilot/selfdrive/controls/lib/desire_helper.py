@@ -4,7 +4,6 @@ import math
 import time
 
 from openpilot.cereal import log
-from openpilot.common.atc_params import right_lane_change_distance
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.params import Params
@@ -206,12 +205,14 @@ class DesireHelper:
     self.carrot_cmd_index_last = 0
     self.atc_type = ""
     self.atc_active = 0  # 0: 없음, 1: ATC 동작, 2: 충돌
-    self.right_pre_lane_distance = 0
-    self.stock_right_pre_lane_distance = 0
     self.atc_lane_change = False
     self.atcPreLaneChange = False
+    self.atcPreLaneChangeDistance = int(ATC_PRE_LANE_MAX_DIST_M)
+    self.atcCityPreLaneChangeDistance = int(CITY_PRE_LANE_MAX_DIST_M)
     self.vehicleNaviAtcSeparateSettings = False
     self.vehicleNaviAtcPreLaneChange = False
+    self.vehicleNaviAtcPreLaneChangeDistance = int(ATC_PRE_LANE_MAX_DIST_M)
+    self.vehicleNaviAtcCityPreLaneChangeDistance = int(CITY_PRE_LANE_MAX_DIST_M)
     self.atc_pre_lane_move = False
     self.atc_bsd_block_until = {BLINKER_LEFT: 0.0, BLINKER_RIGHT: 0.0}
     self.atc_bsd_echo_side = BLINKER_NONE
@@ -414,11 +415,17 @@ class DesireHelper:
         self.keepRightLaneTime = 30
     if self.frame % 100 == 0:
       self.laneChangeNeedTorque = self.params.get_int("LaneChangeNeedTorque")
-      self.right_pre_lane_distance = right_lane_change_distance(self.params, highway=True)
-      self.stock_right_pre_lane_distance = right_lane_change_distance(self.params, highway=True, stock_navi=True)
       self.atcPreLaneChange = self.params.get_bool("AtcPreLaneChange")
+      self.atcPreLaneChangeDistance = self._get_clamped_int_param(
+        "AtcPreLaneChangeDistance", int(ATC_PRE_LANE_MAX_DIST_M), 0, int(ATC_PRE_LANE_MAX_SCALED_DIST_M))
+      self.atcCityPreLaneChangeDistance = self._get_clamped_int_param(
+        "AtcCityPreLaneChangeDistance", int(CITY_PRE_LANE_MAX_DIST_M), 0, 1000)
       self.vehicleNaviAtcSeparateSettings = self.params.get_bool("VehicleNaviAtcSeparateSettings")
       self.vehicleNaviAtcPreLaneChange = self.params.get_bool("VehicleNaviAtcPreLaneChange")
+      self.vehicleNaviAtcPreLaneChangeDistance = self._get_clamped_int_param(
+        "VehicleNaviAtcPreLaneChangeDistance", int(ATC_PRE_LANE_MAX_DIST_M), 0, int(ATC_PRE_LANE_MAX_SCALED_DIST_M))
+      self.vehicleNaviAtcCityPreLaneChangeDistance = self._get_clamped_int_param(
+        "VehicleNaviAtcCityPreLaneChangeDistance", int(CITY_PRE_LANE_MAX_DIST_M), 0, 1000)
       self.laneChangeBsd = self.params.get_int("LaneChangeBsd")
       self.laneLineCheck = self.params.get_int("LaneLineCheck")
       self.lane_type_on = lane_marking.rate_of(self.params) > 0
@@ -426,6 +433,13 @@ class DesireHelper:
       self.blinkerLatchedTurn = self.params.get_int("BlinkerLatchedTurn") * CV.KPH_TO_MS
       self.laneChangeLeverWait = self.params.get_bool("LaneChangeLeverWait")
       self.kick_model = self.params.get_bool("CanfdBlinkerKick") and self.params.get_int("CanfdBlinkerKickModelMode") != 1
+
+  def _get_clamped_int_param(self, key: str, default: int, min_val: int, max_val: int) -> int:
+    try:
+      value = int(self.params.get_int(key))
+    except Exception:
+      return default
+    return max(min_val, min(max_val, value))
 
   def _check_desire_state(self, modeldata, carstate, maneuver_type):
     desire_state = modeldata.meta.desireState
@@ -1491,9 +1505,12 @@ class DesireHelper:
     return 0, 0
 
   @staticmethod
-  def _atc_pre_lane_distance(lanes_needed):
-    return min(ATC_PRE_LANE_MAX_SCALED_DIST_M,
-               ATC_PRE_LANE_MAX_DIST_M + max(0, lanes_needed - 1) * ATC_PRE_LANE_EXTRA_LANE_DIST_M)
+  def _atc_pre_lane_distance(lanes_needed, base_distance=ATC_PRE_LANE_MAX_DIST_M):
+    base = max(0.0, float(base_distance))
+    if base <= 0.0:
+      return 0.0
+    cap = max(base, ATC_PRE_LANE_MAX_SCALED_DIST_M)
+    return min(cap, base + max(0, lanes_needed - 1) * ATC_PRE_LANE_EXTRA_LANE_DIST_M)
 
   def _right_exit_blocks_left_overtake(self, cs, nav):
     if not self._controlled_access_road(cs):
@@ -1502,14 +1519,17 @@ class DesireHelper:
     if atc_type not in ("fork right", "atc right", "fork"):
       return False
     lane, count = self._effective_highway_lane_position(cs)
+    stock_atc_settings = self.vehicleNaviAtcSeparateSettings and getattr(nav, "vehicleNaviAtcActive", False)
+    configured_dist = self.vehicleNaviAtcPreLaneChangeDistance if stock_atc_settings else self.atcPreLaneChangeDistance
     # Reserve room to regain the exit lane after passing, plus time for the pass itself.
-    prep_after_pass = self._atc_pre_lane_distance(count - lane + 1)
+    prep_after_pass = self._atc_pre_lane_distance(
+      count - lane + 1, base_distance=max(float(configured_dist), ATC_PRE_LANE_MAX_DIST_M))
     distance = float(getattr(nav, "xDistToTurn", 0.0) or 0.0)
     return 0 < distance <= prep_after_pass + max(0.0, cs.vEgo) * LANE_CHANGE_TIME_MAX
 
-  def _atc_pre_lane_direction(self, carstate, carrotMan, lateral_active, pre_lane_enabled, right_distance):
+  def _atc_pre_lane_direction(self, carstate, carrotMan, lateral_active, pre_lane_enabled, max_distance=ATC_PRE_LANE_MAX_DIST_M):
     """Side to move toward ahead of a freeway fork/exit, or BLINKER_NONE once already in the last lane there."""
-    if not pre_lane_enabled or not lateral_active or not self._controlled_access_road(carstate):
+    if not pre_lane_enabled or not lateral_active or max_distance <= 0 or not self._controlled_access_road(carstate):
       return BLINKER_NONE
     atc_type = str(getattr(carrotMan, "atcType", ""))
     if atc_type.endswith(" canceled"):
@@ -1524,14 +1544,7 @@ class DesireHelper:
     if not count and self._is_last_lane(self.left if left else self.right):
       return BLINKER_NONE
 
-    max_dist = right_distance
-    if left:
-      if not count:
-        lane, _ = self._effective_highway_lane_position(carstate)
-      elif 0 < getattr(carstate, "vehicleNaviMappedLaneCount", 0) < lane:
-        lane = 0  # No extra lookahead for a camera lane outside the mapped road.
-      max_dist = self._atc_pre_lane_distance(lane - 1)
-    if not 0 < float(getattr(carrotMan, "xDistToTurn", 0) or 0) <= max_dist:
+    if not 0 < float(getattr(carrotMan, "xDistToTurn", 0) or 0) <= float(max_distance):
       return BLINKER_NONE
     return BLINKER_LEFT if left else BLINKER_RIGHT
 
@@ -1568,7 +1581,7 @@ class DesireHelper:
       if oem_bsd[direction] and (direction == nav_side or now < until):
         self.atc_bsd_block_until[direction] = now + ATC_OEM_BSD_CLEAR_S
 
-  def _city_pre_lane_direction(self, cs, nav, radar, enabled):
+  def _city_pre_lane_direction(self, cs, nav, radar, enabled, max_distance=CITY_PRE_LANE_MAX_DIST_M):
     turn = getattr(nav, "atcType", "")
     if turn not in ("turn left prepare", "turn right prepare", "turn left", "turn right"):
       self.city_pre_lane_start = 0
@@ -1578,8 +1591,8 @@ class DesireHelper:
     lane, count = self._navi_lane_position(cs)
     dist = float(getattr(nav, "xDistToTurn", 0) or 0)
     min_dist = 0.0 if turn.endswith(" prepare") else CITY_PRE_LANE_MIN_DIST_M
-    if not (enabled and count > 0 and not self._controlled_access_road(cs) and
-            getattr(nav, "xTurnInfo", 0) == direction and min_dist < dist <= CITY_PRE_LANE_MAX_DIST_M and
+    if not (enabled and max_distance > 0 and count > 0 and not self._controlled_access_road(cs) and
+            getattr(nav, "xTurnInfo", 0) == direction and min_dist < dist <= float(max_distance) and
             lane != (1 if left else count)):
       return BLINKER_NONE
 
@@ -2007,11 +2020,18 @@ class DesireHelper:
                                          carrotMan, driver_enabled, stalk_press, remote)
     stock_atc_settings = self.vehicleNaviAtcSeparateSettings and getattr(carrotMan, "vehicleNaviAtcActive", False)
     pre_lane_enabled = self.vehicleNaviAtcPreLaneChange if stock_atc_settings else self.atcPreLaneChange
-    right_distance = self.stock_right_pre_lane_distance if stock_atc_settings else self.right_pre_lane_distance
-    pre_lane_direction = self._atc_pre_lane_direction(carstate, carrotMan, lateral_active, pre_lane_enabled, right_distance)
+    pre_lane_distance = (
+      self.vehicleNaviAtcPreLaneChangeDistance if stock_atc_settings else self.atcPreLaneChangeDistance
+    )
+    city_pre_lane_distance = (
+      self.vehicleNaviAtcCityPreLaneChangeDistance if stock_atc_settings else self.atcCityPreLaneChangeDistance
+    )
+    pre_lane_direction = self._atc_pre_lane_direction(
+      carstate, carrotMan, lateral_active, pre_lane_enabled, pre_lane_distance)
     city_direction = self._city_pre_lane_direction(
       carstate, carrotMan, radarState, pre_lane_enabled and atc_valid and lateral_active and
-      not below_lane_change_speed and not trailer_maneuver_blocked and not driver_enabled)
+      not below_lane_change_speed and not trailer_maneuver_blocked and not driver_enabled,
+      max_distance=city_pre_lane_distance)
     if city_direction != BLINKER_NONE:
       pre_lane_direction = city_direction
     atc_st, atc_enabled = self._update_atc_blinker(carrotMan, driver_st, remote, pre_lane_direction)

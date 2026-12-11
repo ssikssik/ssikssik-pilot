@@ -54,6 +54,7 @@ BO_ 868 EV4_RX_364: 32 XXX
 BO_ 896 EV4_RX_380: 24 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
  SG_ RX_SEQUENCE : 16|8@1+ (1,0) [0|255] "" XXX
+ SG_ ADDITIONAL_SIGN_CODE_RAW : 80|8@1+ (1,0) [0|255] "" XXX
 
 BO_ 917 EV4_RX_395: 32 XXX
  SG_ YAW_RATE_LIMITED : 78|14@1- (0.01,0) [-40.96|40.96] "deg/s" XXX
@@ -80,6 +81,8 @@ CM_ SG_ 272 STEERING_ANGLE "Matches 0x125 STEERING_ANGLE with about 10 ms delay.
 CM_ BO_ 752 "Display fields match bus 2 SCC_CONTROL (0x1A0) in recorded EV4 traffic. Changes can arrive at different times on the two buses.";
 CM_ SG_ 752 VSetDis "Cluster speed units. Raw 255 is not a speed.";
 CM_ SG_ 752 HUD_LEAD_INFO "Observed codes 0, 1 and 2. Width inferred from SCC_CONTROL.";
+
+CM_ SG_ 896 ADDITIONAL_SIGN_CODE_RAW "Byte 10 matches the bus 0 0x1FA additional sign code. Bit 4 is set in multiple codes. Individual sign meanings are unverified.";
 
 VAL_ 256 STEERING_ANGLE -32768 "Out of range";
 VAL_ 256 GEAR 0 "P" 5 "D" 6 "N" 7 "R";
