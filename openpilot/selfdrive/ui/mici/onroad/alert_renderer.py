@@ -7,7 +7,7 @@ import random
 import string
 from dataclasses import dataclass
 from openpilot.cereal import messaging, log, car
-from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.ui_state import NEW_UI_WAYON, ui_state
 from openpilot.common.filter_simple import BounceFilter, FirstOrderFilter
 from openpilot.system.hardware import TICI
 from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignment
@@ -138,6 +138,10 @@ class AlertRenderer(Widget):
       # NewUi 2/3 (clock, robot face): no parking/hold timer over the face, and not the low-priority notice it
       # would have covered either. The timers keep counting; other and critical alerts still show.
       alert = timer = None
+    elif (timer is not None and ui_state.new_ui_mode == NEW_UI_WAYON
+          and ui_state.sm['carState'].gearShifter == car.CarState.GearShifter.park):
+      # Keep the Wayon camera visible in Park. A pending vehicle alert still renders normally.
+      timer = None
     if alert is not None and getattr(ui_state, "robot_ui", False) and alert.status == AlertStatus.normal:
       # The face conveys routine notices. Driver prompts and critical alerts keep their normal priority.
       alert = None

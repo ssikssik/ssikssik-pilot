@@ -86,7 +86,7 @@ def make_renderer(monkeypatch):
   ss = SimpleNamespace(enabled=False, active=False)
   ns['car'].CarControl.Actuators = SimpleNamespace(LongControlState=SimpleNamespace(stopping='stopping'))
   ns['car'].CarState = SimpleNamespace(GearShifter=SimpleNamespace(
-    **{gear: gear for gear in ('drive', 'sport', 'low', 'eco', 'manumatic')}))
+    **{gear: gear for gear in ('park', 'drive', 'sport', 'low', 'eco', 'manumatic')}))
 
   class SM(dict):
     valid = dict.fromkeys(('carState', 'selfdriveState', 'carControl'), True)
@@ -95,7 +95,8 @@ def make_renderer(monkeypatch):
     recv_time = dict.fromkeys(('carState', 'selfdriveState', 'carControl'), 10.0)
 
   sm = SM(carState=cs, carControl=cc, selfdriveState=ss)
-  ns['ui_state'] = SimpleNamespace(sm=sm, started=True, started_frame=100)
+  ns['NEW_UI_WAYON'] = 1
+  ns['ui_state'] = SimpleNamespace(sm=sm, started=True, started_frame=100, new_ui_mode=0)
   monkeypatch.setattr(ns['time'], 'monotonic', lambda: 10.)
   renderer._status_timers = StatusTimers()
   renderer._last_started_frame = 100
@@ -115,6 +116,39 @@ def set_commanded_hold(sm):
   sm['carControl'].enabled = sm['carControl'].longActive = True
   sm['carControl'].actuators.longControlState = 'stopping'
   sm['carControl'].actuators.accel = -.507
+
+
+@pytest.mark.parametrize('parking_brake,kind', [(True, 'parking'), (False, 'hold')])
+def test_wayon_park_hides_stop_timer_and_drive_restores_it(monkeypatch, parking_brake, kind):
+  from openpilot.cereal import car
+
+  renderer, ns, _, sm, draws = make_renderer(monkeypatch)
+  ns['car'] = car
+  cs = car.CarState.new_message(standstill=True, parkingBrake=parking_brake, brakeHoldActive=True)
+  renderer.get_alert = lambda _: None
+  for mode, gear, visible in ((1, 'drive', True), (1, 'park', False), (0, 'park', True), (1, 'drive', True)):
+    cs.gearShifter = gear
+    sm['carState'] = cs.as_reader()
+    ns['ui_state'].new_ui_mode = mode
+    draws.clear()
+    assert renderer.will_render() == (None, True)
+    assert renderer.timer_visible is visible
+    assert renderer._render(renderer.rect) is visible
+    assert [timer.kind for _, timer, *_ in draws] == ([kind] if visible else [])
+
+
+@pytest.mark.parametrize('event,status', [('parkBrake/noEntry', 'normal'), ('brakeHold/warning', 'userPrompt'),
+                                         ('controlsMismatch/immediateDisable', 'critical')])
+def test_wayon_park_keeps_vehicle_alerts(monkeypatch, event, status):
+  renderer, ns, cs, _, draws = make_renderer(monkeypatch)
+  ns['ui_state'].new_ui_mode = 1
+  cs.gearShifter, cs.parkingBrake, cs.brakeHoldActive = 'park', True, True
+  alert = ns['Alert']('차량 경고', size=1, status=getattr(ns['AlertStatus'], status), alert_type=event)
+  renderer.get_alert = lambda _: alert
+  assert renderer.will_render() == (alert, False)
+  assert not renderer.timer_visible
+  renderer._render(renderer.rect)
+  assert not draws and renderer._alert_text1_label.text == alert.text1
 
 
 def test_stopped_active_longitudinal_hold_without_stock_hold_signal(monkeypatch):
