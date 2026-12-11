@@ -94,7 +94,7 @@ globalThis.CarrotIntroI18n = {
     p1d: "On ADAS or radar · corner radar too",
 
     p2: "Camera long",
-    p2d: "On the camera only · CarrotPilot drives accel",
+    p2d: "On the camera only · ssikssik pilot drives accel",
 
     p3: "Stock",
     p3d: "Stock SCC drives accel · steering only",
@@ -142,7 +142,7 @@ globalThis.CarrotIntroI18n = {
     p1d: "接至 ADAS 或雷达 · 含角雷达",
 
     p2: "摄像头纵向",
-    p2d: "仅接至摄像头 · 当根领航负责加减速",
+    p2d: "仅接至摄像头 · ssikssik pilot 负责加减速",
 
     p3: "原厂",
     p3d: "加减速交给原厂 SCC · 仅转向",
