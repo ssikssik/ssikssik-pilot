@@ -1,38 +1,114 @@
-name: Sync Upstream
+name: Follow carrot-ssikssik
 
 on:
-  # Upstream merges are deliberate maintenance operations.
   workflow_dispatch:
-    inputs:
-      source_repository:
-        description: "Upstream repository (owner/repository)"
-        required: true
-        type: string
-      target_branch:
-        description: "Branch to synchronize (must also exist in the source repository)"
-        required: true
-        type: string
+  schedule:
+    - cron: '17 */6 * * *'
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: follow-carrot-ssikssik
+  cancel-in-progress: false
+
+env:
+  SOURCE_URL: https://github.com/ssikssik/openpilot.git
 
 jobs:
-  sync:
+  compare:
+    if: github.repository == 'ssikssik/ssikssik-pilot' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    outputs:
+      source: ${{ steps.refs.outputs.source }}
+      merged: ${{ steps.refs.outputs.merged }}
     steps:
-      - name: Validate explicit synchronization target
+      - id: refs
         env:
-          SOURCE_REPOSITORY: ${{ inputs.source_repository }}
-          TARGET_BRANCH: ${{ inputs.target_branch }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ ! "$SOURCE_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-            echo "::error::Specify a valid upstream owner/repository."
-            exit 1
+          source=$(git ls-remote --exit-code "$SOURCE_URL" refs/heads/carrot-ssikssik | cut -f1)
+          [[ "$source" =~ ^[0-9a-f]{40}$ ]]
+          # A new upstream commit may not yet exist in the independent repository.
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$source...$GITHUB_SHA" --jq .status 2>/dev/null || true)
+          merged=false
+          if [[ "$status" == ahead || "$status" == identical ]]; then merged=true; fi
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+          echo "merged=$merged" >> "$GITHUB_OUTPUT"
+          echo "Source $source, target $GITHUB_SHA, already integrated: $merged"
+
+  verify:
+    needs: compare
+    if: needs.compare.outputs.merged != 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SOURCE: ${{ needs.compare.outputs.source }}
+    outputs:
+      tree: ${{ steps.merge.outputs.tree }}
+      changed: ${{ steps.merge.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - id: merge
+        name: Merge and check ssikssik-pilot integrations
+        run: |
+          git fetch --no-tags --filter=blob:none "$SOURCE_URL" "$SOURCE"
+          changed=false
+          if ! git merge-base --is-ancestor "$SOURCE" HEAD; then
+            git -c user.name=CI -c user.email=ci@localhost merge --no-ff --no-commit "$SOURCE"
+            changed=true
           fi
-          git check-ref-format --branch "$TARGET_BRANCH"
-      - name: Sync upstream without forcing divergent history
+          git diff --cached --check
+          git diff --cached --exit-code HEAD -- .github/workflows tools/agnos/c4_bluetooth jetlink_repo \
+            tools/jetlink/build-jetson.sh tools/jetlink/ssikssik_wifi.py openpilot/jetlink_{adapter,models,wifi}.py
+          echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Check EV4 steering, ATC, Jetlink Wi-Fi and comma 4 Bluetooth
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SOURCE_REPOSITORY: ${{ inputs.source_repository }}
-          TARGET_BRANCH: ${{ inputs.target_branch }}
-        run: gh repo sync "$GITHUB_REPOSITORY" --source "$SOURCE_REPOSITORY" --branch "$TARGET_BRANCH"
+          PYTHONPATH: .:opendbc_repo:tools/jetlink
+          CARROT_NATIVE_CPU: '0'
+        run: |
+          pip install pytest pytest-subtests numpy pycapnp cffi setproctitle requests pycryptodome zstandard pyserial parameterized jeepney pyzmq cryptography
+          python - <<'PYTHON'
+          from opendbc.car.hyundai.values import CAR, CarControllerParams, steering_angle_max
+
+          assert CarControllerParams.ANGLE_LIMITS.STEER_ANGLE_MAX == 175
+          assert all(steering_angle_max(CAR.KIA_EV4, speed) == 175 for speed in (0, 5, 15, 35))
+          PYTHON
+          bash tools/agnos/c4_bluetooth/test-slots.sh
+          python tools/signal_validation/run.py \
+            openpilot/selfdrive/controls/tests/test_atc_dashed_lane.py \
+            openpilot/selfdrive/controls/tests/test_desire_helper.py \
+            opendbc_repo/opendbc/car/hyundai/tests/test_aprk_blinkers.py \
+            openpilot/selfdrive/modeld/tests/test_ssikssik_jetlink_wifi.py \
+            openpilot/system/tests/test_c3_agnos_manifest.py
+
+  publish:
+    needs: [compare, verify]
+    if: needs.verify.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      SOURCE: ${{ needs.compare.outputs.source }}
+      TESTED_TREE: ${{ needs.verify.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          sparse-checkout: .github/workflows
+      - name: Publish the exact tree that passed verification
+        run: |
+          git fetch --no-tags --filter=blob:none "$SOURCE_URL" "$SOURCE"
+          tree=$(git merge-tree --write-tree "$GITHUB_SHA" "$SOURCE")
+          [[ "$tree" == "$TESTED_TREE" ]]
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          commit=$(git commit-tree "$tree" -p "$GITHUB_SHA" -p "$SOURCE" -m "Merge ssikssik/openpilot:carrot-ssikssik into main")
+          git push origin "$commit:refs/heads/main"
