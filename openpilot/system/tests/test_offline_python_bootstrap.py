@@ -53,6 +53,15 @@ def test_optional_shapely_dependency_is_available_for_agnos_19() -> None:
   assert "Name: shapely" in _wheel_metadata(wheels[0])
 
 
+def test_comma_four_raylib_wheel_supports_egl() -> None:
+  _assert_locked_wheels({"comma_deps_raylib": "6.0.0.1.post103"})
+  wheel = next((Path(BASEDIR) / "third_party/wheels").glob("comma_deps_raylib-*aarch64.whl"))
+  with zipfile.ZipFile(wheel) as archive:
+    backend = next(name for name in archive.namelist() if name.endswith("/raylib/_raylib_cffi_comma.abi3.so"))
+    binary = archive.read(backend)
+    assert b"libEGL.so.1\0" in binary and b"eglCreateContext\0" in binary
+
+
 def test_xiaoge_opencv_dependency_is_available_offline() -> None:
   _assert_locked_wheels({"opencv_python_headless": "4.13.0.92"})
   wheel_dir = Path(BASEDIR) / "third_party/wheels"
