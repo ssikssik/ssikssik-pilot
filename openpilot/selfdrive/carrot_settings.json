@@ -428,6 +428,37 @@
           ]
         },
         {
+          "id": "VEH_INDICATORS",
+          "ko": "깜빡이",
+          "en": "Indicators",
+          "zh": "转向灯",
+          "groups": [
+            {
+              "id": "INDICATOR_AUTO",
+              "ko": "자동 깜빡이",
+              "en": "Automatic Indicators",
+              "zh": "自动转向灯",
+              "params": [
+                "AutoBlinkerControl",
+                "ManualLaneChangeIndicator",
+                "ManualTurnIndicator",
+                "ModelDesireIndicator",
+                "ModelPathIndicator"
+              ]
+            },
+            {
+              "id": "INDICATOR_OUTPUT",
+              "ko": "차선변경 깜빡이 출력",
+              "en": "Lane Change Indicator Output",
+              "zh": "变道转向灯输出",
+              "params": [
+                "CanfdBlinkerKick",
+                "CanfdBlinkerKickMode"
+              ]
+            }
+          ]
+        },
+        {
           "id": "VEH_RADAR",
           "ko": "레이더",
           "en": "Radar",
@@ -757,22 +788,7 @@
               "en": "[CAN-FD·CAN] Kick — blink when steering across a lane line",
               "zh": "[CAN-FD·CAN] Kick — 转向越过车道线时闪烁",
               "params": [
-                "CanfdBlinkerKick",
-                "CanfdBlinkerKickMode",
                 "CanfdBlinkerKickModelMode"
-              ]
-            },
-            {
-              "id": "LAB_BLINKER_EXT",
-              "ko": "[CAN-FD] 외부장치 Jetson·B1",
-              "en": "[CAN-FD] External device Jetson·B1",
-              "zh": "[CAN-FD] 外部设备 Jetson·B1",
-              "params": [
-                "AutoBlinkerControl",
-                "ManualLaneChangeIndicator",
-                "ManualTurnIndicator",
-                "ModelDesireIndicator",
-                "ModelPathIndicator"
               ]
             },
             {

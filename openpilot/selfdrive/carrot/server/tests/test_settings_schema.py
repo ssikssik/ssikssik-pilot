@@ -532,6 +532,20 @@ def test_atc_is_directly_accessible_and_stock_settings_source_is_first(settings)
   assert placements["AutoTurnControlRightLaneChange"][:2] == ("SSIKSSIK", "ATC_GENERAL")
 
 
+def test_shared_indicator_settings_are_listed_under_vehicle(settings):
+  _, by_name, _ = group_index(settings)
+  categories = build_menu_categories(settings, by_name)
+  placements = {name: (category["id"], group["id"], section["id"])
+                for category in categories for group in category["groups"]
+                for section in group["sections"] for name in section["items"]}
+  for name in ("AutoBlinkerControl", "ManualLaneChangeIndicator", "ManualTurnIndicator",
+               "ModelDesireIndicator", "ModelPathIndicator"):
+    assert placements[name] == ("VEHICLE", "VEH_INDICATORS", "INDICATOR_AUTO")
+  for name in ("CanfdBlinkerKick", "CanfdBlinkerKickMode"):
+    assert placements[name] == ("VEHICLE", "VEH_INDICATORS", "INDICATOR_OUTPUT")
+  assert placements["CanfdBlinkerKickModelMode"] == ("SSIKSSIK", "LAB_BLINKER", "LAB_BLINKER_KICK")
+
+
 def test_vehicle_navi_can_control_exposes_route_filter_modes(settings, params):
   by_name = {p["name"]: p for p in params}
   control = by_name["VehicleNaviCanControl"]
