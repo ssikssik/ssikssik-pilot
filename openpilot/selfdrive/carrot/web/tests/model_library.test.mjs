@@ -5,7 +5,11 @@ class Element {
   constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.events = {}; }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
-  setAttribute() {}
+  setAttribute(key, value) { (this.attributes ||= {})[key] = value; }
+  querySelectorAll(selector) {
+    const tags = selector.split(', ');
+    return this.children.flatMap(child => [...(tags.includes(child.tag) ? [child] : []), ...child.querySelectorAll(selector)]);
+  }
   showModal() { this.open = true; }
   close() { this.open = false; }
   addEventListener(name, callback) { this.events[name] = callback; }
@@ -139,4 +143,47 @@ test('internal choices are independent, show pending state and survive polling w
   await saving;
   assert.ok(editor.children.some(e => /Cheddar → CD210/.test(e.textContent || '')));
   assert.equal(root.querySelector('strong').textContent, 'Flip Flop');
+});
+
+test('Jetson choices appear first and unlock when offroad with USB enabled', async t => {
+  const old = { document: globalThis.document, postJson: globalThis.postJson };
+  t.after(() => Object.assign(globalThis, old));
+  const { root, editor } = setupDocument();
+  const models = [...data.models, { id: 'light-speed', name: 'Light speed' }, { id: 'light-speed-2', name: 'Light speed 2' }];
+  const orin_models = Array.from({ length: 39 }, (_, i) => {
+    const sha = (i + 1).toString(16).padStart(64, '0');
+    return [sha, `Model ${i + 1}`, sha];
+  });
+  const payload = { ...data, models, orin_models, orin_model: orin_models[5][0], orin_enabled: true, orin_editable: false };
+  renderLibrary(payload);
+  const [jetson, egpu] = editor.querySelectorAll('select');
+  assert.equal(jetson.attributes['aria-label'], 'Jetson models (39)');
+  assert.deepEqual(jetson.children.map(e => [e.value, e.textContent]), orin_models.map(([id, name]) => [id, name]));
+  assert.equal(jetson.value, payload.orin_model);
+  assert.equal(root.querySelector('strong').textContent, 'Jetson · Model 6');
+  assert.equal(egpu.attributes['aria-label'], 'eGPU models · next boot (4)');
+  assert.deepEqual(egpu.children.map(e => e.value), models.map(m => m.id));
+  assert.ok(jetson.disabled);
+  renderLibrary({ ...payload, orin_enabled: false, orin_editable: true });
+  assert.ok(editor.querySelector('select').disabled);
+  const editable = { ...payload, orin_editable: true };
+  renderLibrary(editable);
+  const calls = [];
+  globalThis.postJson = async (url, body) => {
+    calls.push({ url, body });
+    return { library: { ...editable, orin_model: body.model } };
+  };
+  for (const [id] of orin_models) {
+    const select = editor.querySelector('select');
+    assert.ok(!select.disabled);
+    select.value = id;
+    await select.events.change();
+    assert.equal(editor.querySelector('select').value, id);
+    assert.equal(editor.querySelectorAll('select')[1].value, data.selected);
+  }
+  assert.deepEqual(calls, orin_models.map(([id]) => ({ url: '/api/egpu/model/library', body: { action: 'orin', model: id } })));
+  const firstOnly = { ...editable, orin_model: orin_models[0][0], orin_models: orin_models.slice(0, 1) };
+  renderLibrary(firstOnly);
+  renderLibrary({ ...firstOnly, orin_models });
+  assert.equal(editor.querySelector('select').children.length, 39);
 });
