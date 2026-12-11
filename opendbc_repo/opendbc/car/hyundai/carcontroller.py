@@ -749,6 +749,8 @@ class CarController(CarControllerBase):
       self.aprk_state, self.aprk_buses = (APRK_FAILED if want else APRK_IDLE), ()
       return ret + restore
 
+    if spas and self.CP.carFingerprint == CAR.KIA_EV4 and abs(CS.out.steeringAngleDeg) > self.params.ANGLE_LIMITS.STEER_ANGLE_MAX:
+      return give_back()
     if not want:
       ret = give_back()
     elif self.aprk_state != APRK_IDLE and spas2_only != self.aprk_spas2_only:
@@ -826,6 +828,9 @@ class CarController(CarControllerBase):
         else:
           target = clip_float(self.spas_steer_test, -STEER_ANGLE_TEST_MAX, STEER_ANGLE_TEST_MAX)
           self.spas_angle = rate_limit(target, self.spas_angle, -SPAS_STEER_RATE, SPAS_STEER_RATE)
+        if self.CP.carFingerprint == CAR.KIA_EV4:
+          limit = self.params.ANGLE_LIMITS.STEER_ANGLE_MAX
+          self.spas_angle = clip_float(self.spas_angle, -limit, limit)
         return ret + hyundaicanfd.create_spas_steer(self.packer, self.CAN, mode, self.spas_angle)
       if (haz_mode == 3 and self.hazard_shot_sent and not self.aprk_acked and self.blinker_kick_mode == 1 and
           self.frame - self.hazard_shot_frame < HAZARD_SHOT_HOLD_FRAMES):
@@ -1142,6 +1147,9 @@ class CarController(CarControllerBase):
       apply_angle = rate_limit(target, self.apply_angle_last, -STEER_ANGLE_TEST_RATE, STEER_ANGLE_TEST_RATE)
       steering_authority = self.angle_max_torque
 
+    if angle_control and self.CP.carFingerprint == CAR.KIA_EV4:
+      limit = self.params.ANGLE_LIMITS.STEER_ANGLE_MAX
+      apply_angle = clip_float(apply_angle, -limit, limit)
     self.apply_angle_last = apply_angle
 
     # Hold torque with induced temporary fault when cutting the actuation bit

@@ -1,0 +1,166 @@
+--- a/JetlinkKit/Sources/JetlinkServer/ModelSpec.swift
++++ b/JetlinkKit/Sources/JetlinkServer/ModelSpec.swift
+@@ -159,5 +159,6 @@
+     if stateful {
+       // the pulse is the graph's own input
+-      return [NamedShape("desire", [(input("desire") ?? []).reduce(1, *)])] + scalars
++      let nav = input("navigation").map { [NamedShape("navigation", $0)] } ?? []
++      return [NamedShape("desire", [(input("desire") ?? []).reduce(1, *)])] + scalars + nav
+     }
+     let dp = input("desire_pulse") ?? [0, 0, 0]
+--- a/JetlinkKit/Sources/JetlinkServer/Queues.swift
++++ b/JetlinkKit/Sources/JetlinkServer/Queues.swift
+@@ -474,4 +474,20 @@
+   /// an engine that casts on the device.
+   private let frame: StagingTarget
++  private let map: StagingTarget?
++  private var hasMap = false
++  var takesMap: Bool { map != nil }
++
++  // No flag means clear. Only a reliable stream can explicitly reuse a map.
++  func routeMap(_ bytes: UnsafeRawPointer?, reuse: Bool = false) -> Bool {
++    guard let map else { return bytes == nil && !reuse }
++    if reuse { return bytes == nil && hasMap }
++    if let bytes {
++      Stage.store(u8: bytes, count: 65536, into: map.pointer, as: map.type)
++    } else if hasMap {
++      map.pointer.initializeMemory(as: UInt8.self, repeating: 0, count: 65536 * map.type.size)
++    }
++    hasMap = bytes != nil
++    return true
++  }
+   private let scalars: [(offset: Int, count: Int, target: StagingTarget)]
+
+@@ -488,4 +504,16 @@
+     try engine.loopState(pairs)
+     frame = try StagingTarget(engine, ModelConstants.statefulFrame)
++    if spec.input("nav_map") != nil || spec.input("navigation") != nil {
++      guard spec.input("nav_map") == [1, 1, 256, 256], spec.input("navigation") == [1, 47],
++        engine.inputs["nav_map"]?.count == 65536, engine.inputs["navigation"]?.count == 47,
++        let pixels = engine.inputs["nav_map"]?.type, [.uint8, .float, .float16].contains(pixels),
++        let turn = engine.inputs["navigation"]?.type, [.float, .float16].contains(turn)
++      else { throw StagingError.missingInput("N16 map or maneuver layout") }
++      let target = try StagingTarget(engine, "nav_map")
++      target.pointer.initializeMemory(as: UInt8.self, repeating: 0, count: 65536 * target.type.size)
++      map = target
++    } else {
++      map = nil
++    }
+     scalars = try spec.packedLayout.map { ($0.range.lowerBound * 4, $0.range.count, try StagingTarget(engine, $0.name)) }
+   }
+@@ -493,8 +521,8 @@
+   func reset() {
+     engine.resetState()
+-  }
+-
+-  /// Nothing: the graph's state is not the client's; RESET_QUEUES clears it.
+-  func newClient() {}
++    _ = routeMap(nil)
++  }
++
++  func newClient() { _ = routeMap(nil) }
+
+   /// Nothing: the graph keeps its hidden state itself.
+@@ -513,5 +541,6 @@
+   func frameStaged() throws -> Bool {
+     do {
+-      return try engine.runAhead()
++      // A split engine could read navigation before this request arrives.
++    return takesMap ? false : try engine.runAhead()
+     } catch {
+       // the request's run() starts the trunk itself
+--- a/JetlinkKit/Sources/JetlinkServer/Session.swift
++++ b/JetlinkKit/Sources/JetlinkServer/Session.swift
+@@ -29,4 +29,5 @@
+   /// The name the comma's hello gave, for the link event.
+   private var helloName: String?
++  private var acceptsN16 = false
+   /// Hears the link event when the session announces it (`first`), and
+   /// again when a later hello changes its medium or name.
+@@ -321,4 +322,5 @@
+       log.info("session handed from \(previous) to \(self.who)")
+     }
++    acceptsN16 = hello?["ssik_n16"] as? Int == 1
+     greeted = true
+     lastSeq = message.seq
+@@ -356,4 +358,5 @@
+       // sends them only to a server that says so.
+       "frame_parts": true,
++      "ssik_n16": 1,
+     ]
+     for (key, value) in host.backend.describe() {
+@@ -555,5 +558,13 @@
+     let flags = Wire.Flag(rawValue: UInt32(littleEndian: base.loadUnaligned(fromByteOffset: 4, as: UInt32.self)))
+     let streamed = flags.contains(.framePreloaded)
+-    let fixed = layout.requestBytes - (streamed ? layout.warpedBytes : 0)
++    let hasMap = flags.contains(.navMap)
++    let reuse = flags.contains(.reuseMap)
++    let loop = loaded.staging as? StateLoop
++    if loop?.takesMap == true && !acceptsN16 { return InferReply(frameID: frameID, status: .badShape) }
++    if (hasMap || reuse) && (loop?.takesMap != true || (reuse && (hasMap || message.viaDatagram || flags.contains(.resetQueues)))) {
++      return InferReply(frameID: frameID, status: .badShape)
++    }
++    let mapOffset = layout.requestBytes - (streamed ? layout.warpedBytes : 0)
++    let fixed = mapOffset + (hasMap ? 65536 : 0)
+     guard message.payload.count == fixed || (streamed && message.payload.count >= fixed + Pinned.framePartSize) else {
+       // The offsets below come from the spec, not the wire: a client on
+@@ -574,4 +585,7 @@
+     if flags.contains(.resetQueues) {
+       loaded.staging.reset()
++    }
++    if let loop, loop.takesMap, !loop.routeMap(hasMap ? base + mapOffset : nil, reuse: reuse) {
++      return InferReply(frameID: frameID, status: .badShape)
+     }
+     let warped = base + Wire.inferReqSize
+--- a/JetlinkKit/Sources/JetlinkServer/WireProtocol.swift
++++ b/JetlinkKit/Sources/JetlinkServer/WireProtocol.swift
+@@ -132,4 +132,7 @@
+     /// On INFER_REQ: the frame came as FRAME_PARTs; the payload has no image.
+     public static let framePreloaded = Flag(rawValue: 1 << 3)
++    /// ssik_n16 v1. The 64 KiB route follows the packed floats, before any final frame pieces.
++    public static let navMap = Flag(rawValue: 1 << 4)
++    public static let reuseMap = Flag(rawValue: 1 << 5)
+     /// One pad byte follows the payload; see packetMultiple.
+     public static let padded = Flag(rawValue: 1 << 7)
+--- /dev/null
++++ b/JetlinkKit/Tests/JetlinkServerTests/N16Tests.swift
+@@ -0,0 +1,39 @@
++import Foundation
++import Testing
++@testable import JetlinkServer
++
++@Suite("N16 USB")
++struct N16Tests {
++  @Test("Map, maneuver and state buffers are separate", arguments: [ElementType.float16, .float, .uint8])
++  func mapInputs(_ type: ElementType) throws {
++    let inputs = [
++      NamedShape("new_img", [2, 6, 2, 2]), NamedShape("desire", [8]), NamedShape("traffic_convention", [1, 2]),
++      NamedShape("action_t", [1, 2]), NamedShape("state_img_q", [1]), NamedShape("navigation", [1, 47]),
++      NamedShape("nav_map", [1, 1, 256, 256]),
++    ]
++    let spec = ModelSpec(sha256: String(repeating: "a", count: 64), nbytes: 12, frameSkip: 4, inputShapes: inputs,
++                         outputShapes: [NamedShape("next_state_img_q", [1])], outputSlices: [], checkpoint: nil)
++    let engine = StagingEngine(inputs.map { TensorSpec(name: $0.name, type: $0.name == "nav_map" ? type : .float, shape: $0.shape) })
++    let stage = try StateLoop(spec: spec, engine: engine)
++    #expect(spec.packedCount == 59)
++    #expect(!stage.routeMap(nil, reuse: true))
++    let map = try #require(engine.hostInput("nav_map"))
++    let turn = try #require(engine.hostInput("navigation"))
++    let bytes = [UInt8](repeating: 231, count: 65536)
++    let packed = (0..<59).map { Float($0) }
++    try packed.withUnsafeBytes { try stage.stage(packed: $0.baseAddress!) }
++    #expect(turn.load(as: Float.self) == 12 && turn.load(fromByteOffset: 46 * 4, as: Float.self) == 58)
++    for clear in [stage.reset, stage.newClient, { _ = stage.routeMap(nil) }] {
++      let accepted = bytes.withUnsafeBytes { stage.routeMap($0.baseAddress!) }
++      #expect(accepted && stage.routeMap(nil, reuse: true))
++      switch type {
++      case .float: #expect(map.load(as: Float.self) == 231)
++      case .float16: #expect(map.load(as: Float16.self) == 231)
++      default: #expect(map.load(as: UInt8.self) == 231)
++      }
++      clear()
++      #expect(!stage.routeMap(nil, reuse: true))
++      #expect(UnsafeRawBufferPointer(start: map, count: 65536 * type.size).allSatisfy { $0 == 0 })
++    }
++  }
++}

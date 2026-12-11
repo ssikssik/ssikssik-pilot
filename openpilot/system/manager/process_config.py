@@ -1,7 +1,9 @@
 import os
+import sys
 import platform
 import importlib.util
 
+from openpilot import jetlink_adapter
 from openpilot.cereal import car
 from openpilot.common.params import Params
 from openpilot.common.api import comma_connect_enabled
@@ -150,7 +152,8 @@ procs = [
   PythonProcess("turnshadowmodeld", "openpilot.selfdrive.modeld.turn_shadow",
                 lambda started, params, CP: started and params.get_bool("JetsonTurnComparison"), enabled=TICI, spawn=True),
   PythonProcess("signalcolord", "openpilot.selfdrive.modeld.signal_color_shadow", signal_color_observer, spawn=True),
-  PythonProcess("jetlinkd", "openpilot.selfdrive.modeld.jetlink.daemon", always_run, enabled=TICI, restart_if_crash=True),
+  NativeProcess(jetlink_adapter.OWNER, ".", [sys.executable, "-m", "openpilot.jetlink_adapter"],
+                jetlink_adapter.should_run, enabled=TICI and HARDWARE.get_device_type() == "mici"),
   PythonProcess("dmonitoringmodeld", "openpilot.selfdrive.modeld.dmonitoringmodeld", enable_dm_model, enabled=(WEBCAM or not PC)),
   PythonProcess("sensord", "openpilot.system.sensord.sensord", only_onroad, enabled=not PC),
   PythonProcess("ui", "openpilot.selfdrive.ui.ui", always_run, restart_if_crash=True),

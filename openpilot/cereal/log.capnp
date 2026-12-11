@@ -169,6 +169,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     pandaCanFault @132;
     stockSccFault @133;
     clampSteerActive @134;
+    sleepWarning @135;
 
     soundsUnavailableDEPRECATED @47;
   }
@@ -1058,6 +1059,8 @@ struct ModelDataV2 {
 
   # e2e lateral planner
   action @26: Action;
+  jetlinkBig @27 :Bool;
+  jetlinkState @28 :Text;
 
   lateralPlannerSolutionDEPRECATED @25: Deprecated.LateralPlannerSolution;
 
@@ -2294,6 +2297,8 @@ struct DriverMonitoringState {
   dm2VisionTimeoutFactor @22 :Float32 = 1;
   dm2InteractionGraceRemaining @23 :Float32;
   dm2Disabled @24 :Bool;
+  sleepAlert1Count @25 :Int8;
+  lockoutUntilRestart @26 :Bool;
 
   alwaysOn @3 :Bool;
   alwaysOnLockout @4 :Bool;
@@ -2330,6 +2335,14 @@ struct DriverMonitoringState {
     pose @5 :Pose;
     wheeltouchFallbackPercent @6 :Int8;
     uncertainOffroadAlertPercent @7 :Int8;
+    alwaysOnSleep @8 :AlwaysOnSleep;
+
+    struct AlwaysOnSleep {
+      warning @0 :Bool;
+      validCount @1 :UInt32;
+      cooldownCount @2 :UInt32;
+    }
+
 
     struct DistractedTypes {
       pose @0: Bool;

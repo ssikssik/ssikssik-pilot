@@ -14,10 +14,10 @@ def store(tmp_path, monkeypatch):
 
 def test_choice_is_independent_and_frozen_until_next_real_boot(store, monkeypatch):
   C.freeze_boot()
-  assert I.freeze_boot() == 'cd210'
+  assert I.freeze_boot() == 'springbock'
   I.select('cheddar')
   C.select('flip-flop')
-  assert I.freeze_boot() == I.effective_id() == 'cd210'
+  assert I.freeze_boot() == I.effective_id() == 'springbock'
   assert C.effective_id() == 'n16'
   assert model_library.status()['internal_selection']['reboot_required']
   monkeypatch.setattr(C, 'boot_id', lambda: 'boot-two')
@@ -38,10 +38,10 @@ def test_invalid_choices_do_not_replace_preference(store, value):
 
 
 @pytest.mark.parametrize('value', ['{bad', '{"selected": []}', '{"selected": "unknown"}'])
-def test_corrupt_preference_or_boot_falls_back_to_cd210(store, value):
+def test_corrupt_preference_or_boot_falls_back_to_springbock(store, value):
   (store / 'internal-selection.json').write_text(value)
   (store / 'internal-boot-selection.json').write_text(value)
-  assert I.selected() == I.effective_id() == I.freeze_boot() == 'cd210'
+  assert I.selected() == I.effective_id() == I.freeze_boot() == 'springbock'
 
 
 def test_cd210_restores_exact_pre_cheddar_bytes():

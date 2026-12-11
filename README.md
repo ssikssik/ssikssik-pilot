@@ -1,4 +1,12 @@
-# carrotpilot
+# ssikssik-pilot
+
+`main`은 사용자 [carrot-ssikssik](https://github.com/ssikssik/openpilot/tree/carrot-ssikssik)에서 시작했습니다. EV4 조향, 가감속 플래너, vNAVI는 해당 당근 브랜치를 따릅니다.
+
+- 콤마 4의 OS는 공식 AGNOS 20.8입니다. 기본 내부 주행 모델은 Springbock이고 운전자 모니터링 모델도 공식 openpilot 0.11.3에서 가져왔습니다. 당근 전용 블루투스의 20.8 실기 호환성은 확인이 필요합니다. [공식 소스](https://github.com/commaai/openpilot/tree/825e2ae257c71c006870175b6ad510b2e501dfe2)
+- 젯슨에는 기존 씩씩파일럿의 USB 젯링크를 사용합니다. 콤마 4 개발자 설정 또는 웹 모델 설정에서 USB를 켜고 주행 전에 모델을 선택합니다. 39개 선택지에 N16 3종이 포함됩니다. 실제 사용에는 선택한 모델과 호환되는 서버 및 엔진이 필요합니다. [이전 저장소](https://github.com/ssikssik/ssikssik-pilot-old)
+- 아래는 기반 프로젝트인 당근파일럿의 설명입니다. 아래의 당근 설치 주소는 당근 배포판을 설치합니다.
+
+## carrotpilot
 
 [한국어](#한국어) · [English](#english) · [简体中文](#简体中文)
 

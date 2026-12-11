@@ -7,6 +7,12 @@
 
 inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AccessToken", {CLEAR_ON_MANAGER_START | DONT_LOG, STRING}},
+    {"SsikJetlinkUSB", {PERSISTENT, BOOL, "0"}},
+    {"SsikJetlinkProgress", {CLEAR_ON_MANAGER_START, JSON}},
+    {"SsikJetlinkSpec", {PERSISTENT, JSON}},
+    {"SsikJetlinkModel", {PERSISTENT, JSON}},
+    {"SsikssikJetlinkWifi", {PERSISTENT, JSON}},
+    {"SsikssikJetlinkWifiStatus", {CLEAR_ON_MANAGER_START, JSON}},
     {"AdbEnabled", {PERSISTENT, BOOL}},
     {"AlwaysOnDM", {PERSISTENT, BOOL}},
     {"ApiCache_Device", {PERSISTENT, STRING}},

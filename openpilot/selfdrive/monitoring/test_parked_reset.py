@@ -186,3 +186,15 @@ def test_dispatcher_publishes_parked_release(monkeypatch, experimental, camera):
                                  get_int=lambda _: int(experimental)), experimental)
   assert packets[0]['driverMonitoringState']['lockout']
   assert packets[-1]['valid'] and not packets[-1]['driverMonitoringState']['lockout']
+
+
+def test_excessive_sleep_lockout_survives_parking_until_restart():
+  dm = DriverMonitoring2()
+  dm.sleep_alert_1_cnt = dm.settings._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT
+  dm.too_distracted = True
+  for tick in range(22):
+    dm.update_parked_reset(tick * .05, True)
+  packet = dm.get_state_packet().driverMonitoringState
+  assert dm.too_distracted and packet.lockoutUntilRestart
+  assert packet.lockout or packet.alwaysOnLockout
+  assert not DriverMonitoring2().get_state_packet().driverMonitoringState.lockoutUntilRestart

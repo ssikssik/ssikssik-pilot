@@ -115,11 +115,11 @@ for usbgpu, pkl_path, driving_onnx_deps, driving_onnx, cmd_flags in model_builds
         f'--onnx {driving_onnx} '
         f'--output {target_pkl_path} --frame-skip {frame_skip}')
   compiler_deps = tinygrad_files + compile_modeld_script
-  if not usbgpu and internal_model.effective_id() == 'cheddar':
+  if not usbgpu and (internal_kind := internal_model.effective_id()) in ('cheddar', 'springbock'):
     # The internal policy uses Cheddar's exact upstream runtime. Legacy DM and
     # locally compiled external models keep their existing interpreter/ABI.
     cmd = (f'{cmd_flags} {mac_brew_string} {taskset}python3 {modeld_dir}/cheddar_runtime.py '
-           f'--camera-resolutions {camera_res_args} --onnx {driving_onnx} --output {target_pkl_path}')
+           f'--kind {internal_kind} --camera-resolutions {camera_res_args} --onnx {driving_onnx} --output {target_pkl_path}')
     compiler_deps = [File(f'{modeld_dir}/cheddar_runtime.py'), File(f'{modeld_dir}/precompiled_artifact.py'),
                      File('#openpilot/system/camerad/cameras/nv12_info.py')]
     compiler_deps += Glob('runtimes/*.tar.gz')
@@ -142,6 +142,13 @@ fn = File(f"models/dmonitoring_model").abspath
 script_files = [File(Dir("#openpilot/selfdrive/modeld").File("get_model_metadata.py").abspath)]
 cmd = f'{tg_flags} {mac_brew_string} python3 {Dir("#openpilot/selfdrive/modeld").abspath}/get_model_metadata.py {fn}.onnx'
 lenv.Command(fn + "_metadata.pkl", [fn + ".onnx"] + tinygrad_files + script_files + [tg_devices_node], cmd)
+
+# The Jetlink receiver expects two packed six-plane images. Build only the comma four geometry.
+cam_w, cam_h = _os_fisheye.width, _os_fisheye.height
+jetlink_warp = File(f"models/jetlink_warp_{cam_w}x{cam_h}_{model_w}x{model_h}.pkl")
+warp_script = File(f"{modeld_dir}/jetlink_warp.py")
+lenv.Command(jetlink_warp, tinygrad_files + compile_modeld_script + [warp_script, tg_devices_node],
+             f'{tg_flags} {mac_brew_string} python3 {warp_script.abspath} {jetlink_warp.abspath} {cam_w}x{cam_h} {model_w}x{model_h}')
 
 dm_w, dm_h = DM_INPUT_SIZE
 compile_dm_warp_script = [File(f"{modeld_dir}/compile_dm_warp.py")]

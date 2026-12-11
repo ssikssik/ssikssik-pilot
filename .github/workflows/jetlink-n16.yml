@@ -1,0 +1,38 @@
+name: Jetlink N16 for Jetson
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 35
+    container: swift:6.3.3-jammy
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/jetlink
+      - name: Build the pinned arm64 server
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ca-certificates curl git
+          tools/jetlink/build-jetson.sh "$RUNNER_TEMP/jetlink"
+      - name: Verify N16 and USB transport on Linux ARM64
+        run: |
+          cd "$RUNNER_TEMP/jetlink"
+          ort=$(scripts/build-linux.sh linux-aarch64 ort)
+          LD_LIBRARY_PATH="$ort/lib" swift test --package-path JetlinkKit -Xcc -I"$ort/include" --filter 'N16Tests|USBTransportTests'
+      - name: Check the executable
+        run: |
+          cd "$RUNNER_TEMP/jetlink/dist"
+          tar -xzf jetlink-server-*-linux-aarch64.tar.gz
+          test -s ./jetlink-server-*-linux-aarch64/bin/ssikssik_wifi.py
+          ./jetlink-server-*-linux-aarch64/bin/jetlink-server --version | grep -Fx '0.10.4-ssikssik-n16.2'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ssikssik-jetlink-n16-aarch64
+          path: ${{ runner.temp }}/jetlink/dist/*.tar.gz*
+          if-no-files-found: error

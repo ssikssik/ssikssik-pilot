@@ -7,6 +7,7 @@ import socket
 import threading
 import numpy as np
 import openpilot.cereal.messaging as messaging
+from openpilot import jetlink_adapter
 from openpilot.cereal import car, log
 from openpilot.cereal.messaging import PubMaster, SubMaster
 from msgq.visionipc import VisionIpcClient, VisionStreamType, VisionBuf
@@ -134,9 +135,9 @@ class ModelState:
 
   def __new__(cls, cam_w, cam_h, usbgpu, pkl_path=None, *, enable_shadow=True):
     from openpilot.common.internal_model_catalog import effective_id
-    if not usbgpu and effective_id() == 'cheddar':
+    if not usbgpu and (kind := effective_id()) in ('cheddar', 'springbock'):
       from openpilot.selfdrive.modeld.cheddar_model import CheddarModelState
-      return CheddarModelState(cam_w, cam_h, pkl_path or modeld_pkl_path(False))
+      return CheddarModelState(cam_w, cam_h, pkl_path or modeld_pkl_path(False), kind)
     return super().__new__(cls)
 
   def __init__(self, cam_w: int, cam_h: int, usbgpu: bool, pkl_path=None, *, enable_shadow=True):
@@ -364,16 +365,15 @@ def main(demo=False):
     model = small_model
   # Keep the existing eGPU selection unchanged. A separate USB owner handles
   # external computers and late server startup through the selected Jetlink model.
-  if not USBGPU and os.path.isfile('/AGNOS'):
-    phase_start = time.monotonic()
-    adapter_ready = False
-    try:
-      from openpilot.selfdrive.modeld.jetlink.model import JoiningModel
-      model = JoiningModel(model, vipc_client_main.width, vipc_client_main.height)
-      adapter_ready = True
-    except Exception:
-      cloudlog.exception('Jetlink camera adapter unavailable; retaining internal model')
-    cloudlog.warning("model startup Jetlink wrapper: %.3fs, created=%s", time.monotonic() - phase_start, adapter_ready)
+  link = None
+  if not USBGPU and not demo and os.path.isfile('/AGNOS') and params.get_bool(jetlink_adapter.USB_KEY):
+    from openpilot.system.hardware import HARDWARE
+    if HARDWARE.get_device_type() == 'mici':
+      link = jetlink_adapter.hooks()
+      if link is not None and link.prepare(False):
+        model = link.attach(model, small_model, vipc_client_main.width, vipc_client_main.height)
+      if model is small_model:
+        link = None
   # Loading is not complete until the first model result is published. The
   # first eGPU execution can spend several seconds initializing queues/kernels
   # after the PKL has loaded; clearing this here causes a false commIssue while
@@ -439,10 +439,9 @@ def main(demo=False):
   boundary_observer = BoundaryObserver(cloudlog.event) if DH.boundary_indicator_supported else None
   nav_input = MapInput()
 
-
   from openpilot.selfdrive.modeld.turn_shadow import N16_SHA, send_context
   compare_socket = None
-  if params.get_bool("JetsonTurnComparison") and hasattr(model, "spec"):
+  if link is not None and params.get_bool("JetsonTurnComparison"):
     try:
       compare_socket = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     except OSError:
@@ -560,7 +559,17 @@ def main(demo=False):
     camera_age_at_run_ms = (inference_started - meta_main.timestamp_eof * 1e-9) * 1000
     inference_cpu_start = time.thread_time()
     try:
-      model_output = model.run(bufs, transforms, inputs, prepare_only)
+      if link is None:
+        model_output = model.run(bufs, transforms, inputs, prepare_only)
+      else:
+        model.frame_drop_ratio = frame_drop_ratio
+        # Advance the local history after a camera gap but publish no stale frame.
+        if prepare_only:
+          if not model.chestnut:
+            small_model.run(bufs, transforms, inputs, True)
+          model_output = None
+        else:
+          model_output = model.run(bufs, transforms, inputs, None)
     except Exception as exc:
       if not params.get_bool("UsbGpuActive") or small_model is None:
         raise
@@ -592,7 +601,7 @@ def main(demo=False):
     mt2 = time.perf_counter()
     inference_cpu_ms = (time.thread_time() - inference_cpu_start) * 1000
     model_execution_time = mt2 - mt1
-    inference_backend, inference_usbgpu = type(model).__name__, model.usbgpu
+    inference_backend, inference_usbgpu = type(model).__name__, (model.chestnut if link is not None else model.usbgpu)
 
     if model_output is not None:
       shadow_payload = model_output.pop('_signal_shadow', None)
@@ -618,6 +627,9 @@ def main(demo=False):
                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,
                      frame_drop_ratio, meta_main.timestamp_eof, model_execution_time, live_calib_seen)
 
+      if link is not None:
+        modelv2_send.modelV2.jetlinkBig = model.chestnut
+        modelv2_send.modelV2.jetlinkState = link.state(model)
       desire_state = modelv2_send.modelV2.meta.desireState
       l_lane_change_prob = desire_state[log.Desire.laneChangeLeft]
       r_lane_change_prob = desire_state[log.Desire.laneChangeRight]
@@ -710,7 +722,7 @@ def main(demo=False):
       pm.send('modelV2', modelv2_send)
       pm.send('drivingModelData', drivingdata_send)
       pm.send('cameraOdometry', posenet_send)
-      if compare_socket is not None and getattr(model, 'active', False) and model.spec.sha256 == N16_SHA and modelv2_send.valid:
+      if compare_socket is not None and link is not None and model.chestnut and model.spec.sha256 == N16_SHA and modelv2_send.valid:
         send_context(compare_socket, meta_main, meta_extra, transforms, main_wide=main_wide_camera, dual=use_extra_client,
                      desire_pulse=vec_desire.tolist(), traffic_convention=traffic_convention.tolist(),
                      action_t=inputs['action_t'].tolist(), speed=v_ego, smooth=lat_smooth_seconds, stop_speed=vEgoStopping,

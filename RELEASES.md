@@ -1,3 +1,9 @@
+ssikssik-pilot 0.11.3-ssikssik (2026-12-11)
+========================
+* 콤마 4용 공식 AGNOS 20.8, Springbock 기본 주행 모델, 0.11.3 운전자 모니터링 모델과 졸음 감지
+* carrot-ssikssik의 EV4 조향, 가감속, vNAVI
+* 씩씩파일럿 USB 젯링크 및 주차 중 모델 선택 (N16 3종 포함 39개)
+
 carrot (2026-06-22)
 ========================
 * Update comma 4 system components (AGNOS, camera pipeline, and model runtime)

@@ -158,6 +158,9 @@ class SelfdriveD:
     self.big_model_loading = False
     self.big_model_active = False
     self.big_model_ready_t = 0.0
+    from openpilot import jetlink_adapter
+    link = jetlink_adapter.hooks() if self.params.get_bool(jetlink_adapter.USB_KEY) else None
+    self.jetlink_swaps = link.swap_events(DT_CTRL) if link is not None else None
     self.model_startup_complete = False
     self.state_machine = StateMachine()
     self.rk = Ratekeeper(100, print_delay_threshold=None)
@@ -207,9 +210,14 @@ class SelfdriveD:
     """Compute onroadEvents from carState"""
 
     self.events.clear()
-    from openpilot.selfdrive.modeld.jetlink.link import fault_active
-    if fault_active():
-      self.events.add(EventName.commIssue)
+    if self.jetlink_swaps is not None:
+      valid = self.sm.alive["modelV2"] and self.sm.valid["modelV2"]
+      model = self.sm["modelV2"]
+      cc = self.sm["carControl"]
+      flags = self.jetlink_swaps.update(valid, valid and model.jetlinkBig,
+                                        self.enabled or cc.enabled or cc.latActive or cc.longActive, model.jetlinkState)
+      if flags.link_lost or flags.no_entry:
+        self.events.add(EventName.commIssue)
 
     if self.sm['controlsState'].lateralControlState.which() == 'debugState':
       self.events.add(EventName.joystickDebug)
@@ -291,6 +299,9 @@ class SelfdriveD:
       if self.sm['driverMonitoringState'].lockout or self.sm['driverMonitoringState'].alwaysOnLockout:
         self.events.add(EventName.tooDistracted)
       # Alerts
+      if self.sm.updated['driverMonitoringState'] and self.sm['driverMonitoringState'].visionPolicyState.alwaysOnSleep.warning and \
+         self.sm['driverMonitoringState'].alertLevel == AlertLevel.none:
+        self.events.add(EventName.sleepWarning)
       vision_dm = self.sm['driverMonitoringState'].activePolicy == MonitoringPolicy.vision
       if self.sm['driverMonitoringState'].alertLevel == AlertLevel.one:
         self.events.add(EventName.driverDistracted1 if vision_dm else EventName.driverUnresponsive1)

@@ -148,7 +148,7 @@ def test_camera_experimental_doubles_timing_but_not_detection_thresholds(clear, 
   assert dm.alert_level == AlertLevel.two
   camera(dm, 5 * factor, msg, clear)
   assert dm.alert_level == AlertLevel.three
-  assert dm.settings._SLEEP_THRESH == .75 and dm.settings._PHONE_THRESH == .5
+  assert dm.settings._SLEEP_THRESH == .5 and dm.settings._PHONE_THRESH == .5
 
 
 @pytest.mark.parametrize('clear,allowance', [(False, 45), (True, 90)])

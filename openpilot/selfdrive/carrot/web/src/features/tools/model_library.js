@@ -3,7 +3,7 @@ const EN = {
   title: "Driving models", internal: "Internal model",
   internal_saved: "Saved. Park, turn ignition off and reboot comma to apply the internal model.",
   internal_next: "Internal model after restart", internal_help: "Internal model changes apply after reboot. Park, turn ignition off and reboot comma. First use compiles the selected model. External Jetson/eGPU selection is independent.",
-  help: "One choice for eGPU and Jetson. Choosing saves the next-boot selection. Reboot comma and Jetson while parked with ignition off and internet available. First use downloads files; Jetson also prepares its engine.",
+  help: "The eGPU choice takes effect after reboot. Select a Jetson model separately with Jetlink USB enabled while parked.",
   change: "Change model", close: "Close", pending_apply: "Apply after restart",
   current: "This boot", next: "Next boot", saved: "Saved. Reboot comma and Jetson to apply.",
   host_running: "Jetlink host running", app_pick: "Sent to Jetlink host",
@@ -23,7 +23,7 @@ function text(tag, value) { const e = document.createElement(tag); e.textContent
 export function hostModelName(library, host) {
   const sha = String(host?.sha256 || "").toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(sha)) return "";
-  return ORIN_CHOICES.find(([, , hash]) => hash === sha)?.[1]
+  return (library?.orin_models || ORIN_CHOICES).find(([, , hash]) => hash === sha)?.[1]
     || library?.models?.find(model => model.jetson_sha256 === sha)?.name
     || (sha === CINQUE_V2 ? "Cinque v2" : sha.slice(0, 12));
 }
@@ -91,7 +91,7 @@ export function renderLibrary(library, force = false, host = null) {
   document.getElementById("btnCloseModelLibrary").textContent = t("close");
   const signature = JSON.stringify([library.models, library.selected, library.effective,
     library.effective_name, library.effective_noo, library.reboot_required, library.internal_selection,
-    library.orin_model, host?.sha256, host?.state, host?.severity, t("title")]);
+    library.orin_model, library.orin_enabled, library.orin_editable, host?.sha256, host?.state, host?.severity, t("title")]);
   if (!force && editor.dataset.signature === signature) return;
   editor.dataset.signature = signature;
   editor.replaceChildren(text("p", `${t("internal")}: ${internalName}`), text("p", t("help")));
@@ -114,17 +114,27 @@ export function renderLibrary(library, force = false, host = null) {
     if (internalSelect) internalSelect.disabled = false;
   });
   editor.append(label);
-  const orinChoice = ORIN_CHOICES.find(([id]) => id === library.orin_model);
+  const choices = library.orin_models || ORIN_CHOICES;
+  if (library.orin_models) {
+    const usb = document.createElement("button");
+    usb.type = "button";
+    usb.textContent = `Jetlink USB · ${library.orin_enabled ? "ON" : "OFF"}`;
+    usb.disabled = !library.orin_editable;
+    usb.addEventListener("click", () => action("orin_usb", !library.orin_enabled, host));
+    editor.append(usb);
+  }
+  const orinChoice = choices.find(([id]) => id === library.orin_model);
   if (orinChoice) {
     const orinLabel = text("label", t("orin_label"));
     const orin = document.createElement("select");
     orin.setAttribute("aria-label", t("orin_label"));
-    for (const [id, name] of ORIN_CHOICES) {
+    for (const [id, name] of choices) {
       const option = text("option", id === "default" ? t("orin_default") : id === "n16-kr-v8" ? `${name} (${t("orin_trial")})` : name);
       option.value = id;
       orin.append(option);
     }
     orin.value = orinChoice[0];
+    if (library.orin_models) orin.disabled = !library.orin_editable || !library.orin_enabled;
     orin.addEventListener("change", async () => {
       orin.disabled = true;
       editor.dataset.busy = "1";

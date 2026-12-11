@@ -29,13 +29,14 @@ def main():
     return
   pkl, shared_path, width, height = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
   threading.Thread(target=watch_parent, args=(parent, shared_path), daemon=True).start()
-  from openpilot.selfdrive.modeld.cheddar_runtime import activate, load_bundle
-  activate(pkl.parent / '.cheddar-runtime')
+  from openpilot.selfdrive.modeld.cheddar_runtime import RUNTIMES, activate, load_bundle
+  spec = RUNTIMES[sys.argv[5]] if len(sys.argv) > 5 else RUNTIMES['cheddar']
+  activate(pkl.parent / '.cheddar-runtime', spec)
   import numpy as np
   from openpilot.selfdrive.modeld.cheddar_adapter import CheddarAdapter
   from openpilot.selfdrive.modeld.output_validation import validate_compiled_output
 
-  adapter = CheddarAdapter(load_bundle(pkl), width, height)
+  adapter = CheddarAdapter(load_bundle(pkl), width, height, spec)
   packed = adapter.packed
   layout = {name: {'offset': value.ctypes.data - packed.ctypes.data, 'shape': list(value.shape), 'dtype': str(value.dtype)}
             for name, value in adapter.views.items()}

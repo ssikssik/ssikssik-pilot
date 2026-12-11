@@ -21,9 +21,14 @@ def use_compiled_copies(manifest):
   return isinstance(runtime, dict) and runtime.get('sha256') in (COMPILED_COPY_RUNTIME, LIGHT_SPEED_2_RUNTIME_SHA)
 
 
-def compile_copy(tensor):
+def compile_copy(tensor, *, exported=False):
   # Same construction as upstream #39187. Imports use the worker's pinned runtime.
   from tinygrad.engine.jit import CapturedJit
+  if exported:
+    from tinygrad import Tensor
+    fn, externs = Tensor.export(tensor)
+    jit = CapturedJit(tensor, Tensor.compile(fn), externs, [], [], {})
+    return lambda: jit([], {})
   from tinygrad.engine.realize import compile_linear
   jit = CapturedJit(tensor, compile_linear(tensor.schedule_linear()), [], [])
   return lambda: jit([], {})
@@ -142,10 +147,10 @@ class GenericModelRuntime:
     if self.compiled_copies:
       host = Tensor(packed, device='NPY')
       device = host.to(self.device)
-      self.copy_inputs = compile_copy(device)
+      self.copy_inputs = compile_copy(device, exported=getattr(self, "separate_outputs", False))
       self.copy_inputs()  # allocate once before binding views into this storage
       self.host, self.device_buffer = host._buffer(), device._buffer()
-      self.copy_outputs = compile_copy(self.outputs['outputs'].to('CPU'))
+      self.copy_outputs = compile_copy(self.outputs['outputs'].to('CPU'), exported=getattr(self, 'separate_outputs', False))
       self.copy_outputs().numpy()  # link/synchronize before any live inference
     else:
       self.host = Tensor(packed, device='NPY')._buffer()

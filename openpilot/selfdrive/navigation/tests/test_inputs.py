@@ -236,7 +236,8 @@ def test_route_replacement_cannot_inherit_previous_zero_turn(monkeypatch):
   assert not client.update(model, sm, 8)['navigation'].any()
 
 
-def test_nav_model_command_zero_by_default_keeps_nav_map(monkeypatch):
+@pytest.mark.parametrize('inputs', ['views', 'input_shapes'])
+def test_nav_model_command_zero_by_default_keeps_nav_map(monkeypatch, inputs):
   from openpilot.selfdrive.navigation import map_client
   monkeypatch.setattr(map_client.time, 'monotonic', lambda: 10.)
   class SM(dict):
@@ -248,7 +249,7 @@ def test_nav_model_command_zero_by_default_keeps_nav_map(monkeypatch):
   client = MapInput(nav_command_enabled=False)
   client.client = NS(is_connected=lambda: True, recv=lambda _: None)
   client.image, client.image_time, client.route_time = np.ones((256, 256), np.uint8), 9.9, 123
-  model = NS(views={'nav_map': None})
+  model = NS(**{inputs: {'nav_map': (1, 1, 256, 256)}})
   out = client.update(model, sm, 8)
   assert 'nav_map' in out
   assert out['navigation'].shape == (47,)

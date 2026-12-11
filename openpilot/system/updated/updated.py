@@ -219,18 +219,12 @@ def handle_agnos_update() -> None:
   cloudlog.info(f"Beginning background installation for AGNOS {updated_version}")
   set_offroad_alert("Offroad_NeosUpdate", True)
 
-  manifest_path = os.path.join(OVERLAY_MERGED, "openpilot/system/hardware/tici/agnos.json")
-  try:
-    with open("/sys/firmware/devicetree/base/model") as f:
-      model = f.read().replace("\x00", "").strip().lower().removeprefix("comma ")
-    print(f"[agnos] device model: {model}", flush=True)
-
-    if model in ("c3", "tici"):
-      manifest_path = os.path.join(OVERLAY_MERGED, "openpilot/system/hardware/tici/agnos-tici.json")
-      print(f"[agnos] manifest_path: {manifest_path}", flush=True)
-  except OSError as e:
-    print(f"[agnos] model read failed: {e}", flush=True)
-    pass
+  manifest = run(["bash", "-c", 'unset AGNOS_MANIFEST && source launch_env.sh && printf "%s" "${AGNOS_MANIFEST:-}"'], OVERLAY_MERGED).strip()
+  if not manifest:  # Older Carrot checkouts selected the manifest in the launcher.
+    manifest = "agnos-tici.json" if HARDWARE.get_device_type() in ("c3", "tici") else "agnos.json"
+  if manifest not in ("agnos.json", "agnos-carrot.json", "agnos-tici.json"):
+    raise ValueError(f"unknown AGNOS manifest: {manifest}")
+  manifest_path = os.path.join(OVERLAY_MERGED, "openpilot/system/hardware/tici", manifest)
   target_slot_number = get_target_slot_number()
   flash_agnos_update(manifest_path, target_slot_number, cloudlog)
   set_offroad_alert("Offroad_NeosUpdate", False)
@@ -429,6 +423,8 @@ class Updater:
 
 
 def main() -> None:
+  # own process group, so manager also stops git gc's children
+  os.setpgrp()
   params = Params()
 
   if params.get_bool("DisableUpdates"):

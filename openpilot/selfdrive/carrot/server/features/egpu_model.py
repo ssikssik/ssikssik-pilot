@@ -5,7 +5,7 @@ from contextlib import suppress
 from typing import Any
 
 from aiohttp import web
-from openpilot.common.jetlink_status import diagnostics as jetlink_diagnostics
+from openpilot.jetlink_adapter import diagnostics as jetlink_diagnostics
 from openpilot.common.egpu_recovery_status import read_status as read_egpu_recovery
 
 from openpilot.selfdrive.modeld.big_model import active_manifest, active_model_compiled, active_model_path, model_cache_dir
@@ -111,10 +111,20 @@ def build_status_payload(params: Any | None = None) -> dict[str, Any]:
   }
 
 
-async def api_status(_request: web.Request) -> web.Response:
+def jetson_library():
   from openpilot.selfdrive.modeld.model_library import status
+  result = status()
+  if HAS_PARAMS:
+    from openpilot.jetlink_models import MODELS, USB_KEY, selected_sha
+    params = Params()
+    result.update(orin_model=selected_sha(params), orin_models=[[sha, row[0], sha] for sha, row in MODELS.items()],
+                  orin_enabled=params.get_bool(USB_KEY), orin_editable=params.get_bool('IsOffroad'))
+  return result
+
+
+async def api_status(_request: web.Request) -> web.Response:
   return web.json_response({**build_status_payload(), 'jetlink': jetlink_diagnostics(),
-                            'library': await asyncio.to_thread(status)})
+                            'library': await asyncio.to_thread(jetson_library)})
 
 
 async def api_diagnostics(_request: web.Request) -> web.Response:
@@ -178,23 +188,34 @@ async def api_compile_restart(_request: web.Request) -> web.Response:
 
 async def api_library(request: web.Request) -> web.Response:
   from openpilot.common import big_model_catalog as catalog
-  from openpilot.selfdrive.modeld import model_library as library
   try:
     body = await request.json()
     if not isinstance(body, dict) or set(body) != {'action', 'model'}:
       raise ValueError('invalid model action')
     action, key = body['action'], body['model']
     from openpilot.common import internal_model_catalog as internal
-    from openpilot.common import jetson_pick
-    if action == 'orin':
-      await asyncio.to_thread(jetson_pick.save, key)
+    if action in ('orin', 'orin_usb'):
+      if not HAS_PARAMS:
+        raise ValueError('Jetlink settings are unavailable')
+      from openpilot.jetlink_models import FAIRY, N16_SHA, N16_KR8_SHA, USB_KEY, choose_model
+      params = Params()
+      if not params.get_bool('IsOffroad'):
+        raise ValueError('Jetlink settings require offroad')
+      if action == 'orin_usb' and isinstance(key, bool):
+        params.put_bool(USB_KEY, key)
+      elif action == 'orin' and isinstance(key, str):
+        sha = {'default': FAIRY, 'n16': N16_SHA, 'n16-kr-v8': N16_KR8_SHA}.get(key, key)
+        if not choose_model(params, sha):
+          raise ValueError('Enable Jetlink USB and select a listed model')
+      else:
+        raise ValueError('invalid Jetlink setting')
     elif action == 'select_internal':
       await asyncio.to_thread(internal.select, key)
     elif action == 'select' and isinstance(key, str) and key in catalog.available():
       await asyncio.to_thread(catalog.select, key)
     else:
       raise ValueError('unknown model action')
-    return web.json_response({'ok': True, 'library': await asyncio.to_thread(library.status)})
+    return web.json_response({'ok': True, 'library': await asyncio.to_thread(jetson_library)})
   except (ValueError, OSError) as exc:
     return web.json_response({'ok': False, 'error': str(exc)}, status=409)
 

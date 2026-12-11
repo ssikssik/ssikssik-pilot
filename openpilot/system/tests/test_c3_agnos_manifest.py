@@ -1,4 +1,8 @@
+import hashlib
 import json
+import subprocess
+
+import pytest
 from pathlib import Path
 
 from openpilot.common.basedir import BASEDIR
@@ -11,17 +15,17 @@ def _load_manifest(name: str) -> list[dict]:
   return json.loads((TICI_DIR / name).read_text(encoding="utf-8"))
 
 
-def test_device_manifests_use_carrot_agnos_19_8_bluetooth_images() -> None:
+def test_legacy_boards_keep_carrot_agnos_19_8_bluetooth_images() -> None:
   c3 = {partition["name"]: partition for partition in _load_manifest("agnos-tici.json")}
-  c4 = {partition["name"]: partition for partition in _load_manifest("agnos.json")}
+  legacy = {partition["name"]: partition for partition in _load_manifest("agnos-carrot.json")}
 
   assert c3["boot"]["hash_raw"] == "9d1c81ef890edf349e0919260a850ab5d1f95162fbd4b262cfcd52d92c0ac0b8"
-  assert c4["boot"]["hash_raw"] == "dccd7965346b0a87a9f64cb6be257f6bb5d3d0f368c8655085efc1e460527f5a"
-  assert c3["boot"] != c4["boot"]
-  assert c3["system"] == c4["system"]
+  assert legacy["boot"]["hash_raw"] == "dccd7965346b0a87a9f64cb6be257f6bb5d3d0f368c8655085efc1e460527f5a"
+  assert c3["boot"] != legacy["boot"]
+  assert c3["system"] == legacy["system"]
   assert c3["system"]["hash_raw"] == "375c5d22335770ac08750660bb5b29a3331c550d6a9875b35f36b88af792ea44"
   assert "agnos-19.8-carrot-bt1" in c3["boot"]["url"]
-  assert "agnos-19.8-carrot-bt1" in c4["boot"]["url"]
+  assert "agnos-19.8-carrot-bt1" in legacy["boot"]["url"]
   assert "agnos-19.8-carrot-bt1" in c3["system"]["url"]
   assert "alt" not in c3["system"]
 
@@ -39,16 +43,17 @@ def test_c3_manifest_preserves_proven_legacy_firmware() -> None:
   assert {name: c3[name]["hash_raw"] for name in expected_hashes} == expected_hashes
 
 
-def test_c3_and_clone_select_the_c3_manifest() -> None:
-  launcher = (Path(BASEDIR) / "launch_chffrplus.sh").read_text(encoding="utf-8")
-  updater = (Path(BASEDIR) / "openpilot/system/updated/updated.py").read_text(encoding="utf-8")
-
-  assert 'if [ "$MODEL" = "c3" ] || [ "$MODEL" = "tici" ]; then' in launcher
-  assert 'if model in ("c3", "tici"):' in updater
-  assert "agnos-tici.json" in launcher
-  assert "agnos-tici.json" in updater
+def test_comma_four_manifest_is_the_official_20_8_release():
+  assert hashlib.sha256((TICI_DIR / "agnos.json").read_bytes()).hexdigest() == "71cdcf57409d967fa585c29ad9448483255b821e9cf85170dfc1c25fa49bc806"
+  assert {part["name"] for part in _load_manifest("agnos.json")} == {"xbl", "xbl_config", "abl", "aop", "devcfg", "boot", "system"}
 
 
-def test_launch_requires_carrot_agnos_19_8_bluetooth() -> None:
-  launch_env = (Path(BASEDIR) / "launch_env.sh").read_text(encoding="utf-8")
-  assert 'export AGNOS_VERSION="19.8-carrot-bt1"' in launch_env
+@pytest.mark.parametrize(("model", "version", "manifest"), [
+  ("comma mici", "20.8", "agnos.json"), ("mici", "20.8", "agnos.json"),
+  ("comma tici", "19.8-carrot-bt1", "agnos-tici.json"), ("c3", "19.8-carrot-bt1", "agnos-tici.json"),
+  ("comma tizi", "19.8-carrot-bt1", "agnos-carrot.json"), ("", "19.8-carrot-bt1", "agnos-carrot.json"),
+])
+def test_boot_target(model, version, manifest):
+  command = 'source ./launch_env.sh && agnos_for_board "$1" && echo "$AGNOS_VERSION $AGNOS_MANIFEST"'
+  result = subprocess.check_output(["bash", "-c", command, "--", model], cwd=BASEDIR, text=True)
+  assert result.split() == [version, manifest]

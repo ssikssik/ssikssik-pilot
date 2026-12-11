@@ -48,7 +48,8 @@ def make_cc(control=True, test=0, spas=0, ecu=None, mode=1, model=True, spas2_on
                          lane_crossing=Crossing(), blinker_side=0, blinker_pulse_end=0, frame=0, yellow_until=[0, 0],
                          blinker_kick_model=model, lane_change_prev="off", model_pulse=False, blinker_pulse_start=0, model_hold={}, model_flashes=0, cgw_kick=False, cgw_trial=0, cgw_last_tx=-carcontroller.CGW_REARM_FRAMES,
                          remote_blinker=0, remote_pulse=False, hazard_test=False, hazard_shot_sent=False, hazard_shot_frame=0,
-                         CAN=SimpleNamespace(ECAN=0, ACAN=1), packer=CANPacker('hyundai_canfd_generated'), params=SimpleNamespace(STEER_THRESHOLD=250),
+                         CP=SimpleNamespace(carFingerprint=carcontroller.CAR.KIA_EV4),
+                         CAN=SimpleNamespace(ECAN=0, ACAN=1), packer=CANPacker('hyundai_canfd_generated'), params=SimpleNamespace(STEER_THRESHOLD=250, ANGLE_LIMITS=SimpleNamespace(STEER_ANGLE_MAX=175)),
                          spas_steer_test=spas, spas_angle=0., aprk_buses=(), kick_output_ready=False, aprk_no_reply_at=0,
                          ecu=ecu or Ecu())
   cc.kick_pulse = lambda CS: CarController.kick_pulse(cc, CS)
@@ -276,6 +277,19 @@ def test_spas_steer_test_parked_only():
   assert uds(run(cc, 1, out(held=True))) == [(DEFAULT, 0), (DEFAULT, 1)]
   assert run(cc, 1, out(gear=D)) == []
 
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_ev4_parking_angle_limit_and_return_to_stock(sign):
+  cc = make_cc(control=False, spas=450 * sign)
+  def parked(wheel):
+    return lambda: SimpleNamespace(out=SimpleNamespace(gearShifter=P, standstill=True, steeringPressed=False,
+      steeringAngleDeg=wheel, leftBlinker=False, rightBlinker=False, steeringTorque=0, leftLaneLine=0, rightLaneLine=0))
+  sent = run(cc, 300, parked(0.))
+  angles = [int.from_bytes(data[12:14], 'little', signed=True) * .1 for _, data, _ in spas1(sent)]
+  assert max(map(abs, angles)) == 175 and angles[-1] == sign * 175
+  released = run(cc, 1, parked(176 * sign))
+  assert not spas1(released) and uds(released) == [(DEFAULT, 0), (DEFAULT, 1)]
 
 
 def spas1(sent):

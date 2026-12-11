@@ -185,15 +185,9 @@ function agnos_init {
   # Check if AGNOS update is required
   if [ "$(< /VERSION)" != "$AGNOS_VERSION" ]; then
     AGNOS_PY="$DIR/openpilot/system/hardware/tici/agnos.py"
-    MANIFEST="$DIR/openpilot/system/hardware/tici/agnos.json"
-    MODEL="$(tr -d '\000\r\n' 2>/dev/null < /sys/firmware/devicetree/base/model | tr '[:upper:]' '[:lower:]')"
-    MODEL="${MODEL#comma }"
-    if [ "$MODEL" = "c3" ] || [ "$MODEL" = "tici" ]; then
-      MANIFEST="$DIR/openpilot/system/hardware/tici/agnos-tici.json"
-    fi
+    MANIFEST="$DIR/openpilot/system/hardware/tici/$AGNOS_MANIFEST"
     echo "AGNOS_PY=${AGNOS_PY}"
     echo "MANIFEST=${MANIFEST}"
-    echo "MODEL=${MODEL}"
 
     # A completed inactive slot only needs activation and a reboot. Check this
     # before any network or standalone-UI dependency work.
@@ -732,6 +726,10 @@ function launch {
 
   # hardware specific init
   if [ -f /AGNOS ]; then
+    if [[ -r /data/params/d/SsikJetlinkUSB && "$(< /data/params/d/SsikJetlinkUSB)" == 1 ]] &&
+       grep -aq "comma mici" /sys/firmware/devicetree/base/model; then
+      sudo -n bash "$DIR/jetlink/comma/jetlink-root.sh" boot /data/params/d/SsikJetlinkUSB &
+    fi
     # The updater UI imports TiciLPA through HARDWARE before the full runtime
     # bootstrap. Its pure-Python serial dependency also works on the old OS.
     if ! run_startup_command ensure_python_package serial pyserial 1; then

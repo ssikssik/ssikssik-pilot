@@ -150,6 +150,8 @@ def disabled_state_packet(rhd, experimental, monitor=None, valid=True, camera_un
   if monitor is None:
     state.activePolicy = 'wheeltouch'
     state.isRHD = rhd
+  state.visionPolicyState.alwaysOnSleep.warning = False
+  state.visionPolicyState.alwaysOnSleep.validCount = 0
   state.visionPolicyState.awarenessPercent = 100
   state.visionPolicyState.awarenessStep = 0
   state.visionPolicyState.isDistracted = False

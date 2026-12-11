@@ -258,7 +258,7 @@ def test_library_only_allows_curated_selection_even_offroad(feature, monkeypatch
   monkeypatch.setattr(C, 'boot_id', lambda: 'same-boot')
   C.freeze_boot()
   monkeypatch.setattr(feature, 'HAS_PARAMS', True)
-  monkeypatch.setattr(feature, 'Params', lambda: SimpleNamespace(get_bool=lambda key: key == 'IsOnroad'))
+  monkeypatch.setattr(feature, 'Params', lambda: SimpleNamespace(get=lambda key: None, get_bool=lambda key: key == 'IsOnroad'))
   class Request:
     def __init__(self, action, model): self.body = {'action': action, 'model': model}
     async def json(self): return self.body
@@ -267,7 +267,7 @@ def test_library_only_allows_curated_selection_even_offroad(feature, monkeypatch
   value = json.loads(response.body)['library']
   assert value['selected'] == 'flip-flop' and value['effective'] == 'n16' and value['reboot_required']
   assert asyncio.run(feature.api_library(Request('delete', 'md-v3'))).status == 409
-  monkeypatch.setattr(feature, 'Params', lambda: SimpleNamespace(get_bool=lambda key: key == 'IsOffroad'))
+  monkeypatch.setattr(feature, 'Params', lambda: SimpleNamespace(get=lambda key: None, get_bool=lambda key: key == 'IsOffroad'))
   assert asyncio.run(feature.api_library(Request('delete', 'n16'))).status == 409
   assert asyncio.run(feature.api_library(Request('delete', 'md-v3'))).status == 409
   assert asyncio.run(feature.api_library(Request('restore', 'md-v3'))).status == 409
@@ -307,7 +307,7 @@ def test_library_retired_entry_cannot_be_selected(feature, monkeypatch, tmp_path
   assert not (tmp_path / 'selection.json').exists()
 
 
-@pytest.mark.parametrize('key', ['cd210', 'cheddar'])
+@pytest.mark.parametrize('key', ['cd210', 'cheddar', 'springbock'])
 def test_internal_choice_api_saves_pending_without_live_switch(feature, monkeypatch, tmp_path, key):
   from openpilot.common import big_model_catalog as C, internal_model_catalog as I
   monkeypatch.setenv('CARROT_BIG_MODEL_DIR', str(tmp_path))
@@ -318,4 +318,36 @@ def test_internal_choice_api_saves_pending_without_live_switch(feature, monkeypa
   result = asyncio.run(feature.api_library(Request()))
   assert result.status == 200
   assert I.selected() == key
-  assert I.effective_id() == 'cd210'
+  assert I.effective_id() == 'springbock'
+
+
+def test_jetlink_web_selection_matches_the_device_store(feature, monkeypatch, tmp_path):
+  from openpilot.common.params import Params
+  from openpilot.jetlink_models import FAIRY, MODELS, N16_SHAS, USB_KEY, selected_sha
+  params = Params(str(tmp_path))
+  monkeypatch.setenv('CARROT_BIG_MODEL_DIR', str(tmp_path / 'models'))
+  monkeypatch.setattr(feature, 'Params', lambda: params)
+  monkeypatch.setattr(feature, 'HAS_PARAMS', True)
+
+  def request(action, key):
+    async def body():
+      return {'action': action, 'model': key}
+    return asyncio.run(feature.api_library(SimpleNamespace(json=body)))
+
+  assert selected_sha(params) == FAIRY
+  assert request('orin_usb', True).status == 409
+  params.put_bool('IsOffroad', True)
+  assert request('orin', next(iter(N16_SHAS))).status == 409
+  assert request('orin_usb', True).status == 200
+  assert params.get_bool(USB_KEY)
+  for sha in MODELS:
+    response = request('orin', sha)
+    assert response.status == 200
+    data = json.loads(response.body)['library']
+    assert len(data['orin_models']) == len(MODELS) == 39
+    assert data['orin_model'] == selected_sha(params) == sha
+  assert len(N16_SHAS) == 3
+  assert request('orin', 'unknown-model').status == 409
+  params.put_bool('IsOffroad', False)
+  assert request('orin', FAIRY).status == 409
+  assert request('orin_usb', False).status == 409

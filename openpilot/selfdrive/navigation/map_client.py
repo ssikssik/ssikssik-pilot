@@ -51,7 +51,7 @@ class MapInput:
     return self._commands_enabled
 
   def update(self, model, sm, speed):
-    if 'nav_map' not in getattr(model, 'views', {}):
+    if 'nav_map' not in getattr(model, 'input_shapes', {}) and 'nav_map' not in getattr(model, 'views', {}):
       self.image = None
       self.nav_tracker.reset()
       return {}

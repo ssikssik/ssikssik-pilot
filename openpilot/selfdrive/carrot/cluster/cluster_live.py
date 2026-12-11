@@ -344,7 +344,7 @@ class OpenpilotLiveSource:
                 if callable(getattr(params, 'external_compute_label', None)):
                     self._external_compute_label = params.external_compute_label()
                 else:
-                    from openpilot.common.jetlink_status import badge
+                    from openpilot.jetlink_adapter import badge
                     device_badge = badge()
                     if device_badge and device_badge[1] == 'active':
                         self._external_compute_label = device_badge[0]

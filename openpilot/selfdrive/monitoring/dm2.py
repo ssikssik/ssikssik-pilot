@@ -44,7 +44,7 @@ class DriverMonitoring2(DriverMonitoring):
     if self.parked_reset_done or now - self.parked_since < 1.0:
       return False
     self.parked_reset_done = True
-    self.too_distracted = False
+    self.too_distracted = self.sleep_alert_1_cnt >= self.settings._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT
     self.alert_3_cnt = self.cnt_since_alert_3 = self.no_response_cnt = self.lockout_time = 0
     self._reset_awareness()
     self.alert_level = AlertLevel.none
@@ -229,6 +229,7 @@ class DriverMonitoring2(DriverMonitoring):
       self.grace_started = -math.inf
 
   def run_without_camera(self, response, enabled, lowspeed, wrong_gear):
+    self.always_on_sleep_filter.reset()
     self.face_detected = False
     self.driver_distracted = False
     self.is_model_uncertain = True

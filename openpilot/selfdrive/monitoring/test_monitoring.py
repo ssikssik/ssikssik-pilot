@@ -79,7 +79,7 @@ class TestMonitoring:
       dm._update_events(False, False, False, False)
     assert dm.alert_level == log.DriverMonitoringState.AlertLevel.none
 
-  @pytest.mark.parametrize('probability,uncertain,detected', [(0.74, False, True), (0.9, True, True), (0.9, False, False)])
+  @pytest.mark.parametrize('probability,uncertain,detected', [(0.49, False, True), (0.5, False, True), (0.9, True, True), (0.9, False, False)])
   def test_sleep_prediction_preserves_confidence_gates(self, probability, uncertain, detected):
     dm = DriverMonitoring()
     dm.wheel_on_right_default = False

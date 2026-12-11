@@ -2,8 +2,8 @@
 from pathlib import Path
 from openpilot.common import big_model_catalog as C
 
-DEFAULT = 'cd210'  # the previous fixed internal model; Cheddar stays selectable
-MODELS = {'cd210': 'CD210', 'cheddar': 'Cheddar'}
+DEFAULT = 'springbock'
+MODELS = {'cd210': 'CD210', 'cheddar': 'Cheddar', 'springbock': 'Springbock (0.11.3)'}
 ROOT = Path(__file__).resolve().parents[1] / 'selfdrive/modeld/models'
 
 
@@ -35,11 +35,13 @@ def select(key):
 
 
 def onnx_path():
-  return ROOT / ('driving_cd210.onnx' if effective_id() == 'cd210' else 'driving_supercombo.onnx')
+  return ROOT / {'cd210': 'driving_cd210.onnx', 'cheddar': 'driving_supercombo.onnx',
+                 'springbock': 'driving_springbock.onnx'}[effective_id()]
 
 
 def pkl_path():
-  return ROOT / ('driving_cd210_tinygrad.pkl' if effective_id() == 'cd210' else 'driving_tinygrad.pkl')
+  return ROOT / {'cd210': 'driving_cd210_tinygrad.pkl', 'cheddar': 'driving_tinygrad.pkl',
+                 'springbock': 'driving_springbock_tinygrad.pkl'}[effective_id()]
 
 
 def status():

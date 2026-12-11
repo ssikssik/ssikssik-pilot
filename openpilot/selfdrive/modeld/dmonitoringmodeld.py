@@ -133,9 +133,6 @@ def main():
   calib = np.zeros(model.numpy_inputs['calib'].size, dtype=np.float32)
   model_transform = None
 
-  from openpilot.system.hardware import HARDWARE
-  from openpilot.selfdrive.modeld.jetlink.phase import Gate
-  phase_gate = Gate() if HARDWARE.get_device_type() == 'mici' else None
   diagnostics = RuntimeDiagnostics('dmonitoringmodeld', cloudlog.event)
 
   while True:
@@ -158,9 +155,6 @@ def main():
       calib[:] = np.array(sm["liveCalibration"].rpyCalib)
 
     t1 = time.perf_counter()
-    if phase_gate is not None:
-      phase_gate.wait(vipc_client.timestamp_sof)
-    phase_done = time.perf_counter()
     inference_cpu_started = time.thread_time()
     model_output, gpu_execution_time = model.run(buf, calib, model_transform)
     t2 = time.perf_counter()
@@ -174,8 +168,7 @@ def main():
     diagnostics.record(
       context={'frame_id': vipc_client.frame_id},
       camera_wait_ms=(camera_received-loop_started)*1000,
-      phase_wait_ms=(phase_done-t1)*1000,
-      inference_ms=(t2-phase_done)*1000,
+      inference_ms=(t2-t1)*1000,
       inference_thread_cpu_ms=inference_cpu_ms,
       postprocess_ms=(time.perf_counter()-t2)*1000,
       loop_ms=(time.monotonic()-loop_started)*1000,

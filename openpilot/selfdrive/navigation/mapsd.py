@@ -6,7 +6,7 @@ import time
 import numpy as np
 
 from openpilot.selfdrive.navigation.helpers import ParkedPosition
-from openpilot.selfdrive.navigation.jetlink_demand import jetlink_map_demand
+from openpilot.jetlink_adapter import n16_map_active
 from openpilot.selfdrive.navigation.pmtiles import PMTiles
 from openpilot.selfdrive.navigation.preview import write_preview, preview_fresh, WEB_DEMAND_PATH
 from openpilot.selfdrive.navigation.renderer import SIZE, MapRenderer, Position
@@ -116,7 +116,7 @@ def main():
       fresh_tbt = sm.valid['navInstructionCarrot'] and 0 <= now - sm.recv_time['navInstructionCarrot'] < 2.
       # Navigation without usable position/instruction immediately publishes black.
       if now >= demand_checked:
-        demand = (params.get_bool('UsbGpuActive') or jetlink_map_demand(now=now) or
+        demand = (params.get_bool('UsbGpuActive') or n16_map_active(params) or
                   params.get_int('ClusterHudScreenMode') == 7 or preview_fresh(WEB_DEMAND_PATH))
         try:
           raw_heading = params.get('MapCarHeading')
