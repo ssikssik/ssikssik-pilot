@@ -363,6 +363,8 @@ def prune_cache(cache_dir: Path) -> None:
 
 
 if __name__ == "__main__":
+  if AGNOS and HARDWARE.get_device_type() == "mici":
+    os.environ["SSIKSSIK_BUILD_CLOCKS"] = "1"
   with Spinner() as spinner:
     spinner.update_progress(0, 100)
     build_metadata = get_build_metadata()
