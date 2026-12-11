@@ -251,6 +251,12 @@ try:
 except (OSError, RuntimeError, ValueError) as exc:
   raise SCons.Errors.UserError(str(exc)) from exc
 atexit.register(_cache_guard.close)
+if os.environ.get("SSIKSSIK_BUILD_CLOCKS") == "1" and arch == "larch64" and not GetOption('question'):
+  # Closing stdin also restores the clocks if SCons is killed. Keep its cache lock
+  # until restoration finishes, so a retry cannot race the previous build.
+  clocks = subprocess.Popen([sys.executable, "-m", "openpilot.system.hardware.tici.build_clocks"],
+                            stdin=subprocess.PIPE, pass_fds=(_cache_guard.fileno(),), start_new_session=True)
+  atexit.register(clocks.communicate)
 CacheDir(cache_dir)
 Clean(["."], cache_dir)
 

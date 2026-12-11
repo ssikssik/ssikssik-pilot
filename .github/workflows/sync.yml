@@ -74,7 +74,7 @@ jobs:
           PYTHONPATH: .:opendbc_repo:tools/jetlink
           CARROT_NATIVE_CPU: '0'
         run: |
-          pip install pytest pytest-subtests numpy pycapnp cffi setproctitle requests pycryptodome zstandard pyserial parameterized jeepney pyzmq cryptography
+          pip install pytest pytest-mock pytest-subtests numpy pycapnp cffi setproctitle requests pycryptodome zstandard pyserial parameterized jeepney pyzmq cryptography
           python - <<'PYTHON'
           from opendbc.car.hyundai.values import CAR, CarControllerParams, steering_angle_max
 
@@ -87,7 +87,10 @@ jobs:
             openpilot/selfdrive/controls/tests/test_desire_helper.py \
             opendbc_repo/opendbc/car/hyundai/tests/test_aprk_blinkers.py \
             openpilot/selfdrive/modeld/tests/test_ssikssik_jetlink_wifi.py \
-            openpilot/system/tests/test_c3_agnos_manifest.py
+            openpilot/system/tests/test_c3_agnos_manifest.py \
+            openpilot/system/hardware/tici/tests/test_cpu_freq.py \
+            openpilot/system/hardware/tici/tests/test_build_clocks.py
+          python -m pytest -c /dev/null --noconftest -q openpilot/system/tests/test_build_cache.py
 
   publish:
     needs: [compare, verify]
