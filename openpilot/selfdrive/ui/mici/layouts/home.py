@@ -8,7 +8,7 @@ from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.layouts import HBoxLayout
 from openpilot.system.ui.widgets.icon_widget import IconWidget
 from openpilot.system.ui.widgets.label import UnifiedLabel
-from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos, TextAlignment
+from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 HOME_PADDING = 8
@@ -110,7 +110,6 @@ class MiciHomeLayout(Widget):
     self._pilot = UnifiedLabel("pilot", 68, FontWeight.SEMI_BOLD, rl.Color(190, 190, 190, 255), max_width=width, wrap_text=False)
     self._version_label = UnifiedLabel("", 44, FontWeight.SEMI_BOLD, max_width=width, wrap_text=False)
     self._date_label = UnifiedLabel("", 40, FontWeight.SEMI_BOLD, rl.GRAY, max_width=width, wrap_text=False)
-    self._ip_label = UnifiedLabel("", 18, FontWeight.ROMAN, rl.GRAY, alignment=TextAlignment.RIGHT, wrap_text=False)
 
   def show_event(self):
     super().show_event()
@@ -124,13 +123,7 @@ class MiciHomeLayout(Widget):
     self._date_label.get_content_height(width)
     self._version_label.set_max_width(int(width - self._date_label.text_width - 15) if date else width)
     self._version_label.set_text(version)
-    self._ip_label.set_text(self._read_network_address(ui_state.params_memory))
     self._experimental_mode = ui_state.params.get_bool("ExperimentalMode")
-
-  @staticmethod
-  def _read_network_address(params_memory) -> str:
-    address = (params_memory.get("NetworkAddress") or "").strip()
-    return address if address and address != "0.0.0.0" else "Offline"
 
   def _update_state(self):
     if self.is_pressed and not self._is_pressed_prev:
@@ -195,4 +188,3 @@ class MiciHomeLayout(Widget):
 
     footer_rect = rl.Rectangle(self.rect.x + HOME_PADDING, self.rect.y + self.rect.height - 48, self.rect.width - HOME_PADDING, 48)
     self._status_bar_layout.render(footer_rect)
-    self._ip_label.render(rl.Rectangle(self.rect.x + self.rect.width - 200, footer_rect.y, 192, 48))
