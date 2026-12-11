@@ -68,18 +68,29 @@ def monitor(hardware, finished, params_dir=Path("/data/params/d")):
     return
   zones = hardware.get_thermal_config()
   capped = None
+  last_error = None
   with boot_fan() as fan_requested:
     try:
       while True:
         new_cap = not fan_requested or thermal_cap(zones, capped is not False)
         if new_cap != capped:
-          hardware.apply_clock_modes(CPU_CLOCK_MODE_UNLOCK, GPU_CLOCK_MODE_UNLOCK, thermal_capped=new_cap)
-          capped = new_cap
+          try:
+            hardware.apply_clock_modes(CPU_CLOCK_MODE_UNLOCK, GPU_CLOCK_MODE_UNLOCK, thermal_capped=new_cap)
+            capped, last_error = new_cap, None
+          except OSError as exc:
+            # A sleeping CPU policy can temporarily reject writes. Keep cooling
+            # and sample temperature again before retrying the clock settings.
+            if str(exc) != last_error:
+              print(f"Build clock setting unavailable: {exc}", file=sys.stderr, flush=True)
+            capped, last_error = None, str(exc)
         if finished(1):
           break
     finally:
-      hardware.apply_clock_modes(saved_mode(params_dir, "CpuClockMode"), saved_mode(params_dir, "GpuClockMode"),
-                                 thermal_capped=thermal_cap(zones, capped is not False))
+      try:
+        hardware.apply_clock_modes(saved_mode(params_dir, "CpuClockMode"), saved_mode(params_dir, "GpuClockMode"),
+                                   thermal_capped=thermal_cap(zones, capped is not False))
+      except OSError as exc:
+        print(f"Could not restore all build clock settings: {exc}", file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
