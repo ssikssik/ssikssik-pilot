@@ -8,7 +8,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest  # noqa: TID251 -- preserve contributed process-lifetime cleanup fixtures
-from unittest.mock import patch  # noqa: TID251
+from unittest.mock import Mock, patch  # noqa: TID251
 
 ROOT = next(parent for parent in Path(__file__).resolve().parents if (parent / 'SConstruct').is_file())
 sys.path.insert(0, str(ROOT))
@@ -32,6 +32,18 @@ class CacheExclusionTests(unittest.TestCase):
     self.ns = {'Path': Path, 'Spinner': object, 'acquire_cache_lock': acquire_cache_lock,
                'MAX_CACHE_SIZE': 0, 'os': os, 'stat': stat, 'BASEDIR': str(ROOT), 'AGNOS': False, 'CACHE_DIR': self.cache}
     exec(compile(ast.Module(body=body, type_ignores=[]), '<cache>', 'exec'), self.ns)
+
+  def test_build_displays_progress_and_keeps_compiler_output_in_the_log(self):
+    process = Mock(stdout=io.BytesIO(b'progress: 5\n[CXX] camerad/main.o\nprogress: 10\n'), returncode=0)
+    process.poll.side_effect = [None, None, None, 0]
+    spinner = Mock()
+    self.ns.update(TOTAL_SCONS_NODES=10, MAX_BUILD_PROGRESS=100, subprocess=Mock(Popen=Mock(return_value=process)),
+                   prune_cache=lambda _: None)
+    with patch('sys.stdout', new_callable=io.StringIO) as output:
+      self.ns['build'](spinner)
+    self.assertEqual([call.args for call in spinner.update_progress.call_args_list], [(50, 100), (100, 100)])
+    spinner.update.assert_not_called()
+    self.assertIn('[CXX] camerad/main.o', output.getvalue())
 
   def test_empty_output_cleanup_preserves_sources_nonempty_files_and_links(self):
     repo = self.root / 'repo'

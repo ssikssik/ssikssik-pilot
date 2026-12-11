@@ -8,7 +8,8 @@ from openpilot.common.basedir import BASEDIR
 class Spinner:
   MAX_START_ATTEMPTS = 2
 
-  def __init__(self):
+  def __init__(self, *, build_ui: bool = False):
+    self._build_ui = build_ui
     self.spinner_proc = None
     self._start_attempts = 0
     self._start()
@@ -19,7 +20,10 @@ class Spinner:
 
     self._start_attempts += 1
     try:
-      self.spinner_proc = subprocess.Popen([sys.executable, "./spinner.py"],
+      args = [sys.executable, "./spinner.py"]
+      if self._build_ui:
+        args.append("--build")
+      self.spinner_proc = subprocess.Popen(args,
                                            stdin=subprocess.PIPE,
                                            cwd=os.path.join(BASEDIR, "openpilot", "system", "ui"),
                                            close_fds=True)

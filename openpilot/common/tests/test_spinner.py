@@ -59,17 +59,17 @@ def test_uses_current_python_interpreter(monkeypatch):
   assert process.stdin.writes == [b"building\n"]
 
 
-def test_restarts_exited_spinner_and_replays_update(monkeypatch):
+def test_restarts_build_spinner_in_the_same_mode_and_replays_update(monkeypatch):
   exited_process = FakeProcess(1)
   replacement_process = FakeProcess()
   popen = PopenFactory(exited_process, replacement_process)
   monkeypatch.setattr(spinner_module.subprocess, "Popen", popen)
 
-  spinner = Spinner()
+  spinner = Spinner(build_ui=True)
   assert spinner.update("still building")
   spinner.close()
 
-  assert len(popen.calls) == 2
+  assert [args[0] for args, _ in popen.calls] == [[sys.executable, "./spinner.py", "--build"]] * 2
   assert replacement_process.stdin.writes == [b"still building\n"]
 
 

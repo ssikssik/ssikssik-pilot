@@ -267,9 +267,7 @@ def build(spinner: Spinner, dirty: bool = False, minimal: bool = False) -> None:
           spinner.update_progress(MAX_BUILD_PROGRESS * min(1., i / TOTAL_SCONS_NODES), 100.)
         elif len(line):
           compile_output.append(line)
-          line_text = line.decode('utf8', 'replace')
-          print(line_text)
-          spinner.update(line_text)
+          print(line.decode('utf8', 'replace'))
       except Exception:
         pass
 
@@ -365,7 +363,7 @@ def prune_cache(cache_dir: Path) -> None:
 if __name__ == "__main__":
   if AGNOS and HARDWARE.get_device_type() == "mici":
     os.environ["SSIKSSIK_BUILD_CLOCKS"] = "1"
-  with Spinner() as spinner:
+  with Spinner(build_ui=True) as spinner:
     spinner.update_progress(0, 100)
     build_metadata = get_build_metadata()
     build(spinner, build_metadata.openpilot.is_dirty, minimal = AGNOS)

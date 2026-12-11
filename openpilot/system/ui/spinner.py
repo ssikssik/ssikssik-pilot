@@ -3,7 +3,6 @@ import pyray as rl
 import select
 import sys
 
-from openpilot.common.basedir import BASEDIR
 from openpilot.common.network_info import start_ip_monitor, label_with_port
 from openpilot.system.ui.lib.application import FONT_SCALE, FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -66,28 +65,33 @@ def fit_single_line(text: str, font: rl.Font, font_size: float, max_width: float
 
 
 class Spinner(Widget):
-  def __init__(self):
+  def __init__(self, *, build_ui: bool = False):
     super().__init__()
-    self._comma_texture = gui_app.texture("img_spinner_comma.png", TEXTURE_SIZE, TEXTURE_SIZE)
-    self._spinner_texture = gui_app.texture("img_spinner_track.png", TEXTURE_SIZE, TEXTURE_SIZE, alpha_premultiply=True)
+    self._build_ui = build_ui
+    prefix = "images/spinner_" if build_ui else "img_spinner_"
+    self._comma_texture = gui_app.texture(f"{prefix}comma.png", TEXTURE_SIZE, TEXTURE_SIZE)
+    self._spinner_texture = gui_app.texture(f"{prefix}track.png", TEXTURE_SIZE, TEXTURE_SIZE, alpha_premultiply=True)
     self._rotation = 0.0
     self._progress: int | None = None
     self._status_line = ""
     self._wrapped_lines: list[str] = []
-    start_ip_monitor()
-    
+    if not build_ui:
+      start_ip_monitor()
+
   def set_text(self, text: str) -> None:
     text = text.strip()
     if text.isdigit():
       self._progress = clamp(int(text), 0, 100)
       self._wrapped_lines = []
     else:
-      self._status_line = text
+      if self._build_ui:
+        self._progress = None
+      else:
+        self._status_line = text
       if self._progress is None:
         self._wrapped_lines = wrap_text(text, FONT_SIZE, gui_app.width - MARGIN_H)
 
-  def _render(self, rect: rl.Rectangle):
-    # Recovery IP label at top-center.
+  def _draw_recovery_address(self, rect: rl.Rectangle):
     ip_label = label_with_port(RECOVERY_PORT)
     ip_font = gui_app.font(FontWeight.PRETENDARD)
     ip_scaled_size = IP_FONT_SIZE * FONT_SCALE
@@ -96,6 +100,10 @@ class Spinner(Widget):
     draw_text_ex = getattr(rl, "_orig_draw_text_ex", rl.draw_text_ex)
     draw_text_ex(ip_font, ip_label, rl.Vector2(round(ip_x), rect.y + IP_TOP_MARGIN),
                  ip_scaled_size, 0.0, rl.Color(230, 230, 230, 235))
+
+  def _render(self, rect: rl.Rectangle):
+    if not self._build_ui:
+      self._draw_recovery_address(rect)
     if self._wrapped_lines:
       # Calculate total height required for spinner and text
       spacing = WRAPPED_SPACING
@@ -163,7 +171,7 @@ def main():
   # Loading only these fonts avoids generating the large CJK atlases in parallel
   # with the build.
   gui_app.init_window("Spinner", font_weights=(FontWeight.NORMAL, FontWeight.PRETENDARD))
-  spinner = Spinner()
+  spinner = Spinner(build_ui="--build" in sys.argv[1:])
   for _ in gui_app.render():
     text_list = _read_stdin()
     for text in text_list:
