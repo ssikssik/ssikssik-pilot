@@ -1,6 +1,7 @@
 from collections import deque
 
 import numpy as np
+from opendbc.car.hyundai.stalk_trial import crc as stalk_checksum
 from opendbc.car.hyundai.scalar import clip_float
 from opendbc.can import CANPacker
 from opendbc.car import Bus, CanData, DT_CTRL, apply_driver_steer_torque_limits, common_fault_avoidance, make_tester_present_msg, structs, apply_std_steer_angle_limits
@@ -166,13 +167,6 @@ HIGHBEAM_PRESS_FRAMES = int(0.15 / DT_CTRL)
 # lever change and stays put otherwise; CHECKSUM_MAYBE = CRC8 (poly 0x1D, init 0, xorout 0x65) of bytes 1..7.
 
 
-def stalk_checksum(body):
-  crc = 0
-  for b in body:
-    crc ^= b
-    for _ in range(8):
-      crc = ((crc << 1) ^ 0x1D) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
-  return crc ^ 0x65
 CANFD_DEPART_TIME = 3.0
 CANFD_DEPART_SPEED = 3.0
 CANFD_JERK_ERROR_DELAY = 0.5

@@ -6,7 +6,7 @@ from openpilot.selfdrive.car.bluetooth_tap import BluetoothTap
 
 from opendbc.car.hyundai.values import HyundaiSafetyFlags
 from opendbc.car.hyundai.hyundaicanfd import CanBus
-from opendbc.car.hyundai.stalk_trial import crc
+from opendbc.car.hyundai.stalks import CLASSIC_STALK, decode_stalk
 from opendbc.car.hyundai.spas import StockMonitor, SPAS
 from openpilot.selfdrive.carrot.bluetooth.model import atomic_json, read_json, RUNTIME
 from tools.jetlink.blink_owner import Owner  # noqa: TID251 -- shared physical output lease
@@ -76,12 +76,13 @@ class KickOutput:
             else:
               self.contract.stock[address].consecutive = 0
               self.contract_admitted = False
-          if address != 0x3C1 or bus != self.bus:
+          if address != CLASSIC_STALK or bus != self.bus:
             continue
-          if len(data) != 8 or data[0] != crc(data[1:]) or not 0 <= now - stamp / 1e9 < .35:
+          lever = decode_stalk(address, data)
+          if lever is None or not 0 <= now - stamp / 1e9 < .35:
             self.driver_direction, self.driver_stamp = None, -1.
             continue
-          direction = int(bool(data[3] & 0x40)) | (int(bool(data[4] & 1)) << 1)
+          direction, _ = lever
           # Establish neutral after startup, loss or an invalid frame before
           # accepting a new press. Count even a press/release in one CAN batch.
           if self.driver_direction is not None:

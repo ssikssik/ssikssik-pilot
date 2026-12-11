@@ -5,6 +5,7 @@ import pytest
 from opendbc.can import CANPacker
 from opendbc.can.parser import get_raw_value
 from opendbc.car.hyundai.carcontroller import CarController, stalk_checksum
+from opendbc.car.hyundai.stalks import CLASSIC_STALK, decode_stalk
 
 # real 0x3C1 frames, Ioniq 5 PE 10-26 rlog 00000007 (every lever change of the drive)
 REAL = ['3e50300000000000', '5260304010000000', 'ce70304000000000', 'f880300000000000', 'de90304000000000',
@@ -44,6 +45,15 @@ def send(packer, cc, cs):
 def test_checksum_matches_real_frames(frame):
   dat = bytes.fromhex(frame)
   assert stalk_checksum(dat[1:]) == dat[0]
+
+
+@pytest.mark.parametrize('frame', REAL)
+def test_shared_decoder_preserves_classic_lever_direction(frame):
+  data = bytes.fromhex(frame)
+  direction = int(bool(data[3] & 0x40)) | (int(bool(data[4] & 1)) << 1)
+  assert decode_stalk(CLASSIC_STALK, data)[0] == direction
+  assert decode_stalk(CLASSIC_STALK, data[:-1]) is None
+  assert decode_stalk(CLASSIC_STALK, bytes([data[0] ^ 1]) + data[1:]) is None
 
 
 def test_first_frame_carries_the_tap_edge(packer):

@@ -8,6 +8,7 @@ import math
 
 from opendbc.car import CanData
 from opendbc.car.crc import CRC16_XMODEM
+from opendbc.car.hyundai.stalks import CLASSIC_STALK
 
 SPAS = {0x165: 24, 0x16A: 32}
 # Parking-ECU diagnostic ids/requests, used by the receive-only parked APRK probe (aprk_diag).
@@ -31,7 +32,7 @@ def kick_compatible(fingerprint, bus, camera_scc):
   # Panda's Kick output uses ECAN0/ACAN1 on the camera-SCC harness.
   # The independent classic stalk is required for driver priority.
   return bool(camera_scc and bus % 4 == 0 and compatible(fingerprint, bus) and
-              fingerprint.get(bus, {}).get(0x3C1) == 8)
+              fingerprint.get(bus, {}).get(CLASSIC_STALK) == 8)
 
 
 def frame(address, counter, direction, bus):
