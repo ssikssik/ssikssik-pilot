@@ -1,0 +1,10 @@
+[Unit]
+Description=BlueZ for the Carrot Bluetooth remote
+After=boot.service dbus.service
+ConditionPathIsMountPoint=/data
+ConditionPathExists=/data/bluetooth/ENABLED
+
+[Service]
+Type=dbus
+BusName=org.bluez
+ExecStart=/usr/libexec/bluetooth/bluetoothd --plugin=gap,input,hog,policy,deviceinfo,battery,scanparam

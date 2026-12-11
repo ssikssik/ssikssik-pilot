@@ -1,0 +1,22 @@
+[Unit]
+Description=Carrot Bluetooth remote radio on comma four
+After=boot.service dbus.service
+StartLimitIntervalSec=180
+StartLimitBurst=3
+ConditionPathIsMountPoint=/data
+ConditionPathExists=/data/bluetooth/ENABLED
+
+[Service]
+Type=simple
+ExecStartPre=/usr/comma/bluetooth-radio prepare
+ExecStart=/usr/bin/btattach -B /dev/ttyHS1 -P qca -S 115200
+ExecStartPost=/usr/comma/bluetooth-radio ready
+ExecStop=/usr/comma/bluetooth-radio stop
+ExecStopPost=/usr/comma/bluetooth-radio cleanup
+Restart=on-failure
+RestartSec=3
+TimeoutStartSec=60
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target
