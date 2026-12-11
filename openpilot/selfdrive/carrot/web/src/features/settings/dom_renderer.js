@@ -41,6 +41,7 @@ export function createSettingsGroupRenderPlan(options = {}) {
         key: group || `divider:${index}`,
         label,
         categoryDivider,
+        category: categoryDivider ? group.slice(ids.categoryDividerPrefix.length) : "",
         index,
       });
     }
@@ -50,6 +51,7 @@ export function createSettingsGroupRenderPlan(options = {}) {
       kind: "group",
       key: group,
       group,
+      category: entry?.category || "",
       label,
       count,
       title: label,
@@ -65,7 +67,7 @@ export function createSettingsGroupRenderPlan(options = {}) {
   const signature = JSON.stringify(entries.map((entry) => (
     entry.kind === "divider"
       ? [entry.kind, entry.key, entry.label, entry.categoryDivider]
-      : [entry.kind, entry.key, entry.label, entry.count, entry.favorite, entry.profile]
+      : [entry.kind, entry.key, entry.category, entry.label, entry.count, entry.favorite, entry.profile]
   )));
 
   return Object.freeze({ entries: Object.freeze(entries), signature });
@@ -87,7 +89,7 @@ function replaceGroupContent(element, title) {
   element.replaceChildren(label);
 }
 
-function applyGroupElement(element, entry, animate) {
+function applyGroupElement(element, entry, animate, options) {
   element.onclick = null;
   if (entry.kind === "search") {
     // The page owns this form. Do not replace the focused input during typing.
@@ -104,6 +106,17 @@ function applyGroupElement(element, entry, animate) {
     element.removeAttribute("data-group");
     element.removeAttribute("title");
     replaceDividerContent(element, entry.label);
+    if (entry.categoryDivider) {
+      element.setAttribute("aria-expanded", String(!options.isCategoryCollapsed?.(entry.category)));
+      element.onclick = () => {
+        const collapsed = element.getAttribute("aria-expanded") === "true";
+        element.setAttribute("aria-expanded", String(!collapsed));
+        for (const tile of element.parentElement.children) {
+          if (tile.dataset.category === entry.category) tile.hidden = collapsed;
+        }
+        options.onCategoryToggle?.(entry.category, collapsed);
+      };
+    }
   } else {
     element.className = joinClassNames(
       "btn",
@@ -114,6 +127,8 @@ function applyGroupElement(element, entry, animate) {
       animate && "ui-stagger-item",
     );
     element.dataset.group = entry.group;
+    if (entry.category) element.dataset.category = entry.category;
+    element.hidden = Boolean(entry.category && options.isCategoryCollapsed?.(entry.category));
     element.title = entry.title;
     replaceGroupContent(element, entry.title);
   }
@@ -131,15 +146,16 @@ export function renderSettingsGroupList(root, plan, options = {}) {
     && root.children.length === entries.length;
 
   if (canReuse) {
-    entries.forEach((entry, index) => applyGroupElement(root.children[index], entry, false));
+    entries.forEach((entry, index) => applyGroupElement(root.children[index], entry, false, options));
     return Object.freeze({ reused: true, count: entries.length });
   }
 
   const fragment = root.ownerDocument.createDocumentFragment();
   entries.forEach((entry) => {
-    const element = root.ownerDocument.createElement(entry.kind === "group" ? "button" : "div");
-    if (entry.kind === "group") element.type = "button";
-    applyGroupElement(element, entry, animate);
+    const isButton = entry.kind === "group" || entry.categoryDivider;
+    const element = root.ownerDocument.createElement(isButton ? "button" : "div");
+    if (isButton) element.type = "button";
+    applyGroupElement(element, entry, animate, options);
     fragment.appendChild(element);
   });
   root.replaceChildren(fragment);

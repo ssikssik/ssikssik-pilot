@@ -276,6 +276,7 @@
   font-weight: 650;
 }
 
+.page--setting #carrotTabContent #groupList > .groupBtn.btn[hidden],
 .page--setting #carrotTabContent #groupList.is-changed-only > .groupBtn:not(.has-changes):not(.groupBtn--favorites),
 .page--setting #carrotTabContent #groupList.is-changed-only > .setting-category-divider:not(.has-changes) {
   display: none;
@@ -377,11 +378,35 @@
 
 /* category labels */
 .page--setting :is(#carrotTabContent #groupList, #deviceGroupList) > .setting-category-divider {
-  justify-content: flex-start;
-  margin: 18px 0 0;
-  min-height: 0;
-  padding: 0 4px;
+  display: flex;
+  justify-content: space-between;
+  margin: 6px 0 0;
+  min-height: 44px;
+  padding: 0 8px 0 4px;
   border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--set-ink2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.page--setting #groupList > .setting-category-divider::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.page--setting #groupList > .setting-category-divider[aria-expanded="false"]::after {
+  transform: rotate(-45deg);
+}
+
+.page--setting #groupList > .setting-category-divider:focus-visible {
+  outline: 2px solid var(--set-ink);
+  outline-offset: -2px;
 }
 
 .page--setting :is(#carrotTabContent #groupList, #deviceGroupList) > .setting-category-divider > span {

@@ -71,6 +71,8 @@ const settingInlineSearchView = settingSearchRuntime.createInline({
 const SETTING_FAVORITES_LONG_PRESS_MS = 620;
 const SETTING_FAVORITES_MOVE_TOLERANCE = 10;
 const settingProfileSectionExpandedState = new Map();
+const settingCollapsedCategories = new Map();
+const SETTING_COLLAPSED_KEY_PREFIX = "carrot.settings.collapsed.";
 const settingProfileMenuActions = new WeakMap();
 const settingProfileMenuControllers = new Map();
 let settingSoundSampleAudio = null;
@@ -552,6 +554,26 @@ function initSettingOverflowObservers() {
   });
 }
 
+function isSettingCategoryCollapsed(category) {
+  if (!settingCollapsedCategories.has(category)) {
+    let collapsed = false;
+    try {
+      collapsed = localStorage.getItem(SETTING_COLLAPSED_KEY_PREFIX + category) === "1";
+    } catch {}
+    settingCollapsedCategories.set(category, collapsed);
+  }
+  return settingCollapsedCategories.get(category);
+}
+
+function storeSettingCategoryCollapsed(category, collapsed) {
+  settingCollapsedCategories.set(category, collapsed);
+  try {
+    const key = SETTING_COLLAPSED_KEY_PREFIX + category;
+    if (collapsed) localStorage.setItem(key, "1");
+    else localStorage.removeItem(key);
+  } catch {}
+}
+
 function renderGroups(options = {}) {
   const box = document.getElementById("groupList");
   const animateGroups = options.animateGroups !== false;
@@ -573,7 +595,11 @@ function renderGroups(options = {}) {
     getGroupLabel: getSettingGroupLabel,
   });
   const restoreSearchFocus = settingInlineSearchView.isFocused();
-  settingViewRuntime.renderGroupList(box, plan, { animate: animateGroups });
+  settingViewRuntime.renderGroupList(box, plan, {
+    animate: animateGroups,
+    isCategoryCollapsed: isSettingCategoryCollapsed,
+    onCategoryToggle: storeSettingCategoryCollapsed,
+  });
   decorateSettingGroupList(box);
   mountSettingInlineSearch();
   if (restoreSearchFocus) settingInlineSearchView.focus();

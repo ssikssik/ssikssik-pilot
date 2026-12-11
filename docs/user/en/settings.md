@@ -54,7 +54,7 @@ On a fresh install, `Tools > Web Settings > Layout` starts with **Area 1 full sc
 
 Carrot Web provides:
 
-- **Category navigation** through category, group, and section
+- **Category navigation** lets you tap a category heading to collapse or expand its groups. All categories start expanded. The browser remembers each choice, and settings in collapsed categories are still available through search and favorites.
 - **Search** by display title or parameter name
 - **Favorites** by pressing and holding an item
 - **Profiles** to save and restore named groups of values

@@ -40,6 +40,9 @@ function createFakeDom() {
       setAttribute(name, value) {
         this.attributes[name] = String(value);
       },
+      getAttribute(name) {
+        return this.attributes[name] ?? null;
+      },
       removeAttribute(name) {
         delete this.attributes[name];
       },
@@ -60,8 +63,8 @@ function createFakeDom() {
   root.replaceChildren = function replaceChildren(...nodes) {
     this.children = [];
     for (const node of nodes) {
-      if (node?.tag === "#fragment") this.children.push(...node.children);
-      else this.children.push(node);
+      if (node?.tag === "#fragment") node.children.forEach((child) => this.appendChild(child));
+      else this.appendChild(node);
     }
   };
   return { root, documentRef };
@@ -104,4 +107,40 @@ test("a reuse pass clears the stagger class and index from the slot", () => {
   assert.equal(result.reused, true);
   assert.equal(slot.className, "setting-inline-search-slot");
   assert.equal("--i" in slot.style.values, false);
+});
+
+test("category toggles hide only their tiles and restore the preference on each render", () => {
+  const { root } = createFakeDom();
+  const plan = createSettingsGroupRenderPlan({
+    ids: IDS,
+    groups: [
+      { group: IDS.searchGroup }, { group: IDS.favoritesGroup },
+      { group: IDS.categoryDividerPrefix + "DRIVING" }, { group: "SPEED", category: "DRIVING" },
+      { group: IDS.categoryDividerPrefix + "SSIKSSIK" }, { group: "ATC", category: "SSIKSSIK" },
+      { group: IDS.profilesDivider }, { group: IDS.profileGroupPrefix + "p1" },
+    ],
+  });
+  const collapsed = new Map();
+  const options = {
+    isCategoryCollapsed: (id) => collapsed.get(id),
+    onCategoryToggle: (id, value) => collapsed.set(id, value),
+  };
+  renderSettingsGroupList(root, plan, options);
+  const [search, favorites, driving, speed, extras, atc, profiles, profile] = root.children;
+  assert.equal(driving.tag, "button");
+  assert.equal(driving.type, "button");
+  assert.equal(driving.getAttribute("aria-expanded"), "true");
+  driving.onclick();
+  assert.equal(driving.getAttribute("aria-expanded"), "false");
+  assert.equal(speed.hidden, true);
+  assert.ok([search, favorites, extras, atc, profiles, profile].every((el) => !el.hidden));
+  assert.equal(renderSettingsGroupList(root, plan, options).reused, true);
+  assert.equal(speed.hidden, true);
+  extras.onclick();
+  driving.onclick();
+  renderSettingsGroupList(root, plan, { ...options, animate: true });
+  assert.equal(root.children[2].getAttribute("aria-expanded"), "true");
+  assert.equal(root.children[3].hidden, false);
+  assert.equal(root.children[4].getAttribute("aria-expanded"), "false");
+  assert.equal(root.children[5].hidden, true);
 });
