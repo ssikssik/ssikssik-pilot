@@ -35,17 +35,22 @@ _next = 0.
 _state = None
 
 
-def draw(rect, *, top=None, right_margin=None):
+def current_status():
   global _next, _state
   now = time.monotonic()
   if now >= _next:
     _state = status(now)
     _next = now + .35
-  if _state is None:
+  return _state
+
+
+def draw(rect, *, top=None, right_margin=None):
+  state = current_status()
+  if state is None:
     return
   import pyray as rl
   from openpilot.system.ui.lib.application import FontWeight, gui_app
-  label, rgb = LABELS[_state]
+  label, rgb = LABELS[state]
   size = 24 if rect.width >= 1200 else 16
   width = size*8
   x, y = rect.x + rect.width*.72 - width/2, rect.y + size*.55

@@ -28,6 +28,7 @@ def view():
                    WIDE_CAM='wide', CAM_Y_OFFSET=20, DEFAULT_DEVICE_CAMERA=None,
                    car=NS(CarControl=NS(HUDControl=NS(VisualAlert=NS(steerRequired='critical')))),
                    gui_app=NS(is_recording=lambda: False),
+                   draw_navigation=lambda rect, ui: calls.append(('guidance', rect)),
                    messaging=NS(new_message=lambda *a, **kw: NS(uiDebug=NS())),
                    **{n: NS(active=lambda: False) for n in ('native_draw', 'native_geometry', 'native_text')})
   source = Path(__file__).parents[1] / 'onroad/augmented_road_view.py'
@@ -95,8 +96,10 @@ def test_full_width_composition_and_legacy_restore(view, new_ui, mode, suppress)
   assert ('camera' in names) == (not suppress and mode in (0, 1))
   assert ('model' in names) == (not suppress and mode in (0, 2))
   assert ('signal' in names) == ('confidence' in names) == (not new_ui)
-  for name in ('hud', 'vision', 'alert', 'jetlink', 'draw_rectangle_rounded_lines_ex'):
+  for name in ('hud', 'vision', 'alert', 'draw_rectangle_rounded_lines_ex'):
     assert next(c[1] for c in v.calls if c[0] == name) == expected
+  assert ('jetlink', v.obj.rect) in v.calls
+  assert ('guidance' in names) == (not suppress and mode in (0, 1))
   assert ('overlay', (suppress, mode, new_ui)) in v.calls
   assert {'dm', 'bookmark', 'uiDebug'} <= set(names)
   assert next(c[2] for c in v.calls if c[0] == 'dm') == new_ui

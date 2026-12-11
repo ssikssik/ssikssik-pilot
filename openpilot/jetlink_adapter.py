@@ -135,19 +135,17 @@ def diagnostics():
           "addresses": [], "temp_c": None}
 
 
-def hud_status():
-  health = diagnostics()
-  if not health:
-    return None, ""
-  if health["severity"] == "error":
-    return ("jetSON ERROR", "error"), health["reason"]
-  if health["active"]:
-    return ("jetSON", "active"), ""
-  if health["state"] == "ready":
-    return ("jetSON READY", "ready"), ""
-  if health["state"] in ("connecting", "preparing", "reconnecting"):
-    return ("jetSON 연결 대기", "loading"), ""
-  return None, ""
+def hud_badge():
+  api = hooks()
+  status = api.status() if api else None
+  if status is None:
+    return None
+  state = {
+    "connecting": "joining", "preparing": "joining", "reconnecting": "retrying",
+    "prepared": "ready", "waiting": "ready", "active": "running",
+    "failed": "unavailable", "unavailable": "unavailable",
+  }.get(status.phase)
+  return ("jetSON", state) if state is not None else None
 
 
 def badge():

@@ -37,10 +37,9 @@ def test_missing_or_stale_readings_are_hidden(kwargs):
   assert comma_temperature_badge(Messages(**kwargs), 100.0) is None
 
 
-@pytest.mark.parametrize('mici', [False, True])
 @pytest.mark.parametrize('jetson', [False, True])
-def test_both_huds_align_temperature_row_with_and_without_external_device(mici, jetson):
-  path = Path(__file__).parents[1] / ('mici/onroad/hud_renderer.py' if mici else 'onroad/hud_renderer.py')
+def test_large_hud_aligns_temperature_row_with_and_without_external_device(jetson):
+  path = Path(__file__).parents[1] / 'onroad/hud_renderer.py'
   tree = ast.parse(path.read_text())
   cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'HudRenderer')
   method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == '_draw_egpu_badge')
@@ -66,4 +65,4 @@ def test_both_huds_align_temperature_row_with_and_without_external_device(mici, 
     assert comma_temp[3] == pytest.approx(jetson_temp[3] - 100 * 0.85 - 8)
     assert jetson_temp[3] == state[3]
   else:
-    assert calls[0][3] == (512 if mici else 422)
+    assert calls[0][3] == 422

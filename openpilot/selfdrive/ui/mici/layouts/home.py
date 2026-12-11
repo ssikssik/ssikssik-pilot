@@ -8,11 +8,9 @@ from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.layouts import HBoxLayout
 from openpilot.system.ui.widgets.icon_widget import IconWidget
 from openpilot.system.ui.widgets.label import UnifiedLabel
-from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos
+from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos, TextAlignment
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.system.version import RELEASE_BRANCHES
 
-HEAD_BUTTON_FONT_SIZE = 40
 HOME_PADDING = 8
 
 NetworkType = log.DeviceState.NetworkType
@@ -92,10 +90,7 @@ class MiciHomeLayout(Widget):
     self._is_pressed_prev = False
     self._carrot_web_pressed = False
 
-    self._version_text = None
     self._experimental_mode = False
-
-    self._ip_address = "Offline"
 
     self._settings_icon = IconWidget("icons_mici/settings.png", (48, 48), opacity=0.9)
     self._carrot_web_icon = IconWidget("icons/carrot_web.png", (48, 48), opacity=0.9)
@@ -110,19 +105,26 @@ class MiciHomeLayout(Widget):
       self._mic_icon,
     ], spacing=18)
 
-    self._openpilot_label = UnifiedLabel("carrotpilot", font_size=55, font_weight=FontWeight.DISPLAY, max_width=480, wrap_text=False)
-    self._version_label = UnifiedLabel("", font_size=30, font_weight=FontWeight.ROMAN, max_width=480, wrap_text=False)
-    self._large_version_label = UnifiedLabel("", font_size=64, text_color=rl.GRAY, font_weight=FontWeight.ROMAN, max_width=480, wrap_text=False)
-    self._date_label = UnifiedLabel("", font_size=30, text_color=rl.GRAY, font_weight=FontWeight.ROMAN, max_width=480, wrap_text=False)
-    self._branch_label = UnifiedLabel("", font_size=30, text_color=rl.GRAY, font_weight=FontWeight.ROMAN, scroll=True)
-    self._ip_label = UnifiedLabel("", font_size=30, text_color=rl.GRAY, font_weight=FontWeight.ROMAN, max_width=480, wrap_text=False)
+    width = gui_app.width - 2 * HOME_PADDING
+    self._name = UnifiedLabel("ssikssik", 112, FontWeight.SEMI_BOLD, letter_spacing=-0.013, max_width=width, wrap_text=False)
+    self._pilot = UnifiedLabel("pilot", 68, FontWeight.SEMI_BOLD, rl.Color(190, 190, 190, 255), max_width=width, wrap_text=False)
+    self._version_label = UnifiedLabel("", 44, FontWeight.SEMI_BOLD, max_width=width, wrap_text=False)
+    self._date_label = UnifiedLabel("", 40, FontWeight.SEMI_BOLD, rl.GRAY, max_width=width, wrap_text=False)
+    self._ip_label = UnifiedLabel("", 18, FontWeight.ROMAN, rl.GRAY, alignment=TextAlignment.RIGHT, wrap_text=False)
 
   def show_event(self):
     super().show_event()
-    self._version_text = self._get_version_text()
     self._update_params()
 
   def _update_params(self):
+    version = ui_state.params.get("Version") or ""
+    date = self._format_commit_date(ui_state.params.get("GitCommitDate")) if version else ""
+    self._date_label.set_text(date)
+    width = gui_app.width - 2 * HOME_PADDING
+    self._date_label.get_content_height(width)
+    self._version_label.set_max_width(int(width - self._date_label.text_width - 15) if date else width)
+    self._version_label.set_text(version)
+    self._ip_label.set_text(self._read_network_address(ui_state.params_memory))
     self._experimental_mode = ui_state.params.get_bool("ExperimentalMode")
 
   @staticmethod
@@ -148,9 +150,6 @@ class MiciHomeLayout(Widget):
         self._did_long_press = True
 
     if rl.get_time() - self._last_refresh > 5.0:
-      # Update version text
-      self._version_text = self._get_version_text()
-      self._ip_address = self._read_network_address(ui_state.params_memory)
       self._last_refresh = rl.get_time()
       self._update_params()
 
@@ -171,65 +170,29 @@ class MiciHomeLayout(Widget):
     self._carrot_web_pressed = False
     self._did_long_press = False
 
-  def _get_version_text(self) -> tuple[str, str, str, str] | None:
-    version = ui_state.params.get("Version")
-    branch = ui_state.params.get("GitBranch")
-    commit = ui_state.params.get("GitCommit")
-
-    if not all((version, branch, commit)):
-      return None
-
-    commit_date_raw = ui_state.params.get("GitCommitDate")
+  @staticmethod
+  def _format_commit_date(raw) -> str:
     try:
-      unix_ts = int(commit_date_raw.strip("'").split()[0])
-      date_str = datetime.datetime.fromtimestamp(unix_ts).strftime("%Y/%m/%d")
-    except (ValueError, IndexError, TypeError, AttributeError):
-      date_str = ""
-
-    return version, branch, commit[:7], date_str
+      return datetime.datetime.fromtimestamp(int((raw or "").strip("'").split()[0])).strftime("%b %d")
+    except (ValueError, IndexError, OverflowError, OSError):
+      return ""
 
   def _render(self, _):
-    # TODO: why is there extra space here to get it to be flush?
-    text_pos = rl.Vector2(self.rect.x - 2 + HOME_PADDING, self.rect.y - 5)
-    self._openpilot_label.set_position(text_pos.x, text_pos.y)
-    self._openpilot_label.render()
+    left, top = self.rect.x + HOME_PADDING, self.rect.y
+    self._name.set_position(left, top - 12)
+    self._name.render()
+    self._pilot.set_position(left + self._name.text_width + 10, top + 29)
+    self._pilot.render()
 
-    if self._version_text is not None:
-      # release branch
-      release_branch = self._version_text[1] in RELEASE_BRANCHES
-
-      # 1踰덉㎏ 以? carrotpilot ?놁뿉 踰꾩쟾
-      version_y = text_pos.y + self._openpilot_label.font_size - self._version_label.font_size
-      self._version_label.set_text(" " + self._version_text[0])
-      self._version_label.set_position(text_pos.x + self._openpilot_label.text_width + 8, version_y)
+    if self._version_label.text:
+      self._version_label.set_position(left, top + 117)
       self._version_label.render()
-
-      line_x = text_pos.x
-      line_y = text_pos.y + self._openpilot_label.font_size + 12
-
-      # 2踰덉㎏ 以? 釉뚮옖移섎챸
-      branch_name = "release" if release_branch else self._version_text[1]
-      self._branch_label.set_max_width(self.rect.width - HOME_PADDING * 2)
-      self._branch_label.set_text(branch_name)
-      self._branch_label.set_position(line_x, line_y)
-      self._branch_label.render()
-      line_y += self._branch_label.font_size + 6
-
-      # 3踰덉㎏ 以? ?좎쭨 (而ㅻ컠)
-      date_text = self._version_text[3] if release_branch else f"{self._version_text[3]} ({self._version_text[2]})"
-      self._date_label.set_text(date_text)
-      self._date_label.set_position(line_x, line_y)
+      self._date_label.set_position(left + self._version_label.text_width + 15, top + 121)
       self._date_label.render()
-      line_y += self._date_label.font_size + 6
 
-      # 4踰덉㎏ 以? wifi(IP) 二쇱냼
-      self._ip_label.set_text(self._ip_address)
-      self._ip_label.set_position(line_x, line_y)
-      self._ip_label.render()
-
-    # ***** Center-aligned bottom section icons *****
     self._experimental_icon.set_visible(self._experimental_mode)
     self._mic_icon.set_visible(ui_state.recording_audio)
 
     footer_rect = rl.Rectangle(self.rect.x + HOME_PADDING, self.rect.y + self.rect.height - 48, self.rect.width - HOME_PADDING, 48)
     self._status_bar_layout.render(footer_rect)
+    self._ip_label.render(rl.Rectangle(self.rect.x + self.rect.width - 200, footer_rect.y, 192, 48))

@@ -13,6 +13,7 @@ from openpilot.selfdrive.ui.onroad.driver_preview import DriverPreview
 from openpilot.selfdrive.ui.mici.onroad.mochi_screensaver import MochiScreensaver
 from openpilot.selfdrive.ui.mici.onroad.wayon_driver_preview import WayonDriverPreview
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
+from openpilot.selfdrive.ui.mici.onroad.navigation import draw_navigation
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer
 from openpilot.selfdrive.ui.mici.onroad.vision_renderer import VisionRenderer
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall
@@ -317,16 +318,15 @@ class AugmentedRoadView(CameraView):
     _t = time.monotonic()
     if not clock_ui:
       self._hud_renderer.render(self._content_rect)
+      if (ui_state.started and not self._suppress_camera_for_cluster and road_view_mode in (0, 1)
+          and alert_to_render is None and not self._alert_renderer.timer_visible):
+        draw_navigation(self._content_rect, ui_state)
       self._vision_renderer.render(self._content_rect)
     hud_ms = (time.monotonic() - _t) * 1000.0
     if ui_state.started:
       _t = time.monotonic()
       self._alert_renderer.render(self._content_rect)
       alert_ms += (time.monotonic() - _t) * 1000.0
-
-    _t = time.monotonic()
-    self._hud_renderer.draw_jetlink_status(self._content_rect, alert_to_render)
-    hud_ms += (time.monotonic() - _t) * 1000.0
 
     # Draw fake rounded border
     _t = time.monotonic()
@@ -336,10 +336,17 @@ class AugmentedRoadView(CameraView):
     # End clipping region
     rl.end_scissor_mode()
 
+    _t = time.monotonic()
+    jetson_visible = self._hud_renderer.draw_jetlink_status(self.rect, alert_to_render)
+    hud_ms += (time.monotonic() - _t) * 1000.0
+
     # Custom UI extension point - add custom overlays here
     # Use self._content_rect for positioning within camera bounds
     _t = time.monotonic()
-    self._driver_state_renderer.draw_onroad(self.rect, alert_to_render is not None or new_ui)
+    preview_rect = self.rect
+    if jetson_visible and not new_ui:
+      preview_rect = rl.Rectangle(self.rect.x, self.rect.y, self.rect.width - 22, self.rect.height)
+    self._driver_state_renderer.draw_onroad(preview_rect, alert_to_render is not None or new_ui)
     self._wayon_driver_renderer.draw_onroad(
       self.rect, clock_ui or not new_ui or alert_to_render is not None or self._alert_renderer.timer_visible or
       self._hud_renderer.drawing_top_icons(),
@@ -349,7 +356,13 @@ class AugmentedRoadView(CameraView):
     if not new_ui:
       self._traffic_light.render(self.rect)
       if not self._traffic_light.is_visible():
-        self._confidence_ball.render(self.rect)
+        if jetson_visible:
+          rail = rl.Rectangle(self.rect.x, self.rect.y, self.rect.width, self.rect.height - 40)
+          rl.begin_scissor_mode(int(rail.x), int(rail.y), int(rail.width), int(rail.height))
+          self._confidence_ball.render(rail)
+          rl.end_scissor_mode()
+        else:
+          self._confidence_ball.render(self.rect)
 
     self._bookmark_icon.render(self.rect)
 

@@ -12,7 +12,7 @@ from openpilot.selfdrive.carrot.deceleration_source import (
 )
 # from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar # 아이콘에 토크 적용: 토크바 미사용
 from openpilot.selfdrive.ui.mici.onroad import blend_colors
-from openpilot.selfdrive.ui.onroad.jetlink_badge import draw_jetlink_badge, draw_jetlink_detail
+from openpilot.selfdrive.ui.onroad.jetlink_badge import JETLINK_COLORS, draw_jetlink_badge
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.hardware.usbgpu import usbgpu_badge_state
 from openpilot.system.ui.lib.application import gui_app, FontWeight
@@ -205,6 +205,7 @@ class HudRenderer(Widget):
     self._font_bold: rl.Font = gui_app.font(FontWeight.BOLD)
     self._font_medium: rl.Font = gui_app.font(FontWeight.MEDIUM)
     self._font_semi_bold: rl.Font = gui_app.font(FontWeight.SEMI_BOLD)
+    self._jetson_wordmark = gui_app.texture("icons_mici/onroad/jetson_wordmark.png")
     self._font_display: rl.Font = gui_app.font(FontWeight.DISPLAY)
 
     self._turn_intent = TurnIntent()
@@ -372,8 +373,6 @@ class HudRenderer(Widget):
     if (getattr(ui_state, "usbgpu_delivery_badge", None) and
         not (ui_state.usbgpu_active or ui_state.usbgpu_loading or ui_state.usbgpu_startup_failed)):
       text, state = ui_state.usbgpu_delivery_badge
-    if getattr(ui_state, 'jetlink_badge', None) and not ui_state.usbgpu_active:
-      text, state = ui_state.jetlink_badge
     if getattr(ui_state, 'usbgpu_recovery_badge', None) and not ui_state.usbgpu_active:
       text, state = ui_state.usbgpu_recovery_badge
     font = gui_app.font(FontWeight.DISPLAY) if not text.isascii() else self._font_semi_bold
@@ -409,33 +408,15 @@ class HudRenderer(Widget):
       color,
     )
 
-  def draw_jetlink_status(self, rect: rl.Rectangle, alert=None) -> None:
-    if getattr(self, "_new_ui_active", False) and (alert is not None or self._status_timer_visible):
-      return  # Leave the full alert/timer region clear in the minimal layout.
-    if ui_state.usbgpu_active or getattr(ui_state, 'usbgpu_recovery_badge', None):
-      return
-    if getattr(self, "_new_ui_active", False):
-      draw_jetlink_badge(ui_state.jetlink_badge, rl.Rectangle(rect.x + rect.width - 106, rect.y + 24, 80, 42),
-                        13, stacked=True)
-      if ui_state.jetlink_detail:
-        draw_jetlink_detail(ui_state.jetlink_detail, rl.Rectangle(rect.x + rect.width - 106, rect.y + 66, 80, 52),
-                           10, time.monotonic() - ui_state.jetlink_detail_since)
-      return
-    if alert is not None:
-      if alert.status != log.SelfdriveState.AlertStatus.normal or alert.size == log.SelfdriveState.AlertSize.full:
-        return
-      draw_jetlink_badge(ui_state.jetlink_badge, rl.Rectangle(rect.x + rect.width - 96, rect.y + rect.height - 110, 90, 58),
-                        18, stacked=True)
-      return
-    # Keep the clock, traffic countdown and speed/gear panel unobstructed.
-    if ui_state.jetlink_detail:
-      draw_jetlink_badge(ui_state.jetlink_badge, rl.Rectangle(rect.x + rect.width - 96, rect.y + rect.height - 114, 90, 42),
-                        13, stacked=True)
-      draw_jetlink_detail(ui_state.jetlink_detail, rl.Rectangle(rect.x + rect.width - 96, rect.y + rect.height - 70, 90, 52),
-                         10, time.monotonic() - ui_state.jetlink_detail_since)
-    else:
-      draw_jetlink_badge(ui_state.jetlink_badge, rl.Rectangle(rect.x + rect.width - 96, rect.y + rect.height - 76, 90, 58),
-                        18, stacked=True)
+  def draw_jetlink_status(self, rect: rl.Rectangle, alert=None) -> bool:
+    if (not ui_state.started or not ui_state.jetlink_badge or alert is not None or self._status_timer_visible
+        or ui_state.usbgpu_active or ui_state.usbgpu_recovery_badge or ui_state.sm["carState"].rightBlindspot):
+      return False
+    color = JETLINK_COLORS.get(ui_state.jetlink_badge[1])
+    if color is None:
+      return False
+    draw_jetlink_badge(self._jetson_wordmark, color, rect.x + rect.width - 8, rect.y + rect.height - 8)
+    return True
 
   def _update_cruise_speed_animation(self, cruise_text: str) -> None:
     if self._cruise_speed_text_last == cruise_text:

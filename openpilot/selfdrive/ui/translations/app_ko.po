@@ -1567,3 +1567,43 @@ msgstr "전방 안전 시스템 오류: 차량을 점검하세요"
 
 msgid "comma Connect is disabled"
 msgstr "comma Connect가 꺼져 있습니다"
+
+#: openpilot/selfdrive/ui/mici/onroad/navigation.py
+msgid "Turn"
+msgstr "방향 전환"
+
+#: openpilot/selfdrive/ui/mici/onroad/navigation.py
+msgid "Fork"
+msgstr "분기점"
+
+#: openpilot/selfdrive/ui/mici/onroad/navigation.py
+msgid "Merge"
+msgstr "합류"
+
+#: openpilot/selfdrive/ui/mici/onroad/navigation.py
+msgid "Exit ramp"
+msgstr "진출로"
+
+#: openpilot/selfdrive/ui/mici/onroad/navigation.py
+msgid "Entry ramp"
+msgstr "진입로"
+
+#: openpilot/selfdrive/ui/mici/onroad/navigation.py
+msgid "Destination"
+msgstr "목적지"
+
+#: openpilot/selfdrive/ui/mici/onroad/navigation.py
+msgid "Roundabout"
+msgstr "회전교차로"
+
+#: openpilot/selfdrive/ui/mici/onroad/navigation.py
+msgid "Notice"
+msgstr "안내"
+
+#: openpilot/selfdrive/ui/mici/onroad/navigation.py
+msgid "Continue straight"
+msgstr "직진"
+
+#: openpilot/selfdrive/ui/mici/onroad/navigation.py
+msgid "U-turn"
+msgstr "유턴"

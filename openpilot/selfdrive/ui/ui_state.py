@@ -89,7 +89,7 @@ class UIState:
         "lateralPlan",
         "customReservedRawData0",
         "customReservedRawData1",
-      ]
+      ] + ([] if gui_app.big_ui() else ["navInstructionCarrot"])
     )
 
     self.prime_state = PrimeState()
@@ -151,8 +151,6 @@ class UIState:
     self.usbgpu_active: bool = False
     self.usbgpu_startup_failed: bool = False
     self.jetlink_badge = None
-    self.jetlink_detail = ""
-    self.jetlink_detail_since = 0.0
     self.jetlink_temperature_badge = None
     self.comma_temperature_badge = None
 
@@ -290,14 +288,11 @@ class UIState:
     self.usbgpu_active = self.params.get_bool("UsbGpuActive")
     self.usbgpu_startup_failed = self.params.get_bool("UsbGpuStartupFailed")
     self.usbgpu_recovery_badge = recovery_badge(read_egpu_recovery())
-    from openpilot.jetlink_adapter import badge, hud_status
-    if not gui_app.big_ui():
-      status, detail = hud_status() if self.params.get_bool("SsikJetlinkUSB") else (None, "")
-      if (status, detail) != (self.jetlink_badge, self.jetlink_detail):
-        self.jetlink_detail_since = time.monotonic()
-      self.jetlink_badge, self.jetlink_detail = status, detail
+    from openpilot.jetlink_adapter import badge, hud_badge
+    if self.params.get_bool("SsikJetlinkUSB"):
+      self.jetlink_badge = badge() if gui_app.big_ui() else hud_badge()
     else:
-      self.jetlink_badge = badge() if self.params.get_bool("SsikJetlinkUSB") else None
+      self.jetlink_badge = None
 
     self._param_update_time = time.monotonic()
 

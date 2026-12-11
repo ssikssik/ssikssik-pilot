@@ -62,8 +62,8 @@ class MiciMainLayout(Scroller):
 
     self._scroller.add_widgets([
       self._alerts_layout,
-      self._home_layout,
       self._info_layout,
+      self._home_layout,
       self._onroad_layout,
       self._debug_layout,
     ])
@@ -183,14 +183,15 @@ class MiciMainLayout(Scroller):
       self._scroller.scroll_to(self._scroller.scroll_panel.get_offset() - self._page_offset(layout), smooth=True)
 
   def _sync_offroad_scroll(self, smooth: bool = False):
+    layout = self._home_layout if self._trip.visible(time.monotonic()) else self._info_layout
+    if self._alerts_layout.active_alerts():
+      layout = self._alerts_layout
     if smooth:
-      layout = self._alerts_layout if self._alerts_layout.active_alerts() else self._home_layout
       self._scroller.scroll_to(layout.rect.x, smooth=True)
       return
     # Reset ongoing swipe/filter state before selecting the home or an alert.
     self._scroller.show_event()
-    offset = 0.0 if self._alerts_layout.active_alerts() else -self._rect.width
-    self._scroller.scroll_panel.set_offset(offset)
+    self._scroller.scroll_panel.set_offset(self._page_offset(layout))
 
   def _sample_trip(self, now: float):
     sm = ui_state.sm
