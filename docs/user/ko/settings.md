@@ -120,15 +120,15 @@ Carrot Web 설정 화면에서는 다음 기능을 사용할 수 있습니다.
 
 ## 전체 설정 지도
 
-현재 `carrot_settings.json`에는 **296개 파라미터**가 있습니다. 원본 메뉴 외에 이 브랜치의 Joongyu Lab 및 ej 메뉴가 포함됩니다.
+현재 `carrot_settings.json`에는 **304개 파라미터**가 있습니다. 원본 메뉴 외에 이 브랜치의 Joongyu Lab 및 ej 메뉴가 포함됩니다.
 
 | 대분류 | 항목 수 | 중분류 |
 |---|---:|---|
 | 주행 제어 | 164 | 시작·오토, Tesla, 버튼·프리셋, 차량 조향, 속도·감속, 순정 내비 (vNAVI), 크루즈·차간 |
-| ATC · 자동회전 | 16 | 공통 ATC, 순정 내비 ATC |
+| ATC · 자동회전 | 20 | 공통 ATC, 순정 내비 ATC |
 | 차량·하드웨어 | 20 | 현대·기아, CANFD·HDA, 레이더, 운전자 모니터링, 차량 보조, 기기 하드웨어 |
-| 화면 표시 | 33 | 정보 표시, 경로 표시, 밝기·주행화면, 외부 HUD |
-| 시스템 | 9 | 녹화·전원, 네트워크·지도, 사운드, 소프트웨어 |
+| 화면 표시 | 35 | 정보 표시, 경로 표시, 밝기·주행화면, 외부 HUD |
+| 시스템 | 11 | 녹화·전원, 네트워크·지도, 사운드, 소프트웨어 |
 | ej | 20 | 브랜치 전용 설정 |
 | Joongyu Lab | 34 | 브랜치 전용 설정 |
 
@@ -380,6 +380,7 @@ Jetson HUD에는 `jetSON` 아래에 Jetson 내부 센서의 최고 온도가 표
 
 | 중분류 | 파라미터 | 용도 |
 |---|---|---|
+| C4 주행 화면 | `NewUi`, `NewUiLeadInfo` | 주행 화면 모드와 Wayon 화면의 앞차 상대속도·거리 |
 | 정보 표시 | `ShowDebugUI`, `ShowTpms`, `ShowDateTime`, `ShowPathEnd`, `ShowDeviceState`, `ShowLaneInfo`, `ShowRadarInfo`, `ShowRouteInfo`, `ShowPlotMode` | 주행 화면의 디버그, 타이어, 시간, 차선, 레이더와 경로 정보 |
 | 경로 표시 | `ShowPathMode`, `ShowPathColor`, `ShowPathColorCruiseOff`, `ShowPathModeLane`, `ShowPathColorLane` | 레인리스·레인모드·크루즈 OFF 상태의 경로 모양과 색상 |
 | 밝기·주행화면 | `ShowCustomBrightness`, `ScreenOn`, `ShowModelView`, `ShowCameraWithCluster` | 주행 중 밝기, C4 화면 켜기·끄기, 카메라·모델 표시 조합과 외부 HUD 연결 중 본체 카메라 표시 |
@@ -387,6 +388,8 @@ Jetson HUD에는 `jetSON` 아래에 Jetson 내부 센서의 최고 온도가 표
 | 외부 HUD·화면·카메라 | `ClusterHudEncoder`, `ClusterHudScreenMode`, `ClusterHudPanelLayout`, `ClusterHudCameraViewMode` | 인코더와 화면·카메라·좌우 패널 구성 |
 | 외부 HUD·레이더 표시 | `ClusterHudRadarInfo`, `ClusterHudRadarDisplay`, `ClusterHudRadarSourceColor` | 외부 HUD의 레이더 정보와 색상 |
 | 외부 HUD·디버그 | `ClusterHudDebug` | 진단 정보 |
+
+C4의 기본값은 Wayon 전체 화면(1)입니다. 화면 설정의 **new ui**에서 당근 기본(0), 시계(2), 로봇(3)으로 바꾸면 곧바로 적용됩니다. **앞차 상대속도·거리 표시**를 끄면 Wayon 화면에 앞차 표시 막대만 남습니다.
 
 ARS 표시 스트림을 지원하는 RAV4 2022에서는 장치 기본 주행 화면의 `ShowRadarInfo=3`이
 제어용 앞차 목록과 분리한 옆 차선 객체도 표시합니다. 1/2와 다른 수신기의 동작은 유지합니다.

@@ -1,20 +1,25 @@
+import time
+
 import pyray as rl
 import openpilot.cereal.messaging as messaging
-from openpilot.selfdrive.ui.mici.layouts.home import MiciHomeLayout
-from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsLayout
-from openpilot.selfdrive.ui.mici.layouts.offroad_alerts import MiciOffroadAlerts
-from openpilot.selfdrive.ui.mici.onroad.augmented_road_view import AugmentedRoadView
+from openpilot.selfdrive.ui.b1_badge import draw as draw_b1_badge
 from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.alert_renderer import AlertRenderer as MiciAlertRenderer
 from openpilot.selfdrive.ui.onroad.robot_face import RobotFaceView
+from openpilot.selfdrive.ui.mici.layouts.home import MiciHomeLayout
+from openpilot.selfdrive.ui.mici.layouts.welcome import MiciWelcomeLayout
+from openpilot.selfdrive.ui.offroad_presentation import ScreenFade, SurfaceFade, TripSummary
+from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsLayout
+from openpilot.selfdrive.ui.mici.layouts.offroad_alerts import MiciOffroadAlerts
+from openpilot.selfdrive.ui.mici.onroad.augmented_road_view import AugmentedRoadView
 from openpilot.selfdrive.ui.ui_state import device, ui_state
-from openpilot.selfdrive.ui.b1_badge import draw as draw_b1_badge
 from openpilot.selfdrive.ui.widgets.carrot_web_dialog import CarrotWebDialog
 from openpilot.selfdrive.ui.mici.layouts.onboarding import OnboardingWindow
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.scroller import Scroller
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.selfdrive.ui.mici.onroad.debug_plot import DebugPlot
+from openpilot.system.hardware import PC
 
 ONROAD_DELAY = 2.5  # seconds
 
@@ -29,37 +34,41 @@ class MiciMainLayout(Scroller):
     self._prev_standstill = False
     self._onroad_time_delay: float | None = None
     self._setup = False
+    self._trip = TripSummary()
+    self._surface = SurfaceFade()
+    # The surface the scroller pages are lined up for. The road view and plot are pages after the offroad ones
+    # while onroad, so the driver can swipe to the home and settings and back.
+    self._shown_surface = 'offroad'
+    self._screen_fade = ScreenFade()
+    self._screen_alpha = 0.0
+    self._prev_active_alerts = 0
 
     # Initialize widgets
-    self._home_layout = MiciHomeLayout()
+    self._home_layout = MiciWelcomeLayout(self._trip)
+    self._info_layout = MiciHomeLayout()
     self._alerts_layout = MiciOffroadAlerts()
     self._settings_layout = SettingsLayout()
     self._onroad_layout = AugmentedRoadView(bookmark_callback=self._on_bookmark_clicked)
     self._debug_layout = DebugPlot()
+    self._robot_face = RobotFaceView(alert_renderer_cls=MiciAlertRenderer)
     self._show_plot_mode = 0
     self._in_plot_mode = False
 
-    # 로봇 페이스 UI (ej): 토글이 켜지면 얼굴 화면을 보여준다 (onroad·offroad 모두).
-    # 콤마4(mici)는 BIG_UI MainLayout이 아니라 이 MiciMainLayout을 쓰므로
-    # 얼굴 연동이 여기에도 필요하다 (없으면 토글을 켜도 얼굴이 안 뜬다).
-    # 알림은 mici용 AlertRenderer로 그린다 (폰트·아이콘이 작은 화면용).
-    self._robot_face = RobotFaceView(alert_renderer_cls=MiciAlertRenderer)
-
     # Initialize widget rects
-    for widget in (self._home_layout, self._settings_layout, self._alerts_layout, self._onroad_layout, self._debug_layout):
+    for widget in (self._home_layout, self._info_layout, self._settings_layout, self._alerts_layout,
+                   self._onroad_layout, self._debug_layout):
       # TODO: set parent rect and use it if never passed rect from render (like in Scroller)
       widget.set_rect(rl.Rectangle(0, 0, gui_app.width, gui_app.height))
 
     self._scroller.add_widgets([
       self._alerts_layout,
       self._home_layout,
+      self._info_layout,
       self._onroad_layout,
       self._debug_layout,
     ])
     self._scroller.set_reset_scroll_at_show(False)
-
-    # Disable scrolling when onroad is interacting with bookmark
-    self._scroller.set_scrolling_enabled(lambda: not self._onroad_layout.is_swiping_left())
+    self._setup_surfaces()
 
     # Set callbacks
     self._setup_callbacks()
@@ -124,47 +133,110 @@ class MiciMainLayout(Scroller):
     return self._sync_screen_record_state(screen_record)
 
   def _setup_callbacks(self):
-    self._home_layout.set_callbacks(
+    self._home_layout.set_callbacks(on_settings=lambda: gui_app.push_widget(self._settings_layout))
+    self._info_layout.set_callbacks(
       on_settings=lambda: gui_app.push_widget(self._settings_layout),
       on_carrot_web=lambda: gui_app.push_widget(CarrotWebDialog()),
     )
-    self._onroad_layout.set_click_callback(lambda: self._scroll_to(self._home_layout))
+    # Like Wayon, road-view taps never navigate to the welcome surface.
     device.add_interactive_timeout_callback(self._on_interactive_timeout)
 
+  def _setup_surfaces(self):
+    # Pages hold still and ignore touches only during a fade. Onroad the road view (and the plot when shown) are
+    # the last pages, so swiping reaches the home and settings and back like the offroad pages.
+    self._scroller.set_scrolling_enabled(lambda: self._surface.start_time is None)
+    self._scroller.set_enabled(lambda: self.enabled and self._surface.start_time is None)
+    self._onroad_layout.set_visible(lambda: self._shown_surface != 'offroad')
+    self._debug_layout.set_visible(lambda: self._shown_surface == 'plot')
+
+  def _page_offset(self, layout: Widget) -> float:
+    pages = [item for item in self._scroller.items if item.is_visible]
+    return -pages.index(layout) * self._rect.width
+
+  def _align_pages(self, surface: str):
+    """Line the pages up for a surface the moment it is shown (fade midpoint or an instant change)."""
+    # A drag or fling begun on the previous surface must not carry onto the new one: the touch thread sends no events
+    # while a finger rests, so the panel would otherwise keep its old state through the fade and act on release.
+    self._scroller.scroll_panel.reset()
+    if surface == 'offroad':
+      self._sync_offroad_scroll()
+      return
+    # Reset ongoing swipe/auto-scroll state before showing the road view or plot.
+    self._scroller.show_event()
+    layout = self._debug_layout if surface == 'plot' else self._onroad_layout
+    self._scroller.scroll_panel.set_offset(self._page_offset(layout))
+
   def _scroll_to(self, layout: Widget):
+    if layout is self._onroad_layout and self._in_plot_mode:
+      layout = self._debug_layout  # going back to the road while the plot is on means the plot page
     target_is_plot  = (layout is self._debug_layout)
     if not target_is_plot  and self._in_plot_mode:
       return
     self._in_plot_mode = target_is_plot
-    layout_x = int(layout.rect.x)
-    self._scroller.scroll_to(layout_x, smooth=True)
+    surface = 'plot' if target_is_plot else 'onroad' if layout is self._onroad_layout else 'offroad'
+    immediate = surface in ('onroad', 'plot') and (ui_state.engaged or not ui_state.sm['carState'].standstill)
+    self._surface.change(surface, time.monotonic(), instant=immediate)
+    if surface == 'offroad':
+      self._scroller.scroll_to(layout.rect.x, smooth=True)
+    elif self._surface.start_time is None and self._shown_surface == surface:
+      # Already showing this surface but the driver swiped to another page: slide back to the road view (or plot).
+      self._scroller.scroll_to(self._scroller.scroll_panel.get_offset() - self._page_offset(layout), smooth=True)
+
+  def _sync_offroad_scroll(self, smooth: bool = False):
+    if smooth:
+      layout = self._alerts_layout if self._alerts_layout.active_alerts() else self._home_layout
+      self._scroller.scroll_to(layout.rect.x, smooth=True)
+      return
+    # Reset ongoing swipe/filter state before selecting the home or an alert.
+    self._scroller.show_event()
+    offset = 0.0 if self._alerts_layout.active_alerts() else -self._rect.width
+    self._scroller.scroll_panel.set_offset(offset)
+
+  def _sample_trip(self, now: float):
+    sm = ui_state.sm
+    cs = sm['carState']
+    fresh = (sm.valid['carState'] and sm.alive['carState'] and
+             sm.recv_frame['carState'] >= ui_state.started_frame and
+             0 <= now - sm.recv_time['carState'] < 0.5 and
+             0 <= now - sm.logMonoTime['carState'] / 1e9 < 0.5 and cs.canValid and not cs.canTimeout)
+    self._trip.sample(now, float(cs.vEgoCluster or cs.vEgo) if fresh else None)
 
   def _render(self, _):
     if not self._setup:
-      if self._alerts_layout.active_alerts() > 0:
-        self._scroller.scroll_to(self._alerts_layout.rect.x)
-      else:
-        self._scroller.scroll_to(self._rect.width)
+      self._sync_offroad_scroll()
+      self._prev_active_alerts = self._alerts_layout.active_alerts()
+      self._prev_onroad = ui_state.started
+      if ui_state.started:
+        self._trip.start(time.monotonic())
+        self._surface.change('onroad', time.monotonic(), instant=True)
       self._setup = True
 
-    # 로봇 얼굴 (ej): 토글/테스트가 켜져 있으면 스크로러 대신 얼굴을 보여준다.
-    # 설정·온보딩 화면이 위에 떠 있을 때는 얼굴을 가려 토글을 끌 수 있게 한다.
-    face_mode = (self._robot_face.is_face_mode
-                 and not gui_app.widget_in_stack(self._settings_layout)
-                 and not gui_app.widget_in_stack(self._onboarding_window))
-    if face_mode:
+    surface, fade_alpha = self._surface.state(time.monotonic())
+    if surface != self._shown_surface:
+      self._shown_surface = surface
+      self._align_pages(surface)
+    if (self._robot_face.is_face_mode and not gui_app.widget_in_stack(self._settings_layout)
+        and not gui_app.widget_in_stack(self._onboarding_window)):
       self._robot_face.render(self._rect)
     else:
       super()._render(self._rect)
-    # The runtime badge occupies y=12..48 in the HUD content area. Keep the
-    # S3 link on a second row, aligned with it and clear of the side panel.
-    draw_b1_badge(self._rect, top=52, right_margin=SIDE_PANEL_WIDTH + 24)
+    draw_b1_badge(self._rect, top=52, right_margin=24 if ui_state.new_ui else SIDE_PANEL_WIDTH + 24)
+
+    alpha = max(fade_alpha, self._screen_alpha)
+    if alpha > 0:
+      rl.draw_rectangle_rec(self._rect, rl.Color(0, 0, 0, int(255 * alpha)))
 
     self._handle_carrot_record_cmd(ui_state.sm)
 
   def _handle_transitions(self):
+    now = time.monotonic()
+    # The timeout callback arms the wake fade before rendering is suspended.
+    self._screen_alpha = self._screen_fade.alpha(
+      now, awake=device.awake, offroad=not ui_state.started and not ui_state.ignition,
+      sleep_at=device._interaction_time, enabled=not PC,
+    )
     # Don't pop if onboarding
-    if gui_app.widget_in_stack(self._onboarding_window):
+    if not self._setup or gui_app.widget_in_stack(self._onboarding_window):
       return
 
     if ui_state.started != self._prev_onroad:
@@ -173,9 +245,25 @@ class MiciMainLayout(Scroller):
       # onroad: after delay, pop nav stack and scroll to onroad
       # offroad: immediately scroll to home, but don't pop nav stack (can stay in settings)
       if ui_state.started:
+        self._trip.start(now)
         self._onroad_time_delay = rl.get_time()
       else:
-        self._scroll_to(self._home_layout)
+        self._trip.finish(now)
+        self._onroad_time_delay = None
+        self._in_plot_mode = False
+        self._show_plot_mode = 0
+        self._surface.change('offroad', now)
+        # While the road view is still shown, the home is lined up at the fade midpoint instead (_align_pages).
+        if self._shown_surface == 'offroad':
+          self._sync_offroad_scroll()
+
+    if ui_state.started:
+      self._sample_trip(now)
+    else:
+      active_alerts = self._alerts_layout.active_alerts()
+      if active_alerts != self._prev_active_alerts:
+        self._prev_active_alerts = active_alerts
+        self._sync_offroad_scroll(smooth=True)
 
     # FIXME: these two pops can interrupt user interacting in the settings
     if self._onroad_time_delay is not None and rl.get_time() - self._onroad_time_delay >= ONROAD_DELAY:
@@ -200,7 +288,9 @@ class MiciMainLayout(Scroller):
 
     # When car leaves standstill, pop nav stack and scroll to onroad
     CS = ui_state.sm["carState"]
-    if not CS.standstill and self._prev_standstill:
+    if ui_state.started and self._surface.target in ('onroad', 'plot') and (ui_state.engaged or not CS.standstill):
+      self._surface.change(self._surface.target, now, instant=True)
+    if ui_state.started and not CS.standstill and self._prev_standstill:
       gui_app.pop_widgets_to(self, lambda: self._scroll_to(self._onroad_layout))
     self._prev_standstill = CS.standstill
 
@@ -215,8 +305,11 @@ class MiciMainLayout(Scroller):
         gui_app.pop_widgets_to(self, lambda: self._scroll_to(self._onroad_layout))
     else:
       # Screen turns off on timeout offroad, so pop immediately without animation
+      self._screen_fade.was_awake = False
       gui_app.pop_widgets_to(self, instant=True)
-      self._scroll_to(self._home_layout)
+      self._in_plot_mode = False
+      self._sync_offroad_scroll()
+      self._surface.change('offroad', time.monotonic(), instant=True)
 
   def _on_bookmark_clicked(self):
     user_bookmark = messaging.new_message('bookmarkButton')

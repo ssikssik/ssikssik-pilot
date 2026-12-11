@@ -68,7 +68,7 @@ def _assert_main_layout_forwards_camera_preference(path: Path, class_name: str, 
     and isinstance(node.test, ast.Attribute)
     and isinstance(node.test.value, ast.Name)
     and node.test.value.id == "ui_state"
-    and node.test.attr == "started"
+    and node.test.attr == "started" and _calls(node, "set_cluster_hud_connected")
   ]
   assert connected_guards
   guard = connected_guards[0]

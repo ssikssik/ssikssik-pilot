@@ -811,6 +811,8 @@
           "en": "On-screen Info",
           "zh": "信息显示",
           "params": [
+            "NewUi",
+            "NewUiLeadInfo",
             "ShowDebugUI",
             "ShowTpms",
             "ShowDateTime",
@@ -3822,6 +3824,44 @@
       "unit": 1,
       "display_unit": "percent",
       "risk": "high"
+    },
+    {
+      "group": "화면",
+      "name": "NewUi",
+      "title": "new ui",
+      "descr": "주행 중 화면 모양을 고릅니다.\n0: 기존 당근 화면\n1: Wayon 전체 화면(C4).\n2: 시계(C4만). 카메라·차선 대신 큰 시계와 속도·날짜를 보여 주고, 해가 지면 빨간색이 됩니다.\n3: 로봇 얼굴(C4만). 두 눈이 차 상태에 따라 표정을 바꾸고, 운전자 조치 안내와 긴급 경고는 얼굴 위에 표시합니다.\nC4에서 사용합니다. 재부팅 없이 바로 바뀌고, 운전 제어는 바뀌지 않습니다.",
+
+      "egroup": "DISP",
+      "etitle": "new ui",
+      "edescr": "Chooses how the driving screen looks.\n0: Classic Carrot screen\n1: Full-width Wayon HUD on C4.\n2: Clock (C4 only). A large clock with speed and date replaces the camera and lanes; it turns red after sunset.\n3: Robot face (C4 only). Two eyes change expression with the car state; driver prompts and critical alerts appear over the face.\nThese modes apply to C4. Changes apply right away without rebooting and do not change driving control.",
+
+      "cgroup": "显示设置",
+      "ctitle": "new ui",
+      "cdescr": "选择行车画面的样式。\n0：原来的 Carrot 画面\n1：Wayon 全屏模式（C4）。\n2：时钟（仅 C4）。用大时钟和车速、日期代替摄像头和车道线，日落后变成红色。\n3：机器人表情（仅 C4）。两只眼睛随车辆状态改变表情，驾驶员操作提示和紧急警告会显示在脸上。\n仅适用于 C4。无需重启立即生效，不改变驾驶控制。",
+
+      "control": "select",
+      "min": 0,
+      "max": 3,
+      "default": 1,
+      "unit": 1,
+      "options": {"ko": ["0 당근", "1 new ui", "2 시계", "3 로봇"], "en": ["0 Carrot", "1 new ui", "2 Clock", "3 Robot"], "zh": ["0 原界面", "1 new ui", "2 时钟", "3 机器人"]}
+    },
+    {
+      "group": "화면",
+      "name": "NewUiLeadInfo",
+      "title": "앞차 상대속도·거리 표시(켜짐)",
+      "descr": "C4 new ui(NewUi 1)에서 앞차 아래 바와 함께, 앞차 오른쪽 위에 상대속도(km/h)와 남은 거리(m)를 보여 줍니다. 앞차가 더 빨라 멀어지면(+) 클수록 밝은 초록색, 내 차가 더 빨라 가까워지면(-) 클수록 주황을 거쳐 빨간색이 되고, 차이가 20km/h면 가장 진해집니다. 0이면 바만 보입니다. 표시만 바뀌고 운전 제어는 바뀌지 않으며, 재부팅 없이 바로 적용됩니다.",
+      "egroup": "DISP",
+      "etitle": "Lead relative speed and distance (on)",
+      "edescr": "On the C4 new ui (NewUi 1), shows the lead's relative speed (km/h) and remaining distance (m) at its top-right, alongside the bar under the lead. Pulling away (+) turns a brighter green the larger it is; closing in (-) turns amber, then red, both strongest at 20 km/h. 0 shows the bar only. Display only, no change to driving control; applies right away without rebooting.",
+      "cgroup": "显示设置",
+      "ctitle": "前车相对速度·距离显示（开）",
+      "cdescr": "在 C4 new ui（NewUi 1）上，除了前车下方的横条，还在前车右上方显示相对速度（km/h）和剩余距离（m）。前车更快、距离拉开（+）时越大越亮绿；本车更快、距离缩短（-）时越大由橙变红，相差 20 km/h 时最深。0 只显示横条。只改变显示，不改变驾驶控制；无需重启立即生效。",
+      "min": 0,
+      "max": 1,
+      "default": 1,
+      "unit": 1,
+      "control": "toggle"
     },
     {
       "group": "화면",

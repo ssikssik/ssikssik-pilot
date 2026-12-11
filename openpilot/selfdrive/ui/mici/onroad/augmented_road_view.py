@@ -11,6 +11,7 @@ from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.alert_renderer import AlertRenderer
 from openpilot.selfdrive.ui.onroad.driver_preview import DriverPreview
 from openpilot.selfdrive.ui.mici.onroad.mochi_screensaver import MochiScreensaver
+from openpilot.selfdrive.ui.mici.onroad.wayon_driver_preview import WayonDriverPreview
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer
 from openpilot.selfdrive.ui.mici.onroad.vision_renderer import VisionRenderer
@@ -154,7 +155,7 @@ class AugmentedRoadView(CameraView):
     self.view_from_wide_calib = view_frame_from_device_frame.copy()
 
     self._last_calib_time: float = 0
-    self._last_rect_dims = (0.0, 0.0)
+    self._last_rect_dims = (0.0, 0.0, 0.0, 0.0)  # x, y, width, height of the last projected viewport
     self._last_stream_type = stream_type
     self._cached_matrix: np.ndarray | None = None
     self._content_rect = rl.Rectangle()
@@ -171,7 +172,10 @@ class AugmentedRoadView(CameraView):
     self._hud_renderer._overlay_state = self._overlay_state
     self._vision_renderer = VisionRenderer()
     self._alert_renderer = AlertRenderer()
+    self._clock_face = None  # NewUi 2, created on first use
+    self._robot_face = None  # NewUi 3, created on first use
     self._driver_state_renderer = DriverPreview(compact=True)
+    self._wayon_driver_renderer = WayonDriverPreview()
     self._mochi_screensaver = MochiScreensaver()
     self._confidence_ball = ConfidenceBall()
     self._traffic_light = TrafficLight()
@@ -242,11 +246,15 @@ class AugmentedRoadView(CameraView):
       self._switch_stream_if_needed(ui_state.sm)
       self._update_calibration()
 
-    # Create inner content area with border padding
+    # The minimal layout uses the entire display, without the legacy status rail.
+    new_ui = ui_state.new_ui
+    # NewUi 2/3: a clock or a robot face replaces the camera, model and HUD while onroad; alerts still draw on top.
+    robot_ui = ui_state.started and getattr(ui_state, "robot_ui", False)
+    clock_ui = ui_state.started and getattr(ui_state, "clock_ui", False) or robot_ui
     self._content_rect = rl.Rectangle(
       self.rect.x,
       self.rect.y,
-      self.rect.width - SIDE_PANEL_WIDTH,
+      self.rect.width - (0 if new_ui else SIDE_PANEL_WIDTH),
       self.rect.height,
     )
 
@@ -260,30 +268,46 @@ class AugmentedRoadView(CameraView):
     )
 
     road_view_mode = self._road_view_mode()
+    if (not clock_ui and not self._suppress_camera_for_cluster and road_view_mode in (0, 2) and
+        self._last_rect_dims != (self._content_rect.x, self._content_rect.y,
+                                 self._content_rect.width, self._content_rect.height)):
+      # Model-only mode also needs the new viewport, without waiting for a camera draw. The position counts too:
+      # the road view is a scroller page and is first drawn while it slides in.
+      self._calc_frame_matrix(self._content_rect)
     _t = time.monotonic()
-    if self._suppress_camera_for_cluster or road_view_mode in (2, 3):
+    if robot_ui:
+      self._robot().render(self._content_rect)
+    elif clock_ui:
+      self._clock().render(self._content_rect)
+    elif self._suppress_camera_for_cluster or road_view_mode in (2, 3):
       rl.draw_rectangle_rec(self._content_rect, rl.BLACK)
     else:
       # Render the base camera view
       super()._render(self._content_rect)
     cam_ms = (time.monotonic() - _t) * 1000.0
 
-    self._overlay_state.update(ui_state, self.client, self.stream_type, (self._suppress_camera_for_cluster, road_view_mode))
+    self._overlay_state.update(ui_state, self.client, self.stream_type, (self._suppress_camera_for_cluster, road_view_mode, new_ui))
 
-    if not self._suppress_camera_for_cluster and road_view_mode in (0, 2):
+    if not clock_ui and not self._suppress_camera_for_cluster and road_view_mode in (0, 2):
       # Draw all UI overlays
       _t = time.monotonic()
       timing.call('model', self._model_renderer.render, self._content_rect)
       model_ms = (time.monotonic() - _t) * 1000.0
 
-    if not self._suppress_camera_for_cluster:
+    if not clock_ui and not self._suppress_camera_for_cluster:
       # Fade out bottom of overlays for looks
       _t = time.monotonic()
-      rl.draw_texture_ex(self._fade_texture, rl.Vector2(self._content_rect.x, self._content_rect.y), 0.0, 1.0, rl.WHITE)
+      if new_ui:
+        rl.draw_texture_pro(self._fade_texture, rl.Rectangle(0, 0, self._fade_texture.width, self._fade_texture.height),
+                            self._content_rect, rl.Vector2(0, 0), 0., rl.WHITE)
+      else:
+        rl.draw_texture_ex(self._fade_texture, rl.Vector2(self._content_rect.x, self._content_rect.y), 0.0, 1.0, rl.WHITE)
       extras_ms += (time.monotonic() - _t) * 1000.0
 
     _t = time.monotonic()
     alert_to_render, not_animating_out = self._alert_renderer.will_render()
+    self._hud_renderer.set_status_timer_visible(self._alert_renderer.timer_visible)
+    self._vision_renderer.set_status_timer_visible(self._alert_renderer.timer_visible)
     alert_ms += (time.monotonic() - _t) * 1000.0
 
     self._hud_renderer.set_can_draw_top_icons(alert_to_render is None)
@@ -291,13 +315,18 @@ class AugmentedRoadView(CameraView):
                                                alert_to_render.visual_alert == car.CarControl.HUDControl.VisualAlert.steerRequired)
     # TODO: have alert renderer draw offroad mici label below
     _t = time.monotonic()
-    self._hud_renderer.render(self._content_rect)
-    self._vision_renderer.render(self._content_rect)
+    if not clock_ui:
+      self._hud_renderer.render(self._content_rect)
+      self._vision_renderer.render(self._content_rect)
     hud_ms = (time.monotonic() - _t) * 1000.0
     if ui_state.started:
       _t = time.monotonic()
       self._alert_renderer.render(self._content_rect)
       alert_ms += (time.monotonic() - _t) * 1000.0
+
+    _t = time.monotonic()
+    self._hud_renderer.draw_jetlink_status(self._content_rect, alert_to_render)
+    hud_ms += (time.monotonic() - _t) * 1000.0
 
     # Draw fake rounded border
     _t = time.monotonic()
@@ -310,22 +339,27 @@ class AugmentedRoadView(CameraView):
     # Custom UI extension point - add custom overlays here
     # Use self._content_rect for positioning within camera bounds
     _t = time.monotonic()
-    # User preference: hide the passive DM character on the driving screen.
+    self._driver_state_renderer.draw_onroad(self.rect, alert_to_render is not None or new_ui)
+    self._wayon_driver_renderer.draw_onroad(
+      self.rect, clock_ui or not new_ui or alert_to_render is not None or self._alert_renderer.timer_visible or
+      self._hud_renderer.drawing_top_icons(),
+    )
     ds_ms = (time.monotonic() - _t) * 1000.0
     _t = time.monotonic()
-    self._traffic_light.render(self.rect)
-    if not self._traffic_light.is_visible():
-      self._confidence_ball.render(self.rect)
+    if not new_ui:
+      self._traffic_light.render(self.rect)
+      if not self._traffic_light.is_visible():
+        self._confidence_ball.render(self.rect)
 
     self._bookmark_icon.render(self.rect)
 
-    # Keep road alerts visible, including while they animate out.
-    alert_visible = alert_to_render is not None
-    self._mochi_screensaver.update_gesture(alert_visible)
-    if self._mochi_screensaver.is_active(alert_visible):
-      self._mochi_screensaver.render(self._content_rect)
-    elif not alert_visible:
-      self._mochi_screensaver.render_press_progress(self._content_rect)
+    if not clock_ui:
+      alert_visible = alert_to_render is not None
+      self._mochi_screensaver.update_gesture(alert_visible)
+      if self._mochi_screensaver.is_active(alert_visible):
+        self._mochi_screensaver.render(self._content_rect)
+      elif not alert_visible:
+        self._mochi_screensaver.render_press_progress(self._content_rect)
 
     # Draw darkened background and text if not onroad
     if not ui_state.started:
@@ -361,7 +395,21 @@ class AugmentedRoadView(CameraView):
     self._hud_renderer._overlay.close()
     if preview := getattr(self, '_driver_state_renderer', None):
       preview.close()
+    if preview := getattr(self, '_wayon_driver_renderer', None):
+      preview.close()
     super().close()
+
+  def _robot(self):
+    if self._robot_face is None:
+      from openpilot.selfdrive.ui.mici.onroad.robot_face import RobotFace
+      self._robot_face = RobotFace()
+    return self._robot_face
+
+  def _clock(self):
+    if self._clock_face is None:
+      from openpilot.selfdrive.ui.mici.onroad.clock_face import ClockFace
+      self._clock_face = ClockFace()
+    return self._clock_face
 
   def _road_view_mode(self):
     if not ui_state.started:
@@ -422,7 +470,7 @@ class AugmentedRoadView(CameraView):
     # Get camera configuration
     # TODO: cache with vEgo?
     calib_time = ui_state.sm.recv_frame['liveCalibration']
-    current_dims = (self._content_rect.width, self._content_rect.height)
+    current_dims = (self._content_rect.x, self._content_rect.y, self._content_rect.width, self._content_rect.height)
     device_camera = self.device_camera or DEFAULT_DEVICE_CAMERA
     is_wide_camera = self.stream_type == WIDE_CAM
     intrinsic = device_camera.ecam.intrinsics if is_wide_camera else device_camera.fcam.intrinsics

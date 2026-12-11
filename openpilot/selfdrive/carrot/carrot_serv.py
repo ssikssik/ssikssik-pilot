@@ -19,6 +19,7 @@ from openpilot.system.hardware import PC, TICI
 from openpilot.selfdrive.navd.helpers import Coordinate
 from openpilot.common.constants import CV
 from openpilot.common.gps import get_gps_location_service
+from openpilot.selfdrive.carrot.deceleration_source import deceleration_candidates
 from openpilot.selfdrive.carrot.gps_sources import GPSSources
 from openpilot.selfdrive.carrot.signal_road_policy import ROAD_TIMEOUT, navi_motorway
 from openpilot.selfdrive.carrot.carrot_navi_control import CarrotNaviControl, parse_carrot_navi_control
@@ -2150,7 +2151,7 @@ class CarrotServ:
     atc_desired, self.atcType, self.atcSpeed, self.atcDist = self.update_auto_turn(
       v_ego * 3.6, sm, self.xTurnInfo, self.xDistToTurn, True, highway=atc_highway,
       controlled_access=atc_controlled_access)
-    atc_desired_next, _, _, _ = self.update_auto_turn(
+    atc_desired_next, _, atc_speed_next, _ = self.update_auto_turn(
       v_ego * 3.6, sm, self.xTurnInfoNext, self.xDistToTurnNext, False, highway=atc_highway,
       controlled_access=atc_controlled_access)
 
@@ -2216,6 +2217,29 @@ class CarrotServ:
       speed_n_sources.append((route_speed, "route"))
       #speed_n_sources.append((self.calculate_current_speed(dist, speed * self.mapTurnSpeedFactor, 0, 1.2), "route"))
 
+    # Endpoint speeds and distances for the HUD, using the candidates already calculated above.
+    display_targets = {"road": limit_speed, "vturn": max(abs(vturn_speed), self.autoCurveSpeedLowerLimit), "route": route_speed,
+                       "hda_curve": vehicle_curve_speed, "hda_ramp": vehicle_curve_speed,
+                       "school": vehicle_school_zone_speed, "hda_section": vehicle_section_zone_speed}
+    display_distances = {}
+    if atc_mode in (2, 3):
+      if self.xDistToTurn > 0 or post_exit_active:
+        display_targets[atc_source] = self.atcSpeed
+        display_distances[atc_source] = max(0, self.xDistToTurn)
+      if self.xDistToTurnNext > 0:
+        display_targets["atc2"] = atc_speed_next
+        display_distances["atc2"] = self.xDistToTurnNext
+    if legacy_sdi_active or rear_camera_holding:
+      display_targets[sdi_source] = rear_camera_speed if rear_camera_holding else self.xSpdLimit
+      display_distances[sdi_source] = rear_camera_remaining if rear_camera_holding else max(0, self.xSpdDist)
+    if vehicle_speed_camera_active:
+      display_targets["hda"] = CS.speedLimit * self.autoNaviSpeedSafetyFactor
+      display_distances["hda"] = CS.speedLimitDistance
+    if vehicle_bump_active:
+      display_targets["hda_bump"] = self.autoNaviSpeedBumpSpeed
+      display_distances["hda_bump"] = vehicle_bump_dist
+    display_candidates = deceleration_candidates(speed_n_sources, display_targets, display_distances)
+
     desired_speed, source = min(speed_n_sources, key=lambda x: x[0])
 
     if CS is not None:
@@ -2267,6 +2291,7 @@ class CarrotServ:
     msg.carrotMan.szPosRoadName = f"{self.szPosRoadName} {self.debugText}".strip()
     msg.carrotMan.szTBTMainText = self.szTBTMainText
     msg.carrotMan.desiredSpeed = int(desired_speed)
+    msg.carrotMan.decelerationCandidates = display_candidates
     msg.carrotMan.desiredSource = source
     vehicle_navi_active, vehicle_navi_speed, vehicle_navi_section_active = self._vehicle_navigation_display(CS)
     msg.carrotMan.vehicleNaviActive = vehicle_navi_active

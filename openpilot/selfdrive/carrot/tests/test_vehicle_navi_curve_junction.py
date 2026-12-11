@@ -1250,6 +1250,12 @@ def test_vehicle_bump_active_carrot_does_not_clobber_stock_navi_instruction(monk
   assert not sent["carrotMan"].carrotMan.vehicleNaviAtcActive
   assert not sent["navInstructionCarrot"].valid
   assert sent["carrotMan"].carrotMan.activeCarrot == 5
+  from openpilot.cereal import log
+  event = sent["carrotMan"]
+  with log.Event.from_bytes(event.to_bytes()) as reader:
+    bumps = [c for c in reader.carrotMan.decelerationCandidates if c.source == "hda_bump"]
+    assert len(bumps) == 1
+    assert (bumps[0].distanceM, bumps[0].targetKph) == (20.0, 25.0)
 
   values["VehicleNaviRouteDrive"] = 1
   serv.update_navi("", sm, pm, 200., [], [], 200., "gpsLocationExternal")

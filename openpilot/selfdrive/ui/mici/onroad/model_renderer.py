@@ -11,6 +11,8 @@ from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.selfdrive.ui.vision_status import blindspot_source_packet, blindspot_sources
 from openpilot.selfdrive.ui.road_markings import lane_dash_segments, project_blindspot_barrier, blindspot_barrier_quads
 from openpilot.selfdrive.ui.mici.onroad import blend_colors
+from openpilot.selfdrive.ui.mici.onroad.lead_bar import LeadBar, LeadBarTarget, LeadInfo
+from openpilot.selfdrive.car.radar_display_alignment import for_fingerprint
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.text_draw import draw_text_ui_style
 from openpilot.system.ui.lib.shader_polygon import draw_polygon, Gradient
@@ -35,11 +37,23 @@ NO_THROTTLE_COLORS = [
   rl.Color(242, 242, 242, 0),   # HSLF(112/360, 0.0, 0.95, 0.0)
 ]
 
+# Disengaged but steering (AlwaysLateral): the same fading path in grey, so it reads as "steering only".
+LATERAL_ONLY_COLORS = [
+  rl.Color(170, 170, 170, 115),
+  rl.Color(150, 150, 150, 95),
+  rl.Color(150, 150, 150, 0),
+]
+
 LANE_LINE_COLORS = {
   UIStatus.DISENGAGED: rl.Color(200, 200, 200, 255),
   UIStatus.OVERRIDE: rl.Color(255, 255, 255, 255),
   UIStatus.ENGAGED: rl.Color(0, 255, 64, 255),
 }
+
+
+def lateral_only_path(status, lat_active: bool) -> bool:
+  """Not engaged, but openpilot is steering (AlwaysLateral): draw the path grey instead of hiding it."""
+  return status == UIStatus.DISENGAGED and bool(lat_active)
 
 
 @dataclass
@@ -82,6 +96,8 @@ class ModelRenderer(Widget):
     self._lane_line_probs = np.zeros(4, dtype=np.float32)
     self._road_edge_stds = np.zeros(2, dtype=np.float32)
     self._lead_vehicles = [LeadVehicle(), LeadVehicle()]
+    self._lead_bar = LeadBar()
+    self._lead_bar_context = None
     self._path_offset_z = HEIGHT_INIT[0]
 
     # Initialize ModelPoints objects
@@ -123,9 +139,61 @@ class ModelRenderer(Widget):
     self._transform_dirty = True
 
   def _render(self, rect: rl.Rectangle):
+    if self._lead_bar_context is not None and self._lead_bar_context[1] != ui_state.new_ui:
+      self._transform_dirty = True
     state = self._overlay_state
     self._overlay.draw(rect, self._paint, state.key if state else None,
                        enabled=state is not None and state.enabled, urgent=state is not None and state.urgent)
+    # Animate the small marker every display frame, outside the cached road layer.
+    self._draw_lead_bar(rect)
+
+  def _draw_lead_bar(self, rect: rl.Rectangle):
+    context = (ui_state.started_frame, ui_state.new_ui, rect.x, rect.y, rect.width, rect.height)
+    if context != self._lead_bar_context:
+      self._lead_bar.reset()
+      self._lead_bar_context = context
+    if not ui_state.new_ui or not ui_state.started or not self._longitudinal_control:
+      self._lead_bar.reset()
+      return
+
+    sm = ui_state.sm
+    now = time.monotonic()
+
+    def fresh(service, max_age=None):
+      return (sm.valid[service] and sm.alive[service] and sm.recv_frame[service] > 0 and
+              sm.recv_frame[service] >= ui_state.started_frame and
+              (max_age is None or 0 <= now - sm.recv_time[service] <= max_age))
+
+    target = None
+    if (fresh('radarState', 0.35) and fresh('modelV2', 0.35) and fresh('liveCalibration') and
+        self._model_frame >= ui_state.started_frame and self._clip_region is not None and self._path.raw_points.size):
+      lead = sm['radarState'].leadOne
+      if lead.status and np.isfinite(lead.dRel) and np.isfinite(lead.yRel) and lead.dRel > 0:
+        idx = self._get_path_length_idx(self._path.raw_points[:, 0], lead.dRel)
+        z = float(self._path.raw_points[idx, 2]) + self._path_offset_z
+        y_rel = float(lead.yRel)
+        alignment = self._radar_display_alignment()
+        if alignment is not None and bool(lead.radar):
+          y_rel = alignment.left(float(lead.dRel), y_rel)  # display only: radarState itself is untouched
+        left = self._map_to_screen(lead.dRel, -y_rel - 1.2, z)
+        right = self._map_to_screen(lead.dRel, -y_rel + 1.2, z)
+        if left is not None and right is not None:
+          x, y = (left[0] + right[0]) / 2, (left[1] + right[1]) / 2
+          if rect.x <= x <= rect.x + rect.width and rect.y <= y <= rect.y + rect.height - LeadBar.HEIGHT:
+            info = (LeadInfo(float(lead.dRel), float(lead.vRel), bool(ui_state.is_metric))
+                    if getattr(ui_state, 'lead_info', False) else None)
+            target = LeadBarTarget(x, y, abs(right[0] - left[0]) * 0.8, bool(lead.radar), int(lead.radarTrackId),
+                                   info, (rect.x, rect.y, rect.width, rect.height))
+    self._lead_bar.draw(target, now)
+
+  def _radar_display_alignment(self):
+    """Traverse front-radar display alignment for the lead bar (None for other cars or before CarParams)."""
+    cp = getattr(ui_state, 'CP', None)
+    fingerprint = str(cp.carFingerprint) if cp is not None else None
+    if fingerprint != getattr(self, '_alignment_fingerprint', object()):
+      self._alignment_fingerprint = fingerprint
+      self._alignment = for_fingerprint(fingerprint) if fingerprint is not None else None
+    return self._alignment
 
   def _paint(self, rect: rl.Rectangle):
     self._display_clock.tick()
@@ -171,7 +239,7 @@ class ModelRenderer(Widget):
 
       car_state = sm['carState'] if sm.valid['carState'] and sm.alive['carState'] else None
       self._update_model(lead_one, path_x_array, car_state)
-      if render_lead_indicator:
+      if render_lead_indicator and not ui_state.new_ui:
         self._update_leads_carrot(radar_state, path_x_array)
         
       if ui_state.show_radar_info > 0 and radar_state is not None:
@@ -181,20 +249,18 @@ class ModelRenderer(Widget):
         
       self._transform_dirty = False
 
-    # Draw elements (hide when disengaged)
+    # Draw elements (hide when disengaged, unless openpilot still steers: grey path)
     self._draw_lane_lines()
-    if ui_state.status != UIStatus.DISENGAGED:
+    if ui_state.status != UIStatus.DISENGAGED or ui_state.lat_active:
       #self._draw_lane_lines()
       self._draw_path(sm)
 
     self._draw_blindspots(sm)
 
-    if render_lead_indicator and radar_state:
+    if render_lead_indicator and radar_state and not ui_state.new_ui:
       self._draw_lead_indicator()
     if ui_state.show_radar_info > 0:
       self._draw_radar_info()
-    from openpilot.selfdrive.ui.stop_object import draw_stop_object
-    draw_stop_object(self, sm, started_frame=ui_state.started_frame)
       
   def _update_raw_points(self, model):
     """Update raw 3D points from model data"""
@@ -439,6 +505,18 @@ class ModelRenderer(Widget):
 
   def _draw_lane_lines(self):
     """Draw lane lines and road edges"""
+    if getattr(ui_state, "new_ui", False):
+      # C4 keeps a neutral, continuous outline; Navdy still uses lane types.
+      for i, lane_line in enumerate(self._lane_lines):
+        if lane_line.projected_points.size:
+          alpha = int(np.clip(self._lane_line_probs[i], 0.0, 0.7) * 255)
+          draw_polygon(self._rect, lane_line.projected_points, rl.Color(255, 255, 255, alpha))
+      for i, road_edge in enumerate(self._road_edges):
+        if road_edge.projected_points.size:
+          alpha = int(np.clip(1.0 - self._road_edge_stds[i], 0.0, 0.7) * 255)
+          draw_polygon(self._rect, road_edge.projected_points, rl.Color(255, 255, 255, alpha))
+      return
+
     """Two closest lines should be green (lane line or road edges)"""
     for i, lane_line in enumerate(self._lane_lines):
       code = self._lane_marking_codes[i]
@@ -462,6 +540,8 @@ class ModelRenderer(Widget):
       draw_polygon(self._rect, road_edge.projected_points, color)
 
   def _draw_blindspots(self, sm):
+    if getattr(ui_state, "new_ui", False):
+      return  # The Wayon HUD owns BSM presentation in this layout.
     if not (sm.valid['carState'] and sm.alive['carState'] and sm.valid['modelV2'] and sm.alive['modelV2']):
       return
     car_state = sm['carState']
@@ -488,6 +568,11 @@ class ModelRenderer(Widget):
 
     allow_throttle = sm['longitudinalPlan'].allowThrottle or not self._longitudinal_control
     self._display_clock.update_filter(self._blend_filter, int(allow_throttle))
+
+    if lateral_only_path(ui_state.status, ui_state.lat_active):
+      draw_polygon(self._rect, self._path.projected_points, gradient=Gradient(
+        start=(0.0, 1.0), end=(0.0, 0.0), colors=LATERAL_ONLY_COLORS, stops=[0.0, 0.5, 1.0]))
+      return
 
     if self._experimental_mode:
       # Draw with acceleration coloring

@@ -22,7 +22,7 @@ def screen():
   cls.bases = [ast.Name(id="CameraBase", ctx=ast.Load())]
   cls.body = [node for node in cls.body if isinstance(node, ast.FunctionDef)
               and node.name in ("_road_view_mode", "_render", "set_cluster_hud_connected")]
-  state = SimpleNamespace(started=True, show_model_view=0, show_brightness_ratio=1.0, started_time=100.0, sm={})
+  state = SimpleNamespace(started=True, show_model_view=0, new_ui=False, show_brightness_ratio=1.0, started_time=100.0, sm={})
   rl = Mock()
   rl.Rectangle.side_effect = lambda x, y, width, height: SimpleNamespace(x=x, y=y, width=width, height=height)
   namespace = {
@@ -36,11 +36,13 @@ def screen():
   exec(compile(ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[])), str(SOURCE), "exec"), namespace)
   view = namespace["AugmentedRoadView"]()
   for name in ("camera", "_refresh_plot_mode", "_switch_stream_if_needed", "_update_calibration",
-               "_model_renderer", "_hud_renderer", "_vision_renderer", "_alert_renderer", "_driver_state_renderer",
+               "_model_renderer", "_hud_renderer", "_vision_renderer", "_alert_renderer", "_driver_state_renderer", "_wayon_driver_renderer",
                "_traffic_light", "_confidence_ball", "_bookmark_icon", "_offroad_label", "_pm", "_overlay_state", "client"):
     setattr(view, name, Mock())
   view.stream_type = 0
   view.rect = SimpleNamespace(x=0, y=0, width=540, height=960)
+  view._last_rect_dims = (0, 0, 540 - 60, 960)
+  view._calc_frame_matrix = Mock()
   view._fade_texture = object()
   view._plot_mode = 0
   view._alert_renderer.will_render.return_value = (None, False)
@@ -100,4 +102,5 @@ def test_render_combinations_preserve_alerts_and_cluster_preference(screen, mode
   assert rl.draw_rectangle_rec.call_count == int(suppressed or not camera)
   view._hud_renderer.render.assert_called_once()
   view._alert_renderer.render.assert_called_once()
-  view._driver_state_renderer.draw_onroad.assert_not_called()
+  view._driver_state_renderer.draw_onroad.assert_called_once_with(view.rect, False)
+  view._wayon_driver_renderer.draw_onroad.assert_called_once_with(view.rect, True)

@@ -56,6 +56,14 @@ struct CarrotMan @0x81c2f05a394cf4af {
 	vehicleNaviJunctionDistance @41 : Int32; # meters to junction (0 while inside taper zone)
 	externalRouteActive @42 : Bool; # connected Carrot TBT/route owner; excludes Waze speed-only input
 	vehicleNaviAtcActive @43 : Bool; # current ATC guidance comes from stock navigation
+	decelerationCandidates @44 :List(DecelerationCandidate); # already-computed speed limits for the HUD
+
+	struct DecelerationCandidate {
+		source @0 : Text;
+		speedKph @1 : Float32;
+		targetKph @2 : Float32; # zero means the endpoint is unknown
+		distanceM @3 : Float32; # negative means unavailable
+	}
 }
 
 struct CarrotNaviState @0xaedffd8f31e7b55d {

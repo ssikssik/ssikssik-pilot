@@ -135,6 +135,21 @@ def diagnostics():
           "addresses": [], "temp_c": None}
 
 
+def hud_status():
+  health = diagnostics()
+  if not health:
+    return None, ""
+  if health["severity"] == "error":
+    return ("jetSON ERROR", "error"), health["reason"]
+  if health["active"]:
+    return ("jetSON", "active"), ""
+  if health["state"] == "ready":
+    return ("jetSON READY", "ready"), ""
+  if health["state"] in ("connecting", "preparing", "reconnecting"):
+    return ("jetSON 연결 대기", "loading"), ""
+  return None, ""
+
+
 def badge():
   health = diagnostics()
   if not health:

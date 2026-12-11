@@ -27,6 +27,7 @@ def test_screen_off_touch_and_alert_wake(touch, size, kind, age, expected):
          "PC": False, "SCREEN_OFF_TOUCH_WAKE_S": 5.0}
   exec(compile(ast.fix_missing_locations(ast.Module(body=[device], type_ignores=[])), str(source), "exec"), env)
   instance = env["Device"]()
+  instance._door_wake = NS(poll=lambda **_: False)
   instance._ignition = True
   instance._interaction_time = 0
   instance._prev_timed_out = True

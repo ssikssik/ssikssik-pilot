@@ -23,6 +23,22 @@ BACKLIGHT_OFFROAD = 65 if IS_MICI else 50
 SCREEN_OFF_TOUCH_WAKE_S = 5.0
 
 
+# NewUi: 0 = Carrot UI, 1 = Wayon/sunnypilot-style UI, 2 = clock face, 3 = robot face.
+NEW_UI_CARROT = 0
+NEW_UI_WAYON = 1
+NEW_UI_CLOCK = 2
+NEW_UI_ROBOT = 3
+
+
+def new_ui_mode(value) -> int:
+  """Map a stored NewUi value to a mode. Older BOOL builds return True/False."""
+  if isinstance(value, bool):
+    return int(value)
+  if isinstance(value, int) and NEW_UI_CARROT <= value <= NEW_UI_ROBOT:
+    return value
+  return NEW_UI_CARROT
+
+
 class UIStatus(Enum):
   DISENGAGED = "disengaged"
   ENGAGED = "engaged"
@@ -95,6 +111,16 @@ class UIState:
     self.is_metric: bool = realtime_params.is_metric
     self.is_release = self.params.get_bool("IsReleaseBranch")
     self.always_on_dm: bool = realtime_params.always_on_dm
+    # A stale native Params build must not block metric/DM setting refreshes.
+    self._new_ui_param = TimedSnapshotCache(NEW_UI_WAYON, lambda: new_ui_mode(self.params.get("NewUi", return_default=True)))
+    # NewUiLeadInfo: the C4 new ui's relative speed and distance next to the lead (own cache, like NewUi above).
+    self._lead_info_param = TimedSnapshotCache(True, lambda: self.params.get("NewUiLeadInfo", return_default=True))
+    self.new_ui_mode: int = 0
+    self.new_ui: bool = False
+    self.clock_ui: bool = False
+    self.robot_ui: bool = False
+    self._apply_new_ui_mode(self._new_ui_param.refresh(time.monotonic()))
+    self.lead_info = bool(self._lead_info_param.refresh(time.monotonic()))
     self._record_audio_param: bool = realtime_params.record_audio
     self.started: bool = False
     self.ignition: bool = False
@@ -125,6 +151,8 @@ class UIState:
     self.usbgpu_active: bool = False
     self.usbgpu_startup_failed: bool = False
     self.jetlink_badge = None
+    self.jetlink_detail = ""
+    self.jetlink_detail_since = 0.0
     self.jetlink_temperature_badge = None
     self.comma_temperature_badge = None
 
@@ -187,6 +215,16 @@ class UIState:
     self.is_metric = realtime_params.is_metric
     self.always_on_dm = realtime_params.always_on_dm
 
+    self._apply_new_ui_mode(self._new_ui_param.refresh(time.monotonic()))
+    self.lead_info = bool(self._lead_info_param.refresh(time.monotonic()))
+
+  def _apply_new_ui_mode(self, mode: int) -> None:
+    # 1-3 share the full-width NewUi layout; 2 and 3 replace the onroad view with a clock or a robot face.
+    self.new_ui_mode = mode
+    self.new_ui = mode >= NEW_UI_WAYON
+    self.clock_ui = mode == NEW_UI_CLOCK
+    self.robot_ui = mode == NEW_UI_ROBOT
+
   def _update_status(self) -> None:
     if self.started and self.sm.updated["selfdriveState"]:
       ss = self.sm["selfdriveState"]
@@ -196,8 +234,6 @@ class UIState:
         self.status = UIStatus.OVERRIDE
       else:
         self.status = UIStatus.ENGAGED if ss.enabled else UIStatus.DISENGAGED
-
-      self.lat_active = self.sm["carControl"].latActive
 
     # Check for engagement state changes
     if self.engaged != self._engaged_prev:
@@ -216,6 +252,13 @@ class UIState:
         callback()
 
       self._started_prev = self.started
+
+    # Every frame, from a live and valid carControl of this drive only: a stale message keeps its last latActive (also
+    # one from before this drive started), and that must not keep showing "openpilot steers" (grey path, steering
+    # icon), also when selfdriveState stops with it.
+    cc_ok = (self.sm.alive["carControl"] and self.sm.valid["carControl"]
+             and self.sm.recv_frame["carControl"] >= self.started_frame)
+    self.lat_active = bool(self.started and cc_ok and self.sm["carControl"].latActive)
 
   def update_params(self) -> None:
     # For slower operations
@@ -247,8 +290,14 @@ class UIState:
     self.usbgpu_active = self.params.get_bool("UsbGpuActive")
     self.usbgpu_startup_failed = self.params.get_bool("UsbGpuStartupFailed")
     self.usbgpu_recovery_badge = recovery_badge(read_egpu_recovery())
-    from openpilot.jetlink_adapter import badge
-    self.jetlink_badge = badge() if self.params.get_bool("SsikJetlinkUSB") else None
+    from openpilot.jetlink_adapter import badge, hud_status
+    if not gui_app.big_ui():
+      status, detail = hud_status() if self.params.get_bool("SsikJetlinkUSB") else (None, "")
+      if (status, detail) != (self.jetlink_badge, self.jetlink_detail):
+        self.jetlink_detail_since = time.monotonic()
+      self.jetlink_badge, self.jetlink_detail = status, detail
+    else:
+      self.jetlink_badge = badge() if self.params.get_bool("SsikJetlinkUSB") else None
 
     self._param_update_time = time.monotonic()
 
@@ -261,6 +310,8 @@ class Device:
     self._interactive_timeout_callbacks: list[Callable] = []
     self._prev_timed_out = False
     self._awake: bool = True
+    from openpilot.selfdrive.ui.offroad_presentation import DoorWake
+    self._door_wake = DoorWake()
 
     self._offroad_brightness: int = BACKLIGHT_OFFROAD
     self._last_brightness: int = 0
@@ -349,8 +400,9 @@ class Device:
     ignition_just_turned_off = not ui_state.ignition and self._ignition
     self._ignition = ui_state.ignition
 
-    touched = any(ev.left_down for ev in gui_app.mouse_events)
-    if ignition_just_turned_off or touched:
+    touched = any(ev.left_down or ev.left_pressed for ev in gui_app.mouse_events)
+    door_opened = self._door_wake.poll(offroad=not ui_state.started and not ui_state.ignition)
+    if ignition_just_turned_off or door_opened or touched:
       self._reset_interactive_timeout()
       self._brightness_timer = 20
 

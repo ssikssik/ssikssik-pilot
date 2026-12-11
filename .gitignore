@@ -51,6 +51,9 @@ persist
 selfdrive/pandad/pandad
 cereal/services.h
 cereal/gen
+/openpilot/cereal/gen/
+/openpilot/selfdrive/assets/fonts/WantedSans*-SemiBold.fnt
+/openpilot/selfdrive/assets/fonts/WantedSans*-SemiBold.png
 cereal/messaging/bridge
 selfdrive/logcatd/logcatd
 selfdrive/mapd/default_speeds_by_region.json
@@ -72,6 +75,7 @@ htmlcov
 pandaextra
 
 .mypy_cache/
+.pytest_cache/
 flycheck_*
 
 cppcheck_report.txt

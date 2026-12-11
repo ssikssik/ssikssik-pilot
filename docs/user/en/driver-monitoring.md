@@ -89,9 +89,9 @@ The vehicle must report zero raw speed, standstill and Park together; only a tin
 
 ## Onroad DM display and warning sounds
 
-C4 displays an 84×84 DM inset immediately to the right of the D gear indicator, clear of the right status strip. VISION information sits above it; C3/C3X retain their existing position below the clock.
+In the full-width Wayon view on C4, the driver-monitoring icon appears at the top left. A phone symbol replaces the person when a phone is detected. An alert, status timer or set-speed overlay temporarily hides the icon. Losing the face or a fresh monitoring signal clears the previous gaze direction.
 
-The inset appears while engaged or with Always On DM enabled, and hides during displayed alerts. An unavailable camera shows a steering-wheel symbol; stale data shows a check state instead of retaining an old face image.
+The classic Carrot view displays an 84×84 driver preview to the right of the D gear indicator. It appears while engaged or with Always On DM enabled and hides during alerts. An unavailable camera shows a steering-wheel symbol and stale data shows a check indicator. On C3/C3X the preview sits below the clock.
 
 Warnings progress from a silent visual notice to the first audible warning and then the final audible warning. **The first sound has a 70% minimum gain; the final sound always uses 100%.** General/engagement volume settings and ambient-noise attenuation cannot reduce these levels.
 
