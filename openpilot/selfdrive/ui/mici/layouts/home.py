@@ -116,7 +116,7 @@ class MiciHomeLayout(Widget):
     self._update_params()
 
   def _update_params(self):
-    version = ui_state.params.get("Version") or ""
+    version = (ui_state.params.get("Version") or "").partition("-")[0]
     date = self._format_commit_date(ui_state.params.get("GitCommitDate")) if version else ""
     self._date_label.set_text(date)
     width = gui_app.width - 2 * HOME_PADDING
