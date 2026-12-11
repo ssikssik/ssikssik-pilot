@@ -2,7 +2,25 @@ from types import SimpleNamespace
 
 import pytest
 
+from openpilot.system.hardware.tici import build_clocks
 from openpilot.system.hardware.tici.build_clocks import monitor
+
+
+@pytest.fixture(autouse=True)
+def fan_gpio(mocker):
+  direction, value = mocker.Mock(), mocker.Mock()
+  direction.read_text.return_value, value.read_text.return_value = "in", "1"
+
+  def set_direction(state):
+    direction.read_text.return_value = "in" if state == "in" else "out"
+    if state != "in":
+      value.read_text.return_value = "1" if state == "high" else "0"
+
+  direction.write_text.side_effect = set_direction
+  pin = mocker.MagicMock()
+  pin.__truediv__.side_effect = {"direction": direction, "value": value}.__getitem__
+  mocker.patch.object(build_clocks, "FAN_GPIO", pin)
+  return direction, value
 
 
 def hardware_with_temp(mocker, sample):
@@ -51,3 +69,22 @@ def test_finished_build_and_other_boards_do_not_change_clocks(mocker, model, fin
   board.get_device_type.return_value = model
   monitor(board, lambda _: finished, tmp_path)
   board.apply_clock_modes.assert_not_called()
+
+
+@pytest.mark.parametrize("initial,level,restore", [("in", "1", "in"), ("out", "0", "low"), ("out", "1", "high")])
+def test_boot_fan_restores_gpio_even_on_build_failure(fan_gpio, mocker, initial, level, restore):
+  direction, value = fan_gpio
+  direction.read_text.return_value, value.read_text.return_value = initial, level
+  with pytest.raises(InterruptedError), build_clocks.boot_fan() as enabled:
+    assert enabled and value.read_text() == "1"
+    raise InterruptedError
+  assert direction.write_text.call_args_list == [mocker.call("high"), mocker.call(restore)]
+
+
+def test_build_stays_capped_if_fan_request_fails(fan_gpio, mocker, tmp_path):
+  direction, _ = fan_gpio
+  direction.write_text.side_effect = PermissionError
+  board = hardware_with_temp(mocker, [55])
+  monitor(board, mocker.Mock(side_effect=[False, True]), tmp_path)
+  board.apply_clock_modes.assert_any_call(2, 2, thermal_capped=True)
+  assert mocker.call(2, 2, thermal_capped=False) not in board.apply_clock_modes.call_args_list
