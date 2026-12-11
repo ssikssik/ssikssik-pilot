@@ -317,7 +317,7 @@ class Device:
     self._last_brightness: int = 0
     self._brightness_filter = FirstOrderFilter(BACKLIGHT_OFFROAD, 2.00, 1 / gui_app.target_fps)
     self._brightness_thread: threading.Thread | None = None
-    self._brightness_timer: int = 20
+    self._brightness_hold_until = time.monotonic() + 1.0
     self._screen_off_wake_until: float = 0.0
 
   @property
@@ -377,13 +377,11 @@ class Device:
           clipped_brightness *= auto_ratio
         except Exception:
           pass
-      elif self._brightness_timer <= 0:
+      elif time.monotonic() >= self._brightness_hold_until:
         clipped_brightness *= ratio
-      else:
-        self._brightness_timer -= 1
 
     else:
-      self._brightness_timer = 20
+      self._brightness_hold_until = time.monotonic() + 1.0
 
     brightness = round(self._brightness_filter.update(clipped_brightness))
     if not self._awake:
@@ -404,7 +402,7 @@ class Device:
     door_opened = self._door_wake.poll(offroad=not ui_state.started and not ui_state.ignition)
     if ignition_just_turned_off or door_opened or touched:
       self._reset_interactive_timeout()
-      self._brightness_timer = 20
+      self._brightness_hold_until = time.monotonic() + 1.0
 
     interaction_timeout = time.monotonic() > self._interaction_time
     if interaction_timeout and not self._prev_timed_out:

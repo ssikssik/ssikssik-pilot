@@ -26,8 +26,8 @@ from openpilot.system.ui.lib.multilang import multilang
 from openpilot.common.realtime import Ratekeeper
 import datetime
 
-#_DEFAULT_FPS = int(os.getenv("FPS", {'tizi': 20}.get(HARDWARE.get_device_type(), 60)))
-_DEFAULT_FPS = 20 
+_IS_MICI = HARDWARE.get_device_type() == "mici"
+_DEFAULT_FPS = 60 if _IS_MICI else 20
 FPS_LOG_INTERVAL = 5  # Seconds between logging FPS drops
 FPS_DROP_THRESHOLD = 0.9  # FPS drop threshold for triggering a warning
 FPS_CRITICAL_THRESHOLD = 0.5  # Critical threshold for triggering strict actions
@@ -318,6 +318,13 @@ def _make_framebuffer_reader():
   return read_framebuffer
 
 
+def _recording_rates(render_fps: int) -> tuple[int, int]:
+  # Keep C4 clips at 20 fps and sample the GPU at the original one-in-three rate for a 20 Hz UI.
+  render_fps = render_fps if render_fps > 0 else _DEFAULT_FPS
+  clip_fps = min(20, render_fps) if _IS_MICI else render_fps
+  return clip_fps, round(3 * render_fps / clip_fps)
+
+
 class GuiApplication:
   def __init__(self, width: int | None = None, height: int | None = None):
     # Capture the actual target after BeginDrawing: PLATFORM_COMMA binds its
@@ -437,11 +444,9 @@ class GuiApplication:
     preset = "ultrafast"
 
     fps = self._target_fps if self._target_fps > 0 else _DEFAULT_FPS
-    # Frames reach ffmpeg only every `_record_every_n` render frames, so the
-    # declared input rate must match that real capture rate; otherwise the
-    # encoded video plays back exactly `_record_every_n` times too fast.
-    capture_fps = fps / max(1, self._record_every_n)
-    output_fps = fps * record_speed
+    clip_fps, self._record_every_n = _recording_rates(fps)
+    capture_fps = fps / self._record_every_n
+    output_fps = clip_fps * record_speed
 
     ffmpeg_args = [
       "ffmpeg",
@@ -555,7 +560,8 @@ class GuiApplication:
         rl.set_texture_filter(self._render_texture.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
 
       if RECORD:
-        output_fps = fps * RECORD_SPEED
+        clip_fps, self._record_every_n = _recording_rates(fps)
+        output_fps = clip_fps * RECORD_SPEED
         ffmpeg_args = [
           'ffmpeg',
           '-v', 'warning',          # Reduce ffmpeg log spam
@@ -563,7 +569,7 @@ class GuiApplication:
           '-f', 'rawvideo',         # Input format
           '-pix_fmt', 'rgba',       # Input pixel format
           '-s', f'{self._scaled_width}x{self._scaled_height}',  # Input resolution
-          '-r', str(fps),           # Input frame rate
+          '-r', str(clip_fps),      # Input frame rate
           '-i', 'pipe:0',           # Input from stdin
           '-vf', 'vflip,format=yuv420p',  # Flip vertically and convert to yuv420p
           '-r', str(output_fps),    # Output frame rate (for speed multiplier)
@@ -585,8 +591,9 @@ class GuiApplication:
         self._ffmpeg_thread = threading.Thread(target=self._ffmpeg_writer_thread, daemon=True)
         self._ffmpeg_thread.start()
 
-      # OFFSCREEN disables FPS limiting for fast offline rendering (e.g. clips)
-      rl.set_target_fps(0 if OFFSCREEN else fps)
+      # The C4 DRM backend waits for vblank on page flip. A second 60 fps timer can miss the next refresh.
+      display_paced = _IS_MICI and fps == 60
+      rl.set_target_fps(0 if OFFSCREEN or display_paced else fps)
 
       self._target_fps = fps
       self._load_fonts(font_weights)

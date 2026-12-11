@@ -33,7 +33,7 @@ class MochiScreensaver(Widget):
     super().__init__()
     self.set_enabled(False)
     self._enabled_param = False
-    self._frame = 0
+    self._next_param_check = 0.0
     self._prev_engaged = False
     self._prev_standstill = False
     self._engage_until = 0.0
@@ -62,16 +62,17 @@ class MochiScreensaver(Widget):
       self._press = None
 
   def update_gesture(self, alert_visible: bool) -> None:
-    self._frame += 1
-    if self._frame == 1 or self._frame % 30 == 0:
+    now = time.monotonic()
+    if now >= self._next_param_check:
       self._enabled_param = ui_state.params.get_bool("MochiScreensaver")
+      self._next_param_check = now + 1.5
     if not self.gestures_enabled:
       self._active = False
       self._press = None
     elif self._press is not None:
       if alert_visible or not gui_app.last_mouse_event.left_down:
         self._press = None
-      elif time.monotonic() - self._press_start >= LONG_PRESS_S:
+      elif now - self._press_start >= LONG_PRESS_S:
         self._active = True
         self._press = None
 
