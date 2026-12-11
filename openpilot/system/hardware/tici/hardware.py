@@ -477,9 +477,16 @@ class Tici(HardwareBase):
       sudo_write(GPU_GOVERNOR_FIXED, "/sys/class/kgsl/kgsl-3d0/devfreq/governor")
 
   def apply_clock_modes(self, cpu_mode: int, gpu_mode: int, thermal_capped: bool = False) -> None:
+    cpu_error = None
     for n in ('0', '4'):
-      self._apply_cpu_max_freq(n, thermal_capped, cpu_mode=cpu_mode)
+      try:
+        self._apply_cpu_max_freq(n, thermal_capped, cpu_mode=cpu_mode)
+      except OSError as exc:
+        # Finish applying the cap or restoring settings on the other domains.
+        cpu_error = exc
     self._apply_gpu_pwrlevel(thermal_capped, gpu_mode=gpu_mode)
+    if cpu_error is not None:
+      raise cpu_error
 
   def set_cpu_thermal_cap(self, capped: bool) -> None:
     cpu_mode, gpu_mode = self._read_clock_modes()

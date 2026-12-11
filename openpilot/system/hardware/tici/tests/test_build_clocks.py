@@ -51,6 +51,34 @@ def test_unavailable_or_hot_sensor_stays_capped_even_on_exit(mocker, tmp_path, b
   assert board.apply_clock_modes.call_args_list == [mocker.call(2, 2, thermal_capped=True), mocker.call(0, 0, thermal_capped=True)]
 
 
+def test_clock_write_failure_keeps_fan_on_and_rechecks_temperature(fan_gpio, mocker, tmp_path):
+  direction, value = fan_gpio
+  direction.read_text.return_value = "in"
+  board = hardware_with_temp(mocker, [60, 83, 66])
+  board.apply_clock_modes.side_effect = [OSError(22, "offline"), None, None]
+  reads = []
+  def finished(timeout):
+    if timeout:
+      reads.append(value.read_text())
+    return len(reads) == 2
+  monitor(board, finished, tmp_path)
+  assert reads == ["1", "1"]
+  assert board.apply_clock_modes.call_args_list == [
+    mocker.call(2, 2, thermal_capped=False), mocker.call(2, 2, thermal_capped=True), mocker.call(0, 0, thermal_capped=False),
+  ]
+  assert direction.write_text.call_args_list == [mocker.call("high"), mocker.call("in")]
+
+
+def test_clock_write_failure_still_caps_other_domains(mocker):
+  board = build_clocks.Tici()
+  cpu = mocker.patch.object(board, "_apply_cpu_max_freq", side_effect=[OSError(22, "offline"), None])
+  gpu = mocker.patch.object(board, "_apply_gpu_pwrlevel")
+  with pytest.raises(OSError, match="offline"):
+    board.apply_clock_modes(2, 2, thermal_capped=True)
+  assert cpu.call_args_list == [mocker.call("0", True, cpu_mode=2), mocker.call("4", True, cpu_mode=2)]
+  gpu.assert_called_once_with(True, gpu_mode=2)
+
+
 def test_failure_restores_latest_preferences(mocker, tmp_path):
   board = hardware_with_temp(mocker, [60, 60])
   def interrupted(timeout):
