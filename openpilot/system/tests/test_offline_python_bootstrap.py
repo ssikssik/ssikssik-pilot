@@ -208,6 +208,10 @@ def test_shared_ffmpeg_runtime_path_matches_current_comma() -> None:
 
   assert "RPATH=[ffmpeg.LIB_DIR] if ffmpeg_shared else []" in sconstruct
 
+  logger = (Path(BASEDIR) / "openpilot/system/loggerd/SConscript").read_text(encoding="utf-8")
+  assert "*ffmpeg_libs" in logger
+  assert "'x264'" not in logger
+
 
 def test_logger_xattrs_use_python_standard_library() -> None:
   source = (Path(BASEDIR) / "openpilot/system/loggerd/xattr_cache.py").read_text(encoding="utf-8")
