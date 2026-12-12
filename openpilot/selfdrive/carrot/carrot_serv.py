@@ -2210,7 +2210,9 @@ class CarrotServ:
       (vehicle_school_zone_speed, "school"),
       (limit_speed, "road"),
     ]
-    if self.turnSpeedControlMode in [1,2]:
+    # AutoSpeed handles vision curves. Keep the map/stock candidates in
+    # the same competition so vturn cannot hide a navigation constraint.
+    if self.turnSpeedControlMode in [1, 2] and not getattr(CS, 'autoSpeed', False):
       speed_n_sources.append((max(abs(vturn_speed), self.autoCurveSpeedLowerLimit), "vturn"))
 
     route_speed = max(route_speed * self.mapTurnSpeedFactor, self.autoCurveSpeedLowerLimit)

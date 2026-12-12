@@ -188,7 +188,7 @@ class VCruiseCarrot:
     self.is_metric = True
 
     self.v_ego_kph_set = 0
-    self._cruise_speed_min, self._cruise_speed_max = 5, 161
+    self._cruise_speed_min, self._cruise_speed_max = 5, V_CRUISE_MAX if getattr(CP, "autoSpeed", False) else 161
     self._cruise_speed_unit = 10
     self._cruise_speed_unit_basic = 1
     self._cruise_button_mode = 2
@@ -1097,6 +1097,10 @@ class VCruiseCarrot:
     elif self._brake_pressed_count > 0:
       self._pause_auto_speed_up = True
 
+    # In AutoSpeed the displayed set speed is the driver's ceiling. Navigation
+    # constrains the planner separately, without rewriting that ceiling.
+    if getattr(CS, "autoSpeed", False):
+      return v_cruise_kph
     return self._auto_speed_up(v_cruise_kph)
 
   def _prepare_brake_gas(self, CS, CC):

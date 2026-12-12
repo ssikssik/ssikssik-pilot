@@ -103,4 +103,8 @@ class WayonHud:
     rl.draw_circle_gradient(rl.Vector2(rect.x + 81, rect.y + 81), 81, rl.Color(0, 0, 0, int(127 * alpha)), rl.BLANK)
     color = rl.Color(255, 255, 255, int(230 * alpha))
     rl.draw_text_ex(hud._font_display, text, rl.Vector2(rect.x + 17, rect.y - 4), size, 0, color)
-    rl.draw_text_ex(hud._font_semi_bold, tr("MAX"), rl.Vector2(rect.x + 25, rect.y + 109), 36, 0, color)
+    label, font_size = tr("MAX"), 36
+    if getattr(ui_state.sm["carState"], "autoSpeed", False):
+      label, font_size = f"{label} · AutoSpeed", 23
+      font_size *= min(1, 177 / max(1, measure_text_cached(hud._font_semi_bold, label, font_size).x))
+    rl.draw_text_ex(hud._font_semi_bold, label, rl.Vector2(rect.x + 25, rect.y + 109), font_size, 0, color)

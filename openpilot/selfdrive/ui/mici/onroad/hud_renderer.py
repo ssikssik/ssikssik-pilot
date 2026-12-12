@@ -964,6 +964,8 @@ class HudRenderer(Widget):
       return tr("soft hold"), rl.Color(255, 165, 0, 230)
     elif carState.carrotCruise:
       return tr("carrot"), rl.Color(0, 255, 0, 230)
+    elif getattr(carState, "autoSpeed", False):
+      return "AutoSpeed", rl.Color(255, 255, 255, 200)
 
     try:
       mode_val = int(ui_state.sm["longitudinalPlan"].myDrivingMode)

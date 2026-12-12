@@ -331,6 +331,7 @@ struct CarState {
   vehicleNaviMainline @145 :Bool; # fresh HDA LinkClass 1; excludes IC/JC ramps
   citySignalInputsValid @148 :Bool; # fresh EV4 stalk and lamp, no stalk actuation
   citySignalSentRequest @149 :UInt64; # recent matching SPAS request, independent of lamp confirmation
+  autoSpeed @150 :Bool; # mirror CarParams for the persistent navigation process
   vehicleNaviTurnSource @147 :UInt8; # 0 unavailable/older producer, 1 explicit TBT, 2 ADASIS receiver (including inactive)
 
   struct VehicleNaviExitPoint {
@@ -703,6 +704,7 @@ struct CarParams {
   flags @64 :UInt32;         # flags for car specific quirks
   alphaLongitudinalAvailable @71 :Bool;
   extFlags @78 :UInt32;     # carrot ext car flags
+  autoSpeed @79 :Bool;      # longitudinal policy for this drive
 
   minEnableSpeed @7 :Float32;
   minSteerSpeed @8 :Float32;

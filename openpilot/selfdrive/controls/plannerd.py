@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import time
+from types import SimpleNamespace
 
 from openpilot.cereal import car
 from openpilot.common.params import Params
@@ -7,6 +8,7 @@ from openpilot.common.realtime import Priority, config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.runtime_diagnostics import RuntimeDiagnostics
 from openpilot.selfdrive.controls.lib.ldw import LaneDepartureWarning
+from openpilot.selfdrive.controls.lib.auto_speed import AutoSpeedPlanner
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.selfdrive.controls.lib.longitudinal_fast_radar import (
   FastRadarOverlay,
@@ -44,10 +46,11 @@ def main():
     CP.radarUnavailable,
     params.get_int("EnableRadarTracks"),
   )
-  live_tracks_longitudinal = CP.brand == "hyundai" and radar_track_mode >= 1
+  auto_speed = CP.autoSpeed
+  live_tracks_longitudinal = CP.brand == "hyundai" and radar_track_mode >= 1 and not auto_speed
 
   ldw = LaneDepartureWarning()
-  longitudinal_planner = LongitudinalPlanner(CP)
+  longitudinal_planner = AutoSpeedPlanner(CP) if auto_speed else LongitudinalPlanner(CP)
   lateral_planner = LateralPlanner(CP, debug=False)
   front_radar_delay = front_radar_distance_delay_s(CP)
   fast_radar = FastRadarOverlay(front_radar_delay_s=front_radar_delay)
@@ -63,7 +66,8 @@ def main():
     poll=(['modelV2', 'liveTracks'] if live_tracks_longitudinal else 'modelV2'),
     ignore_avg_freq=['radarState'],
   )
-  carrot = CarrotPlanner()
+  # Only the ATC proximity flag is shared with lateral planning under AutoSpeed.
+  carrot = SimpleNamespace(atc_active=False) if auto_speed else CarrotPlanner()
   model_frame = 0
   last_longitudinal_trigger_mono_ns = 0
   diagnostics = RuntimeDiagnostics('plannerd', cloudlog.event)
@@ -134,7 +138,7 @@ def main():
       stopping_radar_state = stopping_lead_filter.update(
         planner_sm['radarState'],
         stopping=(
-          CP.openpilotLongitudinalControl
+          CP.openpilotLongitudinalControl and not auto_speed
           and sm['controlsState'].longControlState == car.CarControl.Actuators.LongControlState.stopping
           and not sm['selfdriveState'].experimentalMode
           and getattr(carrot, 'mode', 'acc') == 'acc'

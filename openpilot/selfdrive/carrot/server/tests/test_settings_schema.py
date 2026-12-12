@@ -953,3 +953,13 @@ def test_pre_lane_web_distances_are_persistent_integers(params):
     for value in (-1, 0, step, default, limit, limit + 1):
       put_typed(store, key, clamp_numeric(value, item), item)
       assert saved[key] == min(limit, max(0, value))
+
+
+def test_auto_speed_is_opt_in_and_available_in_drive_mode(settings):
+  assert '{"SsikssikAutoSpeed", {PERSISTENT, BOOL, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+  _, by_name, _ = group_index(settings)
+  item = by_name['SsikssikAutoSpeed']
+  assert (item['default'], item['control'], item['risk']) == (0, 'toggle', 'high')
+  sections = [section for category in build_menu_categories(settings, by_name) for group in category['groups']
+              for section in group['sections'] if 'SsikssikAutoSpeed' in section['items']]
+  assert len(sections) == 1 and 'MyDrivingMode' in sections[0]['items']

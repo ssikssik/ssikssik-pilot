@@ -16,7 +16,7 @@ class EndOfInputs(Exception):
   pass
 
 
-def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopping=False, gas_pressed=False):
+def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopping=False, gas_pressed=False, auto_speed=False):
   model_times = list(range(0, 1000, 50))
   radar_times = list(range(20, 1000, radar_period_ms))
   events = iter(sorted(set(model_times + radar_times)))
@@ -67,7 +67,7 @@ def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopp
 
   sm = SubMaster()
   sub_master_factory = mocker.Mock(return_value=sm)
-  cp = SimpleNamespace(brand=brand, flags=0, radarUnavailable=False, radarDelay=0.8, openpilotLongitudinalControl=True)
+  cp = SimpleNamespace(carFingerprint="", brand=brand, flags=0, radarUnavailable=False, radarDelay=0.8, openpilotLongitudinalControl=True, autoSpeed=auto_speed)
   params = mocker.Mock()
   params.get_int.return_value = configured_mode
   fast_radar = mocker.Mock()
@@ -86,13 +86,16 @@ def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopp
     'config_realtime_process': mocker.Mock(),
     'cloudlog': mocker.Mock(),
     'RuntimeDiagnostics': RuntimeDiagnostics,
-    'LongitudinalPlanner': mocker.Mock(return_value=planner),
+    'LongitudinalPlanner': mocker.Mock(return_value=None if auto_speed else planner),
+    'AutoSpeedPlanner': mocker.Mock(return_value=planner if auto_speed else None),
+    'SimpleNamespace': SimpleNamespace,
     'LateralPlanner': mocker.Mock(),
     'FastRadarOverlay': mocker.Mock(return_value=fast_radar),
     'RadarStateOverride': RadarStateOverride,
     'StoppingLeadFilter': StoppingLeadFilter,
     'LaneDepartureWarning': mocker.Mock(),
     'CarrotPlanner': lambda: SimpleNamespace(mode='acc'),
+    'LaneAvoidanceGuard': SimpleNamespace(for_vehicle=lambda _: None),
     'effective_radar_track_mode': effective_radar_track_mode,
     'front_radar_distance_delay_s': front_radar_distance_delay_s,
     'messaging': SimpleNamespace(
@@ -162,3 +165,11 @@ def test_stopping_conditions_final_planner_input_on_model_and_fast_radar_clocks(
 def test_driver_gas_override_bypasses_stopping_input_filter(mocker):
   _, _, _, planner = run_planner_events(mocker, 'hyundai', 1, 50, stopping=True, gas_pressed=True)
   assert all(call.args[0]['radarState'].leadOne.vLead == pytest.approx(0.217) for call in planner.update.call_args_list)
+
+
+def test_auto_speed_keeps_model_clock_and_unmodified_leads(mocker):
+  calls, poll, fast_radar, planner = run_planner_events(mocker, 'hyundai', 1, 50, stopping=True, auto_speed=True)
+  assert poll == 'modelV2'
+  assert [timestamp for timestamp, _ in calls] == pytest.approx([10.0 + n * .05 for n in range(20)])
+  fast_radar.build.assert_not_called()
+  assert all(call.args[0]['radarState'].leadOne.vLead == pytest.approx(.217) for call in planner.update.call_args_list)

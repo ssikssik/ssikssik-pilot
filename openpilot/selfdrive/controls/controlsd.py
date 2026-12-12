@@ -364,7 +364,13 @@ class Controls:
     desired_kph = CS.vCruiseCluster if carrot_man is None else min(CS.vCruiseCluster, carrot_man.desiredSpeed)
     setSpeed = float(desired_kph * CV.KPH_TO_MS)
     speeds = self.sm['longitudinalPlan'].speeds
-    if len(speeds):
+    if self.CP.autoSpeed:
+      # The 0.11.3 MPC trajectory only represents leads. A clear lead does
+      # not release a model stop, navigation stop or driver hold.
+      CC.cruiseControl.resume = (long_active and CS.cruiseState.standstill and not long_plan.shouldStop
+                                 and not CS.softHoldActive and not CS.brakePressed and 0. <= t_since_plan <= .2
+                                 and self.sm.all_checks(['longitudinalPlan']))
+    elif len(speeds):
       CC.cruiseControl.resume = CC.enabled and CS.cruiseState.standstill and speeds[-1] > 0.1
       vCluRatio = CS.vCluRatio if CS.vCluRatio > 0.5 else 1.0
       setSpeed = speeds[-1] / vCluRatio

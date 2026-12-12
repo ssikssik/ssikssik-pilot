@@ -353,6 +353,7 @@
                   "en": "Drive Mode",
                   "zh": "驾驶模式",
                   "params": [
+                    "SsikssikAutoSpeed",
                     "MyDrivingMode",
                     "MyDrivingModeAuto"
                   ]
@@ -1316,6 +1317,24 @@
       "max": 35,
       "default": 24,
       "unit": 1
+    },
+    {
+      "group": "크루즈",
+      "name": "SsikssikAutoSpeed",
+      "title": "AutoSpeed (openpilot 0.11.3)",
+      "descr": "다음 주행부터 적용됩니다. 설정속도를 상한으로 두고 모델과 앞차에 따라 가감속·정차·출발을 결정합니다. vNAVI 감속과 안내는 유지하며 당근 가감속 튜닝은 적용하지 않습니다. 순정 종제어에서는 동작하지 않습니다. 신호를 놓치거나 잘못 출발할 수 있어 운전자가 직접 개입할 준비가 필요합니다.",
+      "egroup": "Cruise",
+      "etitle": "AutoSpeed (openpilot 0.11.3)",
+      "edescr": "Applies next drive with openpilot longitudinal control. Uses the set speed as a ceiling and the model and leads for acceleration, braking, stops and starts. Keeps vNAVI limits and guidance. Replaces Carrot longitudinal tuning. Be ready to intervene for missed signals or unexpected starts.",
+      "cgroup": "巡航",
+      "ctitle": "AutoSpeed (openpilot 0.11.3)",
+      "cdescr": "下次行驶时生效。仅限 openpilot 纵向控制。以设定速度为上限，按模型和前车决定加减速、停车和起步。保留 vNAVI 限速和引导，停用 Carrot 纵向调校。可能漏识别信号或意外起步，请随时准备接管。",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "toggle",
+      "risk": "high"
     },
     {
       "group": "ej",

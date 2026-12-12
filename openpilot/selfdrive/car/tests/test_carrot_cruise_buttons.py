@@ -954,3 +954,12 @@ def test_resume_engage_ignores_a_stale_road_limit(live, expected):
   helper.v_ego_kph_set = 0
   helper.autoRoadSpeedOnEngage, helper.nRoadLimitSpeed, helper._road_limit_live = True, 50, live
   assert helper._update_cruise_buttons(CS, CC, 80) == expected
+
+
+@pytest.mark.parametrize('auto_speed,expected', [(False, 65), (True, 60)])
+def test_auto_speed_preserves_set_speed_with_faster_lead(auto_speed, expected):
+  helper, cs, cc = make_paddle_stop_helper(15.)
+  helper._paddle_decel_active = False
+  helper._auto_speed_up = lambda speed: speed + 5
+  cs.autoSpeed = auto_speed
+  assert helper._update_cruise_state(cs, cc, 60) == expected

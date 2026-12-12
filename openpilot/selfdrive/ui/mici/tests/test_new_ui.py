@@ -585,3 +585,13 @@ def test_bsm_uses_original_fade_in_and_out(scene, monkeypatch):
   for _ in range(19):
     bsm.update()
   assert not bsm.detected
+
+
+def test_auto_speed_label_follows_active_drive_and_yields_to_alerts(scene):
+  scene.cs.autoSpeed = True
+  scene.renderer.draw(scene.rect, scene.hud)
+  assert texts(scene) == ['100', 'MAX · AutoSpeed']
+  scene.calls.clear()
+  scene.hud._can_draw_top_icons = False
+  scene.renderer.draw(scene.rect, scene.hud)
+  assert not texts(scene)
