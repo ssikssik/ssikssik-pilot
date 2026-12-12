@@ -4,7 +4,21 @@
 
 - 콤마 4의 OS는 공식 AGNOS 20.8입니다. 기본 내부 주행 모델은 Springbock이고 운전자 모니터링 모델도 공식 openpilot 0.11.3에서 가져왔습니다. 당근 전용 블루투스의 20.8 실기 호환성은 확인이 필요합니다. [공식 소스](https://github.com/commaai/openpilot/tree/825e2ae257c71c006870175b6ad510b2e501dfe2)
 - 젯슨에는 기존 씩씩파일럿의 USB 젯링크를 사용합니다. 콤마 4 개발자 설정 또는 웹 모델 설정에서 USB를 켜고 주행 전에 모델을 선택합니다. 39개 선택지에 N16 3종이 포함됩니다. 실제 사용에는 선택한 모델과 호환되는 서버 및 엔진이 필요합니다. [이전 저장소](https://github.com/ssikssik/ssikssik-pilot-old)
-- 아래는 기반 프로젝트인 당근파일럿의 설명입니다. 아래의 당근 설치 주소는 당근 배포판을 설치합니다.
+
+## 개발자 크레딧
+
+**ssikssik-pilot**은 **comma.ai와 openpilot 기여자**가 만든 기반 위에 **ajouatom과 CarrotPilot 기여자**가 개발한 기능을 담았습니다. **ssikssik**은 `carrot-ssikssik`을 바탕으로 EV4 지원, 콤마 4 화면과 젯슨 연동을 통합했습니다.
+
+- **Zeph Leggett와 zoompilot 기여자**가 개발한 Jetlink를 젯슨 연결에 사용합니다.
+- **leehyuk1108의 WIP-FR·Wayon**에서 주행 화면과 설정 화면을 가져왔습니다. 사각지대와 운전자 상태 표시에는 **Haibin Wen, SUNNYPILOT LLC와 sunnypilot 기여자**의 작업이 포함됩니다.
+
+[기능별 출처와 전체 작성자 기록](CREDITS.md) · [Wayon·sunnypilot 원저작자 및 라이선스 고지](docs/third_party/sunnypilot-bsm-license.md)
+
+> This project uses software from Haibin Wen and SUNNYPILOT LLC and is licensed under a custom license requiring permission for use.
+
+---
+
+아래는 기반 프로젝트인 당근파일럿의 설명입니다. 아래 설치 주소로는 당근파일럿이 설치됩니다.
 
 ## carrotpilot
 
