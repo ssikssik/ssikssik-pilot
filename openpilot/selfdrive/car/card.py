@@ -281,6 +281,10 @@ class Car:
 
     self.sm.update(0)
     sm_done_ns = time.monotonic_ns()
+    if self.CP.carFingerprint == "KIA_EV4":
+      stamp, request = getattr(self, "_city_signal_sent", (0, 0))
+      if CS.canValid and 0 <= sm_done_ns - stamp < 150_000_000 and request == getattr(self.CI.CC, "city_request", 0):
+        CS.citySignalSentRequest = request
     if self.CP.brand == "tesla":
       signal_now = can_list[-1][0] if REPLAY and can_list else time.clock_gettime_ns(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
       self.tesla_signals.observe_driver(CS, signal_now)
@@ -507,6 +511,13 @@ class Car:
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
       sendcan_done_ns = time.monotonic_ns()
       self.apply_timing.mark('apply_sendcan')
+      request = getattr(self.CI.CC, "city_request", 0)
+      if request and CS.canValid and CC.latActive:
+        # Match the final SPAS2 packet after all output filters. The lamp must still be observed independently.
+        controller = self.CI.CC
+        if any(addr == 0x16A and bus == controller.CAN.ECAN and len(data) == 32 and
+               data[16] >> 5 == controller.blinker_side for addr, data, bus in can_sends):
+          self._city_signal_sent = sendcan_done_ns, request
       if self.kick_output.configured:
         self.kick_output.feedback(CS, sendcan_done_ns * 1e-9, can_sends)
       if self.native_voice_indicator is not None:

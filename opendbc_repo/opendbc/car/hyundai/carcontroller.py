@@ -348,6 +348,7 @@ class CarController(CarControllerBase):
     self.soft_hold_mode = 2
     self.depart_jerk = False
     self.blinker_control = False
+    self.city_request = self.city_last_request = 0
     self.blinker_kick_mode = 1  # CanfdBlinkerKickMode: 0 only after an ack, 1 panda piggyback, 2 direct 25 Hz, 3 direct 100 Hz
     self.spas2_only = 0  # CanfdBlinkerSpas2Only: 0 SPAS1+SPAS2, 1 ECU left on + SPAS2 only, 2 ECU silenced + SPAS2 only, 3/4 = 1 in bursts
     self.aprk_spas2_only = 0  # the value the running APRK session started with
@@ -583,6 +584,8 @@ class CarController(CarControllerBase):
     for i, line in enumerate((CS.out.leftLaneLine, CS.out.rightLaneLine)):
       if line // 10 == 2:  # camera color: 0 none, 1 white, 2 yellow, 3 blue
         self.yellow_until[i] = self.frame + YELLOW_HOLD_FRAMES
+    if getattr(self, "city_request", 0):
+      side = 0
     if side and self.frame < self.yellow_until[side - 3]:
       side = 0
     model = False
@@ -693,6 +696,40 @@ class CarController(CarControllerBase):
   def aprk_blinkers(self, CC, CS):
     ret = []
     drive = CS.out.gearShifter == structs.CarState.GearShifter.drive
+    # Use this branch's native model pulse, never the WIP Kick lease or a new safety flag.
+    meta = getattr(getattr(CS, "modelV2", None), "meta", None)
+    request = getattr(meta, "cityLaneSignalRequestMonoTime", 0)
+    previous = getattr(self, "city_request", 0)
+    if request or previous:
+      bit = {"left": 1, "right": 2}.get(str(getattr(meta, "autoTurnSignal", "")), 0)
+      fresh_request = request > self.city_last_request
+      self.city_last_request = max(request, self.city_last_request)
+      eligible = (request and bit and getattr(self, "city_enabled", False) and self.blinker_control and self.blinker_kick_model
+                  and CC is not None and CC.latActive and drive and CS.out.canValid and CS.out.citySignalInputsValid
+                  and not CS.out.steeringPressed and not CS.out.steerFaultTemporary and not CS.out.steerFaultPermanent
+                  and not CS.out.naviTunnel and not CS.out.naviRoundabout
+                  and not CS.out.cruiseCancelState and not CS.out.trailerConnected and not self.remote_blinker
+                  and not self.blinker_test and not self.hazard_test and not self.spas_steer_test
+                  and not getattr(self, "spas_assist_active", False) and str(meta.laneChangeState) == "preLaneChange"
+                  and str(meta.autoTurnSignal) == str(meta.laneChangeDirection) and meta.autoTurnSignalLaneChange
+                  and meta.indicatorIsolationMask & bit and not (CS.out.rightBlinker if bit == 1 else CS.out.leftBlinker))
+      if previous:
+        if eligible and previous == request and bit + 2 == self.blinker_side and self.frame - self.city_start < 800:
+          self.blinker_pulse_end = self.frame + 2
+        else:
+          self.city_request = self.blinker_pulse_end = 0
+          if (not request and meta is not None and str(meta.laneChangeState) == "laneChangeStarting" and
+              bit and bit + 2 == self.blinker_side and CC is not None and CC.latActive):
+            self.model_pulse = True
+            self.blinker_pulse_start = self.frame
+            self.blinker_pulse_end = self.frame + (self.model_flashes * MODEL_FLASH_FRAMES or BLINKER_PULSE_FRAMES)
+      elif eligible and fresh_request and self.frame >= self.blinker_pulse_end and not (
+          CS.out.leftBlinker or CS.out.rightBlinker or CS.out.blinkerLamp):
+        self.city_request = request
+        self.city_start = self.blinker_pulse_start = self.frame
+        self.blinker_side, self.blinker_pulse_end = bit + 2, self.frame + 2
+        self.remote_pulse = self.tbt_turn_pulse = self.model_pulse = False
+        self.model_hold = {}
     pulse = self.kick_pulse(CS)
     # the parking ECU is paused only around a kick and restored right after it (menu test: any speed or gear)
     # SpasSteerTest: parked, stopped, hands off. APRK is asked on both buses - bus 0 ignored it 10-26, and a second SPAS1
@@ -907,6 +944,8 @@ class CarController(CarControllerBase):
       if self.canfd_stopping is not None:
         self.canfd_stopping.unheld_brake = params.get_int("StopGoLongAssist") >= 1  # stop guard level (stopping.py)
         self.canfd_stopping.final_taper = params.get_bool("SmoothFinalStop")
+      self.city_enabled = (self.CP.carFingerprint == CAR.KIA_EV4 and params.get_int("AutoBlinkerControl") == 2
+                           and not params.get_bool("CanfdBlinkerControl"))
       self.blinker_control = params.get_bool("CanfdBlinkerKick")
       self.blinker_kick_mode = params.get_int("CanfdBlinkerKickMode")
       self.spas2_only = params.get_int("CanfdBlinkerSpas2Only")

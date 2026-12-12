@@ -19,6 +19,11 @@ from openpilot.selfdrive.controls.lib.cutin_predecel import (
   apply_cutin_predecel_accel_limit,
   get_cutin_predecel_accel_limit,
 )
+from openpilot.selfdrive.controls.lib.lead2_predecel import (
+  Lead2PreDecelDecision,
+  Lead2PreDecelTracker,
+  apply_lead2_predecel_accel_limit,
+)
 from openpilot.selfdrive.controls.lib.longitudinal_preview import (
   LEAD_ACCEL_MIN_TRACK_FRAMES,
   apply_preview_target,
@@ -107,6 +112,9 @@ class LongitudinalPlanner:
     self.coasting_percent = 0
     self.coasting_param_time = 1.0
     self.coasting_target = 0.0
+    self.lead2_predecel = Lead2PreDecelTracker()
+    self.lead2_predecel_enabled = False
+    self.lead2_predecel_decision = Lead2PreDecelDecision()
     self.tesla_traffic_stop = create_tesla_traffic_stop(CP)
     self.tesla_traffic_decision = None
     self.tesla_traffic_blended = False
@@ -183,6 +191,7 @@ class LongitudinalPlanner:
     if self.coasting_param_time >= 1.0:
       self.coasting_param_time = 0.0
       self.coasting_percent = coasting_percent(self.params.get_int('CruiseCoastingPercent'))
+      self.lead2_predecel_enabled = self.params.get_bool('Lead2PreDecelEnable')
     self.mpc.mode = 'blended' if sm['selfdriveState'].experimentalMode else 'acc'
 
     if len(sm['carControl'].orientationNED) == 3:
@@ -278,12 +287,42 @@ class LongitudinalPlanner:
       if not reset_state and not sm['carState'].gasPressed
       else None
     )
+    sm_data = getattr(sm, 'data', {})
+    sm_seen = getattr(sm, 'seen', {})
+    sm_valid = getattr(sm, 'valid', {})
+    sm_alive = getattr(sm, 'alive', {})
+    sm_mono = getattr(sm, 'logMonoTime', {})
+    live_tracks_ready = (
+      'liveTracks' in sm_data
+      and sm_seen.get('liveTracks', False)
+      and sm_valid.get('liveTracks', False)
+      and sm_alive.get('liveTracks', False)
+    )
+    self.lead2_predecel_decision = self.lead2_predecel.update(
+      enabled=self.lead2_predecel_enabled,
+      reset_state=reset_state or force_slow_decel,
+      dt=self.dt,
+      v_ego=v_ego,
+      a_ego=sm['carState'].aEgo,
+      gas_pressed=sm['carState'].gasPressed,
+      blinker_active=bool(sm['carState'].leftBlinker or sm['carState'].rightBlinker),
+      lane_change_active=carrot.lane_change_active,
+      lead_one=sm['radarState'].leadOne,
+      live_tracks=sm['liveTracks'] if live_tracks_ready else None,
+      live_tracks_ns=int(sm_mono.get('liveTracks', 0)) if live_tracks_ready else 0,
+      model_msg=sm['modelV2'],
+    )
     # clip limits, cannot init MPC outside of bounds
     accel_limits_turns[0] = min(accel_limits_turns[0], self.a_desired + 0.05)
     accel_limits_turns[1] = apply_cutin_predecel_accel_limit(
       accel_limits_turns[1],
       self.a_desired,
       cutin_predecel_limit,
+    )
+    accel_limits_turns[1] = apply_lead2_predecel_accel_limit(
+      accel_limits_turns[1],
+      self.a_desired,
+      self.lead2_predecel_decision.accel_limit,
     )
 
     lead_track_frames = self.update_lead_tracks(sm['radarState'])
@@ -320,6 +359,7 @@ class LongitudinalPlanner:
         max(0.0, self.tesla_traffic_decision.distance - STOP_BUFFER)
         if self.tesla_traffic_decision is not None and self.tesla_traffic_decision.active else None
       ),
+      t_follow_offset=self.lead2_predecel_decision.t_follow_offset,
     )
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)

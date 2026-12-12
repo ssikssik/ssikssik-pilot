@@ -120,11 +120,11 @@ Carrot Web 설정 화면에서는 다음 기능을 사용할 수 있습니다.
 
 ## 전체 설정 지도
 
-Carrot Web에는 287개 설정이 있습니다. 모든 항목은 기존 네 분류에 기능별로 나뉩니다. 차종과 장치 상태에 따라 보이는 항목은 달라집니다.
+Carrot Web에는 291개 설정이 있습니다. 모든 항목은 기존 네 분류에 기능별로 나뉩니다. 차종과 장치 상태에 따라 보이는 항목은 달라집니다.
 
 | 대분류 | 항목 수 | 주요 내용 |
 |---|---:|---|
-| 주행 제어 | 183 | 시작·오토, 버튼·프리셋, 차량 조향, 속도·감속, 크루즈·차간 |
+| 주행 제어 | 187 | 시작·오토, 버튼·프리셋, 차량 조향, 속도·감속, 크루즈·차간 |
 | 차량·하드웨어 | 53 | 차종, CAN FD, 레이더, 운전자 감시, 기기 하드웨어 |
 | 화면 표시 | 38 | 정보 표시, 경로, 밝기·주행화면, 외부 HUD |
 | 시스템 | 13 | 녹화·전원, 카메라, 네트워크·지도, 사운드, 소프트웨어 |
@@ -137,8 +137,8 @@ Carrot Web에는 287개 설정이 있습니다. 모든 항목은 기존 네 분�
 
 | 메뉴 | 설정 |
 |---|---|
-| 공통 ATC | `AutoTurnControl`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange`; 우회전 전 차로변경 거리는 **주행 제어 → 차량 조향 → 차로 변경**의 `AutoTurnControlRightLaneChange` |
-| 순정 내비 ATC | `VehicleNaviRouteDrive`, `VehicleNaviAtcSeparateSettings`, `VehicleNaviAtcMode`, `VehicleNaviAtcTurnSpeed`, `VehicleNaviAtcHighwaySpeed`, `UseHiPass`, `VehicleNaviAtcTurnEnd`, `VehicleNaviAtcMapChange`, `VehicleNaviAtcRightLaneChange` |
+| 공통 ATC | `AutoTurnControl`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AtcPreLaneChange`, `AutoTurnMapChange`; 우회전 전 차로변경 거리는 **주행 제어 → 차량 조향 → 차로 변경**의 `AutoTurnControlRightLaneChange` |
+| 순정 내비 ATC | `VehicleNaviForkShadow`, `VehicleNaviAtcPreLaneChange`, `VehicleNaviRouteDrive`, `VehicleNaviAtcSeparateSettings`, `VehicleNaviAtcMode`, `VehicleNaviAtcTurnSpeed`, `VehicleNaviAtcHighwaySpeed`, `UseHiPass`, `VehicleNaviAtcTurnEnd`, `VehicleNaviAtcMapChange`, `VehicleNaviAtcRightLaneChange` |
 
 순정 내비의 **ATC 설정 출처**를 끄면 공통 ATC 값을 따르고, 켜면 순정 내비 전용 값을 사용합니다. 일반 차로변경의 토크·지연·차선·BSD 조건은 **주행 제어 → 차량 조향 → 차로 변경**에 있습니다. [ATC 동작과 제한](lane-change.md)을 확인하세요.
 
@@ -287,6 +287,7 @@ VW MEB(ID.4 포함)에도 수동 조향비와 학습 비율이 적용됩니다. 
 | [가감속 튜닝](cruise-gap.md#longitudinal-tuning) | `LongTuningKpV`, `LongTuningKiV`, `LongTuningKf`, `LongActuatorDelay` | 레이 EV 콤마페달은 저장 게인 적용; 그 외 현기차 `100/0/100`, 토요타·렉서스 `0/0/100` 고정·숨김; VW MEB(ID.4 포함)는 저장 게인 적용 |
 | [차간거리](cruise-gap.md#following-gap) | `TFollowGap1`, `TFollowGap2`, `TFollowGap3`, `TFollowGap4`, `DynamicTFollowLC`, `SpeedTFFactor`, `TFollowDecelBoost` | 차간 단계별 시간, 정상 선택 앞차 기준 차로 변경 완화와 감속 여유(기본 0%) |
 | [추종응답성](cruise-gap.md#lead-response) | `LeadAccelResponse`, `LeadAccelResponseTF1`–`LeadAccelResponseTF4` | 모든 차간 단계의 앞차 출발·가속 추종과 접근 반응 |
+| 앞의 앞차 선행 대응 | `Lead2PreDecelEnable` | 앞의 앞차가 감속하면 재가속을 억제하고 차간시간을 일시적으로 늘립니다. 기본값은 꺼짐입니다. |
 | [당근 크루즈](cruise-gap.md#carrot-cruise) | `CruiseEcoControl`, `CruiseCoastingPercent`, `CarrotCruiseDecel`, `CarrotCruiseAtcDecel` | 연비 제어, 진입 기준속도를 고정하는 코스팅 여유(기본 0%: 기존 제어), 당근 크루즈 감속 특성 |
 
 `MyDrivingMode`는 `1` 연비, `2` 안전, `3` 일반, `4` 고속 모드입니다. 고속 모드는 신호 감지를 무시하고 가속 성향을 높이므로 모드 이름만 보고 선택하지 말고 설명을 확인하세요.

@@ -1611,3 +1611,21 @@ def test_mainline_class_excludes_ramps_and_expires(monkeypatch):
                                       (1, True, True), (1, False, False)):
     cs._update_vehicle_navi_junction_output(ret, link_class, 0, fresh)
     assert ret.vehicleNaviMainline == expected
+
+
+def test_ev4_fork_shadow_never_changes_guidance(monkeypatch):
+  records = []
+  monkeypatch.setattr(hyundai_carstate.carlog, 'info', records.append)
+  state = SimpleNamespace(totalDistance=50., vehicleNaviCurves=[dict(target=210., curvature=.002)],
+                          vehicleNaviRampCurves=[dict(target=235., curvature=-.006)])
+  ret = structs.CarState(vehicleNaviCurveRouteActive=True, vehicleNaviCurveRouteState=1, vehicleNaviCurveRoadAllowed=True,
+                         vehicleNaviJunctionType=1, vehicleNaviJunctionSide=2, vehicleNaviJunctionDistance=160.,
+                         vehicleNaviTurnSource=1, vehicleNaviTurnInfo=3)
+  before = ret.to_dict()
+  for _ in range(5):
+    CarState._log_fork_candidate(state, ret)
+  assert ret.to_dict() == before
+  assert len(records) == 1 and 'side=2' in records[0] and 'ramp_curvature=-0.006' in records[0]
+  ret.vehicleNaviCurveRouteActive = False
+  CarState._log_fork_candidate(state, ret)
+  assert len(records) == 2 and records[-1].endswith('cleared')

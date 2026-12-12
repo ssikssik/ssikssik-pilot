@@ -1151,6 +1151,7 @@ class CarState(CarStateBase):
     self.vehicleNaviCurveLowerLimit = max(5.0, float(raw_lower))
     self.vehicleNaviCurveDecelRate = max(0.01, raw_decel * 0.01)
     self.vehicleNaviCurveControlEnd = max(0.0, float(raw_ctrl_end))
+    self.fork_shadow = self._read_op_bool("VehicleNaviForkShadow", False)
     self.vehicleNaviRampCurveControl = self._read_op_bool("VehicleNaviRampCurveControl", True)
 
   def _read_speedcam_params(self):
@@ -2968,7 +2969,31 @@ class CarState(CarStateBase):
         ret.vehicleNaviTurnSource = 2
         if turn is not None:
           ret.vehicleNaviTurnInfo, ret.vehicleNaviTurnDistance = turn
+    if getattr(self, "fork_shadow", False) and self.CP.carFingerprint == CAR.KIA_EV4:
+      self._log_fork_candidate(ret)
     return camera_active
+
+  def _log_fork_candidate(self, ret):
+    # EV4 wrapped horizon only. Do not import the K8 branch IDs or feed observations back to ATC.
+    key = None
+    if (ret.vehicleNaviCurveRouteActive and ret.vehicleNaviCurveRouteState == 1 and ret.vehicleNaviCurveRoadAllowed and
+        ret.vehicleNaviJunctionType == 1 and ret.vehicleNaviJunctionSide in (1, 2)):
+      distance = ret.vehicleNaviJunctionDistance
+      node = self.totalDistance + distance
+      key = (ret.vehicleNaviJunctionSide, ret.vehicleNaviTurnSource, ret.vehicleNaviTurnInfo)
+      if key == getattr(self, "_fork_key", None) and abs(node - self._fork_node) < 30:
+        return
+      self._fork_node = node
+      def nearest(points):
+        point = min((p for p in points if -30 <= p["target"] - node <= 190),
+                    key=lambda p: abs(p["target"] - node), default=None)
+        return point["curvature"] if point else None
+      carlog.info(f"VehicleNaviForkShadow EV4 side={key[0]} distance_m={distance:.1f} turn_source={key[1]} "
+                  f"turn={key[2]} route_curvature={nearest(self.vehicleNaviCurves)} "
+                  f"ramp_curvature={nearest(self.vehicleNaviRampCurves)}")
+    elif getattr(self, "_fork_key", None) is not None:
+      carlog.info("VehicleNaviForkShadow EV4 cleared")
+    self._fork_key = key
 
   def _update_vehicle_navi_events_and_speed(self, cp, ret, speed_limit_cam, cp_alt=None):
     ret.speedBumpDistance = 0.0
@@ -3628,6 +3653,12 @@ class CarState(CarStateBase):
       right_blinker_lamp = blinkers_info["RIGHT_LAMP"] or blinkers_info["RIGHT_LAMP_ALT"]
       ret.leftBlinker, ret.rightBlinker = self.update_blinker_from_lamp(50, left_blinker_lamp, right_blinker_lamp)
       ret.blinkerLamp = 1 if left_blinker_lamp else 2 if right_blinker_lamp else 0
+
+    if self.CP.carFingerprint == CAR.KIA_EV4 and self.blinker_stalks is not None and blinkers_info is not None:
+      lamps = "BLINKERS" if self.blinkers is not None else "BLINKERS_ALT"
+      ret.citySignalInputsValid = bool(not ret.blinkerLever and not (left_blinker_lamp and right_blinker_lamp) and
+                                       all(0 < (ts := max(cp.ts_nanos.get(msg, {}).values(), default=0)) and
+                                           0 <= self.can_nanos - ts < 150_000_000 for msg in ("BLINKER_STALKS", lamps)))
 
     if self.CP.enableBsm:
       if self.cp_bsm is None:

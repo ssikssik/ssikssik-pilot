@@ -174,6 +174,8 @@ SCHOOL_ZONE_GAS_OVERRIDE_TIMEOUT_S = 3.0
 
 
 class CarrotServ:
+  stock_city_pre_lane = False
+
   def __init__(self):
     self.params = Params()
     self.params_memory = Params("/dev/shm/params")
@@ -373,6 +375,8 @@ class CarrotServ:
     self.autoTurnControlTurnEnd = self.params.get_int("AutoTurnControlTurnEnd")
     self.vehicleNaviAtcSeparateSettings = self._get_bool_param("VehicleNaviAtcSeparateSettings", False)
     self.vehicleNaviAtcMode = self._get_int_param("VehicleNaviAtcMode", 0)
+    pre_lane_param = "VehicleNaviAtcPreLaneChange" if self.vehicleNaviAtcSeparateSettings else "AtcPreLaneChange"
+    self.stock_city_pre_lane = self._get_bool_param(pre_lane_param, False)
     self.vehicleNaviAtcTurnSpeed = self._get_int_param("VehicleNaviAtcTurnSpeed", 20)
     self.vehicleNaviAtcHighwaySpeed = min(120, max(0, self._get_int_param("VehicleNaviAtcHighwaySpeed", 0)))
     self.vehicleNaviAtcTurnEnd = self._get_int_param("VehicleNaviAtcTurnEnd", 6)
@@ -1707,6 +1711,17 @@ class CarrotServ:
         self.atc_activate_count = max(0, self.atc_activate_count + 1)
       if atc_type in ["turn left", "turn right"] and x_dist_to_turn > start_turn_dist:
         atc_type = "atc left" if atc_type == "turn left" else "atc right"
+
+    if (check_steer and atc_type in ("turn left prepare", "turn right prepare") and
+        self.vehicle_navi_tbt_active and self.stock_city_pre_lane and not controlled_access and
+        sm.valid["carState"] and sm["carState"].canValid and not sm["carState"].naviMotorway):
+      # Advance lane preparation only. Keep the speed profile, map switch and intersection turn at their original distances.
+      lookahead_m = min(55.0, max(0.0, road_speed) / 3.6 * 3.5)
+      cs = sm["carState"]
+      # An identified ego lane already uses the 500 m preparation path and its last-lane / repeat checks.
+      has_lane_position = 1 <= cs.vehicleNaviCurrentLane <= cs.vehicleNaviLaneCount < 15
+      if not has_lane_position and not cs.naviTunnel and not cs.naviRoundabout and x_dist_to_turn <= atc_start_dist + lookahead_m:
+        atc_type = "atc left" if x_turn_info == 1 else "atc right"
 
     if map_change > 0 and check_steer:
       #print(f"x_dist_to_turn: {x_dist_to_turn}, atc_start_dist: {atc_start_dist}")

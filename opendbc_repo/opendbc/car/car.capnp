@@ -329,6 +329,8 @@ struct CarState {
   vehicleNaviTurnDistanceUnconfirmed @144 :Bool; # CarPlay maneuver still carries the previous icon's raw distance
 
   vehicleNaviMainline @145 :Bool; # fresh HDA LinkClass 1; excludes IC/JC ramps
+  citySignalInputsValid @148 :Bool; # fresh EV4 stalk and lamp, no stalk actuation
+  citySignalSentRequest @149 :UInt64; # recent matching SPAS request, independent of lamp confirmation
   vehicleNaviTurnSource @147 :UInt8; # 0 unavailable/older producer, 1 explicit TBT, 2 ADASIS receiver (including inactive)
 
   struct VehicleNaviExitPoint {

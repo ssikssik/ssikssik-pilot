@@ -438,7 +438,8 @@ class LongitudinalMpc:
              lead_track_frames=(0, 0),
              measured_a_ego=0.0,
              cutout_relief_enabled=False,
-             tesla_stop_distance=None):
+             tesla_stop_distance=None,
+             t_follow_offset=0.0):
     tesla_stop_active = (tesla_stop_distance is not None and not reset_state
                          and math.isfinite(tesla_stop_distance) and 0 <= tesla_stop_distance < 255)
     if tesla_stop_active:
@@ -451,6 +452,9 @@ class LongitudinalMpc:
     if not close_brake:
       self.close_extra = 0.0
     t_follow += self.close_extra
+
+    if math.isfinite(t_follow_offset) and t_follow_offset > 0.0:
+      t_follow += float(t_follow_offset)
     jerk_factor = carrot.jerk_factor
 
     lead_xv_0, lead_v_0 = self.process_lead(radarstate.leadOne)

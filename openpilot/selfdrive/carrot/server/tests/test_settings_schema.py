@@ -503,10 +503,9 @@ def test_atc_is_directly_accessible_and_stock_settings_source_is_first(settings)
   assert [section["id"] for section in stock["sections"]] == ["VNAVI_SETTINGS", "VNAVI_TBT"]
   assert master["items"] == ["VehicleNaviAtcSeparateSettings"]
   assert by_name[master["items"][0]]["default"] == 0
-  assert "VehicleNaviAtcPreLaneChange" not in by_name
-  assert "AtcPreLaneChange" not in by_name
-  assert "VehicleNaviAtcPreLaneChange" not in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
-  assert "AtcPreLaneChange" not in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+  for key in ("VehicleNaviAtcPreLaneChange", "AtcPreLaneChange", "VehicleNaviForkShadow"):
+    assert by_name[key]["default"] == 0
+    assert '{"' + key + '", {PERSISTENT, BOOL, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
 
   placements = {name: (cat["id"], group["id"], section["id"])
                 for cat in categories for group in cat["groups"] for section in group["sections"] for name in section["items"]}
@@ -517,10 +516,11 @@ def test_atc_is_directly_accessible_and_stock_settings_source_is_first(settings)
   assert {"AutoTurnControl", "AutoTurnControlSpeedTurn", "AutoTurnControlTurnEnd", "AutoTurnMapChange",
           "LaneChangeNeedTorque", "LaneChangeDelay", "LaneChangeBsd", "LaneLineCheck"} <= set(lane_change["items"])
   assert set(lane_change["items"]) >= {
-    "AutoTurnControlRightLaneChange",
+    "AutoTurnControlRightLaneChange", "AtcPreLaneChange",
   }
   assert not by_name["AutoTurnControlRightLaneChange"].get("detail_parent")
-  assert stock["count"] == 9
+  assert {"VehicleNaviAtcPreLaneChange", "VehicleNaviForkShadow"} <= set(tbt["items"])
+  assert stock["count"] == 11
   assert "UseHiPass" in tbt["items"]
   assert "UseHiPass" not in lane_change["items"]
   assert by_name["UseHiPass"]["default"] == 0
@@ -918,3 +918,18 @@ def test_current_hda1_ccnc_reads_car_params():
   assert not current_hda1_ccnc(params_for("hyundai", HyundaiFlags.CANFD))  # radar SCC, no CCNC
   assert not current_hda1_ccnc(params_for("toyota", hda1))
   assert not current_hda1_ccnc(type("P", (), {"get": lambda self, key: None})())  # unknown car
+
+
+def test_ej_lead2_assist_web_defaults_match_new_device_params(settings, params):
+  by_name = {p["name"]: p for p in params}
+  entry = by_name["Lead2PreDecelEnable"]
+  assert (entry["min"], entry["max"], entry["default"], entry["unit"]) == (0, 1, 0, 1)
+  assert entry["control"] == "toggle"
+  assert entry["risk"] == "high"
+  assert all(entry[key].strip() for key in ("title", "etitle", "ctitle", "descr", "edescr", "cdescr"))
+  assert '{"Lead2PreDecelEnable", {PERSISTENT, BOOL, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+
+  driving = next(category for category in settings["menu"] if category["id"] == "DRIVING")
+  cruise = next(item for item in driving["groups"] if item["id"] == "CRUISE")
+  gap = next(group for group in cruise["groups"] if group["id"] == "CRUISE_GAP")
+  assert "Lead2PreDecelEnable" in gap["params"]

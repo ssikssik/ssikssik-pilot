@@ -945,3 +945,35 @@ def test_tbt_turn_blinker_hands_off_seamlessly_from_lane_change_in_hold_mode():
     gearShifter=D, vEgo=8.0, standstill=False, leftBlinker=True, rightBlinker=False,
     steeringTorque=0, naviTunnel=False, naviRoundabout=False, leftLaneLine=10, rightLaneLine=10, cruiseCancelState=False)))
   assert cc.tbt_turn_pulse and not cc.model_pulse and set(spas2(cc, sent)) == {3} and len(spas2(cc, sent)) == 50
+
+
+@pytest.mark.parametrize("side, expected", [("left", 3), ("right", 4)])
+def test_city_signal_native_request_needs_valid_stalk_and_stops_on_cancel(side, expected):
+  cc = make_cc()
+  cc.city_enabled, cc.city_request, cc.city_last_request = True, 0, 0
+  meta = SimpleNamespace(laneChangeState="preLaneChange", laneChangeDirection=side, autoTurnSignal=side,
+                         autoTurnSignalLaneChange=True, indicatorIsolationMask=expected - 2, cityLaneSignalRequestMonoTime=123)
+  out = SimpleNamespace(gearShifter=D, vEgo=16., leftBlinker=False, rightBlinker=False, steeringTorque=0,
+                        naviTunnel=False, naviRoundabout=False, leftLaneLine=10, rightLaneLine=10, canValid=True,
+                        steerFaultTemporary=False, steerFaultPermanent=False,
+                        citySignalInputsValid=False, cruiseCancelState=False, steeringPressed=False, trailerConnected=False,
+                        blinkerLamp=0)
+  cs = SimpleNamespace(out=out, controls_ready_count=200, modelV2=SimpleNamespace(meta=meta))
+  def simulate(n):
+    sent = []
+    for _ in range(n):
+      cs.can_nanos, cs.aprk_stock_nanos, cs.aprk_ack_nanos = (cc.frame+1)*TICK, cc.ecu.stock, cc.ecu.ack
+      packets = CarController.aprk_blinkers(cc, SimpleNamespace(latActive=True), cs)
+      cc.frame += 1
+      cc.ecu.tick((cc.frame + 1)*TICK, packets)
+      sent.extend(packets)
+    return spas2(cc, sent)
+  assert not simulate(10)
+  out.citySignalInputsValid = True
+  assert not simulate(10)  # an invalid request cannot start late
+  meta.cityLaneSignalRequestMonoTime += 1
+  assert expected in simulate(100)
+  out.cruiseCancelState = True
+  assert expected not in simulate(20)
+  out.cruiseCancelState = False
+  assert expected not in simulate(20)
