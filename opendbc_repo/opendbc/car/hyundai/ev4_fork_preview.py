@@ -5,10 +5,13 @@ from typing import NamedTuple
 
 from opendbc.car.hyundai.navi_turn import accepted_navigation_batch
 
-# In EV4 logs path 9 precedes the path 8 exit by about 0.5 s. Compare
-# odometer-relative positions, since the car moves between the two receipts.
+# Path 9 normally leads by ~0.5 s. At consecutive exits the path-8 stub
+# can arrive up to 56 s earlier. Compare odometer positions in both orders.
 PAIR_NS = 1_100_000_000
+STUB_FIRST_NS = 60_000_000_000
 PAIR_M = 15.0
+REPEAT_NS = 3_000_000_000
+REPEAT_M = 20.0
 MAX_AGE_NS = 180_000_000_000
 MAX_OFFSET_M = 2000
 
@@ -16,39 +19,89 @@ MAX_OFFSET_M = 2000
 class Segment(NamedTuple):
   timestamp: int
   target: float
-  road: int
-  form: int
-  lanes: int
+  attributes: tuple[int, int, int]  # road class, form of way, lane count
+
+
+class Stub(NamedTuple):
+  timestamp: int
+  target: float
+  attributes: tuple[int, int, int]
+  angle: float
+
+  @property
+  def side(self):
+    return 1 if -180 < self.angle < 0 else 2 if 0 < self.angle < 180 else 0
 
 
 class Fork(NamedTuple):
-  timestamp: int
+  timestamp: int  # original observation, stable across a brief reannouncement
   target: float
   side: int
+  stub: Stub  # latest independently paired receipt, used for freshness
 
 
 class Ev4ForkPreview:
   def __init__(self):
     self.segments: deque[Segment] = deque(maxlen=16)
+    self.stubs: deque[Stub] = deque(maxlen=32)
     self.forks: list[Fork] = []
     self.last_time = 0
     self.last_distance = 0.0
     self.primary = None
+    self.recent: Fork | None = None
+    self.reset_at = 0
 
-  def _clear(self):
+  def _clear(self, *, route_reset=False):
+    if not route_reset:
+      self.recent = None
+    elif self.forks and self.forks[0].side:
+      self.recent = self.forks[0]
+      self.reset_at = self.last_time
     self.segments.clear()
+    self.stubs.clear()
     self.forks.clear()
     self.primary = None
+
+  def _pair(self, target, distance):
+    segments = [s for s in self.segments if abs(s.target - target) <= PAIR_M]
+    stubs = [s for s in self.stubs if s.target > distance and abs(s.target - target) <= PAIR_M]
+    if len(segments) != 1 or len(stubs) != 1:
+      return
+    segment, stub = segments[0], stubs[0]
+    if not stub.side or segment.attributes != stub.attributes:
+      return
+    # Require uniqueness from both positions, even near the edge of the window.
+    if any(s is not segment and abs(s.target - stub.target) <= PAIR_M for s in self.segments):
+      return
+    if any(s is not stub and s.target > distance and abs(s.target - segment.target) <= PAIR_M for s in self.stubs):
+      return
+    self.segments.remove(segment)
+    self.stubs.remove(stub)
+    if any(abs(f.stub.target - stub.target) <= PAIR_M for f in self.forks):
+      return
+
+    # A route reset drops all evidence. Only a newly validated pair can
+    # resume the same countdown. Never carry a TBT decision across resets.
+    prev = self.recent
+    if (prev is not None and prev.target > distance and abs(prev.target - stub.target) <= REPEAT_M
+        and prev.stub.angle == stub.angle and prev.stub.attributes == stub.attributes):
+      fork = prev._replace(stub=stub)
+      self.recent = None
+    else:
+      fork = Fork(stub.timestamp, stub.target, stub.side, stub)
+    self.forks.append(fork)
+    self.forks.sort(key=lambda f: f.target)
+    del self.forks[16:]
 
   def _segment(self, values, timestamp, distance):
     # The first slot may be padding even when the second is populated.
     if not all(values[f'BYTE_{i}'] == 255 for i in range(1, 9)):
       path, route = int(values['SEGMENT_PATH_INDEX']), int(values['SEGMENT_CALCULATED_ROUTE'])
       if route not in (0, 1) or path != 8:
-        self._clear()
+        self._clear(route_reset=True)
         return
       if self.primary is not None and route != self.primary:
-        self._clear()
+        self._clear(route_reset=True)
       self.primary = route
     # EV4 can send slot 2 alone for many minutes after the last primary
     # segment. Require a fresh path-8 stub, not a cached primary route.
@@ -60,32 +113,27 @@ class Ev4ForkPreview:
       return
     target = distance + offset
     # Repeated transmissions must not move an existing candidate with the car.
-    if not any(abs(s.target - target) <= PAIR_M and s[2:] == (road, form, lanes) for s in self.segments):
-      self.segments.append(Segment(timestamp, target, road, form, lanes))
+    attributes = (road, form, lanes)
+    if not any(abs(s.target - target) <= PAIR_M and s.attributes == attributes for s in self.segments):
+      self.segments.append(Segment(timestamp, target, attributes))
+      self._pair(target, distance)
 
   def _stub(self, values, timestamp, distance):
     offset = int(values['STUB_OFFSET'])
     if values['STUB_PATH_INDEX'] != 8 or values['STUB_BRANCH_TYPE'] != 0x49 or not 0 < offset <= MAX_OFFSET_M:
       return
     target = distance + offset
-    angle = float(values['STUB_TURN_ANGLE'])
-    side = 1 if -180 < angle < 0 else 2 if 0 < angle < 180 else 0
+    attributes = (int(values['STUB_ROAD_CLASS_RAW']), int(values['STUB_FOW']), int(values['STUB_LANE_COUNT_RAW']))
+    stub = Stub(timestamp, target, attributes, float(values['STUB_TURN_ANGLE']))
     for i, fork in enumerate(self.forks):
-      if abs(fork.target - target) <= PAIR_M:
-        if fork.side != side:
+      if abs(fork.stub.target - target) <= PAIR_M:
+        if fork.side != stub.side:
           self.forks[i] = fork._replace(side=0)  # conflicting directions cannot verify guidance
         return
 
-    candidates = [s for s in self.segments if 0 < timestamp - s.timestamp <= PAIR_NS and abs(s.target - target) <= PAIR_M]
-    if len(candidates) != 1 or not side:
-      return
-    segment = candidates[0]
-    if segment[2:] != (values['STUB_ROAD_CLASS_RAW'], values['STUB_FOW'], values['STUB_LANE_COUNT_RAW']):
-      return
-    self.segments.remove(segment)
-    self.forks.append(Fork(timestamp, target, side))
-    self.forks.sort(key=lambda f: f.target)
-    del self.forks[16:]
+    if not any(abs(s.target - target) <= PAIR_M and s.angle == stub.angle and s.attributes == attributes for s in self.stubs):
+      self.stubs.append(stub)
+      self._pair(target, distance)
 
   def update(self, cp, distance, ret, *, live, reset_time, pending, exit_points):
     now = cp._last_update_nanos
@@ -95,8 +143,12 @@ class Ev4ForkPreview:
       self.last_distance = distance if math.isfinite(distance) else 0.0
       return
     distance = self.last_distance = max(distance, self.last_distance)
-    if reset_time > previous or now - previous > 2_000_000_000:
+    if now - previous > 2_000_000_000:
       self._clear()
+    elif reset_time > previous:
+      self._clear(route_reset=True)
+    if now - self.reset_at > REPEAT_NS:
+      self.recent = None
 
     # Keep all receipts in a burst, including resets hidden by later FF padding.
     packets = []
@@ -116,6 +168,8 @@ class Ev4ForkPreview:
     for timestamp, address, row in sorted(packets, key=lambda p: (p[0], p[1])):
       while self.segments and timestamp - self.segments[0].timestamp > PAIR_NS:
         self.segments.popleft()
+      while self.stubs and timestamp - self.stubs[0].timestamp > STUB_FIRST_NS:
+        self.stubs.popleft()
       if address == 0x099:
         self._segment(row, timestamp, distance)
       else:
@@ -123,7 +177,7 @@ class Ev4ForkPreview:
 
     if not self.forks:
       return
-    self.forks = [f for f in self.forks if f.target > distance and 0 <= now - f.timestamp <= MAX_AGE_NS]
+    self.forks = [f for f in self.forks if f.target > distance and 0 <= now - f.stub.timestamp <= MAX_AGE_NS]
     if not self.forks or not self.forks[0].side:
       return
     fork = self.forks[0]
@@ -149,5 +203,5 @@ class Ev4ForkPreview:
     target = distance + ahead
     if any(abs(f.target - target) <= tolerance for f in self.forks[1:]):
       return False
-    return not any(p['source'] == 1 and p['position'] > distance and abs(p['position'] - fork.target) > PAIR_M
+    return not any(p['source'] == 1 and p['position'] > distance and abs(p['position'] - fork.stub.target) > PAIR_M
                    and abs(p['position'] - target) <= tolerance for p in exit_points)

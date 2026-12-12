@@ -1507,3 +1507,86 @@ def test_ev4_fork_preview_burst_keeps_control_inputs_unchanged(ev4, second):
   assert ret.vehicleNaviForkPreview.guidanceMatches == (second == 'padding')
   assert ret.vehicleNaviTurnInfo == 4 and ret.vehicleNaviTurnDistance == 1950
   assert ret.vehicleNaviJunctionType == 0
+
+
+FORK_RESET = bytes(8) + (8 << 13 | 2 << 22).to_bytes(8, 'little') + bytes([255])*8
+
+
+def fork_offset(payload, offset, slot=8):
+  raw = bytearray(payload)
+  raw[slot:slot+2] = ((raw[slot+1] & 0xe0) << 8 | offset).to_bytes(2, 'little')
+  return bytes(raw)
+
+
+def test_ev4_fork_stub_first_at_consecutive_exits(ev4):
+  # 000003d0: the following exit's stub arrives ~54 s before its segment.
+  ev4[0].controls_ready_count = 122
+  stub = bytes.fromhex('c0073949a10f13e2')
+  segment = bytes.fromhex('8a2139491310fcff')
+  fork_sample(ev4, 1., 0., (0x364, FORK_HDA), (0x09A, bytes(8) + stub + bytes([255])*8))
+  for t in range(2, 55):
+    assert not fork_sample(ev4, t, (t - 1)*29., (0x364, FORK_HDA)).vehicleNaviForkPreview.distance
+  ret = fork_sample(ev4, 55., 1576., (0x099, bytes(8) + bytes([255])*8 + segment))
+  assert ret.vehicleNaviForkPreview.distance == 408 and ret.vehicleNaviForkPreview.side == 2
+  assert ret.vehicleNaviTurnInfo == -1 and not ret.vehicleNaviForkPreview.guidanceMatches
+  ret = fork_sample(ev4, 55.1, 1579., (0x099, bytes(8) + bytes([255])*8 + segment))
+  assert ret.vehicleNaviForkPreview.distance == 405 and len(ev4[0].ev4_fork_preview.forks) == 1
+
+
+@pytest.mark.parametrize('fault', ['expired', 'reset', 'stale', 'angle', 'lanes', 'distance', 'conflict', 'passed', 'boundary'])
+def test_ev4_reverse_pair_guards(ev4, fault):
+  ev4[0].controls_ready_count = 122
+  stub = bytearray(FORK_STUB)
+  if fault == 'angle':
+    stub[13] = 0
+  if fault == 'lanes':
+    stub[14] ^= 0x10
+  fork_sample(ev4, 1., 0., (0x364, FORK_HDA), (0x09A, bytes(stub)))
+  if fault == 'conflict':
+    stub[13] = 245
+    fork_sample(ev4, 1.1, 1., (0x09A, bytes(stub)))
+  if fault == 'reset':
+    fork_sample(ev4, 1.2, 2., (0x099, FORK_RESET))
+  if fault == 'stale':
+    fork_sample(ev4, 2.5, 15.)
+    fork_sample(ev4, 3.1, 21.)
+  for t in range(4 if fault == 'stale' else 2, 61):
+    fork_sample(ev4, t, (t - 1)*30., (0x364, FORK_HDA))
+  distance = 1985. if fault == 'passed' else 1800.
+  offset = {'distance': 200, 'passed': 1}.get(fault, 184)
+  ret = fork_sample(ev4, 61.01 if fault == 'expired' else 61., distance, (0x099, fork_offset(FORK_SEGMENT, offset, 16)))
+  assert ret.vehicleNaviForkPreview.distance == (184 if fault == 'boundary' else 0)
+
+
+@pytest.mark.parametrize('case', ['repeat', 'later', 'different_angle', 'separate', 'different_lanes'])
+def test_ev4_fork_reannouncement_needs_fresh_pair(ev4, case):
+  ev4[0].controls_ready_count = 122
+  fork_sample(ev4, 1., 0., (0x364, FORK_HDA), (0x099, FORK_SEGMENT))
+  fork_sample(ev4, 1.5, 15., (0x09A, FORK_STUB))
+  preview = ev4[0].ev4_fork_preview
+  first = preview.forks[0]
+  assert not fork_sample(ev4, 2., 30., (0x099, FORK_RESET)).vehicleNaviForkPreview.distance
+  for t in (3., 4.):
+    assert not fork_sample(ev4, t, 30*(t-1), (0x364, FORK_HDA)).vehicleNaviForkPreview.distance
+  offset = 1920 if case == 'separate' else 1915
+  stub = bytearray(fork_offset(FORK_STUB, offset))
+  segment = bytearray(fork_offset(FORK_SEGMENT, offset - 10, 16))
+  if case == 'different_angle':
+    stub[13] += 1
+  if case == 'different_lanes':
+    stub[14] = segment[20] = 0x25
+  assert not fork_sample(ev4, 4.3, 100., (0x09A, bytes(stub))).vehicleNaviForkPreview.distance
+  ret = fork_sample(ev4, 5.01 if case == 'later' else 4.7, 110., (0x099, bytes(segment)))
+  assert len(preview.forks) == 1
+  assert (preview.forks[0].timestamp == first.timestamp) == (case == 'repeat')
+  assert ret.vehicleNaviForkPreview.distance == (1889 if case == 'repeat' else offset - 10)
+  assert not ret.vehicleNaviForkPreview.guidanceMatches
+
+
+def test_ev4_consecutive_stubs_remain_distinct(ev4):
+  ev4[0].controls_ready_count = 122
+  fork_sample(ev4, 1., 0., (0x364, FORK_HDA), (0x09A, fork_offset(FORK_STUB, 500)), (0x09A, fork_offset(FORK_STUB, 850)))
+  ret = fork_sample(ev4, 2., 30., (0x099, fork_offset(FORK_SEGMENT, 820, 16)), (0x099, fork_offset(FORK_SEGMENT, 470, 16)))
+  assert ret.vehicleNaviForkPreview.distance == 470
+  assert len(ev4[0].ev4_fork_preview.forks) == 2
+  assert fork_sample(ev4, 2.5, 501.).vehicleNaviForkPreview.distance == 349
