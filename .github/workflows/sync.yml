@@ -55,14 +55,15 @@ jobs:
       - id: merge
         name: Merge and check ssikssik-pilot integrations
         run: |
-          git fetch --no-tags --filter=blob:none "$SOURCE_URL" "$SOURCE"
+          # Fetch new blobs here because origin cannot serve source-only objects.
+          git fetch --no-tags "$SOURCE_URL" "$SOURCE"
           changed=false
           if ! git merge-base --is-ancestor "$SOURCE" HEAD; then
             git -c user.name=CI -c user.email=ci@localhost merge --no-ff --no-commit "$SOURCE"
             changed=true
           fi
           git diff --cached --check
-          git diff --cached --exit-code HEAD -- .github/workflows tools/agnos/c4_bluetooth jetlink_repo \
+          git diff --cached --exit-code HEAD -- launch_env.sh openpilot/system/hardware/tici/agnos.json .github/workflows tools/agnos/c4_bluetooth jetlink_repo \
             tools/jetlink/build-jetson.sh tools/jetlink/ssikssik_wifi.py openpilot/jetlink_{adapter,models,wifi}.py
           echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
@@ -83,6 +84,7 @@ jobs:
           PYTHON
           bash tools/agnos/c4_bluetooth/test-slots.sh
           python tools/signal_validation/run.py \
+            openpilot/selfdrive/carrot/tests/test_lane_change_fast_accel.py \
             openpilot/selfdrive/controls/tests/test_atc_dashed_lane.py \
             openpilot/selfdrive/controls/tests/test_desire_helper.py \
             opendbc_repo/opendbc/car/hyundai/tests/test_aprk_blinkers.py \
@@ -108,7 +110,8 @@ jobs:
           sparse-checkout: .github/workflows
       - name: Publish the exact tree that passed verification
         run: |
-          git fetch --no-tags --filter=blob:none "$SOURCE_URL" "$SOURCE"
+          # Fetch new blobs here because origin cannot serve source-only objects.
+          git fetch --no-tags "$SOURCE_URL" "$SOURCE"
           tree=$(git merge-tree --write-tree "$GITHUB_SHA" "$SOURCE")
           [[ "$tree" == "$TESTED_TREE" ]]
           git config user.name 'github-actions[bot]'
