@@ -1,29 +1,15 @@
-# Carrot web upload
+# ssikssik pilot NAS uploads
 
-Carrot diagnostics and dashcam logs use HTTP(S) only. The runtime contains no
-FTP connection, account, password, port, or fallback path.
+Dashcam uploads, onroad diagnostics, crash reports, recovery logs and Vision
+diagnostics use only `https://ssikssik.synology.me`. The receiver issues a
+short-lived session bound to the device ID and source IP. The upload address
+in **Tools > Web settings > Web upload** is read-only. **Test connection**
+checks the health endpoint and requests a test session.
 
-## User experience
-
-There is no account setup and no token field. A device requests a short-lived
-upload session automatically using its Dongle ID, and the server binds that
-session to the Dongle ID and source IP. The same server handles dashcam files
-and tmux diagnostics.
-
-Tmux diagnostics are also sent independently to
-`https://tmux.carrotpilot.app/upload`, which creates the Discord `carrot_logs`
-forum entry. The automatic onroad report includes both `tmux.log` and
-`toggle_values.json`; exception and manual reports include the tmux log. A DSM
-failure does not redirect or suppress this independent Carrot Logs copy.
-
-In Carrot Web, **Tools > Web settings > Web upload** contains only:
-
-- Upload server (default: `https://upload.shind0.synology.me`)
-- Test connection
-
-An operator may override the base URL with `CARROT_WEB_UPLOAD_URL`. The
-`CARROT_WEB_UPLOAD_TOKEN` environment variable remains an operator-only escape
-hatch for a private server; it is not stored or shown in Carrot Web.
+Previous web settings and environment overrides cannot redirect an upload.
+Upload requests reject HTTP redirects. The automatic onroad report includes
+`tmux.log` and `toggle_values.json`. Vision diagnostics include the console
+and server snapshot in one text file.
 
 Uploads use three concurrent HTTPS streams per device by default, configurable
 from one to six with `CARROT_WEB_UPLOAD_CONCURRENCY`. There is no bandwidth
@@ -36,10 +22,6 @@ file directly in those segment folders. Subdirectories and symlinks are not
 followed. A usable `rlog` remains required. The summary, transfer byte totals,
 and completion manifest use the selected scope. The choice is not saved for
 future uploads, and requests without `includeAllFiles: true` keep the default.
-
-The scope change passes 46 upload/API tests and 24 focused Web tests, plus the
-Web build and user-docs validator. Desktop tests substitute hardware metadata
-and network transfers; physical-device uploads are not validated here.
 
 ## API and protection policy
 
@@ -67,23 +49,15 @@ Uploaded content has no public download route and is never executed. The DSM
 container runs without root privileges, with a read-only root filesystem and a
 single writable data volume.
 
-## DSM deployment and cutover
+## DSM deployment
 
-The receiver and hardened Container Manager configuration live in
-`tools/carrot_upload_server`. DSM should expose it only through an HTTPS reverse
-proxy:
+Use the standalone receiver in `tools/carrot_upload_server`. The ssikssik
+Synology package mounts `./logs` as `/data/openpilot`. Give the user in the
+Compose file write access to this directory. Route HTTPS requests for
+`ssikssik.synology.me` on port 443 to `http://127.0.0.1:18080` through the
+DSM reverse proxy. Check `/api/v1/health` and test one segment before use.
 
-1. Run the container on loopback `127.0.0.1:18080`.
-2. Proxy `https://upload.shind0.synology.me:443` to
-   `http://127.0.0.1:18080` and assign a trusted certificate.
-3. Verify public health, automatic session creation, a real segment upload,
-   exact returned file sizes, completion manifest, and a tmux upload.
-4. Then delete the old transfer account, disable the DSM FTP service, and
-   remove its router/firewall rule if nothing else uses it.
-
-The application does not need DSM FTP, WebDAV, or a shared user credential.
-DSM keeps the original remote layout. Dashcam files go to
-`/volume1/openpilot/routes/<CarName> <DongleID>/<segment>`, while tmux files go
-to `/volume1/openpilot/<GitBranch>/<CarName> <DongleID>/`. The private
-`/volume1/openpilot/tmux/.state` directory holds manifests, sessions, and quota
-state. The web receiver never scans or deletes the existing Openpilot tree.
+Dashcam files go under `logs/routes/<CarName> <DongleID>/<segment>` and
+diagnostics under `logs/<GitBranch>/<CarName> <DongleID>`. View the files
+in File Station. Session issuance is automatic for clients with a valid
+device ID format. Any installation that can reach the server can upload.

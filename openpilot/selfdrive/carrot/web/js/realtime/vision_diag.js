@@ -603,13 +603,13 @@
     copy(text);  // also stash on the clipboard so they can paste directly
   }
 
-  async function uploadDiscord() {
+  async function uploadToNas() {
     persist(true);
     const text = await dumpBundle();
     const consoleText = dumpConsole();
     const filename = "carrot_vision_diag_" + new Date().toISOString().replace(/[:.]/g, "-") + ".txt";
     const consoleFilename = filename.replace(/\.txt$/, "_console.txt");
-    const response = await fetch("/api/vision_diag/upload_discord", {
+    const response = await fetch("/api/vision_diag/upload", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -622,7 +622,7 @@
     });
     const body = await response.json().catch(function () { return null; });
     if (!response.ok || !body || !body.ok) {
-      const detail = body?.discord?.error || body?.error || response.statusText || "upload failed";
+      const detail = body?.nas?.error || body?.error || response.statusText || "upload failed";
       throw new Error(detail);
     }
     return body;
@@ -748,7 +748,7 @@
     dumpBundle: dumpBundle,
     dumpConsole: dumpConsole,
     download: download,
-    uploadDiscord: uploadDiscord,
+    uploadToNas: uploadToNas,
     copy: copy,
     clear: clear,
     get entries() { return entries; },

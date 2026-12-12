@@ -7,10 +7,9 @@ from urllib.parse import quote
 
 from aiohttp import web
 
-from openpilot.selfdrive.carrot.web_upload import check_web_upload_health, create_web_upload_session
+from openpilot.selfdrive.carrot.web_upload import DEFAULT_WEB_UPLOAD_URL, check_web_upload_health, create_web_upload_session
 
 from ...config import DASHCAM_ROOT
-from openpilot.selfdrive.carrot import drive_upload
 
 from . import upload, upload_jobs
 from .catalog import (
@@ -114,10 +113,8 @@ async def request_upload_target(request: web.Request) -> str:
   except Exception:
     body = {}
   target = body.get("target", "web") if isinstance(body, dict) else "web"
-  if target not in ("web", "drive"):
-    raise web.HTTPBadRequest(text="target must be web or drive")
-  if target == "drive" and not drive_upload.is_configured():
-    raise web.HTTPConflict(text="Google Drive is not configured")
+  if target != "web":
+    raise web.HTTPBadRequest(text="Only the ssikssik NAS is available")
   return target
 
 
@@ -542,9 +539,9 @@ async def api_dashcam_upload_start(request: web.Request) -> web.Response:
 
 async def api_dashcam_upload_test(request: web.Request) -> web.Response:
   try:
-    base_url, token = upload.upload_target_settings()
-    result = await check_web_upload_health(base_url, token)
-    if result.get("ok") and not token:
+    base_url = DEFAULT_WEB_UPLOAD_URL
+    result = await check_web_upload_health(base_url, "")
+    if result.get("ok"):
       await create_web_upload_session(base_url, upload.current_upload_metadata(), "test")
       result["session"] = "automatic"
     status = 200 if result.get("ok") else 502
@@ -554,8 +551,8 @@ async def api_dashcam_upload_test(request: web.Request) -> web.Response:
 
 
 async def api_dashcam_upload_drive(request: web.Request) -> web.Response:
-  # whether Google Drive is configured; the credentials themselves never leave the device
-  return web.json_response({"configured": drive_upload.is_configured()})
+  # Older web clients use this flag to decide whether to offer Drive.
+  return web.json_response({"configured": False})
 
 
 async def api_dashcam_upload_job(request: web.Request) -> web.Response:

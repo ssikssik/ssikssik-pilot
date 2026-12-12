@@ -6,7 +6,7 @@ import re
 import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from openpilot.selfdrive.carrot.web_upload import DEFAULT_WEB_UPLOAD_URL, normalize_base_url
+from openpilot.selfdrive.carrot.web_upload import DEFAULT_WEB_UPLOAD_URL
 
 from ..config import CARROT_WEB_SETTINGS_PATH, WEB_DIR
 from .web_capabilities import is_known_web_capability
@@ -330,19 +330,6 @@ def _normalize_kmap_url(value: Any) -> str:
   return url or "https://jominki354.github.io/kmap/"
 
 
-def _normalize_web_upload_url(value: Any) -> str:
-  try:
-    url = normalize_base_url(value, DEFAULT_WEB_UPLOAD_URL)
-    # Migrate defaults used before the upload receiver moved to its dedicated
-    # HTTPS virtual host. The main shind0 host serves Carrot Web and returns an
-    # HTML 404 for upload API paths.
-    if url.casefold() in {"https://op.wjcloud.kr", "https://shind0.synology.me"}:
-      return DEFAULT_WEB_UPLOAD_URL
-    return url
-  except ValueError:
-    return DEFAULT_WEB_UPLOAD_URL
-
-
 def _normalize_stripped(value: Any) -> str:
   return str(value or "").strip()
 
@@ -447,7 +434,7 @@ WEB_SETTINGS_SPEC: List[_Field] = [
   _Field("kmap_overlay_heading_up", "bool", False),
   _Field("kmap_overlay_curvature_color", "bool", False),
   _Field("kmap_map_type", "enum", "roadmap", choices={"roadmap", "satellite", "hybrid"}),
-  _Field("web_upload_url", "str", DEFAULT_WEB_UPLOAD_URL, normalize=_normalize_web_upload_url),
+  _Field("web_upload_url", "str", DEFAULT_WEB_UPLOAD_URL, normalize=lambda _: DEFAULT_WEB_UPLOAD_URL),
   # Remote support last-used settings, persisted so the owner's choices survive a
   # reload. Stored as strings via the enum type (numeric values are parsed back
   # to ints client-side). Command permission defaults to "approve_each" so a

@@ -11,7 +11,7 @@ from openpilot.selfdrive.carrot.server.features.dashcam import routes
 from openpilot.selfdrive.carrot.server.features.dashcam import upload
 from openpilot.selfdrive.carrot.server.features.dashcam import upload_jobs
 from openpilot.selfdrive.carrot.server.services import dashcam_upload_report
-from openpilot.selfdrive.carrot.server.services import web_settings
+from openpilot.selfdrive.carrot.server.services import vision_diag, web_settings
 
 
 def clear_upload_env(monkeypatch):
@@ -261,29 +261,11 @@ def test_carrot_runtime_contains_no_legacy_ftp_code():
   assert findings == []
 
 
-def test_carrot_man_sends_diagnostics_to_dsm_and_carrot_logs():
-  carrot_man = (Path(__file__).resolve().parents[2] / "carrot_man.py").read_text(encoding="utf-8")
-  assert "def send_tmux_web(" in carrot_man
-  assert "def send_tmux_carrot_logs(" in carrot_man
-  assert 'self.send_tmux_carrot_logs("onroad", send_settings = True)' in carrot_man
-  assert "self.send_tmux_carrot_logs(pending_tmux_reason, send_settings = False)" in carrot_man
-  assert 'self.send_tmux_carrot_logs("tmux_send")' in carrot_man
-  assert "using tmux web fallback" not in carrot_man
-
-
-def test_web_upload_settings_support_legacy_values_and_environment_override(monkeypatch):
-  clear_upload_env(monkeypatch)
-  assert web_upload.web_upload_settings({
-    "toss_upload_url": "https://legacy.example/",
-    "toss_upload_token": "legacy-token",
-  }) == ("https://legacy.example", "")
-
-  monkeypatch.setenv("CARROT_WEB_UPLOAD_URL", "https://env.example/root/")
-  monkeypatch.setenv("CARROT_WEB_UPLOAD_TOKEN", "env-token")
-  assert web_upload.web_upload_settings({
-    "web_upload_url": "https://setting.example",
-    "web_upload_token": "setting-token",
-  }) == ("https://env.example/root", "env-token")
+def test_carrot_man_sends_diagnostics_only_to_nas():
+  source = (Path(__file__).resolve().parents[2] / "carrot_man.py").read_text(encoding="utf-8")
+  assert source.count("self.send_tmux_web(") == 3
+  assert "send_tmux_carrot_logs" not in source
+  assert "send_tmux_discord" not in source
 
 
 def test_web_api_url_quotes_every_path_component():
@@ -358,7 +340,7 @@ def test_dashcam_upload_report_does_not_merge_nonconsecutive_segments():
 
 
 @pytest.mark.parametrize("include_all_files", [False, True])
-def test_dashcam_upload_completion_notifies_web_server_and_discord(monkeypatch, tmp_path, include_all_files):
+def test_dashcam_upload_completion_notifies_only_nas(monkeypatch, tmp_path, include_all_files):
   segment = "00000cfb--69588de3d7--10"
   notifications = []
   uploaded_files = []
@@ -381,19 +363,18 @@ def test_dashcam_upload_completion_notifies_web_server_and_discord(monkeypatch, 
     notifications.append(("web", base_url, token, payload["results"][0]["segment"]))
     return {"ok": True, "status": 200}
 
-  async def fake_discord(webhook_url, payload):
-    notifications.append(("discord", webhook_url, payload["shareText"]))
-    return {"configured": True, "ok": True, "status": 204}
+  async def fake_session(base_url, meta, purpose):
+    assert base_url == "https://ssikssik.synology.me"
+    assert purpose == "dashcam"
+    return "session-token"
 
-  monkeypatch.setattr(upload_jobs, "HAS_PARAMS", False)
-  monkeypatch.setattr(upload, "upload_target_settings", lambda: ("https://upload.example", "session-token"))
-  monkeypatch.setattr(upload, "upload_metadata", lambda params: {
+  monkeypatch.setenv("CARROT_WEB_UPLOAD_URL", "https://legacy.example")
+  monkeypatch.setattr(upload_jobs, "create_web_upload_session", fake_session)
+  monkeypatch.setattr(upload, "current_upload_metadata", lambda: {
     "carName": "TEST_CAR",
     "dongleId": "0123456789abcdef",
   })
   monkeypatch.setattr(upload, "upload_share_text", lambda payload: "shared upload report")
-  monkeypatch.setattr(upload, "discord_webhook_url", lambda params: "https://discord.example/webhook")
-  monkeypatch.setattr(upload, "send_discord_webhook", fake_discord)
   monkeypatch.setattr(upload_jobs, "segment_dir", lambda value: str(tmp_path))
   monkeypatch.setattr(upload_jobs, "upload_folder_to_web", fake_upload_folder)
   monkeypatch.setattr(upload_jobs, "send_web_upload_complete", fake_web_complete)
@@ -412,11 +393,8 @@ def test_dashcam_upload_completion_notifies_web_server_and_discord(monkeypatch, 
 
   assert result["ok"] is True
   assert result["webComplete"] == {"ok": True, "status": 200}
-  assert result["discord"] == {"configured": True, "ok": True, "status": 204}
-  assert notifications == [
-    ("web", "https://upload.example", "session-token", segment),
-    ("discord", "https://discord.example/webhook", "shared upload report"),
-  ]
+  assert "discord" not in result
+  assert notifications == [("web", "https://ssikssik.synology.me", "session-token", segment)]
   assert uploaded_files == expected_files
   assert [item["name"] for item in result["results"][0]["files"]] == expected_files
   snapshot = upload_jobs.snapshot(job)
@@ -445,24 +423,12 @@ def test_dashcam_upload_completion_notifies_web_server_and_discord(monkeypatch, 
 
 def test_tmux_target_uses_automatic_session_token(monkeypatch):
   clear_upload_env(monkeypatch)
-  url, headers = web_upload.tmux_web_target({
-    "web_upload_url": "https://upload.example",
-  }, "automatic-session")
-  assert url == "https://upload.example/api/v1/tmux/upload"
+  monkeypatch.setenv("CARROT_TMUX_WEB_UPLOAD_URL", "https://other.example/upload")
+  url, headers = web_upload.tmux_web_target("automatic-session")
+  assert url == "https://ssikssik.synology.me/api/v1/tmux/upload"
   assert headers == {"Authorization": "Bearer automatic-session"}
-
-
-def test_tmux_target_falls_back_to_direct_web_endpoint_without_token(monkeypatch):
-  clear_upload_env(monkeypatch)
-  monkeypatch.setenv("CARROT_TMUX_WEB_UPLOAD_URL", "https://tmux.example/upload/")
-  assert web_upload.tmux_web_target({}) == ("https://tmux.example/upload", {})
-
-
-def test_carrot_logs_target_is_independent_from_dsm_token(monkeypatch):
-  clear_upload_env(monkeypatch)
-  monkeypatch.setenv("CARROT_WEB_UPLOAD_TOKEN", "dsm-token")
-  monkeypatch.setenv("CARROT_TMUX_WEB_UPLOAD_URL", "https://tmux.example/upload/")
-  assert web_upload.carrot_logs_web_target() == ("https://tmux.example/upload", {})
+  with pytest.raises(ValueError):
+    web_upload.tmux_web_target("")
 
 
 def test_sync_session_is_issued_automatically_from_device_metadata():
@@ -476,7 +442,8 @@ def test_sync_session_is_issued_automatically_from_device_metadata():
     def json():
       return {"ok": True, "token": "short-lived-session"}
 
-  def fake_post(url, *, json, timeout):
+  def fake_post(url, *, json, timeout, allow_redirects):
+    assert not allow_redirects
     captured.update({"url": url, "json": json, "timeout": timeout})
     return Response()
 
@@ -524,7 +491,8 @@ def test_async_session_is_issued_automatically(monkeypatch):
     async def __aexit__(self, exc_type, exc, tb):
       return False
 
-    def post(self, url, *, json):
+    def post(self, url, *, json, allow_redirects):
+      assert not allow_redirects
       captured.update({"url": url, "json": json})
       return Context()
 
@@ -544,7 +512,8 @@ def test_tmux_web_post_sends_multipart_and_closes_files(tmp_path: Path):
   settings_path.write_bytes(b'{"enabled": true}')
   captured = {}
 
-  def fake_post(url, *, headers, data, files, timeout):
+  def fake_post(url, *, headers, data, files, timeout, allow_redirects):
+    assert not allow_redirects
     captured.update({"url": url, "headers": headers, "data": data, "files": files, "timeout": timeout})
     captured["contents"] = [item[1][1].read() for item in files]
     return "response"
@@ -572,13 +541,15 @@ def test_web_settings_migrate_previous_upload_keys():
     "toss_upload_url": "https://legacy.example/",
     "toss_upload_token": "legacy-token",
   })
-  assert settings["web_upload_url"] == "https://legacy.example"
+  assert settings["web_upload_url"] == "https://ssikssik.synology.me"
   assert "web_upload_token" not in settings
   assert "toss_upload_url" not in settings
   assert "toss_upload_token" not in settings
 
 
 @pytest.mark.parametrize("previous_url", [
+  "https://upload.shind0.synology.me",
+  "https://other.example",
   "https://op.wjcloud.kr",
   "https://shind0.synology.me",
   "https://SHIND0.synology.me",
@@ -632,7 +603,8 @@ class FakeSession:
   async def __aexit__(self, exc_type, exc, tb):
     return False
 
-  def put(self, url, data, headers=None):
+  def put(self, url, data, *, headers, allow_redirects):
+    assert not allow_redirects
     return FakeRequestContext(self, url, data, headers or {})
 
 
@@ -800,3 +772,42 @@ def test_dashcam_web_upload_honors_cancellation_before_network(tmp_path: Path, m
       lambda: True,
     ))
   assert FakeSession.instances == []
+
+
+def test_vision_diagnostics_use_one_nas_report(monkeypatch):
+  from aiohttp.test_utils import TestClient, TestServer
+
+  received = []
+
+  async def session(request):
+    payload = await request.json()
+    assert payload["purpose"] == "tmux"
+    assert payload["tmux_why"] == "vision_diag"
+    return web.json_response({"ok": True, "token": "test-session"})
+
+  async def report(request):
+    assert request.headers["Authorization"] == "Bearer test-session"
+    reader = await request.multipart()
+    part = await reader.next()
+    assert part.name == "files[0]"
+    received.append(await part.text())
+    assert await reader.next() is None
+    return web.json_response({"ok": True})
+
+  async def run():
+    app = web.Application()
+    app.router.add_post("/api/v1/session", session)
+    app.router.add_post("/api/v1/tmux/upload", report)
+    async with TestClient(TestServer(app)) as client:
+      url = str(client.make_url("/")).rstrip("/")
+      monkeypatch.setattr(vision_diag, "DEFAULT_WEB_UPLOAD_URL", url)
+      monkeypatch.setattr(web_upload, "DEFAULT_WEB_UPLOAD_URL", url)
+      monkeypatch.setattr(vision_diag, "HAS_PARAMS", False)
+      monkeypatch.setattr(vision_diag, "_diagnostic_metadata", lambda _: {"dongleId": "test-device"})
+      monkeypatch.setattr(vision_diag, "get_server_diagnostic_snapshot", lambda: {"sample": "snapshot-data"})
+      result = await vision_diag.upload_diagnostic_bundle(bundle_text="bundle-data", console_text="console-data")
+      assert result["ok"]
+
+  asyncio.run(run())
+  assert len(received) == 1
+  assert all(text in received[0] for text in ("bundle-data", "console-data", "snapshot-data"))

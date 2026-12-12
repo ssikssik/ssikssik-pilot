@@ -115,8 +115,7 @@ TOOL_ACTIONS = {
 
 TMUX_LOG_PATH = "/data/media/tmux.log"
 PARAMS_DIR = "/data/params"
-DEFAULT_WEB_UPLOAD_URL = "https://upload.shind0.synology.me"
-DEFAULT_TMUX_WEB_UPLOAD_URL = "https://tmux.carrotpilot.app/upload"
+DEFAULT_WEB_UPLOAD_URL = "https://ssikssik.synology.me"
 CWP_RECOVERY_BOOT_PARAM = "CwebPushRecoveryBoot"
 CWP_REPORT_URL_KEY = 23
 CWP_REPORT_URL_BYTES = (
@@ -994,44 +993,6 @@ def _cwp_boot_worker(port: int = DEFAULT_PORT) -> None:
   print("[recovery] CWP boot unavailable", flush=True)
 
 
-def _exception_webhook_url() -> str:
-  if os.environ.get("CARROT_EXCEPTION_DISCORD_WEBHOOK_DISABLE", "").strip().lower() in {"1", "true", "yes", "on"}:
-    return ""
-  for key in ("CARROT_EXCEPTION_DISCORD_WEBHOOK_URL", "CARROT_DISCORD_WEBHOOK_URL", "DISCORD_WEBHOOK_URL"):
-    value = os.environ.get(key, "").strip()
-    if value:
-      return value
-  for key in (
-    "CarrotExceptionDiscordWebhookUrl",
-    "CarrotDiscordWebhookUrl",
-    "CarrotDiscordWebhookURL",
-    "DiscordWebhookUrl",
-    "DiscordWebhookURL",
-  ):
-    value = _read_param(key)
-    if value:
-      return value
-  try:
-    data = base64.b64decode(EXCEPTION_DISCORD_WEBHOOK_OBFUSCATED)
-    decoded = bytes(
-      byte ^ EXCEPTION_DISCORD_WEBHOOK_KEY[index % len(EXCEPTION_DISCORD_WEBHOOK_KEY)]
-      for index, byte in enumerate(data)
-    )
-    return decoded.decode("utf-8").strip()
-  except Exception:
-    return ""
-
-
-def _exception_repo_url() -> str:
-  remote = _read_param("GitRemote")
-  if remote.startswith("git@github.com:"):
-    remote = "https://github.com/" + remote[len("git@github.com:"):]
-  if remote.startswith(("https://github.com/", "http://github.com/")):
-    return remote.removesuffix(".git").replace("http://github.com/", "https://github.com/", 1)
-  github_user = _read_param("GithubUsername")
-  return f"https://github.com/{github_user}/openpilot" if github_user else "https://github.com/ajouatom/openpilot"
-
-
 def _local_ip() -> str:
   sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
   try:
@@ -1059,56 +1020,6 @@ def _tmux_upload_payload(reason: str) -> dict[str, str]:
   }
 
 
-def _web_upload_base_url() -> str:
-  configured = os.environ.get("CARROT_WEB_UPLOAD_URL", "").strip()
-  if not configured:
-    state_dir = os.path.join(os.environ.get("CARROT_DATA_DIR", "/data/carrot"), "state")
-    try:
-      with open(os.path.join(state_dir, "web_settings.json"), encoding="utf-8") as file:
-        settings = json.load(file)
-      configured = str(settings.get("web_upload_url") or settings.get("toss_upload_url") or "").strip()
-    except Exception:
-      configured = ""
-  url = (configured or DEFAULT_WEB_UPLOAD_URL).rstrip("/")
-  if not url.startswith(("http://", "https://")):
-    raise ValueError("web upload URL must start with http:// or https://")
-  return url
-
-
-def _carrot_logs_url() -> str:
-  url = (os.environ.get("CARROT_TMUX_WEB_UPLOAD_URL", "").strip() or DEFAULT_TMUX_WEB_UPLOAD_URL).rstrip("/")
-  if not url.startswith(("http://", "https://")):
-    raise ValueError("Carrot Logs URL must start with http:// or https://")
-  return url
-
-
-def _exception_discord_content(reason: str, web_result: dict | None = None) -> str:
-  branch = _read_param("GitBranch", "unknown")
-  commit = _read_param("GitCommit", "unknown")
-  commit_date = _read_param("GitCommitDate", "unknown")
-  repo_url = _exception_repo_url()
-  commit_text = f"[{commit[:8]}]({repo_url}/commit/{commit})" if commit and commit != "unknown" else "unknown"
-  web_result = web_result or {}
-  web_status = web_result.get("status")
-  web_text = "ok" if web_result.get("ok") else "failed"
-  if web_status is not None:
-    web_text += f" ({web_status})"
-  return "\n".join((
-    "# Carrot Exception",
-    "### Upload",
-    f"- Time: {time.strftime('%Y-%m-%d %H:%M:%S')}",
-    f"- Reason: {reason}",
-    f"- Web: {web_text}",
-    "### Device",
-    f"- Car name: {_read_param('CarName', 'none')}",
-    f"- DongleId: {_read_param('DongleId', 'unknown')}",
-    f"- Serial: {_read_param('HardwareSerial', 'unknown')}",
-    f"- GitHub: {repo_url}",
-    f"- Branch: {branch}",
-    f"- Commit: {commit_text} ({commit_date})",
-  ))[:1900]
-
-
 def _multipart_form(fields: dict[str, str], files: list[tuple[str, str, str, bytes]]) -> tuple[bytes, str]:
   boundary = f"----CarrotRecovery{secrets.token_hex(16)}"
   body = bytearray()
@@ -1132,16 +1043,15 @@ def _multipart_form(fields: dict[str, str], files: list[tuple[str, str, str, byt
   return bytes(body), boundary
 
 
-def _discord_multipart(payload: dict, filename: str, file_data: bytes) -> tuple[bytes, str]:
-  return _multipart_form(
-    {"payload_json": json.dumps(payload, ensure_ascii=False)},
-    [("files[0]", filename, "text/plain", file_data)],
-  )
+class _NoUploadRedirect(urllib.request.HTTPRedirectHandler):
+  def redirect_request(self, req, fp, code, msg, headers, newurl):
+    return None
 
 
-def _request_result(request: urllib.request.Request, timeout: int) -> dict:
+def _request_result(request: urllib.request.Request, timeout: int, *, upload: bool = False) -> dict:
   try:
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    open_url = urllib.request.build_opener(_NoUploadRedirect).open if upload else urllib.request.urlopen
+    with open_url(request, timeout=timeout) as response:
       status = int(response.status)
       response_data = response.read(1024 * 1024)
       try:
@@ -1165,7 +1075,7 @@ def _post_json(url: str, payload: dict, timeout: int = 12) -> dict:
     "Accept": "application/json",
     "User-Agent": "CarrotRecovery/2.0",
   }, method="POST")
-  return _request_result(request, timeout)
+  return _request_result(request, timeout, upload=True)
 
 
 def _post_tmux_upload(url: str, headers: dict[str, str], payload: dict[str, str], raw: bytes) -> dict:
@@ -1176,22 +1086,20 @@ def _post_tmux_upload(url: str, headers: dict[str, str], payload: dict[str, str]
     "Accept": "application/json",
     "User-Agent": "CarrotRecovery/2.0",
   }, method="POST")
-  return _request_result(request, 30)
+  return _request_result(request, 30, upload=True)
 
 
 def _send_tmux_dsm(payload: dict[str, str], raw: bytes) -> dict:
   try:
-    base_url = _web_upload_base_url()
-    token = os.environ.get("CARROT_WEB_UPLOAD_TOKEN", "").strip()
-    if not token:
-      session_payload = {key: str(value or "")[:160] for key, value in payload.items()}
-      session_payload["deviceId"] = payload.get("dongle_id") or payload.get("device_serial") or "unknown"
-      session_payload["purpose"] = "tmux"
-      session = _post_json(f"{base_url}/api/v1/session", session_payload)
-      body = session.get("body") if isinstance(session.get("body"), dict) else {}
-      token = str(body.get("token") or "").strip()
-      if not session.get("ok") or not body.get("ok") or not token:
-        return {**session, "ok": False, "error": session.get("error") or "upload server did not issue a session"}
+    base_url = DEFAULT_WEB_UPLOAD_URL
+    session_payload = {key: str(value or "")[:160] for key, value in payload.items()}
+    session_payload["deviceId"] = payload.get("dongle_id") or payload.get("device_serial") or "unknown"
+    session_payload["purpose"] = "tmux"
+    session = _post_json(f"{base_url}/api/v1/session", session_payload)
+    body = session.get("body") if isinstance(session.get("body"), dict) else {}
+    token = str(body.get("token") or "").strip()
+    if not session.get("ok") or not body.get("ok") or not token:
+      return {"ok": False, "error": session.get("error") or "NAS did not issue a session"}
     return _post_tmux_upload(
       f"{base_url}/api/v1/tmux/upload",
       {"Authorization": f"Bearer {token}"},
@@ -1202,49 +1110,6 @@ def _send_tmux_dsm(payload: dict[str, str], raw: bytes) -> dict:
     return {"configured": True, "ok": False, "error": str(exc)}
 
 
-def _send_tmux_carrot_logs(payload: dict[str, str], raw: bytes) -> dict:
-  try:
-    return _post_tmux_upload(_carrot_logs_url(), {}, payload, raw)
-  except Exception as exc:
-    return {"configured": True, "ok": False, "error": str(exc)}
-
-
-def _send_tmux_discord(reason: str, raw: bytes | None = None, web_result: dict | None = None) -> dict:
-  url = _exception_webhook_url()
-  if not url or not url.startswith(("http://", "https://")):
-    return {"configured": bool(url), "ok": False, "error": "Discord webhook is not configured"}
-  if raw is None:
-    try:
-      raw = Path(TMUX_LOG_PATH).read_bytes()
-    except Exception as exc:
-      return {"configured": True, "ok": False, "error": f"tmux log read failed: {exc}"}
-
-  branch = _read_param("GitBranch", "unknown").replace("/", "__").replace("\\", "__")
-  stamp = time.strftime("%Y%m%d-%H%M%S")
-  filename = f"{reason}-{stamp}-{branch}.txt"
-  if len(raw) > DISCORD_TMUX_FILE_MAX_BYTES:
-    marker = b"\n\n===== DISCORD TMUX TRUNCATED =====\n\n"
-    keep_each = (DISCORD_TMUX_FILE_MAX_BYTES - len(marker)) // 2
-    raw = raw[:keep_each] + marker + raw[-keep_each:]
-    filename = f"{reason}-{stamp}-{branch}-truncated.txt"
-
-  payload = {
-    "username": "Carrot Exception",
-    "content": _exception_discord_content(reason, web_result),
-    "allowed_mentions": {"parse": []},
-    "flags": 4,
-  }
-  body, boundary = _discord_multipart(payload, filename, raw)
-  request = urllib.request.Request(url, data=body, headers={
-    "Content-Type": f"multipart/form-data; boundary={boundary}",
-    "Accept": "application/json",
-    "User-Agent": "CarrotRecovery/2.0",
-  }, method="POST")
-  result = _request_result(request, 12)
-  result.pop("body", None)
-  return result
-
-
 def _send_tmux_destinations(reason: str) -> dict:
   try:
     raw = Path(TMUX_LOG_PATH).read_bytes()
@@ -1252,19 +1117,11 @@ def _send_tmux_destinations(reason: str) -> dict:
     return {"ok": False, "error": f"tmux log read failed: {exc}"}
   payload = _tmux_upload_payload(reason)
   dsm = _send_tmux_dsm(payload, raw)
-  carrot_logs = _send_tmux_carrot_logs(payload, raw)
-  discord = _send_tmux_discord(reason, raw, dsm)
-  destinations = {"dsm": dsm, "carrot_logs": carrot_logs, "discord": discord}
-  ok = any(result.get("ok") for result in destinations.values())
-  failed = [name for name, result in destinations.items() if not result.get("ok")]
   return {
-    "ok": ok,
-    "partial": ok and bool(failed),
-    "destinations": destinations,
-    "error": "" if ok else "; ".join(
-      f"{name}: {result.get('error') or result.get('status') or 'failed'}"
-      for name, result in destinations.items()
-    ),
+    "ok": dsm["ok"],
+    "partial": False,
+    "destinations": {"dsm": dsm},
+    "error": "" if dsm["ok"] else dsm.get("error") or f"NAS HTTP {dsm.get('status')}",
   }
 
 

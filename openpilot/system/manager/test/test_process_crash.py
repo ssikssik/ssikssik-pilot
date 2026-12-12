@@ -123,18 +123,18 @@ def test_saved_capture_retry_and_per_destination_ack_survive_restart(tmp_path):
   c.record(event())
   original = (tmp_path / '1-2-1.txt').read_text()
   c.upload_pending(now=0)
-  assert [x[0] for x in calls] == ['dsm', 'carrot_logs']
+  assert [x[0] for x in calls] == ['dsm']
   c.capture = lambda _: 'new pane contents'
   c.record(event())  # Duplicate cannot replace evidence or acknowledgements.
   c.upload_pending(now=1)
-  assert len(calls) == 2
+  assert len(calls) == 1
   online = True
   restarted = collector(tmp_path, upload=upload)
   restarted.upload_pending(now=2)
   restarted.upload_pending(now=100)
-  assert [x[0] for x in calls] == ['dsm', 'carrot_logs', 'dsm']
+  assert [x[0] for x in calls] == ['dsm', 'dsm']
   assert all(x[1] == original for x in calls)
-  assert json.loads((tmp_path / '1-2-1.json').read_text())['sent'] == ['carrot_logs', 'dsm']
+  assert json.loads((tmp_path / '1-2-1.json').read_text())['sent'] == ['dsm']
 
 
 def test_tmux_capture_failure_still_persists_exit(tmp_path, monkeypatch):
@@ -226,16 +226,15 @@ def test_fatal_signal_stack_is_in_real_tmux_snapshot(tmp_path, monkeypatch):
     real_run(prefix + ['kill-server'], capture_output=True, timeout=5)
 
 
-def test_upload_uses_existing_tmux_destinations_and_snapshot(tmp_path, monkeypatch):
+def test_crash_upload_pinned_to_nas(tmp_path, monkeypatch):
   import requests
-  from openpilot.selfdrive.carrot import web_upload
-  from openpilot.selfdrive.carrot.server.services import web_settings
 
   path = tmp_path / 'crash.txt'
   path.write_text('saved crash snapshot')
   calls = []
 
   def post(url, **kwargs):
+    assert not kwargs['allow_redirects']
     calls.append(url)
     if url.endswith('/session'):
       assert kwargs['json']['purpose'] == 'tmux'
@@ -249,10 +248,8 @@ def test_upload_uses_existing_tmux_destinations_and_snapshot(tmp_path, monkeypat
   monkeypatch.delenv('CARROT_WEB_UPLOAD_TOKEN', raising=False)
   monkeypatch.setenv('CARROT_WEB_UPLOAD_URL', 'https://nas.invalid')
   monkeypatch.setenv('CARROT_TMUX_WEB_UPLOAD_URL', 'https://logs.invalid/upload')
-  monkeypatch.setattr(web_settings, 'read_web_settings', dict)
   monkeypatch.setattr(requests, 'post', post)
   payload = {'tmux_why': 'process_crash', 'dongle_id': 'test'}
   assert crash.upload_report('dsm', payload, path)
-  assert crash.upload_report('carrot_logs', payload, path)
-  assert calls == ['https://nas.invalid/api/v1/session', 'https://nas.invalid/api/v1/tmux/upload',
-                   web_upload.carrot_logs_web_target()[0]]
+  assert not crash.upload_report('carrot_logs', payload, path)
+  assert calls == ['https://ssikssik.synology.me/api/v1/session', 'https://ssikssik.synology.me/api/v1/tmux/upload']

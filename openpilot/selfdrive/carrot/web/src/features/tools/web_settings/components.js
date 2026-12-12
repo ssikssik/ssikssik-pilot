@@ -1,6 +1,6 @@
 "use strict";
 
-import { getWebSettingByKey, setWebSettingsByKeys } from "./state.js";
+import { getWebSettingByKey } from "./state.js";
 
 // Registry for compound preference controls. Generic bool/enum rows remain in
 // The generic renderer handles bool/enum rows; multi-key controls register here independently.
@@ -52,7 +52,7 @@ globalThis.WebSettingsComponents.register("web-upload", {
             <span class="web-settings-row__title">${escapeHtml(text("web_upload_url", "Upload server"))}</span>
             <span class="web-settings-row__desc">${escapeHtml(text("web_upload_url_desc", "HTTPS API base URL"))}</span>
           </span>
-          <input class="web-settings-text" data-web-upload-field="web_upload_url" type="url" inputmode="url" value="${escapeHtml(url)}" />
+          <input class="web-settings-text" data-web-upload-field="web_upload_url" type="url" readonly value="${escapeHtml(url)}" />
         </label>
         <div class="web-upload-settings__actions">
           <button class="btn btn-secondary web-upload-settings__test" type="button">${escapeHtml(text("web_upload_test", "Test connection"))}</button>
@@ -64,22 +64,12 @@ globalThis.WebSettingsComponents.register("web-upload", {
     const container = root.querySelector(".web-upload-settings");
     if (!container || container.dataset.bound === "1") return;
     container.dataset.bound = "1";
-    const fields = [...container.querySelectorAll("[data-web-upload-field]")];
     const status = container.querySelector(".web-upload-settings__status");
     const button = container.querySelector(".web-upload-settings__test");
-    const values = () => Object.fromEntries(fields.map((input) => [input.dataset.webUploadField, input.value.trim()]));
-    const save = () => setWebSettingsByKeys(values());
-
-    fields.forEach((input) => {
-      input.addEventListener("change", () => save().catch((err) => {
-        if (status) status.textContent = err?.message || String(err);
-      }));
-    });
     button?.addEventListener("click", async () => {
       button.disabled = true;
       if (status) status.textContent = getUIText("web_upload_testing") || "Testing...";
       try {
-        await save();
         const response = await fetch("/api/dashcam/upload/test", { method: "POST" });
         const payload = await response.json();
         if (!response.ok || payload?.ok === false) throw new Error(payload?.error || `HTTP ${response.status}`);

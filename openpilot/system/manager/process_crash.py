@@ -105,24 +105,14 @@ def device_payload(event):
 
 
 def upload_report(target, payload, path):
-  # Reuse the two existing tmux destinations; no new endpoint or settings dump.
+  if target != 'dsm' or os.environ.get('FAKEUPLOAD') == '1':
+    return False
   import requests
   from openpilot.selfdrive.carrot.web_upload import (
-    carrot_logs_web_target, create_web_upload_session_sync, post_tmux_web, tmux_web_target, web_upload_settings,
+    DEFAULT_WEB_UPLOAD_URL, create_web_upload_session_sync, post_tmux_web, tmux_web_target,
   )
-  if os.environ.get('FAKEUPLOAD') == '1':
-    return False
-  if target == 'dsm':
-    from openpilot.selfdrive.carrot.server.services.web_settings import read_web_settings
-    try:
-      settings = read_web_settings()
-    except Exception:
-      settings = {}
-    base, token = web_upload_settings(settings)
-    token = token or create_web_upload_session_sync(base, payload, requests.post, 'tmux')
-    url, headers = tmux_web_target(settings, token)
-  else:
-    url, headers = carrot_logs_web_target()
+  token = create_web_upload_session_sync(DEFAULT_WEB_UPLOAD_URL, payload, requests.post)
+  url, headers = tmux_web_target(token)
   response = post_tmux_web(url, headers, payload, str(path), post=requests.post)
   return 200 <= response.status_code < 300
 
@@ -187,18 +177,17 @@ class CrashCollector:
       try:
         with self.lock:
           report = json.loads(path.read_text(encoding='utf-8'))
-        for target in ('dsm', 'carrot_logs'):
-          if target in report['sent']:
-            continue
-          try:
-            delivered = self.upload(target, report['payload'], path.with_suffix('.txt'))
-          except Exception:
-            delivered = False
-          if delivered:
-            with self.lock:
-              if path.exists():
-                report['sent'].append(target)
-                self.write_json(path, report)
+        if 'dsm' in report['sent']:
+          continue
+        try:
+          delivered = self.upload('dsm', report['payload'], path.with_suffix('.txt'))
+        except Exception:
+          delivered = False
+        if delivered:
+          with self.lock:
+            if path.exists():
+              report['sent'].append('dsm')
+              self.write_json(path, report)
       except (OSError, ValueError, KeyError):
         pass
       with self.lock:

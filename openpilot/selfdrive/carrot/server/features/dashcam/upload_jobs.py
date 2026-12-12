@@ -8,15 +8,14 @@ from collections import deque
 from datetime import datetime
 from typing import Any
 
-from openpilot.selfdrive.carrot import drive_upload
 from openpilot.selfdrive.carrot.web_upload import (
+  DEFAULT_WEB_UPLOAD_URL,
   create_web_upload_session,
   send_web_upload_complete,
   upload_device_id,
   upload_folder_to_web,
 )
 
-from ...services.params import HAS_PARAMS, Params
 from . import upload
 from .catalog import segment_file_summary
 from .paths import route_name, segment_dir, segment_index
@@ -339,34 +338,15 @@ def start_job(job: dict[str, Any]) -> asyncio.Task:
 async def run_upload_segments(
   segments: list[str], job: dict[str, Any] | None = None, *, include_all_files: bool = False, target: str = "web",
 ) -> dict[str, Any]:
-  if target != "drive":
-    return await _run_upload_segments(segments, job, include_all_files=include_all_files)
-  config = drive_upload.load_config()
-  if config is None:
-    raise RuntimeError("Google Drive is not configured")
-  async with drive_upload.new_session() as session:
-    return await _run_upload_segments(segments, job, include_all_files=include_all_files,
-                                      drive=drive_upload.DriveClient(session, config))
-
-
-async def _run_upload_segments(
-  segments: list[str], job: dict[str, Any] | None = None, *, include_all_files: bool = False,
-  drive: drive_upload.DriveClient | None = None,
-) -> dict[str, Any]:
-  params = Params() if HAS_PARAMS else None
-  meta = upload.upload_metadata(params)
+  if target != "web":
+    raise ValueError("Only the ssikssik NAS is available")
+  meta = upload.current_upload_metadata()
   device_id = upload_device_id(meta)
-  if drive is not None:
-    base_url = token = ""
-    remote_base_path = f"Google Drive/{drive_upload.ROOT_FOLDER}/"
-  else:
-    base_url, token = upload.upload_target_settings()
-    car_selected = meta.get("carName") or "none"
-    storage_directory = f"{car_selected} {device_id}".strip()
-    if not token:
-      token = await create_web_upload_session(base_url, meta, "dashcam")
-    remote_base_path = f"{base_url}/routes/{storage_directory}/".replace("\\", "/")
-  target = "drive" if drive is not None else "web"
+  base_url = DEFAULT_WEB_UPLOAD_URL
+  car_selected = meta.get("carName") or "none"
+  storage_directory = f"{car_selected} {device_id}".strip()
+  token = await create_web_upload_session(base_url, meta, "dashcam")
+  remote_base_path = f"{base_url}/routes/{storage_directory}/".replace("\\", "/")
   total = len(segments)
   results: list[Any] = [None] * total  # filled by index so order matches input
 
@@ -533,33 +513,22 @@ async def _run_upload_segments(
             touch(job)
           return is_cancel_requested(job)
 
-        if drive is not None:
-          ok = await drive_upload.upload_folder_to_drive(
-            drive,
-            segment_path,
-            route_name(segment),
-            segment,
-            [str(item["name"]) for item in files],
-            should_cancel if job else None,
-            on_file_progress if job else None,
-          )
-        else:
-          ok = await upload_folder_to_web(
-            segment_path,
-            device_id,
-            segment,
-            base_url,
-            token,
-            should_cancel if job else None,
-            filenames=[str(item["name"]) for item in files],
-            on_progress=on_file_progress if job else None,
-          )
+        ok = await upload_folder_to_web(
+          segment_path,
+          device_id,
+          segment,
+          base_url,
+          token,
+          should_cancel if job else None,
+          filenames=[str(item["name"]) for item in files],
+          on_progress=on_file_progress if job else None,
+        )
         results[idx0] = {
           "segment": segment,
           "route": route_name(segment),
           "segmentIndex": segment_index(segment),
           "ok": bool(ok),
-          "remotePath": f"{remote_base_path}{route_name(segment)}/{segment}" if drive is not None else f"{remote_base_path}{segment}",
+          "remotePath": f"{remote_base_path}{segment}",
           "files": files,
         }
         if job:
@@ -611,10 +580,6 @@ async def _run_upload_segments(
     "results": results,
     "message": f"{ok_count}/{len(results)} uploaded",
   }
-  if drive is not None:
-    # the web server's completion record and its share links do not apply to the owner's Drive
-    response_payload["shareText"] = f"Google Drive {response_payload['message']}: {remote_base_path}"
-    return response_payload
   response_payload["shareText"] = upload.upload_share_text(response_payload)
 
   if job:
@@ -626,7 +591,7 @@ async def _run_upload_segments(
       percent=UPLOAD_NOTIFYING_START_PERCENT,
       phase=UPLOAD_PHASE_NOTIFYING,
       phase_current=0,
-      phase_total=2,
+      phase_total=1,
     )
   ensure_not_canceled(job)
   response_payload["webComplete"] = await send_web_upload_complete(
@@ -637,28 +602,13 @@ async def _run_upload_segments(
   if job:
     progress(
       job,
-      message="Sending notification",
-      current=total,
-      total=total,
-      percent=UPLOAD_NOTIFYING_END_PERCENT,
-      phase=UPLOAD_PHASE_NOTIFYING,
-      phase_current=1,
-      phase_total=2,
-    )
-  response_payload["discord"] = await upload.send_discord_webhook(
-    upload.discord_webhook_url(params),
-    response_payload,
-  )
-  if job:
-    progress(
-      job,
       message="Finalizing upload",
       current=total,
       total=total,
       percent=UPLOAD_NOTIFYING_END_PERCENT,
       phase=UPLOAD_PHASE_NOTIFYING,
-      phase_current=2,
-      phase_total=2,
+      phase_current=1,
+      phase_total=1,
     )
   return response_payload
 

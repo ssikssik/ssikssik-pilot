@@ -11,8 +11,7 @@ from typing import Any
 from aiohttp import ClientSession, ClientTimeout
 
 
-DEFAULT_WEB_UPLOAD_URL = "https://upload.shind0.synology.me"
-DEFAULT_TMUX_WEB_UPLOAD_URL = "https://tmux.carrotpilot.app/upload"
+DEFAULT_WEB_UPLOAD_URL = "https://ssikssik.synology.me"
 
 
 def normalize_base_url(value: Any, default: str = "") -> str:
@@ -24,21 +23,6 @@ def normalize_base_url(value: Any, default: str = "") -> str:
   return url
 
 
-def web_upload_settings(settings: Mapping[str, Any] | None = None) -> tuple[str, str]:
-  settings = settings or {}
-  base_url = (
-    os.environ.get("CARROT_WEB_UPLOAD_URL", "").strip()
-    or str(settings.get("web_upload_url") or "").strip()
-    or str(settings.get("toss_upload_url") or "").strip()
-    or DEFAULT_WEB_UPLOAD_URL
-  )
-  # Normal users never configure a token. The server issues a short-lived
-  # session automatically. Keep only an environment override for private
-  # deployments that deliberately use a static service token.
-  token = os.environ.get("CARROT_WEB_UPLOAD_TOKEN", "").strip()
-  return normalize_base_url(base_url), token
-
-
 def api_url(base_url: str, *parts: str) -> str:
   base_url = normalize_base_url(base_url)
   if not base_url:
@@ -47,34 +31,10 @@ def api_url(base_url: str, *parts: str) -> str:
   return f"{base_url}/api/v1/{quoted}"
 
 
-def tmux_web_target(
-  settings: Mapping[str, Any] | None = None,
-  session_token: str = "",
-) -> tuple[str, dict[str, str]]:
-  base_url, token = web_upload_settings(settings)
-  token = str(session_token or token).strip()
-  if token:
-    return api_url(base_url, "tmux", "upload"), {"Authorization": f"Bearer {token}"}
-
-  direct_url = normalize_base_url(
-    os.environ.get("CARROT_TMUX_WEB_UPLOAD_URL", ""),
-    DEFAULT_TMUX_WEB_UPLOAD_URL,
-  )
-  return direct_url, {}
-
-
-def carrot_logs_web_target() -> tuple[str, dict[str, str]]:
-  """Return the independent Carrot Logs receiver used by the Discord forum.
-
-  This target must not depend on the DSM upload token. Diagnostics are sent to
-  both destinations, so a configured DSM token must never redirect this copy
-  away from the Carrot Logs service.
-  """
-  direct_url = normalize_base_url(
-    os.environ.get("CARROT_TMUX_WEB_UPLOAD_URL", ""),
-    DEFAULT_TMUX_WEB_UPLOAD_URL,
-  )
-  return direct_url, {}
+def tmux_web_target(session_token: str) -> tuple[str, dict[str, str]]:
+  if not session_token:
+    raise ValueError("NAS upload session is required")
+  return api_url(DEFAULT_WEB_UPLOAD_URL, "tmux", "upload"), {"Authorization": f"Bearer {session_token}"}
 
 
 def upload_device_id(metadata: Mapping[str, Any]) -> str:
@@ -106,7 +66,7 @@ async def create_web_upload_session(
 ) -> str:
   timeout = ClientTimeout(total=12)
   async with ClientSession(timeout=timeout) as session:
-    async with session.post(api_url(base_url, "session"), json=_session_payload(metadata, purpose)) as resp:
+    async with session.post(api_url(base_url, "session"), json=_session_payload(metadata, purpose), allow_redirects=False) as resp:
       text = await resp.text()
       try:
         body = json.loads(text)
@@ -127,6 +87,7 @@ def create_web_upload_session_sync(
   response = post(
     api_url(base_url, "session"),
     json=_session_payload(metadata, purpose),
+    allow_redirects=False,
     timeout=12,
   )
   try:
@@ -162,6 +123,7 @@ def post_tmux_web(
       headers=dict(headers),
       data=dict(payload),
       files=files,
+      allow_redirects=False,
       timeout=30,
     )
 
@@ -179,9 +141,10 @@ async def check_web_upload_health(base_url: str, token: str) -> dict[str, Any]:
       async with session.get(
         api_url(base_url, "health"),
         headers=headers,
+        allow_redirects=False,
       ) as resp:
         text = await resp.text()
-        if resp.status == 200:
+        if resp.status == 200 and json.loads(text).get("ok") is True:
           return {"ok": True, "status": resp.status, "elapsed_ms": elapsed_ms()}
         return {"ok": False, "status": resp.status, "error": text[:300], "elapsed_ms": elapsed_ms()}
   except Exception as e:
@@ -259,7 +222,7 @@ async def upload_folder_to_web(
       for _attempt in range(2):
         check_cancel()
         try:
-          async with session.put(url, data=send_file(), headers={"X-File-Size": str(file_size)}) as resp:
+          async with session.put(url, data=send_file(), allow_redirects=False, headers={"X-File-Size": str(file_size)}) as resp:
             text = await resp.text()
             try:
               body = json.loads(text)
@@ -292,6 +255,7 @@ async def send_web_upload_complete(base_url: str, token: str, payload: dict[str,
       async with session.post(
         api_url(base_url, "complete"),
         json=payload,
+        allow_redirects=False,
         headers={"Authorization": f"Bearer {token}"},
       ) as resp:
         text = await resp.text()

@@ -169,13 +169,13 @@ export function createRtcPerfHud(options = {}) {
     logButtonEl.disabled = true;
     logButtonEl.textContent = "SEND";
     try {
-      if (!runtimeWindow.CarrotVisionDiag?.uploadDiscord) throw new Error("diagnostic upload unavailable");
-      await runtimeWindow.CarrotVisionDiag.uploadDiscord();
+      if (!runtimeWindow.CarrotVisionDiag?.uploadToNas) throw new Error("diagnostic upload unavailable");
+      await runtimeWindow.CarrotVisionDiag.uploadToNas();
       logButtonEl.textContent = "SENT";
-      showToast("Carrot Vision log sent to Discord", { duration: 2600 });
+      showToast("Carrot Vision log sent to NAS", { duration: 2600 });
     } catch (error) {
       logButtonEl.textContent = "FAIL";
-      showToast(`Discord upload failed: ${error?.message || error}`, { tone: "error", duration: 4200 });
+      showToast(`NAS upload failed: ${error?.message || error}`, { tone: "error", duration: 4200 });
     } finally {
       if (logResetTimer != null) runtimeWindow.clearTimeout(logResetTimer);
       logResetTimer = runtimeWindow.setTimeout(() => {

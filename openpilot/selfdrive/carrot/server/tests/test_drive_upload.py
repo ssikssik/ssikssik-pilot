@@ -202,8 +202,8 @@ def test_config_needs_all_three_values(tmp_path, monkeypatch):
 @pytest.mark.parametrize("body, configured, expected", [
   ({}, False, "web"),
   ({"target": "web"}, False, "web"),
-  ({"target": "drive"}, True, "drive"),
-  ({"target": "drive"}, False, web.HTTPConflict),
+  ({"target": "drive"}, True, web.HTTPBadRequest),
+  ({"target": "drive"}, False, web.HTTPBadRequest),
   ({"target": "ftp"}, True, web.HTTPBadRequest),
 ])
 def test_upload_target_request(monkeypatch, body, configured, expected):
@@ -218,26 +218,7 @@ def test_upload_target_request(monkeypatch, body, configured, expected):
       asyncio.run(routes.request_upload_target(Request()))
 
 
-def test_drive_job_uploads_without_touching_the_web_server(drive, tmp_path, monkeypatch):
-  fake = drive()
-  folder = segment(tmp_path, "r1--0")
-  monkeypatch.setattr(upload_jobs, "segment_dir", lambda seg: folder)
-  monkeypatch.setattr(upload_jobs.upload, "upload_metadata", lambda params: {"dongleId": "d", "carName": "c"})
-
-  async def no_web(*args, **kwargs):
-    raise AssertionError("web upload server must not be used for Drive")
-  monkeypatch.setattr(upload_jobs, "create_web_upload_session", no_web)
-  monkeypatch.setattr(upload_jobs, "send_web_upload_complete", no_web)
-  monkeypatch.setattr(upload_jobs, "upload_folder_to_web", no_web)
-  job = upload_jobs.create_job(["r1--0"], target="drive")
-  result = asyncio.get_event_loop().run_until_complete(
-    upload_jobs.run_upload_segments(["r1--0"], job, target="drive"))
-  assert result["ok"] and result["target"] == "drive" and job["upload_target"] == "drive"
-  assert result["results"][0]["remotePath"] == "Google Drive/openpilot/r1/r1--0"
-  assert fake.path("openpilot", "r1", "r1--0") is not None
-
-
-def test_drive_job_without_config_fails_clearly(tmp_path, monkeypatch):
-  monkeypatch.setenv("CARROT_GOOGLE_DRIVE_CONFIG", str(tmp_path / "missing.json"))
-  with pytest.raises(RuntimeError, match="not configured"):
+def test_drive_job_rejected_even_when_configured(monkeypatch):
+  monkeypatch.setattr(drive_upload, "is_configured", lambda: True)
+  with pytest.raises(ValueError, match="NAS"):
     asyncio.run(upload_jobs.run_upload_segments(["r1--0"], target="drive"))
