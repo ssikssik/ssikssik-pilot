@@ -3261,7 +3261,8 @@ class CarState(CarStateBase):
     if preview is not None:
       preview.update(cp, self.totalDistance, ret,
                      live=hda_fresh and link_class in VEHICLE_NAVI_CURVE_ALLOWED_LINK_CLASSES,
-                     reset_time=self.vehicleNaviRouteResetTimestamp, pending=tbt_pending, exit_points=self.vehicleNaviExitPoints)
+                     reset_time=self.vehicleNaviRouteResetTimestamp, pending=tbt_pending, exit_points=self.vehicleNaviExitPoints,
+                     tbt_anchor=self.vehicleNaviTbtAnchorKey)
 
     self._sync_vehicle_navi_segment_road_class()
     segment_age = now_ns - self.vehicleNaviSegmentTimestamp

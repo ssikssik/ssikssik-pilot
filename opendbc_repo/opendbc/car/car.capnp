@@ -337,7 +337,7 @@ struct CarState {
 
   struct VehicleNaviForkPreview {
     distance @0 :Float32; # metres to the nearest corroborated diverge, 0 when absent
-    side @1 :UInt8; # physical branch side: 1 left, 2 right
+    side @1 :UInt8; # display side: 1 left, 2 right; selected leg when guidanceMatches, otherwise 0x49
     guidanceMatches @2 :Bool; # explicit TBT agrees in both distance and direction
   }
 

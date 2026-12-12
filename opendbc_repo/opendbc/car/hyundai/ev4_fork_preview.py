@@ -10,6 +10,9 @@ from opendbc.car.hyundai.navi_turn import accepted_navigation_batch
 PAIR_NS = 1_100_000_000
 STUB_FIRST_NS = 60_000_000_000
 PAIR_M = 15.0
+ALTERNATE_LEAD_NS = 2_000_000_000
+CONFIRM_NS = 1_000_000_000
+MAX_TBT_GAP_NS = 550_000_000
 REPEAT_NS = 3_000_000_000
 REPEAT_M = 20.0
 MAX_AGE_NS = 180_000_000_000
@@ -27,6 +30,7 @@ class Stub(NamedTuple):
   target: float
   attributes: tuple[int, int, int]
   angle: float
+  alternate_side: int = 0
 
   @property
   def side(self):
@@ -40,11 +44,22 @@ class Fork(NamedTuple):
   stub: Stub  # latest independently paired receipt, used for freshness
 
 
+class Countdown(NamedTuple):
+  stub: Stub
+  carplay: bool
+  start: int
+  last: int
+  initial_m: int
+  last_m: int
+
+
 class Ev4ForkPreview:
   def __init__(self):
     self.segments: deque[Segment] = deque(maxlen=16)
     self.stubs: deque[Stub] = deque(maxlen=32)
     self.forks: list[Fork] = []
+    self.alternates: deque[Stub] = deque(maxlen=32)
+    self.countdown: Countdown | None = None
     self.last_time = 0
     self.last_distance = 0.0
     self.primary = None
@@ -59,6 +74,8 @@ class Ev4ForkPreview:
       self.reset_at = self.last_time
     self.segments.clear()
     self.stubs.clear()
+    self.alternates.clear()
+    self.countdown = None
     self.forks.clear()
     self.primary = None
 
@@ -120,11 +137,20 @@ class Ev4ForkPreview:
 
   def _stub(self, values, timestamp, distance):
     offset = int(values['STUB_OFFSET'])
-    if values['STUB_PATH_INDEX'] != 8 or values['STUB_BRANCH_TYPE'] != 0x49 or not 0 < offset <= MAX_OFFSET_M:
+    kind = values['STUB_BRANCH_TYPE']
+    if values['STUB_PATH_INDEX'] != 8 or kind not in (0x49, 0xA9) or not 0 < offset <= MAX_OFFSET_M:
       return
     target = distance + offset
     attributes = (int(values['STUB_ROAD_CLASS_RAW']), int(values['STUB_FOW']), int(values['STUB_LANE_COUNT_RAW']))
     stub = Stub(timestamp, target, attributes, float(values['STUB_TURN_ANGLE']))
+    # A9 describes another leg, never a standalone preview or a selected route.
+    while self.alternates and timestamp - self.alternates[0].timestamp > ALTERNATE_LEAD_NS:
+      self.alternates.popleft()
+    if kind == 0xA9:
+      if values['STUB_SUB_PATH_FLAGS'] == 0:
+        self.alternates.append(stub)
+      return
+
     for i, fork in enumerate(self.forks):
       if abs(fork.stub.target - target) <= PAIR_M:
         if fork.side != stub.side:
@@ -132,10 +158,17 @@ class Ev4ForkPreview:
         return
 
     if not any(abs(s.target - target) <= PAIR_M and s.angle == stub.angle and s.attributes == attributes for s in self.stubs):
+      # Duplicate receipts of one angle are common. Conflicting angles,
+      # zero, same-side legs and sharp city turns cannot establish a side.
+      angles = {s.angle for s in self.alternates if s.timestamp < timestamp and abs(s.target - target) <= PAIR_M}
+      if len(angles) == 1:
+        angle = angles.pop()
+        if angle * stub.angle < 0 and max(abs(angle), abs(stub.angle)) < 45:
+          stub = stub._replace(alternate_side=1 if angle < 0 else 2)
       self.stubs.append(stub)
       self._pair(target, distance)
 
-  def update(self, cp, distance, ret, *, live, reset_time, pending, exit_points):
+  def update(self, cp, distance, ret, *, live, reset_time, pending, exit_points, tbt_anchor):
     now = cp._last_update_nanos
     previous, self.last_time = self.last_time, now
     if not live or not math.isfinite(distance) or now < previous or distance < self.last_distance - 0.5:
@@ -175,22 +208,48 @@ class Ev4ForkPreview:
       else:
         self._stub(row, timestamp, distance)
 
-    if not self.forks:
-      return
-    self.forks = [f for f in self.forks if f.target > distance and 0 <= now - f.stub.timestamp <= MAX_AGE_NS]
+    if self.forks:
+      self.forks = [f for f in self.forks if f.target > distance and 0 <= now - f.stub.timestamp <= MAX_AGE_NS]
     if not self.forks or not self.forks[0].side:
+      self.countdown = None
       return
     fork = self.forks[0]
-    remaining = fork.target - distance
+    side = fork.side
     matches = self._guidance_matches(ret, pending, distance, exit_points)
-    ret.vehicleNaviForkPreview = {'distance': remaining, 'side': fork.side, 'guidanceMatches': matches}
+    if matches and ret.vehicleNaviTurnInfo != fork.side + 2:
+      # The geometry stays anchored to 0x49. Change only the preview arrow.
+      receipt = cp.ts_nanos.get(0x2A3, {}).get('TBT_DISPLAY_TYPE', 0)
+      matches = self._confirm_alternate(fork.stub, now, receipt, tbt_anchor)
+      if matches:
+        side = fork.stub.alternate_side
+    else:
+      self.countdown = None
+    ret.vehicleNaviForkPreview = {'distance': fork.target - distance, 'side': side, 'guidanceMatches': matches}
+
+  def _confirm_alternate(self, stub, now, receipt, anchor):
+    # Use the receiver's raw distance in metres before odometer interpolation.
+    # A frozen code can still appear to count down in vehicleNaviTurnDistance.
+    if anchor is None or receipt < stub.timestamp or not 0 <= now - receipt <= MAX_TBT_GAP_NS:
+      self.countdown = None
+      return False
+    _, _, meters, carplay = anchor
+    prev = self.countdown
+    if (prev is None or prev.stub is not stub or prev.carplay != carplay
+        or not 0 <= receipt - prev.last <= MAX_TBT_GAP_NS or meters > prev.last_m):
+      self.countdown = Countdown(stub, carplay, receipt, receipt, meters, meters)
+      return False
+    if receipt != prev.last:
+      self.countdown = prev._replace(last=receipt, last_m=meters)
+    return receipt - prev.start >= CONFIRM_NS and meters < prev.initial_m
 
   def _guidance_matches(self, ret, pending, distance, exit_points):
     if ret.vehicleNaviTurnSource != 1 or pending or getattr(ret, 'vehicleNaviTurnDistanceUnconfirmed', False):
       return False
     fork = self.forks[0]
     # The projection 0x95 icon does not establish a side on EV4.
-    if ret.vehicleNaviTurnDisplayType == 0x95 or ret.vehicleNaviTurnInfo != {1: 3, 2: 4}[fork.side]:
+    if ret.vehicleNaviTurnDisplayType == 0x95 or ret.vehicleNaviTurnInfo not in (3, 4):
+      return False
+    if ret.vehicleNaviTurnInfo - 2 not in (fork.side, fork.stub.alternate_side):
       return False
     ahead = ret.vehicleNaviTurnDistance
     remaining = fork.target - distance
