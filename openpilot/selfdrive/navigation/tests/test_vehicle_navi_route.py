@@ -142,6 +142,55 @@ def test_segmented_single_road_vertices_do_not_self_reject_match_ego():
   assert synth.last_failure is None
 
 
+def test_s_bend_before_turn_reaches_the_actual_junction_and_holds_through_it():
+  # One continuous street bends sharply left then right before the actual right branch.
+  roads = [
+    ([(-100, -80), (0, 0), (46, 32), (46, 46), (35, 58), (34, 66),
+      (42, 75), (59, 84), (53, 106), (55, 160)], 'street', 'none', False),
+    ([(59, 84), (72, 76), (85, 72), (109, 74), (170, 90)], 'street', 'none', False),
+  ]
+  renderer = MapRenderer(_FakeMapboxArchive(roads))
+  synth = VehicleNaviRouteSynthesizer()
+  result = synth.synthesize(_gps(0, 0, bearing=55.), _inst('turn', 'right', 124.), renderer, now=10.)
+  assert result is not None
+  route, _ = result
+  assert route[-1, 0] > ORIGIN_LON + .0014
+  assert synth._locked['junction_progress'] - synth._locked['tracker'].progress == pytest.approx(126., abs=3.)
+  for t, x, y, heading, dist in [(15., 46, 46, 325., 55.), (20., 34, 66, 15., 30.), (26., 72, 76, 114., 0.)]:
+    held = synth.synthesize(_gps(x, y, bearing=heading, t=t), _inst('turn', 'right', dist), renderer, now=t)
+    assert held is not None and np.array_equal(held[0], route)
+
+
+@pytest.mark.parametrize('case', ['different_road', 'junction', 'hairpin'])
+def test_sharp_approach_does_not_cross_unverified_connections(case):
+  corner = (-50, 50) if case == 'hairpin' else (-50, 90)
+  approach = [(0, -100), (0, 80)]
+  exit_road = [corner, (corner[0], corner[1] + 80)]
+  lines = [approach + [corner]] if case != 'different_road' else [approach, [(0, 80), corner]]
+  if case == 'junction':
+    lines.append([(0, 150), (0, 80)])  # another one-way approach into the bend
+  roads = [(line, 'street', 'none', True) for line in lines + [exit_road, [corner, (-120, corner[1])]]]
+  synth = VehicleNaviRouteSynthesizer()
+  assert synth.synthesize(_gps(), _inst('turn', 'right', 135.), MapRenderer(_FakeMapboxArchive(roads)), now=10.) is None
+
+
+def test_unmapped_turn_clips_long_approach_then_withholds_route():
+  # A long tile edge must not draw straight through a missing entrance.
+  renderer = MapRenderer(_FakeMapboxArchive([([(0, -100), (0, 350)], 'street', 'none', False)]))
+  synth = VehicleNaviRouteSynthesizer()
+  route, _ = synth.synthesize(_gps(), _inst('turn', 'right', 200.), renderer, now=10.)
+  assert route[-1, 1] == pytest.approx(_gps(north=185.).latitude, abs=1e-5)
+  assert synth._locked is None
+  assert synth.synthesize(_gps(), _inst('turn', 'right', 170.), renderer, now=11.) is None
+  assert synth.last_failure == 'unmatched_turn'
+
+
+def test_two_shape_points_alone_do_not_establish_a_turn_after_a_sharp_bend():
+  roads = [([(0, -100), (0, 80), (-50, 90), (-50, 170)], 'street', 'none', False)]
+  synth = VehicleNaviRouteSynthesizer()
+  assert synth.synthesize(_gps(), _inst('turn', 'right', 130.), MapRenderer(_FakeMapboxArchive(roads)), now=10.) is None
+
+
 def test_equally_plausible_nearby_turns_do_not_choose_arbitrarily():
   roads = [([(0, -150), (0, 350)], 'primary', 'none', True)]
   roads += [([(0, y), (220, y)], 'secondary', 'none', True) for y in (70, 90)]

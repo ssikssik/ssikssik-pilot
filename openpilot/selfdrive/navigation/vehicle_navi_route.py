@@ -88,6 +88,7 @@ class TurnSpec:
   ideal_angle: float
   prefer_link: bool = False
   uturn: bool = False
+  ordinary_turn: bool = False
 
 
 def turn_spec(maneuver_type: str, maneuver_modifier: str) -> TurnSpec | None:
@@ -97,9 +98,9 @@ def turn_spec(maneuver_type: str, maneuver_modifier: str) -> TurnSpec | None:
     return None
   if mtype == 'turn':
     if mmod == 'left':
-      return TurnSpec(-140.0, -40.0, -90.0)
+      return TurnSpec(-140.0, -40.0, -90.0, ordinary_turn=True)
     if mmod == 'right':
-      return TurnSpec(40.0, 140.0, 90.0)
+      return TurnSpec(40.0, 140.0, 90.0, ordinary_turn=True)
     if mmod == 'sharp left':
       return TurnSpec(-160.0, -70.0, -120.0)
     if mmod == 'sharp right':
@@ -176,6 +177,7 @@ class _Edge:
   is_link: bool
   is_minor: bool
   reverse_idx: int = -1
+  polyline: int = -1
 
 
 class _LocalRoadGraph:
@@ -279,7 +281,7 @@ class _LocalRoadGraph:
       return nid
 
     seen_directed: set[tuple[int, int]] = set()
-    for pts, lvl, rank, is_link, is_minor, oneway in split_polylines:
+    for line_id, (pts, lvl, rank, is_link, is_minor, oneway) in enumerate(split_polylines):
       node_ids = [get_node(pt, lvl) for pt in pts]
       for i in range(len(node_ids) - 1):
         u, v = node_ids[i], node_ids[i + 1]
@@ -293,7 +295,8 @@ class _LocalRoadGraph:
         if (u, v) not in seen_directed:
           seen_directed.add((u, v))
           fwd_idx = len(self.edges)
-          e_fwd = _Edge(fwd_idx, u, v, p0, p1, length, segment_heading_deg(p0, p1), lvl, rank, is_link, is_minor)
+          e_fwd = _Edge(fwd_idx, u, v, p0, p1, length, segment_heading_deg(p0, p1), lvl, rank, is_link, is_minor,
+                        polyline=line_id)
           self.edges.append(e_fwd)
           self.outgoing[u].append(fwd_idx)
           self.incoming[v].append(fwd_idx)
@@ -301,7 +304,7 @@ class _LocalRoadGraph:
           seen_directed.add((v, u))
           rev_idx = len(self.edges)
           e_rev = _Edge(rev_idx, v, u, p1, p0, length, segment_heading_deg(p1, p0), lvl, rank, is_link, is_minor,
-                        reverse_idx=fwd_idx)
+                        reverse_idx=fwd_idx, polyline=line_id)
           self.edges.append(e_rev)
           self.outgoing[v].append(rev_idx)
           self.incoming[u].append(rev_idx)
@@ -456,6 +459,19 @@ class _LocalRoadGraph:
       cur = nxt
     return pts
 
+  def _through_bend(self, edge: _Edge, visited: set[int]) -> _Edge | None:
+    # A sharp shape point may precede the announced junction. Require a single
+    # continuation of the same tile line, with no other approach or exit.
+    exits = [self.edges[i] for i in self.outgoing[edge.v] if self.edges[i].v != edge.u]
+    if len(exits) != 1:
+      return None
+    nxt = exits[0]
+    if (edge.polyline < 0 or nxt.polyline != edge.polyline or nxt.idx in visited or
+        abs(angle_diff_deg(edge.heading, nxt.heading)) > 80.0 or
+        any(self.edges[i].u not in (edge.u, nxt.v) for i in self.incoming[edge.v])):
+      return None
+    return nxt
+
   def trace_with_turn(self, start_edge: _Edge, start_pt: np.ndarray, initial_remaining: float,
                       spec: TurnSpec, maneuver_dist: float) -> tuple[list[np.ndarray], np.ndarray] | None:
     """Walk forward along the ego road, select the best matching turn junction, and trace post-turn."""
@@ -469,12 +485,15 @@ class _LocalRoadGraph:
     visited = {cur.idx}
 
     best_score = math.inf
+    through_bend = False
     best_choice = None  # (prefix_copy, branch_edge, junction_pt)
     candidates = []
 
     while True:
       prefix_pts.append(cur.p1)
-      if search_min <= dist_to_v <= search_max:
+      # Beyond a sharp bend, another shape point alone is not evidence of a junction.
+      if search_min <= dist_to_v <= search_max and (
+          not through_bend or sum(self.edges[i].v != cur.u for i in self.outgoing[cur.v]) >= 2):
         for eid in self.outgoing[cur.v]:
           if eid == cur.reverse_idx and not spec.uturn:
             continue
@@ -507,6 +526,9 @@ class _LocalRoadGraph:
       if dist_to_v >= walk_limit:
         break
       nxt = self._straightest_next(cur, visited=visited)
+      if nxt is None and spec.ordinary_turn and dist_to_v < maneuver_dist:
+        nxt = self._through_bend(cur, visited)
+        through_bend = True
       if nxt is None:
         break
       visited.add(nxt.idx)
@@ -852,7 +874,8 @@ class VehicleNaviRouteSynthesizer:
         self.last_failure = 'unmatched_turn'
         return None
       else:
-        fwd_pts = graph.trace_straight(edge, ego_proj, initial_remaining, max(60.0, mdist - 15.0))
+        fwd_pts = graph.trace_straight(edge, ego_proj, initial_remaining, max(60.0, mdist - 15.0),
+                                       clip_end=spec.ordinary_turn)
     else:
       fwd_pts = graph.trace_straight(edge, ego_proj, initial_remaining, trace_distance, clip_end=mtype == 'roundabout')
 
