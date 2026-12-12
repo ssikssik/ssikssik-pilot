@@ -230,7 +230,13 @@ def test_lane_change_ignore_lead_activates_immediately_and_enforces_safety_guard
   #    ATC right exit move (3c7 s12), or close/slower target-lane car immediately revokes.
   assert step(p, 10.6, lead=radar_lead(20.0, 22.0, track=38, accel=-2.5)) is False
   assert step(p, 10.8, v_ego=19.0, lead=radar_lead(12.5, 17.2, track=38)) is False  # 3c7 s32 close city LC
-  assert step(p, 11.0, v_ego=30.0, lead=radar_lead(20.0, 25.0, track=38)) is False  # closing 5 m/s > 3.5 m/s
+  assert step(p, 11.0, v_ego=30.0, lead=radar_lead(20.0, 25.0, track=38)) is False  # close range: closing 5 m/s > 3.5 m/s
+  # Pre-emptive highway left overtake (>=30 m, TTC >= 3.5 s, closing <= 10 m/s) ignores the slower lead without braking.
+  assert step(p, 11.02, v_ego=30.6, lead=radar_lead(65.0, 22.2, track=38)) is True
+  # Far-closing relaxation is strictly limited to left overtakes with >= 3.5 s TTC and <= 10 m/s closing speed.
+  assert step(p, 11.04, v_ego=30.6, lead=radar_lead(30.0, 21.6, track=38)) is False  # TTC 3.33 s < 3.5 s
+  assert step(p, 11.06, v_ego=33.0, lead=radar_lead(65.0, 22.0, track=38)) is False  # closing 11 m/s > 10 m/s
+  assert step(p, 11.08, direction=lc_dir.right, v_ego=30.6, lead=radar_lead(65.0, 22.2, track=38)) is False
   assert step(p, 11.1, direction=lc_dir.right, atc_type="fork right prepare", x_dist=576.0) is False  # 3c7 s12
   assert step(p, 11.2, side=radar_lead(20.0, 21.0, track=99)) is False
   # A target-lane car pulling away rapidly (> v_ego + 2 m/s, 3c7 s05) with >= 12 m clearance does not falsely block.

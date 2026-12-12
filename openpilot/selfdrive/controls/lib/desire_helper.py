@@ -127,7 +127,7 @@ AUTO_OVERTAKE_RETURN_CORNER_REAR_M = 20.0
 AUTO_OVERTAKE_RETURN_MAX_DPATH_M = 5.2
 
 # Pre-emptive fast-approach auto overtake (overtake before slowing down behind a much slower radar lead).
-AUTO_OVERTAKE_FAST_CONFIRM_S = 1.5
+AUTO_OVERTAKE_FAST_CONFIRM_S = 0.8
 AUTO_OVERTAKE_LEFT_CLEAR_S = 0.3
 AUTO_OVERTAKE_REAR_SAMPLE_S = 0.5
 AUTO_OVERTAKE_REAR_SAMPLE_MIN_S = 0.3
@@ -135,7 +135,7 @@ AUTO_OVERTAKE_REAR_MIN_CLOSURE_M = 0.4
 AUTO_OVERTAKE_REAR_PROJECT_S = 2.5
 AUTO_OVERTAKE_REAR_PROJECT_GAP_M = 22.0
 AUTO_OVERTAKE_FAST_MIN_DIST_M = 25.0
-AUTO_OVERTAKE_FAST_MAX_DIST_M = 100.0
+AUTO_OVERTAKE_FAST_MAX_DIST_M = 130.0
 AUTO_OVERTAKE_FAST_MIN_LEAD_SPEED_KPH = 30.0
 AUTO_OVERTAKE_FAST_MIN_LEAD_ACCEL_MPS2 = -1.5
 AUTO_OVERTAKE_BLUE_LANE_HOLD_S = 10.0
@@ -2371,7 +2371,7 @@ class DesireHelper:
               # Driver blinkers retain the existing retry behavior.
               block_released_auto = block_released and (driver_enabled or self.auto_lane_change_enable) and \
                                     not atc_lane_change_retry_line_blocked
-              start_gate = (side.lane_change_available_geom and self.lane_change_delay == 0) or \
+              start_gate = (side.lane_change_available_geom and (self.lane_change_delay == 0 or self.auto_overtake_fast_triggered)) or \
                            side.lane_line_info_edge_detect or solid_line_blocked or block_released_auto or atc_line_release
               # Only automatic Tesla requests wait for their own echoed, physically confirmed lamp session.
               signal_ready = (not self.tesla_auto_signals or driver_enabled or

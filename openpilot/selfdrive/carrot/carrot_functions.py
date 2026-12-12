@@ -30,6 +30,9 @@ LANE_CHANGE_IGNORE_LEAD_MIN_VLEAD_MPS = 5.0    # 18 km/h
 LANE_CHANGE_IGNORE_LEAD_MIN_ALEAD_MPS2 = -2.0
 LANE_CHANGE_IGNORE_LEAD_MAX_CLOSING_MPS = 3.5
 LANE_CHANGE_IGNORE_LEAD_MIN_TTC_S = 2.8
+LANE_CHANGE_IGNORE_LEAD_FAR_MIN_DREL_M = 30.0
+LANE_CHANGE_IGNORE_LEAD_FAR_MAX_CLOSING_MPS = 10.0  # 36 km/h when left-overtaking from >=30 m with >=3.5 s TTC
+LANE_CHANGE_IGNORE_LEAD_FAR_MIN_TTC_S = 3.5
 LANE_CHANGE_IGNORE_LEAD_COMFORT_BRAKE = 2.4
 # LaneChangeFastAccel also lifts the cruise acceleration ceiling while the
 # boost is active (EV4: CruiseMaxVals capped overtakes at 0.7-0.8 m/s^2).
@@ -537,12 +540,18 @@ class CarrotPlanner:
       self.lane_change_ignore_lead_active = False
       return
     closing = v_ego - v_lead
-    if closing > LANE_CHANGE_IGNORE_LEAD_MAX_CLOSING_MPS:
-      self.lane_change_ignore_lead_active = False
-      return
-    if closing > 0.2 and (d_rel / closing) < LANE_CHANGE_IGNORE_LEAD_MIN_TTC_S:
-      self.lane_change_ignore_lead_active = False
-      return
+    far_left_overtake = (
+      direction == -1 and d_rel >= LANE_CHANGE_IGNORE_LEAD_FAR_MIN_DREL_M and
+      closing <= LANE_CHANGE_IGNORE_LEAD_FAR_MAX_CLOSING_MPS and
+      (closing <= 0.2 or (d_rel / closing) >= LANE_CHANGE_IGNORE_LEAD_FAR_MIN_TTC_S)
+    )
+    if not far_left_overtake:
+      if closing > LANE_CHANGE_IGNORE_LEAD_MAX_CLOSING_MPS:
+        self.lane_change_ignore_lead_active = False
+        return
+      if closing > 0.2 and (d_rel / closing) < LANE_CHANGE_IGNORE_LEAD_MIN_TTC_S:
+        self.lane_change_ignore_lead_active = False
+        return
 
     # Destination-lane front obstacle check: never accelerate into a close or slower vehicle ahead in the target lane.
     t_follow = max(0.7, float(getattr(self, 't_follow_last', 1.2)))

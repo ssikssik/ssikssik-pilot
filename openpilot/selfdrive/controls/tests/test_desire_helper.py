@@ -890,7 +890,7 @@ class TestAutoOvertakeAndReturn:
       (_hw_car(highway=False), _radar(80.0, 65.0)),
       (_hw_car(), _radar(80.0, 65.0, radar_ok=False)),
       (_hw_car(), _radar(80.0, 18.0)),
-      (_hw_car(), _radar(80.0, 115.0)),
+      (_hw_car(), _radar(80.0, 140.0)),
       (_hw_car(), _radar(20.0, 65.0)),
       (_hw_car(), _radar(80.0, 65.0, a_lead=-2.0)),
       (_hw_car(), _radar(95.0, 65.0)),  # 15 < 20 kph diff
@@ -914,17 +914,21 @@ class TestAutoOvertakeAndReturn:
       assert not self.helper.auto_overtake_in_progress
     self.helper.left.lane_line_info_mod = 5
 
-    # 3. Safe highway approach (108/110 kph vs 85 kph lead @ 65 m): triggers in 1.5 s without slowing down!
+    # 3. Safe highway approach (108/110 kph vs 85 kph lead @ 120 m): triggers in 0.8 s without waiting for laneChangeDelay!
+    self.helper.laneChangeDelay = 1.5
     self.helper.auto_overtake_fast_timer = 0.0
     self.helper.auto_overtake_left_clear_timer = 0.0
     self.helper.auto_overtake_fast_track_id = -1
-    for _ in range(29):
-      self.helper.update(_hw_car(), _clear_model(), True, 0.0, cm, _radar(85.0, 65.0))
+    for _ in range(15):
+      self.helper.update(_hw_car(), _clear_model(), True, 0.0, cm, _radar(85.0, 120.0))
     assert not self.helper.auto_overtake_in_progress
-    self.helper.update(_hw_car(), _clear_model(), True, 0.0, cm, _radar(85.0, 65.0))
+    self.helper.update(_hw_car(), _clear_model(), True, 0.0, cm, _radar(85.0, 120.0))
     assert self.helper.auto_overtake_in_progress
     assert self.helper.auto_overtake_fast_triggered
     assert self.helper.carrot_blinker_state == 1  # left
+    # Starts immediately without waiting for laneChangeDelay so LaneChangeIgnoreLead activates before braking.
+    self.helper.update(_hw_car(), _clear_model(), True, 0.0, cm, _radar(85.0, 120.0))
+    assert self.helper.lane_change_state == log.LaneChangeState.laneChangeStarting
 
     # 4. Setting AutoOvertakeFastSpeedDiff = 0 disables pre-emptive overtake.
     self.helper.auto_overtake_in_progress = False
