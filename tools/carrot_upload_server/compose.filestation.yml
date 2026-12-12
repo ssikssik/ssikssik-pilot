@@ -1,0 +1,156 @@
+# DSM의 새 프로젝트 ssikssik-files 전용입니다. 기존 수신기 YAML은 그대로 두세요.
+# File Station에서 docker/ssikssik-upload/logs 폴더를 먼저 만들고 접근 권한을 확인하세요.
+services:
+  file-station:
+    image: python:3.12-slim
+    restart: unless-stopped
+    init: true
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    volumes:
+      - upload_logs:/source:ro
+      - type: bind
+        source: /volume1/docker/ssikssik-upload/logs
+        target: /export
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python", "-IB", "-c", "import os,time; assert time.time()-os.stat('/tmp/export-ok').st_mtime < 180"]
+      interval: 60s
+      timeout: 5s
+      retries: 2
+      start_period: 30s
+    tmpfs: ["/tmp:size=1m,mode=1777"]
+    command:
+      - python
+      - -IBu
+      - -c
+      - |
+        import errno, os, secrets, shutil, stat, time
+        from contextlib import contextmanager
+        from pathlib import Path
+
+        SOURCE = Path('/source/data')
+        TARGET = Path('/export')
+        HEARTBEAT = Path('/tmp/export-ok')
+        RESERVE = 10 * 1024**3
+
+        @contextmanager
+        def output_dir(owner, parts):
+            # The source is private to UID 10001. Only write as the DSM folder owner.
+            reader = os.geteuid()
+            os.seteuid(owner)
+            try:
+                flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+                fd = os.open(TARGET, flags)
+                try:
+                    for name in parts:
+                        try:
+                            os.mkdir(name, 0o700, dir_fd=fd)
+                        except FileExistsError:
+                            pass
+                        child = os.open(name, flags, dir_fd=fd)
+                        os.close(fd)
+                        fd = child
+                    yield fd
+                finally:
+                    os.close(fd)
+            finally:
+                os.seteuid(reader)
+
+        def publish(src, directory, name):
+            info = os.fstat(src.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return False
+            # Never overwrite a DSM file. Keep later versions alongside the first.
+            for candidate in (name, str(info.st_mtime_ns) + '-' + name):
+                try:
+                    old = os.stat(candidate, dir_fd=directory, follow_symlinks=False)
+                except FileNotFoundError:
+                    break
+                if stat.S_ISREG(old.st_mode) and old.st_size == info.st_size and old.st_mtime_ns == info.st_mtime_ns:
+                    return False
+            else:
+                raise FileExistsError(errno.EEXIST, 'Conflicting files')
+            space = os.fstatvfs(directory)
+            if space.f_bavail * space.f_frsize < RESERVE + info.st_size:
+                raise OSError(errno.ENOSPC, 'Low disk space')
+            tmp = '.ssikssik-' + secrets.token_hex(12) + '.part'
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+            try:
+                with os.fdopen(fd, 'wb') as out:
+                    shutil.copyfileobj(src, out, 1024*1024)
+                    out.flush()
+                    if out.tell() != info.st_size:
+                        raise OSError(errno.EIO, 'Incomplete file')
+                    os.utime(out.fileno(), ns=(info.st_atime_ns, info.st_mtime_ns))
+                    os.fsync(out.fileno())
+                os.link(tmp, candidate, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+            finally:
+                os.unlink(tmp, dir_fd=directory)
+            return True
+
+        def sync(owner):
+            copied = errors = 0
+            def error(exc):
+                nonlocal errors
+                errors += 1
+                if errors == 1:
+                    print('File Station export error:', exc.strerror, exc.errno)
+            for path, dirs, files, source_fd in os.fwalk(SOURCE, onerror=error):
+                parts = Path(path).relative_to(SOURCE).parts
+                # No state DB, manifests, staged diagnostics, symlinks or partial files.
+                depth = 3 if parts[:1] == ('routes',) else 2
+                dirs[:] = [d for d in dirs if len(parts) < depth and not d.startswith(('.', '@', '#'))]
+                if len(parts) < 2:
+                    continue
+                for name in files:
+                    if name.startswith(('.', '@', '#')):
+                        continue
+                    if len(parts) == 2 and not name.endswith(('.txt', '.json')):
+                        continue
+                    try:
+                        info = os.stat(name, dir_fd=source_fd, follow_symlinks=False)
+                        if not stat.S_ISREG(info.st_mode):
+                            continue
+                        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=source_fd)
+                        with os.fdopen(fd, 'rb') as src, output_dir(owner, parts) as directory:
+                            copied += publish(src, directory, name)
+                    except OSError as exc:
+                        error(exc)
+                        if exc.errno == errno.ENOSPC:
+                            return copied, errors
+            return copied, errors
+
+        def main():
+            os.umask(0o077)
+            dest = TARGET.stat()
+            if SOURCE.lstat().st_uid != 10001 or SOURCE.is_symlink():
+                raise RuntimeError('Check the ssikssik-upload source volume')
+            os.setgroups([])
+            os.setgid(dest.st_gid)
+            os.setresuid(dest.st_uid, 10001, 10001)
+            for name in ('routes', 'main'):
+                with output_dir(dest.st_uid, (name,)):
+                    pass
+            print('File Station export started')
+            previous = None
+            while True:
+                result = sync(dest.st_uid)
+                if result != previous or result[0]:
+                    print('Copied:', result[0], 'Errors:', result[1])
+                previous = result
+                if not result[1]:
+                    HEARTBEAT.touch()
+                time.sleep(15)
+
+        if __name__ == '__main__':
+            main()
+volumes:
+  upload_logs:
+    external: true
+    name: ssikssik-upload_upload_logs

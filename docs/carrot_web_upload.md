@@ -52,15 +52,41 @@ single writable data volume.
 ## DSM deployment
 
 Use the standalone receiver in `tools/carrot_upload_server`. The ssikssik
-Synology package mounts `./logs` as `/data/openpilot`. Give the user in the
-Compose file write access to this directory. Route HTTPS requests for
+Container Manager project stores its files in the named volume
+`ssikssik-upload_upload_logs`, under `/data/openpilot/data` in the receiver. Route HTTPS requests for
 `logs.ssikssik.synology.me` on port 443 to `http://127.0.0.1:18080` through the
 DSM reverse proxy. Match this exact hostname and leave the DSM management
 hostname unchanged. Verify that `/api/v1/health` returns JSON with `ok: true`
 and `service: "carrot-upload"` before testing a segment. The default DSM
 landing page can return HTTP 200 with HTML even when no receiver is running.
 
-Dashcam files go under `logs/routes/<CarName> <DongleID>/<segment>` and
-diagnostics under `logs/<GitBranch>/<CarName> <DongleID>`. View the files
-in File Station. Session issuance is automatic for clients with a valid
-device ID format. Any installation that can reach the server can upload.
+Session issuance is automatic for clients with a valid device ID format.
+Any installation that can reach the server can upload.
+
+### File Station
+
+Use the separate [File Station project](../tools/carrot_upload_server/compose.filestation.yml)
+alongside the named-volume receiver. Leave the receiver and reverse proxy running.
+
+1. In File Station, create `docker/ssikssik-upload/logs` if missing. Use a
+   private folder on volume 1 owned by the DSM user who will view the logs.
+   Check inherited permissions before copying location data or video.
+2. In Container Manager create a **new** project called `ssikssik-files` in
+   a separate empty folder such as `docker/ssikssik-files`. Upload the YAML
+   linked above. Leave Web Station disabled. No proxy or port is needed.
+3. Start the project. In File Station look under `docker/ssikssik-upload/logs`.
+   Drives are in `routes/<CarName> <DongleID>/<segment>`, diagnostics and
+   toggle snapshots in `<GitBranch>/<CarName> <DongleID>`. The container log
+   reports copy and error counts. Empty folders are expected before uploads.
+
+The exporter mounts the original volume read-only. It reads as the receiver
+UID and writes as the destination folder owner. It never changes existing
+permissions or deletes originals. It scans on startup and 15 seconds after
+each pass. It skips staging files and internal session data. A different
+file at the same path is preserved and the new copy gets a timestamp prefix.
+Deleting an exported file causes a fresh copy on the next scan. To stop
+copying, stop only `ssikssik-files`.
+
+Allow space for a second copy. The exporter pauses new copies that would
+leave less than 10 GiB free. The receiver and exporter may share a disk.
+Do not remove the receiver volume when managing the projects.
