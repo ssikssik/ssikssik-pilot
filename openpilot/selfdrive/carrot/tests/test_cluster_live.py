@@ -18,6 +18,7 @@ from cluster_live import (
   standby_state,
 )
 import cluster_live
+from openpilot.selfdrive.carrot.deceleration_source import vehicle_navi_fork_preview_badge
 from cluster_models import ClusterAlert
 
 
@@ -314,3 +315,53 @@ def test_live_hud_exposes_conditional_vehicle_curve_ramp_and_junction(
   assert decorated.vehicle_navi_curve_speed_kph == exp_speed
   assert decorated.vehicle_navi_curve_is_ramp == exp_ramp
   assert decorated.vehicle_navi_junction_badge == exp_badge
+
+
+class ForkPreviewServices(dict):
+  def __init__(self):
+    preview = SimpleNamespace(distance=1984., side=2, guidanceMatches=False)
+    super().__init__(carState=SimpleNamespace(canValid=True, vehicleNaviForkPreview=preview),
+                     carrotMan=SimpleNamespace(remote=''), carrotNavi=SimpleNamespace(connected=False))
+    self.alive = dict.fromkeys(self, True)
+    self.valid = dict.fromkeys(self, True)
+
+
+def test_fork_preview_directions_require_agreement():
+  sm = ForkPreviewServices()
+  preview = sm['carState'].vehicleNaviForkPreview
+  assert vehicle_navi_fork_preview_badge(sm) == 'FORK 2.0km'
+  preview.guidanceMatches = True
+  preview.distance = 383.
+  assert vehicle_navi_fork_preview_badge(sm) == 'NAV -> 383m'
+  preview.side = 1
+  assert vehicle_navi_fork_preview_badge(sm) == '<- NAV 383m'
+  preview.distance = 0.
+  assert not vehicle_navi_fork_preview_badge(sm)
+
+
+def test_fork_preview_yields_to_external_navigation_and_invalid_data():
+  sm = ForkPreviewServices()
+  sm['carrotNavi'].connected = True
+  assert not vehicle_navi_fork_preview_badge(sm)
+  sm['carrotNavi'].connected = False
+  sm['carrotMan'].remote = 'external'
+  assert not vehicle_navi_fork_preview_badge(sm)
+  sm['carrotMan'].remote = ''
+  sm.alive['carState'] = False
+  assert not vehicle_navi_fork_preview_badge(sm)
+  sm.alive['carState'] = True
+  sm['carState'].canValid = False
+  assert not vehicle_navi_fork_preview_badge(sm)
+
+
+def test_cluster_keeps_nearby_merge_ahead_of_distant_fork():
+  source = object.__new__(OpenpilotLiveSource)
+  source._max_lateral_accel = 3.0
+  source._energy_gauge_label = 'fuel'
+  source._carrot_navi_media = None
+  source._current_carrot_navi = lambda _now: None
+  source.sm = ForkPreviewServices()
+  assert source._with_live_hud_state(standby_state()).vehicle_navi_junction_badge == 'FORK 2.0km'
+  source.sm['carrotMan'].vehicleNaviJunctionType = 2
+  source.sm['carrotMan'].vehicleNaviJunctionDistance = 150
+  assert source._with_live_hud_state(standby_state()).vehicle_navi_junction_badge == 'MERGE 150m'

@@ -9,6 +9,7 @@ from openpilot.selfdrive.carrot.deceleration_source import (
   deceleration_source_presentation,
   external_navigation_connected,
   format_vehicle_navi_junction,
+  vehicle_navi_fork_preview_badge,
   navigation_status_presentation,
 )
 # from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar # 아이콘에 토크 적용: 토크바 미사용
@@ -884,6 +885,8 @@ class HudRenderer(Widget):
           int(getattr(cm, "vehicleNaviJunctionSide", 0) or 0),
           float(getattr(cm, "vehicleNaviJunctionDistance", 0) or 0),
         )
+        if not junction_badge:
+          junction_badge = vehicle_navi_fork_preview_badge(ui_state.sm)
       except Exception:
         curve_speed = 0.0
         curve_is_ramp = False

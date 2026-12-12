@@ -1417,3 +1417,93 @@ def test_ev4_segment_road_horizon_preserves_future_boundary_on_nearer_update(ev4
   state.totalDistance = 2850.0
   state._sync_vehicle_navi_segment_road_class()
   assert state.vehicleNaviRoadClass == 6
+
+
+# EV4 0000040a: independent path-9 segment followed 506 ms later by the path-8 stub.
+FORK_SEGMENT = bytes.fromhex('66ce98ffffffffffffffffffffffffffcf2739491510fcff')
+FORK_STUB = bytes.fromhex('441480ffffffffffc0073949a10b15e3ffffffffffffffff')
+FORK_HDA = bytes.fromhex('a3fc9a000000000041649a0900000100')
+FORK_RIGHT = bytes.fromhex('dc18cd000000000093ffff0c2600000000ff2600ffff0000')
+
+
+def fork_sample(ev4, time_s, distance, *messages):
+  state, parsers, _ = ev4
+  parser = parsers[Bus.pt]
+  state.totalDistance = distance
+  receive(state, parsers, time_s, [(addr, data, parser.bus) for addr, data in messages])
+  ret = structs.CarState()
+  state._update_vehicle_navi_events(parser, ret, False)
+  return ret
+
+
+def test_ev4_fork_preview_separate_from_navigation_control(ev4):
+  ev4[0].controls_ready_count = 122
+  ret = fork_sample(ev4, 1., 0., (0x364, FORK_HDA), (0x099, FORK_SEGMENT))
+  assert ret.vehicleNaviForkPreview.distance == 0
+  ret = fork_sample(ev4, 1.506, 15., (0x09A, FORK_STUB))
+  assert ret.vehicleNaviForkPreview.distance == 1984 and ret.vehicleNaviForkPreview.side == 2
+  assert not ret.vehicleNaviForkPreview.guidanceMatches
+  assert ret.vehicleNaviTurnInfo == -1 and ret.vehicleNaviJunctionType == 0
+  ret = fork_sample(ev4, 1.55, 16., (0x09A, FORK_STUB))
+  assert ret.vehicleNaviForkPreview.distance == 1983
+  ret = fork_sample(ev4, 1.7, 1961., (0x2A3, FORK_RIGHT))
+  assert ret.vehicleNaviForkPreview.guidanceMatches
+  assert ret.vehicleNaviTurnInfo == 4 and ret.vehicleNaviTurnSource == 1
+  assert fork_sample(ev4, 1.8, 2000.).vehicleNaviForkPreview.distance == 0
+
+
+@pytest.mark.parametrize('fault', ['late', 'distance', 'lanes', 'form', 'road', 'path', 'kind', 'angle', 'missing', 'stale', 'reset'])
+def test_ev4_fork_preview_requires_fresh_unique_geometry(ev4, fault):
+  ev4[0].controls_ready_count = 122
+  fork_sample(ev4, 1., 0., (0x364, FORK_HDA), (0x099, FORK_SEGMENT if fault != 'missing' else bytes([255])*24))
+  stub = bytearray(FORK_STUB)
+  for key, byte, mask in [('lanes', 14, 0x10), ('form', 14, 1), ('road', 12, 1), ('path', 9, 0x20),
+                          ('kind', 11, 1), ('angle', 13, 11)]:
+    if fault == key:
+      stub[byte] ^= mask
+  if fault == 'reset':
+    reset = bytes(8) + (8 << 13 | 2 << 22).to_bytes(8, 'little') + bytes([255])*8
+    fork_sample(ev4, 1.2, 5., (0x099, reset), (0x099, bytes([255])*24))
+  ret = fork_sample(ev4, 2.2 if fault == 'late' else 1.5, 50. if fault == 'distance' else 15., (0x09A, bytes(stub)))
+  if fault == 'stale':
+    assert ret.vehicleNaviForkPreview.side == 2
+    ret = fork_sample(ev4, 3.1, 55.)
+  assert ret.vehicleNaviForkPreview.distance == 0
+
+
+@pytest.mark.parametrize('icon,source,meters,expected', [
+  (0x42, 0, 1984, True), (0x42, 0, 1700, False), (0x41, 0, 1984, False),
+  (0x41, 65535, 1984, False), (0x95, 65535, 1984, False), (0x02, 0, 1984, False),
+])
+def test_ev4_fork_preview_cross_checks_explicit_turn(ev4, icon, source, meters, expected):
+  ev4[0].controls_ready_count = 122
+  fork_sample(ev4, 1., 0., (0x364, FORK_HDA), (0x099, FORK_SEGMENT))
+  packer = CANPacker(carstate.CANFD_NAVI_TBT_DBC)
+  addr, payload, _ = packer.make_can_msg(carstate.CANFD_NAVI_TBT_MSG, 0, {
+    'TBT_DISPLAY_TYPE': icon, 'TBT_SIDE_STREET': source, 'TBT_DISTANCE_TURN_POINT': meters,
+  })
+  ret = fork_sample(ev4, 1.5, 15., (0x09A, FORK_STUB), (addr, payload))
+  assert ret.vehicleNaviForkPreview.distance == 1984
+  assert ret.vehicleNaviForkPreview.guidanceMatches == expected
+
+
+@pytest.mark.parametrize('second', ['opposite', 'competing', 'padding'])
+def test_ev4_fork_preview_burst_keeps_control_inputs_unchanged(ev4, second):
+  state = ev4[0]
+  state.controls_ready_count = 122
+  fork_sample(ev4, 1., 0., (0x364, FORK_HDA), (0x099, FORK_SEGMENT))
+  extra = bytearray(FORK_STUB)
+  if second == 'opposite':
+    extra[13] = 245
+  elif second == 'competing':
+    extra[8] -= 80
+  else:
+    extra[:] = bytes([255])*24
+  packer = CANPacker(carstate.CANFD_NAVI_TBT_DBC)
+  addr, payload, _ = packer.make_can_msg(carstate.CANFD_NAVI_TBT_MSG, 0, {
+    'TBT_DISPLAY_TYPE': 0x42, 'TBT_DISTANCE_TURN_POINT': 1950,
+  })
+  ret = fork_sample(ev4, 1.5, 15., (0x09A, FORK_STUB), (0x09A, bytes(extra)), (addr, payload))
+  assert ret.vehicleNaviForkPreview.guidanceMatches == (second == 'padding')
+  assert ret.vehicleNaviTurnInfo == 4 and ret.vehicleNaviTurnDistance == 1950
+  assert ret.vehicleNaviJunctionType == 0
