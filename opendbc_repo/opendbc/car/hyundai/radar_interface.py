@@ -236,14 +236,14 @@ def get_corner_object_180_can_parser(CP, enabled):
   return CANParser(CORNER_OBJECT_180_DBC, messages, CAN.ACAN)
 
 def get_corner_object_241_can_parser(CP, enabled):
-  """GV80 decoder for replay. Keep its objects out of the live radar and blind-spot paths."""
+  """Optional side-object decoder. Never make CAN validity depend on it."""
   if not enabled or CP.carFingerprint != CAR.GENESIS_GV80 or not (CP.flags & HyundaiFlags.CANFD):
     return None
 
   if not os.path.isfile(os.path.join(DBC_PATH, f"{CORNER_OBJECT_241_DBC}.dbc")):
     return None
 
-  parser = CANParser(CORNER_OBJECT_241_DBC, [(addr, 20) for addr in CORNER_OBJECT_241_ADDRS], CanBus(CP).ACAN)
+  parser = CANParser(CORNER_OBJECT_241_DBC, [(addr, math.nan) for addr in CORNER_OBJECT_241_ADDRS], CanBus(CP).ACAN)
   # The same IDs occur in the 32-byte 0x235 radar and in unrelated EV4 messages.
   for state in parser.message_states.values():
     state.enforce_size = True

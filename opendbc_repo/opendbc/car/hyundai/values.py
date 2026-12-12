@@ -174,6 +174,7 @@ class HyundaiExtFlags(IntFlag):
   BOSCH_RADAR_BUS1 = 2 ** 18  # Observed receive src=1; otherwise use LKAS camera CAN (src=2)
   CANFD_INDICATOR_HOLD = 2 ** 19  # Observed camera ADRV_0x1EA/DLC32 for an external indicator hold
   CANFD_ALT_BLINKER_STALKS = 2 ** 20  # ECAN 0x417/DLC8 lever, selected instead of 0x3C1/DLC8
+  CORNER_RADAR_OBJECTS_241 = 2 ** 21  # GV80 ACAN, two banks of 15 DLC24 objects
 
 class Footnote(Enum):
   CANFD = CarFootnote(

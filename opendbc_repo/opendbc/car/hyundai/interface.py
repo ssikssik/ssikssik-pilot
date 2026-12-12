@@ -5,7 +5,7 @@ from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, CANFD_RADAR_SCC_C
                                                    UNSUPPORTED_LONGITUDINAL_CAR, HyundaiSafetyFlags, HyundaiExtFlags, \
                                                    CANFD_HYBRID_STATUS_ADDR, CANFD_HYBRID_STATUS_DLC, \
                                                    EV_MODE_STATUS_ADDR, EV_MODE_STATUS_DLC, bosch_mrrevo14f_bus
-from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR
+from opendbc.car.hyundai.radar_interface import CORNER_OBJECT_241_ADDRS, RADAR_START_ADDR
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.disable_ecu import disable_ecu
 from opendbc.car.hyundai.carcontroller import CarController
@@ -93,6 +93,8 @@ class CarInterface(CarInterfaceBase):
       if all(fingerprint[CAN.ACAN].get(addr) == 32 for addr in range(0x180, 0x185)):
         ret.extFlags |= HyundaiExtFlags.CORNER_RADAR_OBJECTS_180.value
         print("##### Corner radar objects 0x180 group detected")
+      if candidate == CAR.GENESIS_GV80 and all(fingerprint[CAN.ACAN].get(addr) == 24 for addr in CORNER_OBJECT_241_ADDRS):
+        ret.extFlags |= HyundaiExtFlags.CORNER_RADAR_OBJECTS_241.value
       # The 0x430/0x440 layout is not validated as object data. Keep these
       # frames available in raw logs for offline analysis, but do not advertise
       # them as live corner-radar tracks.

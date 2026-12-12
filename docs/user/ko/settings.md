@@ -364,6 +364,8 @@ Panda/SPAS의 BT 단발 요청은 정상 입력에서 실제 램프의 켜짐·�
 
 자동 램프 피드백은 조향 요청과 격리합니다. 독점 소유권 중 검증된 실제 레버의 새 조작은 보호시간 중에도 일반 차로변경 조건에 전달되며 Kick 출력을 중단합니다.
 
+GV80에서 `EnableCornerRadar`를 `1` 또는 `2`로 설정하면 다음 차량 인식 때 [24바이트 코너 레이더](radar.md) 수신 조건을 확인합니다. `TunnelLaneChangeHold`를 켜면 ccNC 차량은 차로변경 금지 안내를 사용합니다. ccNC 신호가 없는 GV80은 순정 내비의 터널 표시와 도로 등급을 함께 사용하므로 금지 안내가 없는 터널에서도 자동 차로변경이 보류될 수 있습니다. 두 설정의 기본값은 꺼짐입니다.
+
 `RadarTrackFlip`은 `0: 정상`(기본값), `1: 좌우 반전`입니다. 전방 레이더 트랙의 좌우 위치·횡속도를 함께 반전하여 선행차 선택과 표시에 적용하며 SCC·코너·비전은 그대로 유지합니다. 차종별 자동 반전은 없고, 실제 좌우 불일치가 확인된 차량에서만 사용합니다. 변경 후 재시동 또는 재부팅하면 다음 OnRoad 시작부터 적용됩니다. [레이더 좌우 반전](radar.md#radar-track-flip)을 참고하세요.
 
 Bosch MRRevo14F 수신을 지원하는 버전에서 Bosch MRRevo14F 후보 차종(실차 검증은 아반떼 AD뿐)의 Bosch 메시지 그룹이 감지되고 `EnableRadarTracks=1`~`3`이면, 이미 전송 중인 트랙을 passive 방식으로 수신하며 시작 시 레이더 활성화 UDS 쓰기와 SCC ECU 통신 비활성화를 건너뜁니다. `EnableRadarTracksResult`는 갱신하지 않으므로 실제 수신·CAN 유효성·레이더 오류로 확인하세요. passive는 차량 제어 전체가 꺼진다는 뜻이 아닙니다. [Bosch passive 수신 예외](radar.md#bosch-passive-reception)를 참고하세요.

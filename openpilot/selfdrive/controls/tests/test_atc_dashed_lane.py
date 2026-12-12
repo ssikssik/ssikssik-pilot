@@ -98,6 +98,37 @@ def test_dashed_waits_for_safety_then_rechecks_without_another_line_edge(drive, 
   assert drive.h.lane_change_state == LCS.laneChangeStarting
 
 
+@pytest.mark.parametrize("reports,side,blocked", [(1, -1, False), (30, 1, False), (30, -1, True)])
+def test_gv80_approach_gates_only_the_requested_side(drive, reports, side, blocked):
+  from opendbc.can import CANPacker
+  from opendbc.car.hyundai.gv80_radar import Gv80CornerRadar
+  from opendbc.car.hyundai.radar_interface import get_corner_object_241_can_parser
+  from opendbc.car.hyundai.values import CAR, HyundaiFlags
+
+  cp = car.CarParams.new_message(carFingerprint=CAR.GENESIS_GV80, flags=int(HyundaiFlags.CANFD), safetyConfigs=[{}])
+  parser = get_corner_object_241_can_parser(cp, True)
+  packer = CANPacker(parser.dbc_name)
+  radar = Gv80CornerRadar()
+  addr = 0x279 if side < 0 else 0x241
+  for i in range(30):
+    now = 1_000_000_000 + i * 50_000_000
+    frames = []
+    if i < reports:
+      frames.append(packer.make_can_msg(addr, parser.bus, {
+        "OBJECT_ID": 7, "LONG_DIST": -45 + .75 * i, "LAT_DIST": 3.5 * side, "REL_SPEED": 15,
+      }))
+    parser.update([now, frames])
+    drive.cs.leftBlindspot = drive.cs.rightBlindspot = False
+    radar.update(parser, drive.cs, now)
+    drive.cs.leftBlindspotOem = drive.cs.leftBlindspot
+    drive.cs.rightBlindspotOem = drive.cs.rightBlindspot
+    if i == 5:
+      drive.cs.rightLaneLine = 15
+    if drive.step() == LCS.laneChangeStarting:
+      break
+  assert drive.h.lane_change_state == (LCS.preLaneChange if blocked else LCS.laneChangeStarting)
+
+
 @pytest.mark.parametrize('raw', [0, 5, 11, 14, 20, 21, 25, 31, 45, -1])
 def test_retry_does_not_treat_solid_yellow_or_unknown_as_permitted_dashed(drive, raw):
   drive.cs.rightLaneLine = 25

@@ -78,6 +78,10 @@ Select inversion only after confirming a left/right mismatch between video and r
 
 Corner-radar objects are created only when the vehicle code recognizes a supported message group. The supported 0x430 message family is also classified as corner-radar input rather than front radar. The cut-in processing in mode `2` currently focuses on Hyundai-family implementations and must not be generalized to other manufacturers.
 
+**GV80 24-byte corner radar** requires all 30 ACAN messages in `0x241–0x24F` and `0x279–0x287` at startup. Mode `0` is the default. Both `1` and `2` use these objects only to supplement blind-spot checks for lane changes. They leave lead selection and cut-in deceleration unchanged.
+
+A nearby vehicle alongside is reported immediately. A rapidly closing vehicle behind requires three consecutive reports of the same object in the same slot. Reports expire after 80 ms. A confirmed approach warning lasts 0.6 seconds from the last confirmation. Existing blind-spot warnings and lane-change delays apply separately. Missing reports cannot establish that the lane is clear. Testing used synthetic inputs only.
+
 ### Carrot Radar Mode
 
 | `CarrotRadarMode` | Meaning |

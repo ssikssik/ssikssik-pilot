@@ -374,6 +374,7 @@ class CarState(CarStateBase):
     self.motorway_frames = 0
     self.canfd_wrapped_navi = CP.carFingerprint == CAR.KIA_PV5
     self.canfd_ev4_navi = CP.carFingerprint == CAR.KIA_EV4
+    self.gv80_navi = CP.carFingerprint == CAR.GENESIS_GV80
     self.ev4_fork_preview = Ev4ForkPreview() if self.canfd_ev4_navi else None
     self.navi_turn = NaviTurn(self.canfd_wrapped_navi or self.canfd_ev4_navi)
     self.canfd_wrapped_navi_full = self.canfd_ev4_navi
@@ -489,6 +490,7 @@ class CarState(CarStateBase):
     self.cluster_speed_counter = CLUSTER_SAMPLE_RATE
 
     self.params = CarControllerParams(CP)
+    self.gv80_radar = None
     self.op_params = Params()
     # Diagnostic only: retain this onroad session's observed camera-bus SCC.
     self.camera_scc_hint_enabled = self.op_params.get_int("HyundaiCameraSCC") == 0 and not (CP.flags & HyundaiFlags.CAMERA_SCC)
@@ -1712,10 +1714,14 @@ class CarState(CarStateBase):
 
   @staticmethod
   def _vehicle_navi_stub_batch(cp, name):
-    address, size = (0x09A, 24) if name == CANFD_NAVI_STUB_MSG else (0x4BF, 8)
+    if name == LEGACY_NAVI_SEGMENT_4B5_MSG:
+      address, size, field = 0x4B5, 8, "BYTE_1"
+    else:
+      address, size = (0x09A, 24) if name == CANFD_NAVI_STUB_MSG else (0x4BF, 8)
+      field = "STUB_OFFSET"
     state = cp.message_states.get(address)
     values = cp.vl_all.get(name, {})
-    count = len(values.get("STUB_OFFSET", ()))
+    count = len(values.get(field, ()))
     # Parser timestamps and vl_all contain only accepted frames, in the same
     # order. Do not align a truncated timestamp ring with a larger value batch.
     if state is None or state.size != size or count == 0 or count > len(state.timestamps):
@@ -1726,6 +1732,21 @@ class CarState(CarStateBase):
     for i, timestamp in enumerate(list(state.timestamps)[-count:]):
       if timestamp > 0 and 0 <= now - timestamp <= VEHICLE_NAVI_HDA_TIMEOUT_NS:
         yield timestamp, {key: samples[i] for key, samples in values.items()}
+
+  def _gv80_branch_frames(self, cp, previous_ts, latest_ts, path, guidance):
+    # Only the last segment owns route state. Recover earlier branches in the
+    # same uninterrupted route, never promote a branch to a navigation turn.
+    after = max(previous_ts, self.vehicleNaviRouteResetTimestamp)
+    frames = []
+    for ts, values in self._vehicle_navi_stub_batch(cp, LEGACY_NAVI_SEGMENT_4B5_MSG):
+      raw = bytes(int(values[f"BYTE_{n}"]) for n in range(1, 9))
+      header = int.from_bytes(raw[:3], "little")
+      if (not after < ts <= latest_ts or (header >> 13) & 0x3f != path or
+          bool(raw[4] & VEHICLE_NAVI_SEGMENT_4B5_ACTIVE_MASK) != guidance or (raw[4] & 7) == 7):
+        frames.clear()
+      elif raw[3] in (VEHICLE_NAVI_STUB_EXIT_BRANCH_TYPE, VEHICLE_NAVI_STUB_MERGE_BRANCH_TYPE):
+        frames.append(raw)
+    return frames
 
   def _vehicle_navi_hda_state(self, cp):
     if self.hda_info_4a3 is None or self.hda_info_msg not in cp.ts_nanos:
@@ -2945,16 +2966,17 @@ class CarState(CarStateBase):
     self.roundabout_frames = max(self.roundabout_frames - 1, 0)
     ret.naviRoundabout = self.roundabout_hold_enabled and self.roundabout_frames > 0 and ret.vEgo < ROUNDABOUT_MAX_SPEED
 
-  def _update_tunnel(self, ret):
-    # 0x4A3 TunnelExist alone is every tunnel and underpass; only one announced as no-lane-change counts
-    signs = self.ccnc_0x162.get("SIGNS", 0) if self.ccnc_0x162 is not None else 0
+  def _update_tunnel(self, ret, *, hda_fresh=True, sign_fresh=True, legacy_hold=False):
+    # A ccNC notice can precede the tunnel. A legacy GV80 fallback must
+    # never latch that notice or survive an expired HDA message.
+    signs = self.ccnc_0x162.get("SIGNS", 0) if sign_fresh and self.ccnc_0x162 is not None else 0
     self.tunnel_notice_frames = TUNNEL_NOTICE_FRAMES if signs == 16 else max(self.tunnel_notice_frames - 1, 0)
-    tunnel = self.hda_info_4a3 is not None and self.hda_info_4a3.get("TunnelExist", 0) > 0
+    tunnel = hda_fresh and self.hda_info_4a3 is not None and self.hda_info_4a3.get("TunnelExist", 0) > 0
     if not tunnel:
       self.tunnel_banned = False
     elif self.tunnel_notice_frames > 0:
       self.tunnel_banned = True
-    ret.naviTunnel = self.tunnel_hold_enabled and self.tunnel_banned
+    ret.naviTunnel = self.tunnel_hold_enabled and (self.tunnel_banned or (tunnel and legacy_hold))
 
   def _update_motorway(self, cp, ret):
     # LinkClass 1 only (2/3 are IC/JC ramps that end at lights); a stale 0x4A3 must not keep city light detection off
@@ -3145,6 +3167,7 @@ class CarState(CarStateBase):
       timestamp_4b5 = (self._vehicle_navi_message_timestamp(cp, LEGACY_NAVI_SEGMENT_4B5_MSG)
                        if len(cp.dat.get(0x4B5, b"")) == 8 else 0)
       if timestamp_4b5 > self.vehicleNaviSegment4b5Timestamp:
+        previous_4b5_timestamp = self.vehicleNaviSegment4b5Timestamp
         self.vehicleNaviSegment4b5Timestamp = timestamp_4b5
         segment_4b5 = self._decode_vehicle_navi_segment(self.navi_segment_4b5)
         road_class_4b5 = int(self.navi_segment_4b5.get("BYTE_5", 0)) & 0x7
@@ -3164,8 +3187,12 @@ class CarState(CarStateBase):
             timestamp_4b5,
           )
           # 0x4B5 also carries STUB diverge (0x49) / merge (0x01) branch type in byte 3 and turn angle in byte 5.
-          dat_4b5 = cp.dat.get(0x4B5, b"")
-          if len(dat_4b5) == 8 and timestamp_4b5 > self.vehicleNaviRouteResetTimestamp:
+          if getattr(self, "gv80_navi", False):
+            branch_frames = self._gv80_branch_frames(cp, previous_4b5_timestamp, timestamp_4b5,
+                                                     segment_4b5["path_index"], guidance_active)
+          else:
+            branch_frames = (cp.dat[0x4B5],) if timestamp_4b5 > self.vehicleNaviRouteResetTimestamp else ()
+          for dat_4b5 in branch_frames:
             raw_4b5 = int.from_bytes(dat_4b5, "little")
             stub_4b5 = self._decode_vehicle_navi_stub({
               "STUB_OFFSET": raw_4b5 & 0x1fff,
@@ -3209,6 +3236,11 @@ class CarState(CarStateBase):
         self._clear_vehicle_navi_school_zone()
 
     alt_navi_arch = self._is_alt_legacy_navi_arch()
+    if getattr(self, "gv80_navi", False):
+      sign_ts = self._vehicle_navi_message_timestamp(self.cp_cam, "CCNC_0x162") if self.ccnc_0x162 is not None else 0
+      self._update_tunnel(ret, hda_fresh=hda_fresh,
+                          sign_fresh=sign_ts > 0 and 0 <= now_ns - sign_ts <= CANFD_CAMERA_FIRST_FRAME_MAX_AGE_NS,
+                          legacy_hold=alt_navi_arch and self.ccnc_0x162 is None and link_class in (1, 2, 3, 5))
     if alt_navi_arch:
       # 0x4B5/0x4DE 계열에서는 0x4B4 bits 21|9 자리가 구간 평균속도가 아니라 도로등급
       # 바이트와 겹쳐 4~460이 상시 나온다(278구간 전수 실측). 그대로 쓰면 시내에서도
@@ -3791,6 +3823,9 @@ class CarState(CarStateBase):
       if right_block:
         ret.rightBlindspot = True
 
+    if self.gv80_radar is not None:
+      self.gv80_radar.update(can_parsers[Bus.radar], ret, now)
+
     if self.hda_info_4a3 is not None:
       speedLimit = self.hda_info_4a3["SPEED_LIMIT"]
       if not self.is_metric:
@@ -3976,6 +4011,8 @@ class CarState(CarStateBase):
     # Validate route, turn and liveness frame sizes before they enter vl_all,
     # including malformed frames followed by a valid frame in the same batch.
     nav_addresses = (0x09A, 0x099, 0x363, 0x364) if ev4_navi or wrapped_navi else (0x4BF, 0x4B9, 0x4B4, 0x4A3)
+    if CP.carFingerprint == CAR.GENESIS_GV80 and not (ev4_navi or wrapped_navi):
+      nav_addresses += (0x4B5,)
     for address in nav_addresses:
       pt_parser.message_states[address].enforce_size = True
     if CP.extFlags & HyundaiExtFlags.EV_MODE_STATUS_230:
@@ -3993,6 +4030,16 @@ class CarState(CarStateBase):
       Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CAN.CAM, ignore_counter=cam_ignore_counter),
       Bus.alt: CANParser(DBC[CP.carFingerprint][Bus.pt], alt_msgs, CAN.ACAN),
     }
+    if self is not None:
+      self.gv80_radar = None
+    if (self is not None and CP.carFingerprint == CAR.GENESIS_GV80 and
+        CP.extFlags & HyundaiExtFlags.CORNER_RADAR_OBJECTS_241 and self.op_params.get_int("EnableCornerRadar") in (1, 2)):
+      from opendbc.car.hyundai.gv80_radar import Gv80CornerRadar
+      from opendbc.car.hyundai.radar_interface import get_corner_object_241_can_parser
+      radar = get_corner_object_241_can_parser(CP, True)
+      if radar is not None:
+        parsers[Bus.radar] = radar
+        self.gv80_radar = Gv80CornerRadar()
     if not (ev4_navi or wrapped_navi):
       navi_parser = CANParser(CANFD_NAVI_TBT_DBC, [(CANFD_NAVI_TBT_MSG, math.nan)], CAN.ECAN)
       parsers[Bus.navi] = navi_parser

@@ -23,9 +23,11 @@
 - **Joongyu**와 **joongyu01** 이름으로 차량별 설정, 방향지시등 연동과 레이더 처리가 기록돼 있습니다. [ccNC 관련 PR #580](https://github.com/ajouatom/openpilot/pull/580) · [f84481200](https://github.com/ssikssik/ssikssik-pilot/commit/f8448120096094d113129e640e97b09ba16e0e6c) · [42e70f454](https://github.com/ssikssik/ssikssik-pilot/commit/42e70f454a383be69d3a522e98258282258a3c80)
 - **robo80**의 과속방지턱 처리와 **aabc88**의 차로 중앙 보정은 이식 기록에 출처가 명시돼 있습니다. [9dcb92538](https://github.com/ssikssik/ssikssik-pilot/commit/9dcb92538db28005d9c141b19cfede6d851ad7ee) · [차로 중앙 보정 이식 문서](docs/lane_center_port_20261120.md) · [48b2bc919](https://github.com/ssikssik/ssikssik-pilot/commit/48b2bc919e612aa3778ff947d07886c23ca05248)
 
-### 제네시스 GV80 코너레이더
+### 제네시스 GV80 코너레이더와 순정 내비
 
 **KINGBEAKSUU**의 [v80 브랜치](https://github.com/KINGBEAKSUU/openpilot/tree/1f2b0d29140cd9e9f65f2e5cb3f0481a8069af37)에서 좌우 15개씩 총 30개 메시지를 정의한 GV80 코너레이더 [DBC 생성기](opendbc_repo/opendbc/dbc/generator/hyundai/hyundai_canfd_corner_radar_241.py)와 [신호 정의](opendbc_repo/opendbc/dbc/hyundai_canfd_corner_radar_241_generated.dbc)를 가져왔습니다. [원본 커밋 adb444eef](https://github.com/KINGBEAKSUU/openpilot/commit/adb444eefb595c637c011e0343a8492c03f71a95)
+
+같은 개발자의 [후측방 접근 감지와 분기 신호 처리](https://github.com/KINGBEAKSUU/openpilot/commit/7769858a635f03f633cccbdab496830e3e858de1)와 [터널 감지](https://github.com/KINGBEAKSUU/openpilot/commit/73e43527a015be41ee639d7d80e071ffa3bdcfb7)를 참고했습니다. 씩씩파일럿은 [코너레이더](opendbc_repo/opendbc/car/hyundai/gv80_radar.py)에서 물체별 수신 시각을 확인하고, [순정 내비](opendbc_repo/opendbc/car/hyundai/carstate.py)의 분기 정보와 실제 회전 안내를 구분합니다.
 
 ### 젯슨과 주행 모델
 
