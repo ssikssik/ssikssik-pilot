@@ -90,6 +90,10 @@ def main():
         contiguous = 0
       prev_frame, prev_extra, prev_eof = s['frame'], s['extra'], s['eof']
       inputs = {k: np.asarray(s[k], dtype=np.float32) for k in ('desire_pulse', 'traffic_convention', 'action_t')}
+      if internal_id == 'dtr6':
+        if s.get('lateral_control_params') is None:
+          continue
+        inputs['lateral_control_params'] = np.asarray(s['lateral_control_params'], dtype=np.float32)
       transforms = {k: np.asarray(v, dtype=np.float32) for k, v in s['transforms'].items()}
       output = model.run({'img': buf, 'big_img': wide_buf}, transforms, inputs, False)
       smooth, _, _ = get_lat_smooth_seconds_dynamic(output, s['smooth'])

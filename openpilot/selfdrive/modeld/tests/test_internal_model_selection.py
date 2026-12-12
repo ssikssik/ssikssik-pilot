@@ -40,3 +40,21 @@ def test_cd210_factory_keeps_legacy_runtime(monkeypatch):
   scope = {}
   exec(compile(ast.fix_missing_locations(ast.Module(body=[minimal],type_ignores=[])),str(path),'exec'),scope)
   assert isinstance(scope['ModelState'].__new__(scope['ModelState'], 1344, 760, False), scope['ModelState'])
+
+
+def test_dtr6_highest_weight_trajectory_and_legacy_outputs():
+  import numpy as np
+  from openpilot.selfdrive.modeld.parse_model_outputs import DTR6Parser
+
+  hypotheses = np.zeros((1, 5, 991), np.float32)
+  hypotheses[0, :, 0] = np.arange(5)
+  hypotheses[0, 3, -1] = 7
+  out = DTR6Parser().parse_policy_outputs({
+    'plan': hypotheses.reshape(1, -1), 'desire_state': np.zeros((1, 8), np.float32),
+    'desired_curvature': np.array([[.01, 0]], np.float32),
+  })
+  assert out['plan'].shape == (1, 33, 15) and out['plan'][0, 0, 0] == 3
+  assert out['plan_stds'].shape == out['plan'].shape and out['plan_stds'][0, 0, 0] == 1
+  assert out['plan_hypotheses'].shape == (1, 5, 33, 15) and 'action' not in out
+  np.testing.assert_allclose(out['desired_curvature'], [[.01]])
+  np.testing.assert_allclose(out['desire_state'], [[.125] * 8])

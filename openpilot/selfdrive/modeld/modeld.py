@@ -27,7 +27,7 @@ from openpilot.selfdrive.carrot.lane_type import marking as lane_marking
 from openpilot.selfdrive.controls.lib.desire_lib.boundary_observer import BoundaryObserver
 from openpilot.selfdrive.controls.lib.desire_lib.tesla_turn import turn_signal_context
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, smooth_value, get_curvature_from_plan
-from openpilot.selfdrive.modeld.parse_model_outputs import Parser
+from openpilot.selfdrive.modeld.parse_model_outputs import DTR6Parser, Parser
 from openpilot.selfdrive.modeld.compile_modeld import make_input_queues, WARP_INPUTS, POLICY_INPUTS
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.common.file_chunker import open_file_chunked
@@ -156,12 +156,15 @@ class ModelState:
     self.input_queues, self.npy = make_input_queues(self.input_shapes, self.frame_skip, device=self.QUEUE_DEV)
     self.full_frames: dict[str, Tensor] = {}
     self._blob_cache: dict[int, Tensor] = {}
-    self.parser = Parser()
+    from openpilot.common.internal_model_catalog import effective_id, onnx_path
+    self.is_dtr6 = not usbgpu and effective_id() == 'dtr6'
+    if not usbgpu and self.is_dtr6 != ('lateral_control_params' in self.input_shapes):
+      raise ValueError('Internal model input contract does not match the boot selection')
+    self.parser = DTR6Parser() if self.is_dtr6 else Parser()
     self.frame_buf_params = {k: get_nv12_info(cam_w, cam_h) for k in ('img', 'big_img')}
     self.run_policy = jits['run_policy']
     self.warp = jits[(cam_w,cam_h)]
-    from openpilot.common.internal_model_catalog import onnx_path
-    self.signal_shadow = ShadowClient.optional(onnx_path()) if enable_shadow and not usbgpu else None
+    self.signal_shadow = ShadowClient.optional(onnx_path()) if enable_shadow and not usbgpu and not self.is_dtr6 else None
 
   def slice_outputs(self, model_outputs: np.ndarray, output_slices: dict[str, slice]) -> dict[str, np.ndarray]:
     parsed_model_outputs = {k: model_outputs[np.newaxis, v] for k,v in output_slices.items()}
@@ -215,7 +218,8 @@ class ModelState:
     self.npy['desire'][:] = np.where(inputs['desire_pulse'] - self.prev_desire > .99, inputs['desire_pulse'], 0)
     self.prev_desire[:] = inputs['desire_pulse']
     self.npy['traffic_convention'][:] = inputs['traffic_convention']
-    self.npy['action_t'][:] = inputs['action_t']
+    context = 'lateral_control_params' if self.is_dtr6 else 'action_t'
+    self.npy[context][:] = inputs[context]
     self.npy['tfm'][:,:] = transforms['img'][:,:]
     self.npy['big_tfm'][:,:] = transforms['big_img'][:,:]
 
@@ -229,6 +233,8 @@ class ModelState:
     )
     model_output = outs.numpy()[0]
     shadow_payload = self.signal_shadow.capture(model_output, self.npy) if self.signal_shadow is not None else None
+    if self.is_dtr6 and (model_output.shape != (6504,) or not np.isfinite(model_output).all()):
+      raise RuntimeError('Invalid DTR6 output')
     if self.usbgpu and not np.all(np.isfinite(model_output)):
       raise RuntimeError("eGPU model output is not finite")
     outputs_dict = self.parser.parse_outputs(self.slice_outputs(model_output, self.output_slices))
@@ -552,6 +558,10 @@ def main(demo=False):
       'action_t': np.array([lat_action_t, long_action_t], dtype=np.float32),
     }
 
+    if getattr(small_model, 'is_dtr6', False):
+      # Upstream DTR6 uses speed and measured steering delay plus 100 ms.
+      # Keep action_t available unchanged to Jetlink, eGPU and the planner.
+      inputs['lateral_control_params'] = np.array([v_ego, sm['liveDelay'].lateralDelay + .1], dtype=np.float32)
     inputs.update(nav_input.update(model, sm, v_ego))
 
     inference_started = time.monotonic()
@@ -728,6 +738,7 @@ def main(demo=False):
         send_context(compare_socket, meta_main, meta_extra, transforms, main_wide=main_wide_camera, dual=use_extra_client,
                      desire_pulse=vec_desire.tolist(), traffic_convention=traffic_convention.tolist(),
                      action_t=inputs['action_t'].tolist(), speed=v_ego, smooth=lat_smooth_seconds, stop_speed=vEgoStopping,
+                     lateral_control_params=inputs['lateral_control_params'].tolist() if 'lateral_control_params' in inputs else None,
                      curvature=float(action.desiredCurvature), distance=int(sm['carrotMan'].xDistToTurn),
                      lat_active=bool(sm['carControl'].latActive), pressed=bool(sm['carState'].steeringPressed),
                      map_nonempty='nav_map' in inputs and bool(np.any(inputs['nav_map'])),

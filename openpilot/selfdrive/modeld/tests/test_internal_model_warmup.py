@@ -30,7 +30,8 @@ def test_missing_startup_camera_has_bounded_wait(monkeypatch):
 
 
 @pytest.mark.parametrize('failure', [False, True])
-def test_warmup_executes_full_inference_then_discards_synthetic_history(failure):
+@pytest.mark.parametrize('dtr6', [False, True])
+def test_warmup_executes_full_inference_then_discards_synthetic_history(failure, dtr6):
   original_shadow, image = object(), object()
   calls, resets = [], []
   def run(bufs, transforms, inputs, prepare_only):
@@ -38,6 +39,9 @@ def test_warmup_executes_full_inference_then_discards_synthetic_history(failure)
     assert bufs == {'img': image, 'big_img': image}
     np.testing.assert_array_equal(transforms['img'], np.eye(3))
     assert not inputs['desire_pulse'].any()
+    assert ('lateral_control_params' in inputs) == dtr6
+    if dtr6:
+      np.testing.assert_allclose(inputs['lateral_control_params'], [0., .1])
     calls.append(True)
     model.history = 99
     if failure:
@@ -46,7 +50,7 @@ def test_warmup_executes_full_inference_then_discards_synthetic_history(failure)
   def reset():
     model.history = 0
     resets.append(True)
-  model = SimpleNamespace(run=run, reset=reset, history=0, signal_shadow=original_shadow)
+  model = SimpleNamespace(run=run, reset=reset, history=0, signal_shadow=original_shadow, is_dtr6=dtr6)
   if failure:
     with pytest.raises(RuntimeError, match='warmup failure'):
       warm_internal_model(model, {'img': image, 'big_img': image})

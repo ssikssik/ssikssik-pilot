@@ -184,18 +184,21 @@ def test_scons_rebuilds_model_when_serialization_helper_changes(tmp_path: Path):
   assert run('-q') == 1
 
 
-@pytest.mark.parametrize('active,previous,expected', [('cheddar','cheddar','0'), ('cd210','cheddar','1'), ('cd210','cd210','0')])
+@pytest.mark.parametrize('active,previous,expected', [
+  ('cheddar', 'cheddar', '0'), ('cd210', 'cheddar', '1'), ('cd210', 'cd210', '0'),
+  ('dtr6', 'cd210', '1'), ('dtr6', 'dtr6', '0'), ('cd210', 'dtr6', '1'),
+])
 def test_internal_selection_invalidates_build_even_when_both_artifacts_exist(tmp_path, active, previous, expected):
   models = tmp_path / 'openpilot/selfdrive/modeld/models'
   models.mkdir(parents=True)
   (models / '.build_stamp').write_text(f'stamp::{previous}')
   (models / 'tg_input_devices.json').write_text('{}')
-  for name in ('driving_tinygrad.pkl', 'driving_cd210_tinygrad.pkl'):
+  for name in ('driving_tinygrad.pkl', 'driving_cd210_tinygrad.pkl', 'driving_dtr6_tinygrad.pkl'):
     (models / name).write_bytes(b'compiled')
   source = (Path(BASEDIR) / 'launch_chffrplus.sh').read_text()
   function = source[source.index('function invalidate_modeld_build_if_needed {'):]
   function = function[:function.index('\n}')+2]
-  artifact = models / ('driving_cd210_tinygrad.pkl' if active == 'cd210' else 'driving_tinygrad.pkl')
+  artifact = models / ('driving_tinygrad.pkl' if active == 'cheddar' else f'driving_{active}_tinygrad.pkl')
   script = (f'DIR={shlex.quote(str(tmp_path))}\nFORCE_REBUILD=0\nBIG_MODEL_SHA=\n'
             + 'git() { echo stamp; }\n'
             + f'python3() {{ case "$*" in *pkl_path*) echo {shlex.quote(str(artifact))};; *effective_id*) echo {active};; esac; }}\n'

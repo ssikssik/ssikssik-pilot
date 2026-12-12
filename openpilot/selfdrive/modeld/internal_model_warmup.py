@@ -20,6 +20,8 @@ def warm_internal_model(model, bufs):
   transforms = {name: np.eye(3, dtype=np.float32) for name in bufs}
   inputs = {'desire_pulse': np.zeros(8, np.float32), 'traffic_convention': np.array([1., 0.], np.float32),
             'action_t': np.zeros(2, np.float32)}
+  if getattr(model, 'is_dtr6', False):
+    inputs['lateral_control_params'] = np.array([0., .1], np.float32)
   shadow, model.signal_shadow = model.signal_shadow, None
   try:
     # Exercise warp, policy dispatch and synchronous readback. Constructing the

@@ -96,7 +96,7 @@ def test_reset_waits_for_gpu_ack_before_clearing_pulse_history(reply):
 
 
 def test_rejects_wrong_runtime_archive_before_extraction(tmp_path, monkeypatch):
-  archive = tmp_path / 'bad.tar.gz'
+  archive = tmp_path / runtime.ARCHIVE.name
   archive.write_bytes(b'not the reviewed runtime')
   monkeypatch.setattr(runtime, 'ARCHIVE', archive)
   with pytest.raises(ValueError, match='checksum'):

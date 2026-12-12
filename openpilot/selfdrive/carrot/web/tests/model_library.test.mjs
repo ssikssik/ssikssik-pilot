@@ -117,14 +117,15 @@ test('internal choices are independent, show pending state and survive polling w
   t.after(() => Object.assign(globalThis, old));
   const { editor, root } = setupDocument();
   const payload = { ...data, internal: 'Cheddar', internal_selection: {
-    models: [{ id: 'cd210', name: 'CD210' }, { id: 'cheddar', name: 'Cheddar' }],
+    models: [{ id: 'cd210', name: 'CD210' }, { id: 'cheddar', name: 'Cheddar' },
+             { id: 'springbock', name: 'Springbock (0.11.3)' }, { id: 'dtr6', name: 'DTR6' }],
     effective: 'cheddar', selected: 'cheddar', reboot_required: false,
   }};
   renderLibrary(payload);
   const selects = editor.children.filter(e => e.tag === 'label').map(e => e.querySelector('select'));
   assert.equal(selects.length, 2);
   assert.equal(selects[0].value, 'flip-flop');
-  assert.deepEqual(selects[1].children.map(x => x.value), ['cd210', 'cheddar']);
+  assert.deepEqual(selects[1].children.map(x => x.value), ['cd210', 'cheddar', 'springbock', 'dtr6']);
   assert.equal(selects[1].value, 'cheddar');
   let finish;
   const response = new Promise(resolve => { finish = resolve; });
@@ -142,6 +143,16 @@ test('internal choices are independent, show pending state and survive polling w
     internal_selection: { ...payload.internal_selection, selected: 'cd210', reboot_required: true } } });
   await saving;
   assert.ok(editor.children.some(e => /Cheddar → CD210/.test(e.textContent || '')));
+  assert.equal(root.querySelector('strong').textContent, 'Flip Flop');
+  const internal = editor.children.filter(e => e.tag === 'label')[1].querySelector('select');
+  globalThis.postJson = async (url, body) => {
+    assert.deepEqual(body, { action: 'select_internal', model: 'dtr6' });
+    return { library: { ...payload, reboot_required: true,
+      internal_selection: { ...payload.internal_selection, selected: 'dtr6', reboot_required: true } } };
+  };
+  internal.value = 'dtr6';
+  await internal.events.change();
+  assert.ok(editor.children.some(e => /Cheddar → DTR6/.test(e.textContent || '')));
   assert.equal(root.querySelector('strong').textContent, 'Flip Flop');
 });
 

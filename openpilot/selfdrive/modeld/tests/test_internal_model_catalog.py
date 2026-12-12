@@ -60,3 +60,22 @@ def test_launcher_cli_freezes_internal_and_external_together(store):
   assert result.stdout.strip() == 'n16'
   assert C.read_json(store / 'internal-boot-selection.json')['selected'] == 'cd210'
   assert C.read_json(store / 'boot-selection.json')['selected'] == 'n16'
+
+
+def test_dtr6_pending_and_compiled_paths_are_independent(store, monkeypatch):
+  assert I.freeze_boot() == 'springbock'
+  C.select('flip-flop')
+  I.select('dtr6')
+  status = model_library.status()['internal_selection']
+  assert {'id': 'dtr6', 'name': 'DTR6'} in status['models']
+  assert status['reboot_required'] and status['selected'] == 'dtr6'
+  assert I.effective_id() == 'springbock'
+  monkeypatch.setattr(C, 'boot_id', lambda: 'boot-two')
+  assert I.freeze_boot() == 'dtr6' and C.freeze_boot() == 'flip-flop'
+  assert I.onnx_path().name == 'driving_dtr6.onnx'
+  assert I.pkl_path().name == 'driving_dtr6_tinygrad.pkl'
+  assert not I.status()['reboot_required']
+  with I.onnx_path().open('rb') as stream:
+    assert hashlib.file_digest(stream, 'sha256').hexdigest() == '3d284c7ff168768ce39c5328521563028e3b323844d8e91773b4550e52028d0c'
+  I.select('cd210')
+  assert I.freeze_boot() == 'dtr6'

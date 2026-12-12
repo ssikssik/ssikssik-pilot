@@ -251,23 +251,20 @@ If only video is missing, check whether another browser owns the stream, whether
 - [Cruise and Following Gap](cruise-gap.md)
 - [Radar Tracks and Corner Radar](radar.md)
 
-### Driving model selection (`carrot-dev`)
+### Driving model selection
 
-In Tools, choose N16 Nav, Flip Flop, Light speed or Light speed 2 under **Change model → Next boot**. The choice saves automatically.
-The external choice applies to both eGPU and Jetson. **Internal model after restart** independently selects CD210 or Cheddar; CD210 is the default when no valid preference exists. The internal model is used without an external device and as the fallback after an external-model failure.
+In **Tools → Change model**, choose Springbock (0.11.3), CD210, Cheddar or DTR6 as the internal model for the next boot. Springbock is the default. Park, turn the ignition off and reboot comma to apply the choice. The first boot with a new choice may take longer while the device compiles the model.
 
-Saving an internal choice does not change it during the current boot. Park, turn ignition off and reboot comma to apply it; first use may take time to compile. Each internal model has separate model and compiled files. The dialog distinguishes the current and next-boot choices and blurs the page behind it.
-Saving does not switch a running model. With ignition off and internet available, reboot
-both comma and Jetson to download, verify, and apply the choice. A new Jetson model also
-needs engine preparation. The eGPU downloads the official precompiled PKL without
-recompiling the driving model itself.
+DTR6 is bundled and needs no separate download. The CD210 traffic light comparison stays off with DTR6. The internal driving model runs when no external model is active and serves as a fallback after an external model failure.
+
+Jetson and eGPU choices are independent of the internal selection. A Jetson choice queued during a drive applies on the next drive. A new Jetson model may need time to download and prepare its engine. The eGPU downloads the official precompiled PKL.
 
 `NOO supported` identifies models accepting route images and navigation inputs. Currently
 N16 supports these inputs; Flip Flop, Light speed and Light speed 2 do not. This label does not establish current
 route validity or driving performance. MD v3 has been retired from the list. Flip Flop uses
 the official ONNX replaced on 2026-10-24; its hash differs from the historical MD v3 ONNX.
 
-Choose a model in the dropdown to save it for the next reboot. The list is maintained by
+The list is maintained by
 the developers; user hide, delete and restore controls are not available. Catalog updates
 arrive through Git Pull. Retired choices disappear from the list and their unused files
 are cleaned up automatically while offroad. A running retired model remains protected

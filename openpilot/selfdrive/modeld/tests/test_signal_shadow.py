@@ -118,7 +118,8 @@ def test_standby_preserves_internal_model_without_spawning_comparison(external_r
 
 
 @pytest.mark.parametrize('enable_shadow,usbgpu', [(False, False), (False, True), (True, True), (True, False)])
-def test_comparison_gate_skips_artifact_io_and_worker_start(enable_shadow, usbgpu):
+@pytest.mark.parametrize('dtr6', [False, True])
+def test_comparison_gate_skips_artifact_io_and_worker_start(enable_shadow, usbgpu, dtr6):
   tree = ast.parse((Path(__file__).parents[1] / 'modeld.py').read_text())
   statement = next(n for n in ast.walk(tree) if isinstance(n, ast.Assign)
                    and any(isinstance(t, ast.Attribute) and t.attr == 'signal_shadow' for t in n.targets))
@@ -129,11 +130,11 @@ def test_comparison_gate_skips_artifact_io_and_worker_start(enable_shadow, usbgp
   def optional(path):
     calls.append(path)
     return 'observer'
-  model = SimpleNamespace()
+  model = SimpleNamespace(is_dtr6=dtr6)
   scope = {'self': model, 'enable_shadow': enable_shadow, 'usbgpu': usbgpu,
            'onnx_path': model_path, 'ShadowClient': SimpleNamespace(optional=optional)}
   exec(compile(ast.fix_missing_locations(ast.Module(body=[statement], type_ignores=[])), '<shadow gate>', 'exec'), scope)
-  active = enable_shadow and not usbgpu
+  active = enable_shadow and not usbgpu and not dtr6
   assert model.signal_shadow == ('observer' if active else None)
   assert reads == (['onnx'] if active else [])
   assert calls == ([Path('/models/driving_supercombo.onnx')] if active else [])

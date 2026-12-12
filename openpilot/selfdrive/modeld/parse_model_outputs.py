@@ -118,3 +118,13 @@ class Parser:
     outs = self.parse_vision_outputs(outs)
     outs = self.parse_policy_outputs(outs)
     return outs
+
+
+class DTR6Parser(Parser):
+  """Legacy policy selects one of five trajectories. It has no direct action head."""
+  def parse_policy_outputs(self, outs):
+    self.parse_mdn('plan', outs, in_N=ModelConstants.PLAN_MHP_N, out_N=ModelConstants.PLAN_MHP_SELECTION,
+                   out_shape=(ModelConstants.IDX_N, ModelConstants.PLAN_WIDTH))
+    self.parse_mdn('desired_curvature', outs, in_N=0, out_N=0, out_shape=(ModelConstants.DESIRED_CURV_WIDTH,))
+    self.parse_categorical_crossentropy('desire_state', outs, out_shape=(ModelConstants.DESIRE_PRED_WIDTH,))
+    return outs

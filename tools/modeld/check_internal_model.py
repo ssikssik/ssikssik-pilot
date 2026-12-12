@@ -11,7 +11,8 @@ from openpilot.selfdrive.modeld.modeld import ModelState, SEND_RAW_PRED
 
 def check(path, width, height):
   from openpilot.common.internal_model_catalog import effective_id
-  if effective_id() == 'cheddar':
+  kind = effective_id()
+  if kind == 'cheddar':
     from tools.modeld.check_cheddar_model import check as check_cheddar
     return check_cheddar(path, width, height)
   model = ModelState(width, height, False, path, enable_shadow=False)
@@ -20,9 +21,15 @@ def check(path, width, height):
   transforms = {name: np.diag([width / 512, height / 256, 1]).astype(np.float32) for name in frames}
   inputs = {'desire_pulse': np.zeros(8, np.float32), 'traffic_convention': np.array([1, 0], np.float32),
             'action_t': np.array([.3, .3], np.float32)}
+  if kind == 'dtr6':
+    inputs['lateral_control_params'] = np.array([16., .3], np.float32)
   warm_internal_model(model, frames)
-  first = model.run(frames, transforms, inputs, False)['raw_pred']
-  assert first.shape == (2576,) and np.isfinite(first).all()
+  result = model.run(frames, transforms, inputs, False)
+  first = result['raw_pred']
+  assert first.shape == (6504 if kind == 'dtr6' else 2576,) and np.isfinite(first).all()
+  assert result['plan'].shape == (1, 33, 15) and result['lead'].shape == (1, 3, 6, 4)
+  if kind == 'dtr6':
+    assert result['plan_hypotheses'].shape == (1, 5, 33, 15) and 'action' not in result
   inputs['desire_pulse'][1] = 1
   frames['img'].data[:] = 64
   assert model.run(frames, transforms, inputs, True) is None
@@ -32,7 +39,7 @@ def check(path, width, height):
   inputs['desire_pulse'][:] = 0
   frames['img'].data[:] = 128
   np.testing.assert_array_equal(model.run(frames, transforms, inputs, False)['raw_pred'], first)
-  print(f'CD210 {width}x{height}: warmup, changed input, catch-up and reset PASS', flush=True)
+  print(f'{kind.upper()} {width}x{height}: warmup, changed input, catch-up and reset PASS', flush=True)
 
 
 if __name__ == '__main__':
