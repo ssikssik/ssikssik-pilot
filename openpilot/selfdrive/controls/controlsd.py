@@ -404,11 +404,26 @@ class Controls:
     CC.cruiseControl.override = CC.enabled and not CC.longActive and self.CP.openpilotLongitudinalControl
     CC.cruiseControl.cancel = CS.cruiseState.enabled and (not CC.enabled or not self.CP.pcmCruise)
 
+    force_decel = bool((not self.sm['driverMonitoringState'].dm2Disabled and
+                        self.sm['driverMonitoringState'].alertLevel == log.DriverMonitoringState.AlertLevel.three) or
+                       (self.sm['selfdriveState'].state == State.softDisabling))
+
     ssikssik_man = get_ssikssik_man(self.sm)
     desired_kph = CS.vCruiseCluster if ssikssik_man is None else min(CS.vCruiseCluster, ssikssik_man.desiredSpeed)
     setSpeed = float(desired_kph * CV.KPH_TO_MS)
     speeds = self.sm['longitudinalPlan'].speeds
-    if len(speeds):
+    if self.CP.autoSpeed:
+      # The 0.11.3 MPC trajectory only represents leads. A clear lead does
+      # not release a model stop, navigation stop or driver hold.
+      long_plan = self.sm['longitudinalPlan']
+      t_since_plan = (self.sm.frame - self.sm.recv_frame['longitudinalPlan']) * DT_CTRL
+      long_active = CC.longActive and not CS.paddlePause
+      CC.cruiseControl.resume = (long_active and CS.cruiseState.standstill and not long_plan.shouldStop and long_plan.aTarget > 0.
+                                 and not CS.softHoldActive and not CS.brakePressed and 0. <= t_since_plan <= .2
+                                 # The plan can predate a new stop request by one planner cycle.
+                                 and not force_decel and not (CS.paddleStopActive and CS.vCruise == 0)
+                                 and self.sm.all_checks(['longitudinalPlan']))
+    elif len(speeds):
       CC.cruiseControl.resume = CC.enabled and CS.cruiseState.standstill and speeds[-1] > 0.1
       vCluRatio = CS.vCluRatio if CS.vCluRatio > 0.5 else 1.0
       setSpeed = speeds[-1] / vCluRatio
@@ -553,9 +568,7 @@ class Controls:
     cs.upAccelCmd = float(self.LoC.pid.p)
     cs.uiAccelCmd = float(self.LoC.pid.i)
     cs.ufAccelCmd = float(self.LoC.pid.f)
-    cs.forceDecel = bool((not self.sm['driverMonitoringState'].dm2Disabled and
-                          self.sm['driverMonitoringState'].alertLevel == log.DriverMonitoringState.AlertLevel.three) or
-                         (self.sm['selfdriveState'].state == State.softDisabling))
+    cs.forceDecel = force_decel
 
 
     lat_tuning = self.CP.lateralTuning.which()

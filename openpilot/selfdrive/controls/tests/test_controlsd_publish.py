@@ -42,7 +42,7 @@ def new_message(service):
   return message
 
 
-def publish_fixture(brand, flags, enabled):
+def publish_fixture(brand, flags, enabled, auto_speed=False):
   # Execute the entire production method with real cereal messages. Only live
   # IPC, settings and the physical blinker reader are replaced.
   path = Path(__file__).parents[1] / 'controlsd.py'
@@ -58,7 +58,7 @@ def publish_fixture(brand, flags, enabled):
     'messaging': NS(new_message=new_message),
   }
   exec(compile(ast.Module(body=[publish], type_ignores=[]), str(path), 'exec'), namespace)
-  cp = car.CarParams.new_message(brand=brand, flags=flags, openpilotLongitudinalControl=True)
+  cp = car.CarParams.new_message(brand=brand, flags=flags, openpilotLongitudinalControl=True, autoSpeed=auto_speed)
   cp.lateralTuning.init('pid')
   sent = {}
   control = NS(CP=cp, sm=Messages(), curvature=0.0, desired_curvature=0.0, calibrated_pose=None,
@@ -105,3 +105,45 @@ def test_publish_reports_clamp_activity():
   control.clamp_steer_corrector.alert_active = True
   publish()
   assert sent['controlsState'].controlsState.clampSteerActive
+
+
+@pytest.mark.parametrize('change,expected', [
+  (None, True),
+  ('should_stop', False),
+  ('braking_target', False),
+  ('zero_target', False),
+  ('force_decel', False),
+  ('soft_disabling', False),
+  ('paddle_stop', False),
+  ('moving', False),
+  ('soft_hold', False),
+  ('brake', False),
+  ('paddle', False),
+  ('inactive', False),
+  ('stale_plan', False),
+  ('invalid_plan', False),
+])
+def test_auto_speed_resume_uses_publish_local_plan_state(change, expected):
+  # AutoSpeed resume used names that only exist in state_control(); the whole
+  # publish() method must run and gate resume on the current plan and car state.
+  control, sent, publish = publish_fixture('hyundai', 0, change != 'inactive', auto_speed=True)
+  plan = control.sm['longitudinalPlan']
+  plan.shouldStop = change == 'should_stop'
+  plan.aTarget = {'braking_target': -.5, 'zero_target': 0.}.get(change, .4)
+  cs = control.sm['carState']
+  cs.cruiseState.standstill = change != 'moving'
+  cs.softHoldActive = 1 if change == 'soft_hold' else 0
+  cs.brakePressed = change == 'brake'
+  cs.paddlePause = change == 'paddle'
+  if change == 'force_decel':
+    control.sm['driverMonitoringState'].alertLevel = log.DriverMonitoringState.AlertLevel.three
+  if change == 'soft_disabling':
+    control.sm['selfdriveState'].state = log.SelfdriveState.OpenpilotState.softDisabling
+  if change == 'paddle_stop':
+    cs.paddleStopActive, cs.vCruise = True, 0.
+  if change == 'stale_plan':
+    control.sm.recv_frame['longitudinalPlan'] -= 21
+  control.sm.valid['longitudinalPlan'] = change != 'invalid_plan'
+  publish()
+  assert sent['carControl'].carControl.cruiseControl.resume is expected
+  assert sent['controlsState'].controlsState.forceDecel is (change in ('force_decel', 'soft_disabling'))

@@ -39,7 +39,7 @@ Catalog defaults and initial Params values currently differ for `StopDistanceCar
 <a id="driving-mode"></a>
 ## 1. Driving mode
 
-The related settings are `MyDrivingMode` and `MyDrivingModeAuto`.
+The related settings are `MyDrivingMode`, `MyDrivingModeAuto` and `SsikssikAutoSpeed`.
 
 ### `MyDrivingMode`
 
@@ -76,6 +76,18 @@ A decreasing mode gap multiplier releases at 0.05 per second: about four seconds
 Acceleration spikes shorter than about 0.5 seconds do not release Safe. A changed lead track restarts acceleration and flow confirmation; invalid or stale inputs and lead loss reset acceleration confirmation.
 
 Manually changing the stored `MyDrivingMode` suspends automatic selection until the planner restarts. The displayed actual mode can differ from the stored choice during automatic operation.
+
+### `SsikssikAutoSpeed`
+
+Off (`0`) by default. When on, the openpilot 0.11.3 AutoSpeed planner controls acceleration and braking **from the start of the next drive**; it does not change mid-drive.
+
+- It follows the lowest acceleration request from the model, leads and set speed, and decides traffic-light stops and starts and camera-based curve slowing itself. The set speed is a ceiling it will not exceed, up to 145 km/h.
+- vNAVI guidance and lane changes stay. Valid navigation targets (enforcement, section, speed bump, exit, etc.) apply only when lower than the set speed, and navigation or paddle stop requests may brake up to 2.0 m/s².
+- While on, `MyDrivingMode`, `MyDrivingModeAuto`, ssikssik longitudinal tuning (including `LongActuatorDelay`; the vehicle's default response delay is used, except on GM where this setting is the vehicle delay itself), model/lead-based automatic speed increase and the post-lane-change curve acceleration cap do not apply. Gap buttons 1, 2 and 3 select aggressive, standard and relaxed; 4 is treated as relaxed.
+- It does not apply with stock longitudinal control, Ray pedal control or Tesla CAN traffic stops. When active, the comma 4 screen shows `MAX · AutoSpeed` under the set speed.
+
+> [!WARNING]
+> This experimental feature has only been tested offline. Depending on the driving model it may miss signals or start unexpectedly, and it does not guarantee reaching navigation target speeds or stopping. Be ready to take over at any time.
 
 <a id="acceleration-table"></a>
 ## 2. Fixed acceleration curve
@@ -158,7 +170,7 @@ Range 0–200, step 10, catalog default 10. Zero permits the quickest accelerati
 ## 4. Longitudinal tuning
 
 > [!IMPORTANT]
-> Hyundai, Kia, and Genesis vehicles other than identified Ray EV Comma Pedal configurations are fixed at `Kp=1.0`, `Ki=0`, and `Kf=1.0` to preserve safe acceleration and braking tracking. These three gain settings are hidden on those vehicles, and previously stored values are ignored by control. `LongActuatorDelay` remains visible and effective.
+> Hyundai, Kia, and Genesis vehicles other than identified Ray EV Comma Pedal configurations are fixed at `Kp=1.0`, `Ki=0`, and `Kf=1.0` to preserve safe acceleration and braking tracking. These three gain settings are hidden on those vehicles, and previously stored values are ignored by control. `LongActuatorDelay` remains visible and effective, except during drives with `SsikssikAutoSpeed` on (GM still applies it).
 
 | Setting | Default | Stored range (step) | Actual scale | Role |
 |---|---:|---:|---:|---|

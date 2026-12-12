@@ -150,9 +150,6 @@ class LongControl:
   def __init__(self, CP):
     self.CP = CP
     self.long_control_state = LongCtrlState.off
-    self.pid = PIDController((CP.longitudinalTuning.kpBP, CP.longitudinalTuning.kpV),
-                             (CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV),
-                             k_f=CP.longitudinalTuning.kf, rate=1 / DT_CTRL)
     self.last_output_accel = 0.0
     self.smooth_lead_stop = False
     self.coasting = CruiseCoastingControl()
@@ -161,6 +158,16 @@ class LongControl:
     )
     self.queue_approach = QueueApproachGuard() if self.gas_release_lead_guard is not None else None
 
+    self.auto_speed = getattr(CP, 'autoSpeed', False)
+    if self.auto_speed:
+      # 0.11.3 uses acceleration feedback, never a speed error from the
+      # lead-only trajectory. Local PIDController defaults to zero feedforward.
+      self.pid = PIDController(0., (CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV), k_f=1., rate=1 / DT_CTRL)
+      return
+
+    self.pid = PIDController((CP.longitudinalTuning.kpBP, CP.longitudinalTuning.kpV),
+                             (CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV),
+                             k_f=CP.longitudinalTuning.kf, rate=1 / DT_CTRL)
     self.params = Params()
     self._curve_hold_frames = 0
     self.readParamCount = 0
@@ -222,6 +229,34 @@ class LongControl:
     self.pid.reset()
     self.coasting.reset()
 
+  def _auto_speed_control(self, active, cs, plan, limits, propulsion_limit, block_rising_jerk=False):
+    # 0.11.3 has no separate launch-acceleration state.
+    target = plan.aTarget
+    stopping = plan.shouldStop or cs.softHoldActive > 0
+    if not active:
+      self.long_control_state = LongCtrlState.off
+      accel = 0.
+      self.reset()
+    # A brief model stop release must not drop the hold while the plan still brakes.
+    elif stopping or (self.long_control_state != LongCtrlState.pid and (cs.brakePressed or cs.cruiseState.standstill
+                                                                          or (self.long_control_state == LongCtrlState.stopping and target <= 0.))):
+      self.long_control_state = LongCtrlState.stopping
+      accel = self.last_output_accel
+      if cs.softHoldActive:
+        accel = min(accel, self.CP.stopAccel)
+      elif accel > self.CP.stopAccel:
+        accel = min(accel, 0.) - DT_CTRL
+      self.reset()
+    else:
+      self.long_control_state = LongCtrlState.pid
+      self.pid.neg_limit, self.pid.pos_limit = limits
+      accel = self.pid.update(target - cs.aEgo, speed=cs.vEgo, feedforward=target, freeze_integrator=math.isfinite(propulsion_limit))
+    self.last_output_accel = min(float(np.clip(accel, *limits)), propulsion_limit)
+    jerk = plan.jTargetNow
+    if block_rising_jerk or max(accel, target) > propulsion_limit:
+      jerk = min(jerk, 0.)
+    return self.last_output_accel, min(target, propulsion_limit), jerk
+
   def update(self, active, CS, long_plan, accel_limits, t_since_plan, radarState, radar_valid=True, radar_age=0.0,
              *, lane_changing=False, curve_kph=math.inf):
 
@@ -240,6 +275,13 @@ class LongControl:
       propulsion_limit = self.queue_approach.limit(active, CS, radarState.leadOne, fresh_radar, self.last_output_accel)
     if hold_gas_release:
       propulsion_limit = 0.0
+
+    if self.auto_speed:
+      stale_plan = not 0. <= t_since_plan <= MAX_PLAN_AGE
+      if stale_plan:
+        propulsion_limit = 0.
+      return self._auto_speed_control(active, CS, long_plan, accel_limits, propulsion_limit,
+                                      block_rising_jerk=hold_gas_release or stale_plan)
 
     # Cover the post-change acceleration boost, but always use the live curve target.
     if not active:

@@ -73,3 +73,17 @@ def test_curvature_is_continuous_at_floor(action_functions):
   before = run_action(action_functions, 2.5 - 1e-8, .1).desiredCurvature
   after = run_action(action_functions, 2.5 + 1e-8, .1).desiredCurvature
   assert abs(after - before) < 1e-9
+
+
+@pytest.mark.parametrize('speed,accel,expected', [(.2, -.1, True), (.3, -.1, False), (0., .2, False), (0., .1, False)])
+def test_auto_speed_stop_uses_unsmoothed_action_without_changing_steering(action_functions, speed, accel, expected):
+  plan = np.zeros((1, ModelConstants.IDX_N, ModelConstants.PLAN_WIDTH))
+  model = {'plan': plan, 'action': np.array([[.1, accel]])}
+  prev = SimpleNamespace(desiredAcceleration=-1., desiredCurvature=.01, desiredVelocity=0.)
+  args = model, prev, .3, .55, speed, .3, .5
+  regular = action_functions.get_action_from_model(*args)
+  auto = action_functions.get_action_from_model(*args, auto_speed=True)
+  assert auto.shouldStop is expected
+  assert regular.shouldStop
+  assert auto.desiredAcceleration == regular.desiredAcceleration
+  assert auto.desiredCurvature == regular.desiredCurvature

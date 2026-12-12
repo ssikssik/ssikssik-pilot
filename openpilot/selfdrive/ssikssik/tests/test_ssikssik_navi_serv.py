@@ -445,8 +445,9 @@ def _navigation_service(monkeypatch, **values):
   return serv
 
 
+@pytest.mark.parametrize('auto_speed', [False, True])
 @pytest.mark.parametrize('mode, expected_source, expected_speed', [(0, 'road', 200), (1, 'vturn', 110), (2, 'route', 70), (3, 'route', 70)])
-def test_curve_selection_ignores_retired_model_speed(monkeypatch, mode, expected_source, expected_speed):
+def test_curve_selection_ignores_retired_model_speed(monkeypatch, mode, expected_source, expected_speed, auto_speed):
   serv = _navigation_service(monkeypatch, AutoCurveSpeedLowerLimit=20, TurnSpeedControlMode=mode, MapTurnSpeedFactor=100, ModelTurnSpeedFactor=80)
   monkeypatch.setattr(serv, '_update_ssikssik_navi', lambda _sm: False)
   monkeypatch.setattr(serv, 'update_nav_instruction', lambda _sm: None)
@@ -458,6 +459,13 @@ def test_curve_selection_ignores_retired_model_speed(monkeypatch, mode, expected
     alive = {'carState': False, 'selfdriveState': False, 'navInstruction': False}
 
   sm = SubMaster(modelV2=SimpleNamespace(meta=SimpleNamespace(modelTurnSpeed=16.)))
+  if auto_speed:
+    from openpilot.cereal import car
+    sm.alive = {**SubMaster.alive, 'carState': True, 'selfdriveState': True}
+    sm['carState'] = car.CarState.new_message(autoSpeed=True, vEgo=20.)
+    sm['selfdriveState'] = SimpleNamespace(distanceTraveled=0.)
+    if mode == 1:
+      expected_source, expected_speed = 'road', 200
   sent = {}
   pm = SimpleNamespace(send=lambda name, message: sent.update({name: message}))
   serv.update_navi('', sm, pm, 110., [], [], 70., 'gpsLocationExternal')
@@ -467,7 +475,7 @@ def test_curve_selection_ignores_retired_model_speed(monkeypatch, mode, expected
   serv.update_navi('', sm, pm, 125., [], [], 70., 'gpsLocationExternal')
   result = sent['carrotMan'].carrotMan
   assert result.desiredSource == expected_source
-  assert result.desiredSpeed == (125 if mode == 1 else expected_speed)
+  assert result.desiredSpeed == (125 if mode == 1 and not auto_speed else expected_speed)
 
 
 @pytest.fixture
