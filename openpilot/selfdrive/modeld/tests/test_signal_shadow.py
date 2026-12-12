@@ -123,17 +123,17 @@ def test_comparison_gate_skips_artifact_io_and_worker_start(enable_shadow, usbgp
   statement = next(n for n in ast.walk(tree) if isinstance(n, ast.Assign)
                    and any(isinstance(t, ast.Attribute) and t.attr == 'signal_shadow' for t in n.targets))
   reads, calls = [], []
-  def model_path(external):
-    reads.append(external)
-    return Path('/models/base.pkl')
+  def model_path():
+    reads.append('onnx')
+    return Path('/models/driving_supercombo.onnx')
   def optional(path):
     calls.append(path)
     return 'observer'
   model = SimpleNamespace()
   scope = {'self': model, 'enable_shadow': enable_shadow, 'usbgpu': usbgpu,
-           'modeld_pkl_path': model_path, 'ShadowClient': SimpleNamespace(optional=optional)}
+           'onnx_path': model_path, 'ShadowClient': SimpleNamespace(optional=optional)}
   exec(compile(ast.fix_missing_locations(ast.Module(body=[statement], type_ignores=[])), '<shadow gate>', 'exec'), scope)
   active = enable_shadow and not usbgpu
   assert model.signal_shadow == ('observer' if active else None)
-  assert reads == ([False] if active else [])
+  assert reads == (['onnx'] if active else [])
   assert calls == ([Path('/models/driving_supercombo.onnx')] if active else [])
