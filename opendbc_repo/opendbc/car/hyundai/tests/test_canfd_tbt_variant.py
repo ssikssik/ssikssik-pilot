@@ -1,6 +1,6 @@
 from binascii import crc_hqx
 
-from opendbc.can import CANPacker, CANParser
+from opendbc.can import CANDefine, CANPacker, CANParser
 from opendbc.can.dbc import DBC
 
 
@@ -41,3 +41,9 @@ def test_24_byte_tbt_variant_decodes_without_replacing_common_message():
   data[12] ^= 1
   assert not parser.update([(1_200_000_000, [(0x2A3, bytes(data), 2)])])
   assert values['TBT_DISTANCE_TURN_POINT'] == 350
+
+
+def test_ev4_stock_roundabout_display_codes():
+  codes = CANDefine('hyundai_canfd_navi_tbt_24').dv[0x2A3]['TBT_DISPLAY_TYPE']
+  for code in (0x61, 0x68, 0x6B):
+    assert codes[code] == f'EV4_STOCK_ROUNDABOUT_{code:02X}'

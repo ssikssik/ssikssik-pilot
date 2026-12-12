@@ -26,8 +26,7 @@ from openpilot.selfdrive.navigation.vehicle_navi_route import read_ramp_status, 
 
 STOCK_ROUNDABOUT_GUIDANCE = {
   0x43: ("right", {"ko": "회전교차로 출구", "en": "Roundabout exit", "zh": "环岛出口"}),
-  0x60: ("", {"ko": "회전교차로 진입", "en": "Enter roundabout", "zh": "进入环岛"}),
-  0x69: ("", {"ko": "회전교차로 진입", "en": "Enter roundabout", "zh": "进入环岛"}),
+  **dict.fromkeys((0x60, 0x61, 0x68, 0x69, 0x6B), ("", {"ko": "회전교차로 진입", "en": "Enter roundabout", "zh": "进入环岛"})),
 }
 ROUNDABOUT_GUIDANCE = {
   **STOCK_ROUNDABOUT_GUIDANCE,

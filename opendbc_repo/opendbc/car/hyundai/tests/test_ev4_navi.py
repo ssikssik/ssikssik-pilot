@@ -1330,22 +1330,46 @@ def test_ev4_tbt_overpass_right_exit_0x51_and_0x2c_direction(display_type, direc
   assert decoded['turn_info'] == expected_turn
 
 
-@pytest.mark.parametrize("approach", [0x60, 0x69])
-@pytest.mark.parametrize("exit_link,side,expected", [(6, 0, 10), (5, 0, 2), (6, 0xFFFF, 2)])
-def test_ev4_stock_roundabout_tbt_preserves_confirmed_exit(ev4, approach, exit_link, side, expected):
+@pytest.fixture
+def roundabout_tbt(ev4):
   state, parsers, packer = ev4
   parser = parsers[Bus.pt]
   state.controls_ready_count = 122
+  tbt_packer = CANPacker(carstate.CANFD_NAVI_TBT_DBC)
 
   def tbt(time_s, code, distance, link=5, source=0):
     receive(state, parsers, time_s, [
       _hda_lc_frame(packer, parser.bus, 50, link_class=link),
-      CANPacker(carstate.CANFD_NAVI_TBT_DBC).make_can_msg(carstate.CANFD_NAVI_TBT_MSG, parser.bus, {
+      tbt_packer.make_can_msg(carstate.CANFD_NAVI_TBT_MSG, parser.bus, {
         "TBT_DISPLAY_TYPE": code, "TBT_SIDE_STREET": source, "TBT_DISTANCE_TURN_POINT": distance,
       }),
     ])
     return output(state, parser).vehicleNaviTurnInfo
 
+  return state, tbt
+
+
+@pytest.mark.parametrize("approach,remaining,link,distance,expected", [
+  (0x61, 5, 0, 0, 10),  # 000003b9/35
+  (0x61, 0, 6, 20, 10),  # 000003b9/36
+  (0x61, 5, 6, 10, 10),  # 000003bc/33
+  (0x68, 5, 6, 50, 10),  # 000003c6/27
+  (0x6B, 5, 6, 20, 10),  # 000003bb/9
+  (0x61, 5, 0, 10, 2), (0x61, 10, 0, 0, 2), (0x61, 5, 5, 0, 2), (0x68, 5, 0, 0, 2),
+])
+def test_ev4_stock_roundabout_exit_transitions(roundabout_tbt, approach, remaining, link, distance, expected):
+  _, tbt = roundabout_tbt
+  assert tbt(1.0, approach, remaining, 5) == 10
+  assert tbt(1.2, 0x43, distance, link) == expected
+  assert tbt(1.4, 0x43, distance, link) == expected
+  assert tbt(1.6, 0x43, 0, link) == expected
+  assert tbt(1.8, 0x43, 10, link) == 2
+
+
+@pytest.mark.parametrize("approach", [0x60, 0x61, 0x68, 0x69, 0x6B])
+@pytest.mark.parametrize("exit_link,side,expected", [(6, 0, 10), (5, 0, 2), (6, 0xFFFF, 2)])
+def test_ev4_stock_roundabout_tbt_preserves_confirmed_exit(roundabout_tbt, approach, exit_link, side, expected):
+  state, tbt = roundabout_tbt
   assert tbt(1.0, approach, 700, source=0xFFFF) == -1
   assert tbt(1.2, approach, 700) == 10
   assert tbt(1.4, approach, 5) == 10

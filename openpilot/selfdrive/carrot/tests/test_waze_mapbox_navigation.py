@@ -114,12 +114,12 @@ def test_freeway_fork_left_staying_on_mainline_does_not_slow(navigation, turn, j
 
 
 @pytest.mark.parametrize('code, modifier', [(0x44, 'right'), (0x45, 'left'), (0x66, ''),
-                                           (0x43, 'right'), (0x60, ''), (0x69, '')])
+                                           (0x43, 'right'), (0x60, ''), (0x61, ''), (0x68, ''), (0x69, ''), (0x6B, '')])
 def test_roundabout_guidance_does_not_enable_atc(navigation, code, modifier):
   serv, sm, values, update = navigation
   values['VehicleNaviRouteDrive'] = 1
   sm.alive['navInstruction'] = sm.valid['navInstruction'] = False
-  if code in (0x43, 0x60, 0x69):
+  if code in (0x43, 0x60, 0x61, 0x68, 0x69, 0x6B):
     sm['carState'].vehicleNaviTurnInfo = 2
     sm['carState'].vehicleNaviTurnDisplayType = 0x43
     sm['carState'].vehicleNaviTurnDistance = 15

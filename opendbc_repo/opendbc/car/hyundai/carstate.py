@@ -112,7 +112,7 @@ VEHICLE_NAVI_TBT_CARPLAY_FINAL_DISTANCE_M = 10  # 3eb: final meters of the prece
 # The new maneuver icon can arrive 15–76 ms before its distance in recorded CarPlay TMap frames.
 VEHICLE_NAVI_TBT_CARPLAY_TRANSITION_CONFIRM_NS = 150_000_000
 VEHICLE_NAVI_TBT_INACTIVE_TYPES = (0x00, 0x02, 0x03, 0x08, 0x09)
-VEHICLE_NAVI_STOCK_ROUNDABOUT_TYPES = (0x60, 0x69)
+VEHICLE_NAVI_STOCK_ROUNDABOUT_TYPES = (0x60, 0x61, 0x68, 0x69, 0x6B)
 VEHICLE_NAVI_ROUNDABOUT_LINK_CLASS = 6
 VEHICLE_NAVI_ROUNDABOUT_ENTRY_MAX_M = 35.0
 VEHICLE_NAVI_ROUNDABOUT_EXIT_MAX_M = 60.0
@@ -2107,12 +2107,16 @@ class CarState(CarStateBase):
     if previous is not None and previous[3] != decoded["carplay"]:
       previous = None
     if not decoded["carplay"] and decoded["display_type"] == 0x43 and previous is not None and previous[0] == 10:
-      # EV4 000003ac: stock guidance switches from 0x60/0x69 to a short 0x43 at the roundabout entry.
+      # Stock EV4 switches from an approach icon to a short 0x43 at the roundabout entry.
       # Keep the same exit guidance through the link-class transition. A distance jump starts a new turn.
       entering = (previous[1] in VEHICLE_NAVI_STOCK_ROUNDABOUT_TYPES and
                   previous[2] <= VEHICLE_NAVI_ROUNDABOUT_ENTRY_MAX_M and link_class == VEHICLE_NAVI_ROUNDABOUT_LINK_CLASS)
-      exiting = previous[1] == 0x43 and raw_dist < previous[2] + VEHICLE_NAVI_ROUNDABOUT_NEW_TURN_JUMP_M
-      if raw_dist <= VEHICLE_NAVI_ROUNDABOUT_EXIT_MAX_M and (entering or exiting):
+      # EV4 000003b9/35: 0x61 at 5 m ended with repeated 0x43 at 0 m on an unclassified link.
+      # A positive distance after zero starts a separate maneuver, even below the usual jump threshold.
+      zero_exit = previous[1] == 0x61 and previous[2] <= 5 and link_class == 0 and raw_dist == 0
+      exiting = (previous[1] == 0x43 and (previous[2] > 0 or raw_dist == 0) and
+                 raw_dist < previous[2] + VEHICLE_NAVI_ROUNDABOUT_NEW_TURN_JUMP_M)
+      if raw_dist <= VEHICLE_NAVI_ROUNDABOUT_EXIT_MAX_M and (entering or zero_exit or exiting):
         decoded["turn_info"] = 10
     key = (decoded["turn_info"], decoded["display_type"], int(round(raw_dist)), decoded["carplay"])
     if key != previous:
