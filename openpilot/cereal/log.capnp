@@ -2601,6 +2601,13 @@ struct NavInstruction {
   }
 }
 
+# Only an observation about the stock map, never a steering or route request.
+struct NavMissingBranch {
+  routeId @0 :UInt64;
+  mapMonoTime @1 :UInt64;
+  turnInfo @2 :UInt8; # same as CarState.vehicleNaviTurnInfo
+}
+
 struct NavRoute {
   coordinates @0 :List(Coordinate);
   carrotRouteId @1 :UInt64;  # stable across route heartbeats; changes on source/geometry replacement
@@ -2749,6 +2756,7 @@ struct Event {
     # navigation
     navInstruction @82 :NavInstruction;
     navRoute @83 :NavRoute;
+    navMissingBranch @156 :NavMissingBranch;
     navThumbnail @84: Thumbnail;
     mapRenderState @105: MapRenderState;
 

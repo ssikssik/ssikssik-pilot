@@ -252,11 +252,16 @@ class TestFrames(unittest.TestCase):
     inputs = {"desire_pulse": np.zeros(8), "action_t": [0., 1.], "traffic_convention": [1., 0.]}
     turn = np.zeros(47, dtype=np.float32)
     turn[10], turn[-1] = 1., 1.25
-    for extra, expected in [({"navigation": turn, "nav_map": self.map}, 16), ({}, 0)]:
+    blank = np.zeros((256, 256), dtype=np.uint8)
+    for extra, expected in [({"navigation": turn, "nav_map": self.map}, 16),
+                            ({"navigation": turn, "nav_map": blank}, 16),
+                            ({"nav_map": blank}, 32), ({}, 0)]:
       state.prepare(frames, transforms, {**inputs, **extra})
       state.send()
       parts = self.tx.send.call_args.args[2]
-      np.testing.assert_array_equal(np.frombuffer(parts[2], dtype=np.float32)[12:], turn if expected else np.zeros(47))
+      np.testing.assert_array_equal(np.frombuffer(parts[2], dtype=np.float32)[12:], extra.get("navigation", np.zeros(47)))
+      if extra.get("nav_map") is blank and expected == 16:
+        self.assertEqual(bytes(parts[-1]), bytes(65536))
       self.assertEqual(P.unpack_infer_req(parts[0])[1] & 48, expected)
 
   def test_capability_required(self):

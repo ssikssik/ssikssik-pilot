@@ -2065,6 +2065,7 @@ class CarState(CarStateBase):
   def _update_vehicle_navi_tbt(self, cp, ret, link_class):
     # Other CAN-FD models can carry the same ECAN TBT protocol. Keep its
     # optional receiver separate from their existing 32-byte camera DBC.
+    ret.vehicleNaviStockTbtMonoTime = 0
     dedicated = getattr(self, "vehicle_navi_tbt_parser", None)
     if dedicated is not None:
       cp = dedicated
@@ -2102,6 +2103,8 @@ class CarState(CarStateBase):
       return pending
     ret.vehicleNaviTurnDistanceUnconfirmed = (self.vehicleNaviCarPlayTbtKey is not None and
                                               self.vehicleNaviCarPlayTurnDistanceUnconfirmed)
+    if not decoded["carplay"]:
+      ret.vehicleNaviStockTbtMonoTime = ts
     raw_dist = decoded["dist_m"]
     previous = self.vehicleNaviTbtAnchorKey
     if previous is not None and previous[3] != decoded["carplay"]:

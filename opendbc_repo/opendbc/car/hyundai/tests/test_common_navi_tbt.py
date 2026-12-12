@@ -38,6 +38,7 @@ def test_common_tbt_requires_protocol_and_freshness(monkeypatch, model, fault):
   state._update_vehicle_navi_tbt(parsers[Bus.pt], ret, 5)
   assert ret.vehicleNaviTurnInfo == (1 if fault is None else -1)
   assert ret.vehicleNaviAvailable == (fault is None)
+  assert ret.vehicleNaviStockTbtMonoTime == (1_000_000_000 if fault is None else 0)
   assert receiver.can_valid  # Optional navigation never faults vehicle control.
 
 
@@ -48,3 +49,16 @@ def test_common_tbt_factory_without_carstate(monkeypatch, model):
   assert standalone[Bus.navi].bus == parsers[Bus.navi].bus
   assert standalone[Bus.navi].dbc_name == CANFD_NAVI_TBT_DBC
   assert standalone[Bus.pt].dbc.addr_to_msg[0x2A3].size == 32
+
+
+def test_projected_turn_does_not_prove_stock_map_provenance(monkeypatch):
+  state, parsers = _make_real_canfd_navi(monkeypatch, CAR.KIA_EV6)
+  receiver = parsers[Bus.navi]
+  ret = SimpleNamespace(vehicleNaviTurnInfo=-1, vehicleNaviAvailable=False, vEgo=0.)
+  packer = CANPacker(CANFD_NAVI_TBT_DBC)
+  for ts, side in [(1_000_000_000, 0), (1_200_000_000, 0xffff)]:
+    frame = packer.make_can_msg(CANFD_NAVI_TBT_MSG, receiver.bus,
+      {'TBT_DISPLAY_TYPE': 0x43, 'TBT_DISTANCE_TURN_POINT': 20, 'TBT_SIDE_STREET': side})
+    receiver.update([(ts, [frame])])
+    state._update_vehicle_navi_tbt(parsers[Bus.pt], ret, 5)
+    assert ret.vehicleNaviStockTbtMonoTime == (ts if not side else 0)

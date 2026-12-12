@@ -89,6 +89,7 @@ _services: dict[str, tuple] = {
   "uploaderState": (True, 0., 1),
   "navInstruction": (True, 1., 10),
   "navRoute": (True, 0.),
+  "navMissingBranch": (True, 0.),
   "navRouteNavd": (True, 0.),
   "navThumbnail": (True, 0.),
   "mapRenderState": (True, 2., 1.),

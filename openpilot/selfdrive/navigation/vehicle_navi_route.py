@@ -189,6 +189,7 @@ class _LocalRoadGraph:
     self.edges: list[_Edge] = []
     self.outgoing: list[list[int]] = []
     self.incoming: list[list[int]] = []
+    self.turn_candidates = False
     self._build(polylines)
 
   def _build(self, polylines: list[tuple[np.ndarray, Road]]):
@@ -459,6 +460,24 @@ class _LocalRoadGraph:
       cur = nxt
     return pts
 
+  def isolated_street(self, edge: _Edge, projection: np.ndarray, distance: float) -> bool:
+    # Only a plain, unbranched surface street can report missing geometry.
+    # Any nearby second road (including one-way or grade-separated) vetoes it.
+    if edge.rank != 1 or edge.is_minor or edge.is_link or edge.level or np.linalg.norm(projection) > 5.0:
+      return False
+    # A bend already explained by the mapped street is not a new branch.
+    for other in self.edges:
+      delta = other.p1 - other.p0
+      t = min(1., max(0., -float(other.p0 @ delta) / other.length**2))
+      if np.linalg.norm(other.p0 + t * delta) > distance + 20.:
+        continue
+      if other.polyline != edge.polyline:
+        return False
+      angle = abs(angle_diff_deg(edge.heading, other.heading))
+      if min(angle, 180. - angle) > 20.:
+        return False
+    return True
+
   def _through_bend(self, edge: _Edge, visited: set[int]) -> _Edge | None:
     # A sharp shape point may precede the announced junction. Require a single
     # continuation of the same tile line, with no other approach or exit.
@@ -535,6 +554,7 @@ class _LocalRoadGraph:
       dist_to_v += nxt.length
       cur = nxt
 
+    self.turn_candidates = bool(candidates)
     if best_choice is None:
       return None
     if any(index != best_choice[1].idx and score <= best_score + TURN_SCORE_MARGIN for score, index in candidates):
@@ -712,6 +732,7 @@ class VehicleNaviRouteSynthesizer:
     self.turn_status: dict | None = None
     self.ramp_status: dict | None = None
     self.last_failure: str | None = None
+    self.missing_branch = 0
 
   def reset(self):
     self._locked = None
@@ -719,6 +740,7 @@ class VehicleNaviRouteSynthesizer:
     self.turn_status = None
     self.ramp_status = None
     self.last_failure = None
+    self.missing_branch = 0
 
   def _update_ramp_status(self, curves: list[tuple[float, float]], progress: float, now: float):
     ahead = [[round(s_route - progress, 1), round(radius, 1)] for s_route, radius in curves if s_route - progress > -20.0]
@@ -794,6 +816,7 @@ class VehicleNaviRouteSynthesizer:
 
   def synthesize(self, gps, nav_instruction, renderer: MapRenderer,
                  now: float | None = None) -> tuple[np.ndarray, tuple[float, float, float]] | None:
+    self.missing_branch = 0
     if gps is None or renderer is None:
       self.reset()
       return None
@@ -871,6 +894,8 @@ class VehicleNaviRouteSynthesizer:
         fwd_pts, junction_pt = turn_res
       elif mdist <= TURN_FAIL_CLOSED_M:
         # Never draw a misleading straight route through an imminent unmatched turn.
+        if spec.ordinary_turn and 0 < mdist <= 25 and not graph.turn_candidates and graph.isolated_street(edge, ego_proj, mdist):
+          self.missing_branch = 2 if spec.ideal_angle > 0 else 1
         self.last_failure = 'unmatched_turn'
         return None
       else:

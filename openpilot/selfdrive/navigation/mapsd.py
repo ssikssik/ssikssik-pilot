@@ -86,6 +86,7 @@ def main():
       os.sched_setaffinity(0, allowed)
     os.nice(15)
   sm = messaging.SubMaster(['carrotMan', 'carrotNavi', 'gpsLocation', 'gpsLocationExternal', 'navRoute', 'navInstructionCarrot', 'carState'])
+  pm = messaging.PubMaster(['navMissingBranch'])
   position = ParkedPosition()
   server = VisionIpcServer('mapsd')
   server.create_buffers_with_sizes(VisionStreamType.VISION_STREAM_MAP, 4, SIZE, SIZE, SIZE * SIZE, SIZE, SIZE * SIZE)
@@ -173,6 +174,7 @@ def main():
         started, cpu_started = time.monotonic(), time.process_time()
         image.fill(0)
         valid = False
+        missing_branch = 0
         reason = ('idle' if not demand else 'route' if (tracker is None and not stock_navi_mode)
                   else 'position' if gps is None else 'instruction' if not fresh_tbt else 'tiles')
         rendered_route_points = len(route)
@@ -196,6 +198,7 @@ def main():
                 rendered_route_points = len(render_route)
               else:
                 render_route, pose = None, None
+                missing_branch = synthesizer.missing_branch
             # Fetch only the current view; do not prefetch a whole country/route.
             if pose is not None and render_route is not None:
               lon, lat, bearing = pose
@@ -231,6 +234,12 @@ def main():
         # Timestamp at render START prevents a slow tile request looking fresh.
         server.send(VisionStreamType.VISION_STREAM_MAP, image.tobytes(), rk.frame,
                     route_id, int(started * 1e9))
+        if missing_branch and reason == 'route_match' and finished - started < .5:
+          event = messaging.new_message('navMissingBranch', valid=True)
+          event.navMissingBranch.routeId = route_id
+          event.navMissingBranch.mapMonoTime = int(started * 1e9)
+          event.navMissingBranch.turnInfo = missing_branch
+          pm.send('navMissingBranch', event)
         if finished >= next_preview:
           write_preview(image, reason=reason)
           next_preview = finished + .5

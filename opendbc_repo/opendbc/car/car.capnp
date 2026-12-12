@@ -333,6 +333,8 @@ struct CarState {
   citySignalSentRequest @149 :UInt64; # recent matching SPAS request, independent of lamp confirmation
   vehicleNaviTurnSource @147 :UInt8; # 0 unavailable/older producer, 1 explicit TBT, 2 ADASIS receiver (including inactive)
 
+  vehicleNaviStockTbtMonoTime @150 :UInt64; # accepted native 24-byte TBT receipt, zero for projected or unavailable guidance
+
   struct VehicleNaviExitPoint {
     source @0 :UInt8; # 1 stub (0x09A/0x4B5 branch point), 2 taper (0x094 ptype 16 lane zone start)
     side @1 :UInt8; # stubs: 0 unknown, 1 left, 2 right; tapers: 0
