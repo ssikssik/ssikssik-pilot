@@ -15,7 +15,7 @@ from openpilot.selfdrive.car.voice_indicator import set_lane_change_blinkers
 from openpilot.selfdrive.selfdrived.vehicle_faults import inhibit_faulted_controls
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.interfaces import CarInterfaceBase
-from openpilot.selfdrive.controls.lib.drive_helpers import CameraOffsetCorrector, ClampSteerCorrector, EntryLeadCorrector, LaneCenterCorrector, clip_curvature, get_lag_adjusted_curvature, laneless_curvature_smooth_tau, read_lat_accel_limits
+from openpilot.selfdrive.controls.lib.drive_helpers import CameraOffsetCorrector, ClampSteerCorrector, EntryLeadCorrector, LaneCenterCorrector, clip_curvature, laneless_curvature_smooth_tau, read_lat_accel_limits
 from openpilot.selfdrive.controls.lib.early_route_turn import EarlyRouteTurn
 from openpilot.selfdrive.controls.lib.latcontrol import MIN_LATERAL_CONTROL_SPEED
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
@@ -37,7 +37,7 @@ def control_fixture():
         'LaneChangeDirection': log.LaneChangeDirection, 'ACTUATOR_FIELDS': tuple(car.CarControl.Actuators.schema.fields),
         'clip_curvature': clip_curvature, 'read_lat_accel_limits': read_lat_accel_limits,
         'laneless_curvature_smooth_tau': laneless_curvature_smooth_tau,
-        'get_carrot_man': lambda sm: None, 'get_lag_adjusted_curvature': get_lag_adjusted_curvature,
+        'get_carrot_man': lambda sm: None,
         'resolve_vehicle_model_steer_ratio': resolve_vehicle_model_steer_ratio,
         'lateral_vehicle_parameters': lateral_vehicle_parameters,
         'set_lane_change_blinkers': set_lane_change_blinkers,
@@ -146,7 +146,7 @@ def test_normal_torque_reset_preserves_existing_integral_and_nn_history():
 
 @pytest.mark.parametrize('meb', [False, True])
 @pytest.mark.parametrize('active,lane,points', [(False, True, True), (True, False, True), (True, True, False), (True, True, True)])
-def test_lane_tuning_reads_only_when_used_and_remains_live(active, lane, points, meb):
+def test_legacy_lane_plan_does_not_select_lane_steering(active, lane, points, meb):
   control, step = control_fixture()
   control.lateral_startup.ready = True
   control.is_vw_meb = meb
@@ -166,7 +166,7 @@ def test_lane_tuning_reads_only_when_used_and_remains_live(active, lane, points,
     reads.clear()
     step()
     for key in ('LatSmoothSec', 'SteerActuatorDelay'):
-      assert reads.count(key) == int(active and lane and points)
+      assert key not in reads
     assert 'SteerRatioRate' in reads and 'CustomSR' in reads
 
 

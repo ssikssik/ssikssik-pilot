@@ -1,4 +1,4 @@
-"""Exercise the production planner's mode routing without the native MPC/IPC backend."""
+"""Exercise the production planner's model path without the native MPC/IPC backend."""
 
 import ast
 from pathlib import Path
@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import numpy as np
 
 from openpilot.selfdrive.controls.lib.lane_avoidance import LaneAvoidance
-from openpilot.selfdrive.controls.lib.lane_model_speed import LaneModelSpeedGuard
 from opendbc.car.lateral_geometry import LateralGeometry
 
 
@@ -37,8 +36,8 @@ class StubLanePlanner:
   def parse_model(self, md):
     pass
 
-  def get_d_path(self, cs, speed, t, path, curve_speed):
-    return path, self.lanefull_mode
+  def update_lane_geometry(self, speed):
+    pass
 
   def apply_min_distance_clamp(self, path, speed):
     return path
@@ -60,15 +59,16 @@ def make_planner(cp=None):
     'Params': lambda: params,
     'LateralMpc': StubMpc,
     'LanePlanner': StubLanePlanner,
-    'LaneModelSpeedGuard': LaneModelSpeedGuard,
     'LateralGeometry': LateralGeometry,
     'time': SimpleNamespace(monotonic=lambda: 0),
     'log': SimpleNamespace(Desire=SimpleNamespace(none=0)),
     'messaging': SimpleNamespace(new_message=lambda _: SimpleNamespace(
-      lateralPlan=SimpleNamespace(laneAvoidance=SimpleNamespace(), position=SimpleNamespace()),
+      lateralPlan=SimpleNamespace(useLaneLines=False, laneAvoidance=SimpleNamespace(), position=SimpleNamespace()),
     )),
-    'yaw_from_path_no_scipy': lambda *a, **k: (np.zeros(33), np.zeros(33)),
   }
+  for node in tree.body:
+    if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id.endswith('_COST'):
+      namespace[node.targets[0].id] = ast.literal_eval(node.value)
   exec(
     compile(ast.Module(body=[n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'LateralPlanner'], type_ignores=[]), str(source), 'exec'),
     namespace,
@@ -77,7 +77,7 @@ def make_planner(cp=None):
   return namespace['LateralPlanner'](cp)
 
 
-def inputs(speed=30.0, start=30.0, end=30.0, lane_speed=1):
+def inputs(speed=30.0, start=30.0, end=30.0):
   model = SimpleNamespace(
     position=SimpleNamespace(x=np.linspace(0, 300, 33), y=np.zeros(33), z=np.zeros(33), t=np.linspace(0, 10, 33)),
     orientation=SimpleNamespace(x=np.zeros(33), z=np.zeros(33)),
@@ -88,7 +88,7 @@ def inputs(speed=30.0, start=30.0, end=30.0, lane_speed=1):
   )
   return {
     'modelV2': model,
-    'carState': SimpleNamespace(vEgo=speed, useLaneLineSpeed=lane_speed),
+    'carState': SimpleNamespace(vEgo=speed),
     'controlsState': SimpleNamespace(curvature=0.0),
     'liveParameters': SimpleNamespace(centerToFrontRatio=0.0),
     'carrotMan': SimpleNamespace(vTurnSpeed=200),
@@ -97,45 +97,9 @@ def inputs(speed=30.0, start=30.0, end=30.0, lane_speed=1):
 
 def update(planner, sm):
   planner.update(sm, SimpleNamespace(atc_active=False))
-  return planner.lanelines_active
 
 
-def test_actual_planner_immediately_routes_mismatched_speed_to_laneless():
-  planner = make_planner()
-  for _ in range(21):
-    update(planner, inputs())
-  assert planner.lanelines_active
-  assert not update(planner, inputs(29.04, 9.93, 12.09))
-  # The fix changes eligibility, not model geometry, MPC speed or actuator limits.
-  assert planner.v_plan[0] == 9.93
-  for _ in range(20):
-    assert not update(planner, inputs())
-  assert update(planner, inputs())
-
-
-def test_original_deceleration_and_explicit_laneless_remain_effective():
-  planner = make_planner()
-  for _ in range(30):
-    assert not update(planner, inputs(lane_speed=0))
-  for _ in range(30):
-    update(planner, inputs())
-  assert planner.lanelines_active
-  assert not update(planner, inputs(30, 30, 15))
-
-
-def test_missing_model_speed_cannot_reuse_lane_mode_eligibility():
-  planner = make_planner()
-  for _ in range(21):
-    update(planner, inputs())
-  sm = inputs()
-  sm['modelV2'].velocity.x = []
-  assert not update(planner, sm)
-  for _ in range(20):
-    assert not update(planner, inputs())
-  assert update(planner, inputs())
-
-
-def test_experimental_diagnostic_preserves_published_lane_mode_path():
+def test_experimental_diagnostic_preserves_published_model_path():
   class PlannerMessages(dict):
     logMonoTime = {'modelV2': 123}
 
@@ -157,7 +121,8 @@ def test_experimental_diagnostic_preserves_published_lane_mode_path():
   planner.publish(sm, pm, carrot, candidate, apply_avoidance=True)
 
   baseline, shadow, experimental = published
-  assert baseline.useLaneLines and shadow.useLaneLines and experimental.useLaneLines
+  assert not any(msg.useLaneLines for msg in published)
+  np.testing.assert_allclose(planner.path_xyz[:, 1], -0.45 + planner.pathOffset)
   assert not shadow.laneAvoidance.applyEnabled
   assert experimental.laneAvoidance.applyEnabled
   assert experimental.laneAvoidance.approachStart == 5.0

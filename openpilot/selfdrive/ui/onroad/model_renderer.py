@@ -427,16 +427,12 @@ class ModelRenderer(Widget):
 
     self._carrot_show_path_mode_normal = 13
     self._carrot_show_path_color_normal = 14
-    self._carrot_show_path_mode_lane = 13
-    self._carrot_show_path_color_lane = 14
     self._carrot_show_path_color_cruise_off = 14
 
     self._carrot_show_path_mode = 13
     self._carrot_show_path_color = 14
     self._carrot_show_path_width = 1.0
-    self._carrot_active_lane_line = False
     self._carrot_long_active = False
-    self._carrot_use_lane_line_speed_apply = 0
     self._carrot_tire_trajectory = 0
 
     self._carrot_path_draw_seq = 0.0
@@ -501,8 +497,6 @@ class ModelRenderer(Widget):
 
     self._carrot_show_path_mode_normal = ui_state.params.get_int("ShowPathMode")
     self._carrot_show_path_color_normal = ui_state.params.get_int("ShowPathColor")
-    self._carrot_show_path_mode_lane = ui_state.params.get_int("ShowPathModeLane")
-    self._carrot_show_path_color_lane = ui_state.params.get_int("ShowPathColorLane")
     self._carrot_show_path_color_cruise_off = ui_state.params.get_int("ShowPathColorCruiseOff")
     self._carrot_tire_trajectory = ui_state.params.get_int("CarrotTireTrajectory")
     self._carrot_params_next_refresh_time = now + CARROT_PARAM_REFRESH_INTERVAL
@@ -998,6 +992,7 @@ class ModelRenderer(Widget):
       return
 
     model_position = self._path.raw_points
+    model_position = self._path.raw_points
     if model_position.shape[0] == 0:
       self._carrot_lane_barrier_vertices[0] = np.empty((0, 2), dtype=np.float32)
       self._carrot_lane_barrier_vertices[1] = np.empty((0, 2), dtype=np.float32)
@@ -1241,17 +1236,6 @@ class ModelRenderer(Widget):
     if not sm.valid['modelV2'] or not sm.valid['carState']:
       return False
 
-    self._carrot_active_lane_line = sm['controlsState'].activeLaneLine
-
-    if self._carrot_active_lane_line and sm.valid['lateralPlan']:
-      model_position = np.array([
-        sm['lateralPlan'].position.x,
-        sm['lateralPlan'].position.y,
-        sm['lateralPlan'].position.z,
-      ], dtype=np.float32).T
-    else:
-      model_position = self._path.raw_points
-
     if model_position.shape[0] == 0:
       return False
 
@@ -1261,12 +1245,8 @@ class ModelRenderer(Widget):
     max_idx = self._get_path_length_idx(model_position[:, 0], max_distance)
     self._carrot_long_active = sm['selfdriveState'].enabled
 
-    if self._carrot_active_lane_line:
-      self._carrot_show_path_mode = self._carrot_show_path_mode_lane
-      self._carrot_show_path_color = self._carrot_show_path_color_lane
-    else:
-      self._carrot_show_path_mode = self._carrot_show_path_mode_normal
-      self._carrot_show_path_color = self._carrot_show_path_color_normal
+    self._carrot_show_path_mode = self._carrot_show_path_mode_normal
+    self._carrot_show_path_color = self._carrot_show_path_color_normal
 
     if not self._carrot_long_active:
       self._carrot_show_path_color = self._carrot_show_path_color_cruise_off
@@ -1471,9 +1451,6 @@ class ModelRenderer(Widget):
     self._update_path_end_carrot(sm)
 
     car_state = sm['carState']
-    temp = int(car_state.useLaneLineSpeed)
-    if temp != self._carrot_use_lane_line_speed_apply:
-      self._carrot_use_lane_line_speed_apply = temp
 
     brake_valid = car_state.brakeLights
     radar_state = sm['radarState'] if sm.valid['radarState'] else None

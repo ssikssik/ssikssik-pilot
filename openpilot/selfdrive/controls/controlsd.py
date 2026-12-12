@@ -21,7 +21,7 @@ from opendbc.car.volkswagen.values import MEB_CURVATURE_PID_KP, MEB_CURVATURE_PI
 from openpilot.selfdrive.car.voice_indicator import set_lane_change_blinkers
 from openpilot.selfdrive.controls.lib.drive_helpers import (
   CameraOffsetCorrector, ClampSteerCorrector, EntryLeadCorrector, LaneCenterCorrector,
-  clip_curvature, get_lag_adjusted_curvature, is_volkswagen_meb, laneless_curvature_smooth_tau, read_lat_accel_limits,
+  clip_curvature, is_volkswagen_meb, laneless_curvature_smooth_tau, read_lat_accel_limits,
 )
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl, MIN_LATERAL_CONTROL_SPEED
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
@@ -217,14 +217,6 @@ class Controls:
 
     # Steering PID loop and lateral MPC
     lat_plan = self.sm['lateralPlan']
-    curve_speed_abs = abs(self.sm['carrotMan'].vTurnSpeed)
-    self.lanefull_mode_enabled = (lat_plan.useLaneLines and curve_speed_abs > self.params.get_int("UseLaneLineCurveSpeed"))
-    if CC.latActive and len(lat_plan.curvatures) > 0 and (lat_plan.useLaneLines if self.is_vw_meb else self.lanefull_mode_enabled):
-      lat_smooth_seconds = self.params.get_float("LatSmoothSec") * 0.01
-      steer_actuator_delay = self.params.get_float("SteerActuatorDelay") * 0.01
-      if steer_actuator_delay == 0.0:
-        steer_actuator_delay = self.sm['liveDelay'].lateralDelay
-    
     def smooth_value(val, prev_val, tau):
       alpha = 1 - np.exp(-DT_CTRL / tau) if tau > 0 else 1
       return alpha * val + (1 - alpha) * prev_val
@@ -236,26 +228,12 @@ class Controls:
                   for k in ('carState', 'modelV2', 'radarState', 'carrotMan'))
       model_curvature = self.early_route_turn.update(
         CS, self.sm['carrotMan'], model_v2, self.sm['radarState'],
-        active=CC.latActive and not self.lanefull_mode_enabled and fresh, stamp=self.sm.logMonoTime['modelV2'] * 1e-9)
+        active=CC.latActive and fresh, stamp=self.sm.logMonoTime['modelV2'] * 1e-9)
 
     if not CC.latActive:
       new_desired_curvature = self.curvature
     elif self.is_vw_meb:
-      # VW MEB(ID.4/ID.5): 기본은 레인리스(raw 모델곡률 = infiniteCable2 동일).
-      # carrot 횡플래너가 레인모드 활성(lat_plan.useLaneLines, UseLaneLineSpeed>0 & 차선감지)일 때만
-      # 차선기반 lateralPlan 경로를 쓴다(opt-in). 모델 경로 출렁임(차선넘나듦)을 차선 지오메트리로 보완.
-      if getattr(lat_plan, 'useLaneLines', False) and len(lat_plan.curvatures) > 0:
-        curvature = get_lag_adjusted_curvature(self.CP, CS.vEgo, lat_plan.psis, lat_plan.curvatures,
-                                               steer_actuator_delay + lat_smooth_seconds, lat_plan.distances)
-        new_desired_curvature = smooth_value(curvature, self.desired_curvature, lat_smooth_seconds)
-      else:
-        new_desired_curvature = float(model_v2.action.desiredCurvature)  # raw 모델곡률 (if2 기본과 동일)
-    elif self.lanefull_mode_enabled:
-      if len(lat_plan.curvatures) == 0:
-        new_desired_curvature = self.curvature
-      else:
-        curvature = get_lag_adjusted_curvature(self.CP, CS.vEgo, lat_plan.psis, lat_plan.curvatures, steer_actuator_delay + lat_smooth_seconds, lat_plan.distances)
-        new_desired_curvature = smooth_value(curvature, self.desired_curvature, lat_smooth_seconds)
+      new_desired_curvature = float(model_v2.action.desiredCurvature)
     else:
       # 레인리스: 모델 곡률에 최소거리 클램프 보정을 더한다. lateral planner의
       # 경로 클램프는 레인리스 조향에 닿지 않으므로 여기서 직접 보정한다.
@@ -351,7 +329,7 @@ class Controls:
     return CC, lac_log
 
   def lat_hud_state(self, lat_active, lac_log):
-    # cluster lane highlight: laneless / lane mode, angle error over the saturation threshold for 0.3 s, saturated
+    # cluster steering state, angle error over the saturation threshold for 0.3 s, saturated
     err = abs(getattr(lac_log, 'steeringAngleDesiredDeg', 0.) - getattr(lac_log, 'steeringAngleDeg', 0.))
     self.lat_err_frames = self.lat_err_frames + 1 if lat_active and err > STEER_ANGLE_SATURATION_THRESHOLD else 0
     if not lat_active:
@@ -360,7 +338,7 @@ class Controls:
       return 4
     if self.lat_err_frames >= int(0.3 / DT_CTRL):
       return 3
-    return 2 if self.lanefull_mode_enabled else 1
+    return 1
 
   def publish(self, CC, lac_log):
     CS = self.sm['carState']
@@ -544,13 +522,12 @@ class Controls:
     elif lat_tuning == 'torque':
       cs.lateralControlState.torqueState = lac_log
 
-    cs.activeLaneLine = self.lanefull_mode_enabled
     # 클램프 조향 보정 알림: 레인리스 분기에서 보정이 의미 있게 걸릴 때만
     # True. selfdrived가 이 플래그로 clampSteerActive 이벤트를 만들어
-    # prompt(띵) 사운드를 울린다. 레인풀/MEB/조향 비활성에서는 보정기가
+    # prompt(띵) 사운드를 울린다. MEB/조향 비활성에서는 보정기가
     # 돌지 않으므로 플래그를 강제로 내린다 (stale True 방지).
     cs.clampSteerActive = bool(self.clamp_steer_corrector.alert_active and CC.latActive and
-                               not self.is_vw_meb and not self.lanefull_mode_enabled)
+                               not self.is_vw_meb)
     self.pm.send('controlsState', dat)
 
     # carControl

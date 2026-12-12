@@ -62,15 +62,4 @@ def lateral_inputs_ready(sm, CS):
     return False
   if not math.isfinite(sm['modelV2'].action.desiredCurvature):
     return False
-  # The lane planner is an additional input when it requests lane-line use.
-  # A missing planner cannot supply this flag; model-only control still needs
-  # all of the common lateral inputs above.
-  if sm['lateralPlan'].useLaneLines:
-    plan = sm['lateralPlan']
-    if not service_ready(sm, 'lateralPlan') or not plan.mpcSolutionValid:
-      return False
-    if not (len(plan.psis) == len(plan.curvatures) == len(plan.distances) == 17):
-      return False
-    if not all(math.isfinite(x) for values in (plan.psis, plan.curvatures, plan.distances) for x in values):
-      return False
   return True

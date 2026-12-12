@@ -217,8 +217,6 @@ class FakeParams:
       "ShowRadarInfo": 0,
       "ShowPathMode": 9,
       "ShowPathColor": 20,
-      "ShowPathModeLane": 14,
-      "ShowPathColorLane": 20,
       "ShowPathColorCruiseOff": 19,
       "CarrotTireTrajectory": 1,
     }

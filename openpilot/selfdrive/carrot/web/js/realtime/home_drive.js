@@ -221,8 +221,6 @@ window.HomeDrive = (() => {
     ShowLaneInfo: 2,
     ShowPathMode: 0,
     ShowPathColor: 13,
-    ShowPathModeLane: 0,
-    ShowPathColorLane: 13,
     ShowPathColorCruiseOff: 19,
     ShowPathWidth: 100,
     ShowPlotMode: 0,
@@ -368,8 +366,6 @@ window.HomeDrive = (() => {
       pathStyle?.colorIndex ?? 0,
       paramsState.ShowPathMode,
       paramsState.ShowPathColor,
-      paramsState.ShowPathModeLane,
-      paramsState.ShowPathColorLane,
       paramsState.ShowPathColorCruiseOff,
       paramsState.ShowPathWidth,
       paramsState.ShowPathEnd,
@@ -1047,8 +1043,6 @@ window.HomeDrive = (() => {
       ShowLaneInfo: finiteParamNumber(source.ShowLaneInfo, fallback.ShowLaneInfo),
       ShowPathMode: finiteParamNumber(source.ShowPathMode, fallback.ShowPathMode),
       ShowPathColor: finiteParamNumber(source.ShowPathColor, fallback.ShowPathColor),
-      ShowPathModeLane: finiteParamNumber(source.ShowPathModeLane, fallback.ShowPathModeLane),
-      ShowPathColorLane: finiteParamNumber(source.ShowPathColorLane, fallback.ShowPathColorLane),
       ShowPathColorCruiseOff: finiteParamNumber(source.ShowPathColorCruiseOff, fallback.ShowPathColorCruiseOff),
       ShowPathWidth: finiteParamNumber(source.ShowPathWidth, fallback.ShowPathWidth),
       ShowPlotMode: finiteParamNumber(source.ShowPlotMode, fallback.ShowPlotMode),
@@ -1067,8 +1061,6 @@ window.HomeDrive = (() => {
       runtimeParams.ShowPathEnd != null ||
       runtimeParams.ShowPathMode != null ||
       runtimeParams.ShowPathColor != null ||
-      runtimeParams.ShowPathModeLane != null ||
-      runtimeParams.ShowPathColorLane != null ||
       runtimeParams.ShowLaneInfo != null ||
       runtimeParams.ShowRadarInfo != null ||
       runtimeParams.RadarLatFactor != null ||

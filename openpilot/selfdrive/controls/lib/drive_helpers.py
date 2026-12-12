@@ -7,7 +7,6 @@ from openpilot.cereal import log
 from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR
 from opendbc.car.vehicle_model import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.realtime import DT_CTRL, DT_MDL
-from openpilot.selfdrive.modeld.constants import ModelConstants
 from opendbc.car.volkswagen.values import VolkswagenFlags
 
 
@@ -37,47 +36,6 @@ def apply_deadzone(error, deadzone):
   else:
     error = 0.
   return error
-
-def get_lag_adjusted_curvature(CP, v_ego, psis, curvatures, steer_actuator_delay, distances):
-  if len(psis) != CONTROL_N:
-    psis = [0.0]*CONTROL_N
-    curvatures = [0.0]*CONTROL_N
-    distances = [0.0] * CONTROL_N
-  v_ego = max(MIN_SPEED, v_ego)
-
-  # TODO this needs more thought, use .2s extra for now to estimate other delays
-  delay = max(0.01, steer_actuator_delay)
-
-  # MPC can plan to turn the wheel and turn back before t_delay. This means
-  # in high delay cases some corrections never even get commanded. So just use
-  # psi to calculate a simple linearization of desired curvature
-  current_curvature_desired = curvatures[0]
-  delayed_curvature_desired = np.interp(delay, ModelConstants.T_IDXS[:CONTROL_N], curvatures)
-  future_curvature_desired = np.interp(1.2, ModelConstants.T_IDXS[:CONTROL_N], curvatures)
-
-  psi = np.interp(delay, ModelConstants.T_IDXS[:CONTROL_N], psis)
-
-  distance = max(np.interp(delay, ModelConstants.T_IDXS[:CONTROL_N], distances), 0.001)
-  #average_curvature_desired = psi / (v_ego * delay)
-
-  # curve -> straight or reverse curve
-  if v_ego > 5 and abs(current_curvature_desired) > 0.002 and \
-     (abs(future_curvature_desired) < 0.001 or np.sign(current_curvature_desired) != np.sign(future_curvature_desired)):
-    psis_damping = 0.2
-  else:
-    psis_damping = 1.0
-  #psi *= psis_damping
-
-
-  average_curvature_desired = psi / distance
-  desired_curvature = 2 * average_curvature_desired - current_curvature_desired
-
-  # This is the "desired rate of the setpoint" not an actual desired rate
-  max_curvature_rate = MAX_LATERAL_JERK / (v_ego**2) # inexact calculation, check https://github.com/commaai/openpilot/pull/24755
-  safe_desired_curvature = np.clip(desired_curvature,
-                                current_curvature_desired - max_curvature_rate * DT_MDL,
-                                current_curvature_desired + max_curvature_rate * DT_MDL)
-  return safe_desired_curvature
 
 def clamp(val, min_val, max_val):
   clamped_val = float(np.clip(val, min_val, max_val))

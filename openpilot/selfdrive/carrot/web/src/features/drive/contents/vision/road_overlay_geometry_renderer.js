@@ -223,7 +223,7 @@ export function createRoadOverlayGeometryRenderer(options = {}) {
       false,
     );
     const ribbon = geometry.smoothRibbon(
-      `path:${style?.laneMode ? "lane" : "model"}:${style?.mode ?? 0}`,
+      `path:model:${style?.mode ?? 0}`,
       rawRibbon,
       PATH_SMOOTH_TAU_MS,
     );

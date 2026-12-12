@@ -56,7 +56,6 @@ test("road overlay selects matching geometry and style without mixing user inten
   }, params);
   assert.equal(requestedOnly.selectedPath.pathSource, "modelV2");
   assert.equal(requestedOnly.pathStyle.mode, 1);
-  assert.equal(requestedOnly.pathStyle.laneMode, false);
 
   overlayState.lateralPlan.useLaneLines = true;
   const planned = policy.resolve(overlayState, {
@@ -64,7 +63,6 @@ test("road overlay selects matching geometry and style without mixing user inten
     lateralPlan: { useLaneLines: true },
     controlsState: { activeLaneLine: false },
   }, params);
-  assert.equal(planned.selectedPath.pathSource, "lateralPlan");
-  assert.equal(planned.pathStyle.mode, 2);
-  assert.equal(planned.pathStyle.laneMode, true);
+  assert.equal(planned.selectedPath.pathSource, "modelV2");
+  assert.equal(planned.pathStyle.mode, 1);
 });

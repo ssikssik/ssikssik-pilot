@@ -9,7 +9,7 @@ import pytest
 
 from openpilot.cereal import log
 from opendbc.car.lateral_geometry import LateralGeometry, requested_center_to_front_ratio
-from openpilot.selfdrive.controls.tests.test_lane_model_speed_planner import make_planner, inputs, update
+from openpilot.selfdrive.controls.tests.test_model_path_planner import make_planner, inputs, update
 from openpilot.selfdrive.controls.tests.test_lateral_startup_control import control_fixture
 
 

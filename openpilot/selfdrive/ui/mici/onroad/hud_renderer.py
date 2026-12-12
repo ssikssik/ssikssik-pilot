@@ -533,8 +533,7 @@ class HudRenderer(Widget):
       exclamation_pos_x = pos_x - self._txt_exclamation_point.width / 2 + wheel_txt.width / 2 + EXCLAMATION_POINT_SPACING
       exclamation_pos_y = pos_y - self._txt_exclamation_point.height / 2
       rl.draw_texture_ex(self._txt_exclamation_point, rl.Vector2(exclamation_pos_x, exclamation_pos_y), 0.0, 1.0, rl.WHITE)
-    # 속도패널 디버깅 모드거나 레인모드일 때 차선 이미지 추가
-    elif self._debug_speed_panel or bool(ui_state.sm['controlsState'].activeLaneLine):
+    elif self._debug_speed_panel:
       LANE_TOP_OFFSET = 3
       lane_pos_x = pos_x - self._txt_wheel_lane.width / 2
       lane_pos_y = pos_y - self._txt_wheel_lane.height / 2 - LANE_TOP_OFFSET
@@ -955,30 +954,7 @@ class HudRenderer(Widget):
       rl.WHITE,
     )
 
-    # 기존 레인모드/레인리스 출력 코드 제거
-    """
-    if self._debug_speed_panel:
-      active_lane_line = True
-    else:
-      active_lane_line = bool(ui_state.sm['controlsState'].activeLaneLine)
 
-    line1 = "lane"
-    line2 = "mode" if active_lane_line else "less"
-
-    lane_font = 26  # 원하면 22~30 사이로 조절
-    lane_color = rl.Color(255, 255, 255, 220)  # 흰색
-
-    lane_x = box_x + box_w + 80
-    lane_y1 = box_y + 2
-    lane_y2 = box_y + 2 + lane_font + 2
-
-    # 오른쪽 정렬(gear box 옆에 딱 붙게)
-    s1 = measure_text_cached(self._font_semi_bold, line1, lane_font)
-    s2 = measure_text_cached(self._font_semi_bold, line2, lane_font)
-
-    draw_text_ui_style(line1, lane_x - s1.x, lane_y1, lane_font, lane_color, font=self._font_display, border_width=1.0, shadow_offset=8.0, align="left_top", y_offset=0.0)
-    draw_text_ui_style(line2, lane_x - s2.x, lane_y2, lane_font, lane_color, font=self._font_display, border_width=1.0, shadow_offset=8.0, align="left_top", y_offset=0.0)
-    """
 
   def _get_driving_mode_text_and_color(self) -> tuple[str, rl.Color]:
     carState = ui_state.sm["carState"]

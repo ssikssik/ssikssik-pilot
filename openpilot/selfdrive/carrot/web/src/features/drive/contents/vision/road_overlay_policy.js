@@ -16,26 +16,13 @@ function firstFinite(values, fallback = 0) {
 
 export function createRoadOverlayPolicy(options = {}) {
   const hudModel = options.hudModel || DriveVisionHudModel;
-  if (!hudModel?.isLaneMode || !hudModel?.isLongActive) return null;
+  if (!hudModel?.isLongActive) return null;
 
   function resolve(overlayState, hudState, params = {}) {
-    // Geometry follows the actual planner result, never the requested mode
-    // alone. The HUD icon separately acknowledges requested/fallback state.
-    const laneModeState = hudModel.resolveLaneModeState?.(hudState);
-    const laneMode = laneModeState?.pathActive ?? hudModel.isLaneMode(hudState);
     const model = overlayState?.modelV2 || null;
-    const lateralPlan = overlayState?.lateralPlan || null;
-    const lanePath = lateralPlan?.position;
-    const hasLanePath = Array.isArray(lanePath?.x) && lanePath.x.length > 2;
-    const selectedPath = {
-      model,
-      pathData: laneMode && hasLanePath ? lanePath : model?.position || null,
-      pathSource: laneMode && hasLanePath ? "lateralPlan" : "modelV2",
-      laneMode,
-    };
-
-    let mode = finiteNumber(laneMode ? params.ShowPathModeLane : params.ShowPathMode, 0);
-    let colorIndex = finiteNumber(laneMode ? params.ShowPathColorLane : params.ShowPathColor, 13);
+    const selectedPath = { model, pathData: model?.position || null, pathSource: "modelV2" };
+    const mode = finiteNumber(params.ShowPathMode, 0);
+    let colorIndex = finiteNumber(params.ShowPathColor, 13);
     const isCruiseOff = !hudModel.isLongActive(overlayState);
 
     if (isCruiseOff) {
@@ -60,7 +47,6 @@ export function createRoadOverlayPolicy(options = {}) {
         ? "rgba(255, 76, 76, 0.96)"
         : "rgba(255, 255, 255, 0.92)",
       isCruiseOff,
-      laneMode,
     };
 
     return { selectedPath, pathStyle };

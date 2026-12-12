@@ -221,8 +221,6 @@ def make_remote_helper(action, enabled=False):
   helper.is_metric = True
   helper._cancel_button_mode = 0
   helper._lfa_button_mode = 0
-  helper.useLaneLineSpeed = 50
-  helper.useLaneLineSpeedApply = 0
   helper.bluetooth_commands = SimpleNamespace(read=lambda allowed: action if allowed else None)
   CS.canValid = CS.cruiseState.available = True
   CS.gearShifter = 'drive'
@@ -421,13 +419,12 @@ def test_remote_gap_long_cycles_driving_mode_without_changing_gap():
   assert values == {'MyDrivingMode': 1, 'LongitudinalPersonality': 2}
 
 
-def test_remote_lfa_short_and_long_follow_existing_distinct_handlers():
+def test_remote_lfa_short_remains_available_and_long_keeps_lateral_state():
   helper, CS, CC = make_remote_helper('lfaButton', enabled=True)
   helper._update_cruise_buttons(CS, CC, 80)
   assert helper._lat_enabled
   helper.bluetooth_commands = SimpleNamespace(read=lambda **_: 'lfaButtonLong')
   helper._update_cruise_buttons(CS, CC, 80)
-  assert helper.useLaneLineSpeedApply == 50
   assert helper._lat_enabled
 
 

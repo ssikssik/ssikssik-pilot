@@ -80,22 +80,14 @@ def test_invalid_car_state_is_rejected(field, value):
   assert not lateral_inputs_ready(sm, sm['carState'])
 
 
-def test_invalid_model_action_and_selected_lane_plan_are_rejected():
+def test_invalid_model_action_is_rejected_and_legacy_lane_plan_is_ignored():
   sm = Messages()
   sm['modelV2'].action.desiredCurvature = math.nan
   assert not lateral_inputs_ready(sm, sm['carState'])
   sm['modelV2'].action.desiredCurvature = 0.001
   sm['lateralPlan'].useLaneLines = True
-  assert not lateral_inputs_ready(sm, sm['carState'])
-  sm['lateralPlan'].mpcSolutionValid = True
-  for name in ('psis', 'curvatures', 'distances'):
-    setattr(sm['lateralPlan'], name, [0.0] * 17)
-  assert lateral_inputs_ready(sm, sm['carState'])
-  sm['lateralPlan'].curvatures[5] = math.nan
-  assert not lateral_inputs_ready(sm, sm['carState'])
-  sm['lateralPlan'].curvatures[5] = 0.0
   sm.alive['lateralPlan'] = False
-  assert not lateral_inputs_ready(sm, sm['carState'])
+  assert lateral_inputs_ready(sm, sm['carState'])
 
 
 def production_guard(path, predicate):
