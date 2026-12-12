@@ -1,6 +1,9 @@
 import asyncio
 import os
+import signal
 import sys
+import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -46,6 +49,7 @@ def launch_probe(folder, monkeypatch, uid=1037):
     patch.setenv("CARROT_UPLOAD_ROOT", str(folder))
     patch.setattr(sys, "argv", ["-c", "steps.append(('serve',))"])
     patch.setattr(sys, "path", sys.path.copy())
+    patch.setattr(signal, "signal", lambda *_: None)
     patch.setattr(os, "getresuid", lambda: (uid,) * 3, raising=False)
     for name in ("umask", "setgroups", "setgid", "setuid"):
       patch.setattr(os, name, fake_os(name))
@@ -79,13 +83,45 @@ def test_refuse_unsafe_owner_or_symlink(tmp_path, monkeypatch):
     launch_probe(tmp_path, monkeypatch)
 
 
-def test_write_error_prevents_listening(tmp_path, monkeypatch):
+def test_unrelated_io_error_prevents_listening(tmp_path, monkeypatch):
   def fail(*args, **kwargs):
-    raise PermissionError("not writable")
+    raise OSError("disk error")
 
-  monkeypatch.setattr("tempfile.NamedTemporaryFile", fail)
-  with pytest.raises(PermissionError, match="not writable"):
+  monkeypatch.setattr(tempfile, "NamedTemporaryFile", fail)
+  with pytest.raises(OSError, match="disk error"):
     launch_probe(tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("stage", ["routes", "main"])
+def test_permission_retry_without_container_restart(tmp_path, monkeypatch, capsys, stage):
+  attempts = []
+  mkdir = Path.mkdir
+  probe = tempfile.NamedTemporaryFile
+
+  def try_mkdir(path, *args, **kwargs):
+    if stage == "routes" and path.name == stage and len(attempts) < 2:
+      raise PermissionError(13, "Permission denied", str(path))
+    return mkdir(path, *args, **kwargs)
+
+  def try_write(*args, **kwargs):
+    if stage == "main" and kwargs["dir"].name == stage and len(attempts) < 2:
+      raise PermissionError(13, "Permission denied", str(kwargs["dir"]))
+    return probe(*args, **kwargs)
+
+  def retry(seconds):
+    attempts.append(seconds)
+    assert len(attempts) <= 2
+
+  monkeypatch.setattr(Path, "mkdir", try_mkdir)
+  monkeypatch.setattr(tempfile, "NamedTemporaryFile", try_write)
+  monkeypatch.setattr(time, "sleep", retry)
+  steps = launch_probe(tmp_path, monkeypatch)
+  assert attempts == [15, 15]
+  assert steps.count(("serve",)) == steps.count(("setuid", 1037)) == 1
+  output = capsys.readouterr().out
+  assert output.count("쓰기 권한 대기 중") == 1
+  assert f"/{stage} " in output and "direct storage ready" in output
+  assert not list(tmp_path.rglob(".ssikssik-check-*"))
 
 
 def test_uploads_go_directly_to_file_station(tmp_path):

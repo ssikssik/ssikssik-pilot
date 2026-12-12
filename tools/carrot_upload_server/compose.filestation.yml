@@ -124,8 +124,29 @@ services:
       - -IBu
       - -c
       - |
-        import os, sys, tempfile
+        import os, signal, sys, tempfile, time
         from pathlib import Path
+
+        def wait_for_folders(root):
+            last_error = None
+            while True:
+                try:
+                    for name in ('routes', 'main'):
+                        folder = root / name
+                        if folder.is_symlink():
+                            raise RuntimeError('Unexpected symlink: ' + name)
+                        folder.mkdir(mode=0o700, exist_ok=True)
+                        with tempfile.NamedTemporaryFile(dir=folder, prefix='.ssikssik-check-') as probe:
+                            probe.write(b'ok')
+                            probe.flush()
+                            os.fsync(probe.fileno())
+                    return
+                except PermissionError:
+                    if last_error != folder:
+                        print(f'File Station: {folder} 쓰기 권한 대기 중. logs 소유자(UID {os.geteuid()})에게 '
+                              '이 폴더와 하위 폴더 및 파일의 읽기·쓰기를 허용하세요. 15초마다 다시 확인합니다.')
+                        last_error = folder
+                    time.sleep(15)
 
         def start():
             root = Path(os.environ['CARROT_UPLOAD_ROOT'])
@@ -138,15 +159,9 @@ services:
             os.setuid(owner.st_uid)
             if os.getresuid() != (owner.st_uid,) * 3:
                 raise RuntimeError('Could not drop privileges')
-            for name in ('routes', 'main'):
-                folder = root / name
-                if folder.is_symlink():
-                    raise RuntimeError('Unexpected symlink: ' + name)
-                folder.mkdir(mode=0o700, exist_ok=True)
-                with tempfile.NamedTemporaryFile(dir=folder, prefix='.ssikssik-check-') as probe:
-                    probe.write(b'ok')
-                    probe.flush()
-                    os.fsync(probe.fileno())
+            # Handle a DSM stop while waiting as PID 1. aiohttp takes over on startup.
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+            wait_for_folders(root)
             print('File Station direct storage ready: routes, main')
             sys.path.insert(0, '/packages/lib')
             exec(compile(sys.argv[1], 'server.py', 'exec'), globals())

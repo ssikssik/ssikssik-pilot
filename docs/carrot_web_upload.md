@@ -58,7 +58,11 @@ single-file editor. The packaging test checks it against the Python source.
 1. In File Station, check that `docker/ssikssik-upload/logs` exists, belongs
    to a regular DSM user and is private. The receiver needs write access.
    A root-owned or anonymous directory fails startup. Leave existing files
-   and permissions in place.
+   in place. Folder ownership alone may not grant access through a DSM ACL.
+   In File Station check Properties > Permission on `logs`. Allow its owner
+   read/write access on this folder, its subfolders and files. The process
+   does not inherit the DSM user's supplementary groups. Avoid granting
+   access to Everyone or changing the entire docker share.
 2. If the old `ssikssik-files` copy project is installed, stop it and
    disable its automatic restart. Wait for active uploads to finish.
 3. Edit the existing **ssikssik-upload** project's YAML and redeploy it
@@ -69,6 +73,10 @@ single-file editor. The packaging test checks it against the Python source.
    drops privileges to the folder owner before importing the server. It
    tests writes under `routes` and `main` before accepting traffic. Check
    its log for `File Station direct storage ready` and the listening port.
+   If the probe gets permission denied, the receiver stays offline and
+   retries every 15 seconds in the same process. The proxy may return 502
+   while it waits. Once the owner can write, startup resumes automatically.
+   Keep the same folder owner so the private database remains accessible.
 5. Keep the reverse proxy from HTTPS `logs.ssikssik.synology.me` on port
    443 to `http://127.0.0.1:18080`. Leave the DSM management hostname and
    public ports unchanged. Check that `/api/v1/health` returns JSON with
