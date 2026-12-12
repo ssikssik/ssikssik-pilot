@@ -42,6 +42,8 @@ CORNER_OBJECT_180_MSG_COUNT = 5
 CORNER_OBJECT_180_SLOTS_PER_MSG = 2
 CORNER_OBJECT_180_TRACK_ID_OFFSET = 240
 CORNER_OBJECT_180_DBC = 'hyundai_canfd_corner_radar_180_generated'
+CORNER_OBJECT_241_DBC = 'hyundai_canfd_corner_radar_241_generated'
+CORNER_OBJECT_241_ADDRS = (*range(0x241, 0x250), *range(0x279, 0x288))
 CORNER_OBJECT_430_LEFT_START_ADDR = 0x430
 CORNER_OBJECT_430_RIGHT_START_ADDR = 0x440
 CORNER_OBJECT_430_MSG_COUNT_PER_SIDE = 8
@@ -232,6 +234,20 @@ def get_corner_object_180_can_parser(CP, enabled):
   CAN = CanBus(CP)
   messages = [(f"CORNER_RADAR_180_OBJECTS_{addr:x}", 33) for addr in range(CORNER_OBJECT_180_START_ADDR, CORNER_OBJECT_180_START_ADDR + CORNER_OBJECT_180_MSG_COUNT)]
   return CANParser(CORNER_OBJECT_180_DBC, messages, CAN.ACAN)
+
+def get_corner_object_241_can_parser(CP, enabled):
+  """GV80 decoder for replay. Keep its objects out of the live radar and blind-spot paths."""
+  if not enabled or CP.carFingerprint != CAR.GENESIS_GV80 or not (CP.flags & HyundaiFlags.CANFD):
+    return None
+
+  if not os.path.isfile(os.path.join(DBC_PATH, f"{CORNER_OBJECT_241_DBC}.dbc")):
+    return None
+
+  parser = CANParser(CORNER_OBJECT_241_DBC, [(addr, 20) for addr in CORNER_OBJECT_241_ADDRS], CanBus(CP).ACAN)
+  # The same IDs occur in the 32-byte 0x235 radar and in unrelated EV4 messages.
+  for state in parser.message_states.values():
+    state.enforce_size = True
+  return parser
 
 def get_corner_object_430_can_parser(CP, enabled):
   if not enabled or not (CP.flags & HyundaiFlags.CANFD):

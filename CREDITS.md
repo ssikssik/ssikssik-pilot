@@ -23,6 +23,10 @@
 - **Joongyu**와 **joongyu01** 이름으로 차량별 설정, 방향지시등 연동과 레이더 처리가 기록돼 있습니다. [ccNC 관련 PR #580](https://github.com/ajouatom/openpilot/pull/580) · [f84481200](https://github.com/ssikssik/ssikssik-pilot/commit/f8448120096094d113129e640e97b09ba16e0e6c) · [42e70f454](https://github.com/ssikssik/ssikssik-pilot/commit/42e70f454a383be69d3a522e98258282258a3c80)
 - **robo80**의 과속방지턱 처리와 **aabc88**의 차로 중앙 보정은 이식 기록에 출처가 명시돼 있습니다. [9dcb92538](https://github.com/ssikssik/ssikssik-pilot/commit/9dcb92538db28005d9c141b19cfede6d851ad7ee) · [차로 중앙 보정 이식 문서](docs/lane_center_port_20261120.md) · [48b2bc919](https://github.com/ssikssik/ssikssik-pilot/commit/48b2bc919e612aa3778ff947d07886c23ca05248)
 
+### 제네시스 GV80 코너레이더
+
+**KINGBEAKSUU**의 [v80 브랜치](https://github.com/KINGBEAKSUU/openpilot/tree/1f2b0d29140cd9e9f65f2e5cb3f0481a8069af37)에서 좌우 15개씩 총 30개 메시지를 정의한 GV80 코너레이더 [DBC 생성기](opendbc_repo/opendbc/dbc/generator/hyundai/hyundai_canfd_corner_radar_241.py)와 [신호 정의](opendbc_repo/opendbc/dbc/hyundai_canfd_corner_radar_241_generated.dbc)를 가져왔습니다. [원본 커밋 adb444eef](https://github.com/KINGBEAKSUU/openpilot/commit/adb444eefb595c637c011e0343a8492c03f71a95)
+
 ### 젯슨과 주행 모델
 
 - **Zeph Leggett와 zoompilot 기여자**가 [Jetlink](https://github.com/zoompilot/jetlink)를 개발했습니다. 기존 씩씩파일럿의 USB 연동은 [zoompilot 기준 버전](https://github.com/zoompilot/zoompilot/tree/f118ede1d7e1e312bcc5ef0f70908530eaf3a71c)과 [Jetlink 소스](https://github.com/zoompilot/jetlink/tree/d194cb694ab3cb95ef292f64c51272fc666acf77)를 바탕으로 합니다. [패키지 작성자](jetlink_repo/pyproject.toml) · [저작권 고지](jetlink_repo/LICENSE)
