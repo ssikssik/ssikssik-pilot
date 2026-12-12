@@ -265,7 +265,11 @@ class JetlinkModelState:
     self.npy['action_t'][:] = inputs['action_t']
     if 'navigation' in self.npy:
       self.npy['navigation'][:] = inputs.get('navigation', 0.)
-      self._nav_options['nav_map'] = inputs.get('nav_map')
+      nav_map = inputs.get('nav_map')
+      # MapInput supplies raw uint8 pixels as an ndarray; Jetlink sends bytes.
+      if isinstance(nav_map, np.ndarray) and nav_map.dtype == np.uint8 and nav_map.shape in ((256, 256), (1, 1, 256, 256)):
+        nav_map = nav_map.tobytes()
+      self._nav_options['nav_map'] = nav_map
 
     # free again once infer_begin returns: the gadget's io_submit and the
     # cable's sendmsg have copied it by then, before the next warp writes it
