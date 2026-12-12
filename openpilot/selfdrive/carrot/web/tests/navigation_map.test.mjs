@@ -11,14 +11,16 @@ async function page(responses, language = "en") {
   let blobs = 0;
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, {
-      hidden: false, textContent: "", addEventListener() {},
+      hidden: false, textContent: "", dataset: {}, addEventListener() {},
+      querySelectorAll: () => [], setAttribute(name, value) { this[name] = value; },
       removeAttribute(name) { delete this[name]; },
     });
     return elements.get(id);
   };
+  const document = { hidden: false, documentElement: { dataset: {} }, getElementById: element };
   vm.runInNewContext(source, {
-    document: { hidden: false, getElementById: element },
-    localStorage: { getItem: () => language }, navigator: {},
+    document,
+    localStorage: { getItem: key => key === "carrot_web_lang" ? language : null }, navigator: { language: "en" },
     URL: { createObjectURL: () => `blob:${++blobs}`, revokeObjectURL: (url) => revoked.push(url) },
     setTimeout: (callback) => timers.push(callback),
     fetch: async (url) => {
@@ -30,14 +32,23 @@ async function page(responses, language = "en") {
     },
   });
   await settle();
-  return { element, revoked, blobs: () => blobs, next: async () => { await timers.shift()(); } };
+  return { document, element, revoked, blobs: () => blobs, next: async () => { await timers.shift()(); } };
 }
+
+test("navigation uses the web language and keeps the ssikssik title during stock route matching", async () => {
+  const p = await page([{ status: 204, reason: "route_match" }], "ko");
+  assert.equal(p.document.title, "씩씩 네비게이션");
+  assert.equal(p.element("title").textContent, p.document.title);
+  assert.match(p.element("mapStatus").textContent, /순정 내비/);
+  assert.equal(p.element("pipelineStatus").dataset.ready, "false");
+  assert.equal(p.element("clear").disabled, true);
+});
 
 test("keys without a route show destination instructions instead of a black image", async () => {
   const p = await page([{ status: 200, reason: "route" }]);
   assert.equal(p.element("map").hidden, true);
   assert.equal(p.element("mapStatus").hidden, false);
-  assert.match(p.element("mapStatus").textContent, /select a destination below/);
+  assert.match(p.element("mapStatus").textContent, /select a destination/);
   assert.match(p.element("mapStatus").textContent, /Saving keys alone/);
   assert.equal(p.blobs(), 0);
 });
@@ -53,10 +64,12 @@ test("ready map replaces instructions and GPS loss removes the stale image", asy
   const p = await page([{ status: 200, reason: "ready" }, { status: 200, reason: "position" }]);
   assert.equal(p.element("map").hidden, false);
   assert.equal(p.element("map").src, "blob:1");
+  assert.equal(p.element("pipelineStatus").dataset.ready, "true");
   assert.equal(p.element("mapStatus").hidden, true);
   await p.next();
   assert.equal(p.element("map").hidden, true);
   assert.equal(p.element("map").src, undefined);
+  assert.equal(p.element("pipelineStatus").dataset.ready, "false");
   assert.equal(p.element("mapStatus").hidden, false);
   assert.match(p.element("mapStatus").textContent, /GPS/);
   assert.deepEqual(p.revoked, ["blob:1"]);

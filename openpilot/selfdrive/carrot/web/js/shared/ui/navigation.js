@@ -364,7 +364,8 @@ function bootstrapWebStartPage(source = "app") {
     }
   }
 
-  const startPage = resolveWebStartPage();
+  const openMapbox = new URLSearchParams(window.location.search).get("navigation_settings") === "mapbox";
+  const startPage = openMapbox ? "setting" : resolveWebStartPage();
   const prevPage = CURRENT_PAGE;
   window.__CARROT_WEB_BOOTSTRAPPING = true;
   try {
@@ -384,6 +385,15 @@ function bootstrapWebStartPage(source = "app") {
 
   if (startPage === prevPage && PAGE_ELEMENTS[startPage] && !PAGE_ELEMENTS[startPage].hidden) {
     runPageEnter(startPage, prevPage, false);
+  }
+  if (openMapbox) {
+    history.replaceState(history.state, "", "/");
+    loadSettings().then(async () => {
+      if (CURRENT_PAGE !== "setting") return;
+      await switchSettingTab("carrot");
+      await activateSettingGroup("SYS_NET", false, { animateGroups: false, animateItems: false });
+      requestAnimationFrame(() => document.getElementById("mapboxTokenCard")?.scrollIntoView({ block: "nearest" }));
+    }).catch(error => showAppToast(error.message, { tone: "error" }));
   }
   return startPage;
 }
