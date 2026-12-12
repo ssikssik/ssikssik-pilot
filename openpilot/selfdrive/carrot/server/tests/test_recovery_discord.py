@@ -60,7 +60,7 @@ def test_recovery_dsm_upload_uses_automatic_session(monkeypatch):
   result = recovery._send_tmux_dsm(payload, b"tmux-data")
 
   assert result == {"ok": True, "status": 200}
-  assert calls[0] == ("session", "https://ssikssik.synology.me/api/v1/session", {
+  assert calls[0] == ("session", "https://logs.ssikssik.synology.me/api/v1/session", {
     "tmux_why": "tmux_send",
     "dongle_id": "device-id",
     "car_name": "TEST",
@@ -69,7 +69,7 @@ def test_recovery_dsm_upload_uses_automatic_session(monkeypatch):
   })
   assert calls[1] == (
     "upload",
-    "https://ssikssik.synology.me/api/v1/tmux/upload",
+    "https://logs.ssikssik.synology.me/api/v1/tmux/upload",
     {"Authorization": "Bearer session-token"},
     payload,
     b"tmux-data",

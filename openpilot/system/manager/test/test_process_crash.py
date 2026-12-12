@@ -252,4 +252,4 @@ def test_crash_upload_pinned_to_nas(tmp_path, monkeypatch):
   payload = {'tmux_why': 'process_crash', 'dongle_id': 'test'}
   assert crash.upload_report('dsm', payload, path)
   assert not crash.upload_report('carrot_logs', payload, path)
-  assert calls == ['https://ssikssik.synology.me/api/v1/session', 'https://ssikssik.synology.me/api/v1/tmux/upload']
+  assert calls == ['https://logs.ssikssik.synology.me/api/v1/session', 'https://logs.ssikssik.synology.me/api/v1/tmux/upload']

@@ -1,7 +1,7 @@
 # ssikssik pilot NAS uploads
 
 Dashcam uploads, onroad diagnostics, crash reports, recovery logs and Vision
-diagnostics use only `https://ssikssik.synology.me`. The receiver issues a
+diagnostics use only `https://logs.ssikssik.synology.me`. The receiver issues a
 short-lived session bound to the device ID and source IP. The upload address
 in **Tools > Web settings > Web upload** is read-only. **Test connection**
 checks the health endpoint and requests a test session.
@@ -54,8 +54,11 @@ single writable data volume.
 Use the standalone receiver in `tools/carrot_upload_server`. The ssikssik
 Synology package mounts `./logs` as `/data/openpilot`. Give the user in the
 Compose file write access to this directory. Route HTTPS requests for
-`ssikssik.synology.me` on port 443 to `http://127.0.0.1:18080` through the
-DSM reverse proxy. Check `/api/v1/health` and test one segment before use.
+`logs.ssikssik.synology.me` on port 443 to `http://127.0.0.1:18080` through the
+DSM reverse proxy. Match this exact hostname and leave the DSM management
+hostname unchanged. Verify that `/api/v1/health` returns JSON with `ok: true`
+and `service: "carrot-upload"` before testing a segment. The default DSM
+landing page can return HTTP 200 with HTML even when no receiver is running.
 
 Dashcam files go under `logs/routes/<CarName> <DongleID>/<segment>` and
 diagnostics under `logs/<GitBranch>/<CarName> <DongleID>`. View the files

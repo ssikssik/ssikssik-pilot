@@ -11,7 +11,7 @@ from typing import Any
 from aiohttp import ClientSession, ClientTimeout
 
 
-DEFAULT_WEB_UPLOAD_URL = "https://ssikssik.synology.me"
+DEFAULT_WEB_UPLOAD_URL = "https://logs.ssikssik.synology.me"
 
 
 def normalize_base_url(value: Any, default: str = "") -> str:

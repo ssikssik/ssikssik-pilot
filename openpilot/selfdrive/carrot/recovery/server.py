@@ -115,7 +115,7 @@ TOOL_ACTIONS = {
 
 TMUX_LOG_PATH = "/data/media/tmux.log"
 PARAMS_DIR = "/data/params"
-DEFAULT_WEB_UPLOAD_URL = "https://ssikssik.synology.me"
+DEFAULT_WEB_UPLOAD_URL = "https://logs.ssikssik.synology.me"
 CWP_RECOVERY_BOOT_PARAM = "CwebPushRecoveryBoot"
 CWP_REPORT_URL_KEY = 23
 CWP_REPORT_URL_BYTES = (

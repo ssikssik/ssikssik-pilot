@@ -364,7 +364,7 @@ def test_dashcam_upload_completion_notifies_only_nas(monkeypatch, tmp_path, incl
     return {"ok": True, "status": 200}
 
   async def fake_session(base_url, meta, purpose):
-    assert base_url == "https://ssikssik.synology.me"
+    assert base_url == "https://logs.ssikssik.synology.me"
     assert purpose == "dashcam"
     return "session-token"
 
@@ -394,7 +394,7 @@ def test_dashcam_upload_completion_notifies_only_nas(monkeypatch, tmp_path, incl
   assert result["ok"] is True
   assert result["webComplete"] == {"ok": True, "status": 200}
   assert "discord" not in result
-  assert notifications == [("web", "https://ssikssik.synology.me", "session-token", segment)]
+  assert notifications == [("web", "https://logs.ssikssik.synology.me", "session-token", segment)]
   assert uploaded_files == expected_files
   assert [item["name"] for item in result["results"][0]["files"]] == expected_files
   snapshot = upload_jobs.snapshot(job)
@@ -425,7 +425,7 @@ def test_tmux_target_uses_automatic_session_token(monkeypatch):
   clear_upload_env(monkeypatch)
   monkeypatch.setenv("CARROT_TMUX_WEB_UPLOAD_URL", "https://other.example/upload")
   url, headers = web_upload.tmux_web_target("automatic-session")
-  assert url == "https://ssikssik.synology.me/api/v1/tmux/upload"
+  assert url == "https://logs.ssikssik.synology.me/api/v1/tmux/upload"
   assert headers == {"Authorization": "Bearer automatic-session"}
   with pytest.raises(ValueError):
     web_upload.tmux_web_target("")
@@ -541,7 +541,7 @@ def test_web_settings_migrate_previous_upload_keys():
     "toss_upload_url": "https://legacy.example/",
     "toss_upload_token": "legacy-token",
   })
-  assert settings["web_upload_url"] == "https://ssikssik.synology.me"
+  assert settings["web_upload_url"] == "https://logs.ssikssik.synology.me"
   assert "web_upload_token" not in settings
   assert "toss_upload_url" not in settings
   assert "toss_upload_token" not in settings
