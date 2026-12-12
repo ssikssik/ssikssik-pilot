@@ -98,11 +98,10 @@ def test_highway_distance_preserves_off_legacy_and_selected_metres(stored, expec
   assert right_lane_change_distance(Params(1, stored), highway=True) == expected
 
 
-def test_stock_atc_uses_its_own_distance_and_retains_road_caps():
+def test_legacy_stock_distance_does_not_override_shared_distance():
   params = Params(2, 300)
   params.values['VehicleNaviAtcRightLaneChange'] = 1750
   assert right_lane_change_distance(params, highway=True) == 300
-  assert right_lane_change_distance(params, highway=True, stock_navi=True) == 1750
-  assert right_lane_change_distance(params, stock_navi=True) == 500
+  assert right_lane_change_distance(params) == 300
   params.values['VehicleNaviAtcRightLaneChange'] = 0
-  assert right_lane_change_distance(params, highway=True, stock_navi=True) == 0
+  assert right_lane_change_distance(params, highway=True) == 300

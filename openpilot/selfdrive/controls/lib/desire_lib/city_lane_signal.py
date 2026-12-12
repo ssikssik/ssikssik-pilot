@@ -8,7 +8,7 @@ OCCUPIED_LANE_SIGNAL_LOOKAHEAD_S = 16.
 SIGNAL_EDGE_MEMORY_S = .35
 
 
-def city_signal_direction(cs, nav, pre_lane_enabled):
+def city_signal_direction(cs, nav, pre_lane_enabled, max_distance=CITY_PRE_LANE_MAX_DIST_M):
   if (not getattr(nav, 'vehicleNaviAtcActive', False) or getattr(nav, 'externalRouteActive', False) or
       getattr(cs, 'vehicleNaviControlledAccessRoad', False) or getattr(cs, 'naviMotorway', False) or
       getattr(cs, 'vehicleNaviCurveRoadAllowed', False)):
@@ -20,7 +20,7 @@ def city_signal_direction(cs, nav, pre_lane_enabled):
   name = 'left' if side == 1 else 'right'
   if nav.atcType == 'atc ' + name:
     return side
-  if pre_lane_enabled and nav.atcType == 'turn ' + name + ' prepare' and distance <= CITY_PRE_LANE_MAX_DIST_M:
+  if pre_lane_enabled and nav.atcType == 'turn ' + name + ' prepare' and distance <= max_distance:
     lane, count = cs.vehicleNaviCurrentLane, cs.vehicleNaviLaneCount
     if 1 <= lane <= count < 15 and lane != (1 if side == 1 else count):
       return side

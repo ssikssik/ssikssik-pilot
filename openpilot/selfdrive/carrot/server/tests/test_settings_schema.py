@@ -491,19 +491,19 @@ def test_driver_monitoring_setting_is_default_on_search_only_and_session_state_i
   assert '{"DriverMonitoringSessionDisabled", {CLEAR_ON_MANAGER_START | CLEAR_ON_IGNITION_ON, BOOL}}' in params_keys
 
 
-def test_atc_is_directly_accessible_and_stock_settings_source_is_first(settings):
+def test_atc_has_one_shared_control_group_and_stock_route_switches(settings):
   _, by_name, _ = group_index(settings)
   categories = build_menu_categories(settings, by_name)
   driving = next(category for category in categories if category["id"] == "DRIVING")
   assert [c["id"] for c in categories] == ["DRIVING", "VEHICLE", "DISPLAY", "SYSTEM"]
   groups = {g["id"]: g for g in driving["groups"]}
-  card, stock = (groups[k] for k in ("VNAVI", "ATC_VNAVI"))
+  card = groups["VNAVI"]
   assert [section["id"] for section in card["sections"]] == ["VNAVI_CURVE"]
-  master, tbt = stock["sections"]
-  assert [section["id"] for section in stock["sections"]] == ["VNAVI_SETTINGS", "VNAVI_TBT"]
-  assert master["items"] == ["VehicleNaviAtcSeparateSettings"]
-  assert by_name[master["items"][0]]["default"] == 0
-  for key in ("VehicleNaviAtcPreLaneChange", "AtcPreLaneChange", "VehicleNaviForkShadow"):
+  general = groups["ATC_GENERAL"]
+  shared, tbt = general["sections"]
+  assert [shared["id"], tbt["id"]] == ["ATC_SHARED", "VNAVI_TBT"]
+  assert not any(key.startswith("VehicleNaviAtc") for key in by_name)
+  for key in ("AtcPreLaneChange", "VehicleNaviForkShadow"):
     assert by_name[key]["default"] == 0
     assert '{"' + key + '", {PERSISTENT, BOOL, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
 
@@ -513,20 +513,21 @@ def test_atc_is_directly_accessible_and_stock_settings_source_is_first(settings)
   assert len(listed) == len(set(listed)) and set(listed) == set(by_name)
   steering = next(group for group in driving["groups"] if group["id"] == "STEER")
   lane_change = next(section for section in steering["sections"] if section["id"] == "STEER_LANECHANGE")
-  assert {"AutoTurnControl", "AutoTurnControlSpeedTurn", "AutoTurnControlTurnEnd", "AutoTurnMapChange",
-          "LaneChangeNeedTorque", "LaneChangeDelay", "LaneChangeBsd", "LaneLineCheck"} <= set(lane_change["items"])
-  assert set(lane_change["items"]) >= {
-    "AutoTurnControlRightLaneChange", "AtcPreLaneChange",
+  assert {"LaneChangeNeedTorque", "LaneChangeDelay", "LaneChangeBsd", "LaneLineCheck"} <= set(lane_change["items"])
+  assert not {"AutoTurnControl", "AutoTurnControlSpeedTurn", "AutoTurnControlTurnEnd", "AutoTurnMapChange", "AtcPreLaneChange", "UseHiPass"}.intersection(lane_change["items"])
+  assert set(shared["items"]) == {
+    "AutoTurnControlHighwaySpeed",
+    "AutoTurnControl", "AutoTurnControlRightLaneChange", "AutoTurnControlSpeedTurn", "AutoTurnControlTurnEnd",
+    "AutoTurnMapChange", "AtcPreLaneChange", "AtcPreLaneChangeDistance", "AtcCityPreLaneChangeDistance",
   }
-  assert not by_name["AutoTurnControlRightLaneChange"].get("detail_parent")
-  assert {"VehicleNaviAtcPreLaneChange", "VehicleNaviForkShadow"} <= set(tbt["items"])
-  assert stock["count"] == 11
+  assert by_name["AutoTurnControlRightLaneChange"]["detail_parent"] == "AutoTurnControl"
+  assert general["count"] == 11
   assert "UseHiPass" in tbt["items"]
   assert "UseHiPass" not in lane_change["items"]
   assert by_name["UseHiPass"]["default"] == 0
   assert by_name["UseHiPass"]["control"] == "toggle"
   assert '{"UseHiPass", {PERSISTENT, BOOL, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
-  assert placements["AutoTurnControlRightLaneChange"] == ("DRIVING", "STEER", "STEER_LANECHANGE")
+  assert placements["AutoTurnControlRightLaneChange"] == ("DRIVING", "ATC_GENERAL", "ATC_SHARED")
 
 
 def test_shared_indicator_settings_are_listed_under_vehicle(settings):
@@ -652,7 +653,7 @@ def test_vehicle_navi_route_drive_setting_defaults_off(settings, params):
   atc = by_name["VehicleNaviRouteDrive"]
   assert (atc["control"], atc["min"], atc["max"], atc["default"]) == ("toggle", 0, 1, 0)
   category = next(category for category in settings["menu"] if category["id"] == "DRIVING")
-  vnavi = next(group for group in category["groups"] if group["id"] == "ATC_VNAVI")
+  vnavi = next(group for group in category["groups"] if group["id"] == "ATC_GENERAL")
   tbt = next(group for group in vnavi["groups"] if group["id"] == "VNAVI_TBT")
   assert "VehicleNaviRouteDrive" in tbt["params"]
   params_keys = PARAMS_KEYS_PATH.read_text(encoding="utf-8")
@@ -933,3 +934,22 @@ def test_ej_lead2_assist_web_defaults_match_new_device_params(settings, params):
   cruise = next(item for item in driving["groups"] if item["id"] == "CRUISE")
   gap = next(group for group in cruise["groups"] if group["id"] == "CRUISE_GAP")
   assert "Lead2PreDecelEnable" in gap["params"]
+
+
+def test_pre_lane_web_distances_are_persistent_integers(params):
+  from types import SimpleNamespace
+  from openpilot.selfdrive.carrot.server.services.params import clamp_numeric, put_typed
+
+  by_key = {item["name"]: item for item in params}
+  saved = {}
+  store = SimpleNamespace(put_int=saved.__setitem__)
+  for suffix, limit, default, step in (("PreLaneChangeDistance", 3500, 2000, 100),
+                                        ("CityPreLaneChangeDistance", 1000, 500, 50)):
+    key = "Atc" + suffix
+    item = by_key[key]
+    assert (item["min"], item["max"], item["default"], item["unit"]) == (0, limit, default, step)
+    assert (item["control"], item["display_unit"]) == ("slider", "distanceM")
+    assert f'{{"{key}", {{PERSISTENT, INT, "{default}"}}}}' in PARAMS_KEYS_PATH.read_text()
+    for value in (-1, 0, step, default, limit, limit + 1):
+      put_typed(store, key, clamp_numeric(value, item), item)
+      assert saved[key] == min(limit, max(0, value))

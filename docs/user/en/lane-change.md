@@ -1,6 +1,6 @@
 # Understanding Lane Changes
 
-Open **General ATC** and **Stock Navi ATC** from **ATC · Auto Turn** on the first settings screen. Ordinary lane-change torque, delay, lane-line and BSD settings remain under **Driving → Steering → Lane Change**. Moving the menus does not change saved values or defaults.
+Open **ATC · vNAVI** under **Driving**. Ordinary lane-change torque, delay, lane-line and BSD settings remain under **Driving → Steering → Lane Change**. Moving the menus does not change saved values or defaults.
 
 ATC can use Mapbox routes and turn instructions together with Waze speed limits and camera alerts. A connected Carrot navigator takes priority for speed and route guidance, even when its route is empty. If Mapbox instructions become unavailable, their ATC turn guidance is cleared while Waze speed information remains available.
 
@@ -90,7 +90,7 @@ These gates are aids, not a replacement for the driver's safety judgment. openpi
 
 ## Who decides what?
 
-Existing freeway pre-lane moves (`AtcPreLaneChange`/`VehicleNaviAtcPreLaneChange`) retain their own admission rules. The ordinary dashed-lane recheck does not replace that feature. Tunnel and roundabout torque confirmation remains required.
+Existing freeway pre-lane moves (`AtcPreLaneChange`) retain their own admission rules. The ordinary dashed-lane recheck does not replace that feature. Tunnel and roundabout torque confirmation remains required.
 
 The `AutoTurnControlRightLaneChange` distance under ATC details defaults to 0m (off), with 50m steps up to 2000m. Fresh navigation explicitly identifying a motorway/expressway uses the selected distance; other roads, unknown road class or expired information use the smaller of the setting and 500m. Selecting 2000m therefore gives 500m on local roads and 2000m on highways. Lane count alone does not identify a highway, and existing stored values are preserved. The former ON setting migrates to 250m at restart and OFF stays at 0m. It adds to `AutoTurnControl=1` or `2`. It is a TBT right-indicator trigger for the protocol-matched USB2CAN, BLE or Panda/SPAS setup. It checks **10km/h or above AND within the configured distance of the right turn or right fork**, until the turn desire starts. Select 250m for the former distance or 300–400m to check conditions earlier. It requires `AutoBlinkerControl=2`, `LaneChangeNeedTorque=0`, active lateral control, a speed of at least 10km/h, a detected right lane and the existing right-side availability check. The additional rear gate uses fresh OEM BSD warnings only; corner distances and the former 20 m threshold are not used. Every front target in the right destination lane must be at least 5 m away now and satisfy `distance + relative speed × 3 seconds >= 5 m`. The full right-target list includes close objects omitted from the representative lead. Stale or faulty radar/BSD input blocks initiation. No detection or a constant-speed projection guarantees a safe gap; existing side-object admission remains in force.
 
@@ -251,4 +251,4 @@ This fallback covers 45–135-degree left/right turns on ordinary roads. It does
 
 Hyundai/Kia CAN-FD can receive compatible 24-byte TBT without a model whitelist, checking length, bus, CRC, reserved fields and freshness. Existing 32-byte camera decoding is preserved. Synthetic CAN checks passed for Ioniq 5, EV6 and EV9; reception of this message on those actual vehicles is not confirmed. EV4 current/total lane decoding and empirical distance corrections remain vehicle-specific.
 
-Enable `VehicleNaviAtcSeparateSettings` to use the stock-specific ATC values; otherwise `AutoTurnControl*` applies. Restart after updating and first verify instruction direction, distance and lane indications. Automated checks do not replace vehicle validation.
+Carrot and stock navigation share the existing general ATC values. Previous vNAVI overrides remain stored but are ignored. Restart after updating and first verify instruction direction, distance and lane indications. Automated checks do not replace vehicle validation.

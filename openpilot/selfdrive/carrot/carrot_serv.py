@@ -373,14 +373,8 @@ class CarrotServ:
     self.autoTurnMapChange = self.params.get_int("AutoTurnMapChange")
     self.autoTurnControl = self.params.get_int("AutoTurnControl")
     self.autoTurnControlTurnEnd = self.params.get_int("AutoTurnControlTurnEnd")
-    self.vehicleNaviAtcSeparateSettings = self._get_bool_param("VehicleNaviAtcSeparateSettings", False)
-    self.vehicleNaviAtcMode = self._get_int_param("VehicleNaviAtcMode", 0)
-    pre_lane_param = "VehicleNaviAtcPreLaneChange" if self.vehicleNaviAtcSeparateSettings else "AtcPreLaneChange"
-    self.stock_city_pre_lane = self._get_bool_param(pre_lane_param, False)
-    self.vehicleNaviAtcTurnSpeed = self._get_int_param("VehicleNaviAtcTurnSpeed", 20)
-    self.vehicleNaviAtcHighwaySpeed = min(120, max(0, self._get_int_param("VehicleNaviAtcHighwaySpeed", 0)))
-    self.vehicleNaviAtcTurnEnd = self._get_int_param("VehicleNaviAtcTurnEnd", 6)
-    self.vehicleNaviAtcMapChange = self._get_bool_param("VehicleNaviAtcMapChange", False)
+    self.stock_city_distance = min(1000, max(0, self._get_int_param("AtcCityPreLaneChangeDistance", 500)))
+    self.stock_city_pre_lane = self._get_bool_param("AtcPreLaneChange", False) and self.stock_city_distance > 0
     #self.autoNaviSpeedDecelRate = float(self.params.get_int("AutoNaviSpeedDecelRate")) * 0.01
     self.autoCurveSpeedLowerLimit = int(self.params.get("AutoCurveSpeedLowerLimit"))
     self.is_metric = self.params.get_bool("IsMetric")
@@ -1461,9 +1455,6 @@ class CarrotServ:
 
     return new_lat, new_lon
 
-  def _use_vehicle_navi_atc_settings(self):
-    return self.vehicle_navi_tbt_active and getattr(self, "vehicleNaviAtcSeparateSettings", False)
-
   def _atc_approach_speed(self, x_turn_info, x_dist_to_turn, v_ego_kph, latch):
     # Speed the car carried into the maneuver, frozen once it is close enough that ATC braking may have begun,
     # so the target does not chase the car's own deceleration down to the floor.
@@ -1632,15 +1623,13 @@ class CarrotServ:
 
   def update_auto_turn(self, v_ego_kph, sm, x_turn_info, x_dist_to_turn, check_steer=False, *, highway=False,
                        controlled_access=None):
-    use_stock_settings = self._use_vehicle_navi_atc_settings()
-    turn_speed = self.vehicleNaviAtcTurnSpeed if use_stock_settings else self.autoTurnControlSpeedTurn
-    turn_end = self.vehicleNaviAtcTurnEnd if use_stock_settings else self.autoTurnControlTurnEnd
-    map_change = self.vehicleNaviAtcMapChange if use_stock_settings else self.autoTurnMapChange
+    turn_speed = self.autoTurnControlSpeedTurn
+    turn_end = self.autoTurnControlTurnEnd
+    map_change = self.autoTurnMapChange
     road_speed = self.nRoadLimitSpeed
     fork_speed = road_speed
     controlled_access = highway if controlled_access is None else (controlled_access or highway)
-    highway_speed = (getattr(self, "vehicleNaviAtcHighwaySpeed", 0) if use_stock_settings
-                     else getattr(self, "autoTurnControlHighwaySpeed", 0))
+    highway_speed = getattr(self, "autoTurnControlHighwaySpeed", 0)
     ramp_fork_speed = None
     if controlled_access and x_turn_info in (1, 2, 3, 4, 11) and check_steer:
       approach, _ = self._atc_approach_speed(x_turn_info, x_dist_to_turn, v_ego_kph, True)
@@ -1720,7 +1709,7 @@ class CarrotServ:
       cs = sm["carState"]
       # An identified ego lane already uses the 500 m preparation path and its last-lane / repeat checks.
       has_lane_position = 1 <= cs.vehicleNaviCurrentLane <= cs.vehicleNaviLaneCount < 15
-      if not has_lane_position and not cs.naviTunnel and not cs.naviRoundabout and x_dist_to_turn <= atc_start_dist + lookahead_m:
+      if not has_lane_position and not cs.naviTunnel and not cs.naviRoundabout and x_dist_to_turn <= min(self.stock_city_distance, atc_start_dist + lookahead_m):
         atc_type = "atc left" if x_turn_info == 1 else "atc right"
 
     if map_change > 0 and check_steer:
@@ -1818,10 +1807,7 @@ class CarrotServ:
                                  atc_desired, atc_speed, now=None):
     """Bridge off-ramp ATC speed past the 0 m gore so cruise does not surge before IC ramp curves arrive."""
     now = time.monotonic() if now is None else now
-    vn_atc_mode = (self.vehicleNaviAtcMode
-                   if getattr(self, "vehicleNaviAtcSeparateSettings", False)
-                   else atc_mode)
-    if CS is None or self.external_navigation_active or vn_atc_mode not in (2, 3) or self.atc_paused:
+    if CS is None or self.external_navigation_active or atc_mode not in (2, 3) or self.atc_paused:
       self.atc_post_exit_arm = None
       self.atc_post_exit_hold = None
       return 250.0
@@ -2189,7 +2175,7 @@ class CarrotServ:
       #self.debugText = ""
       pass
 
-    atc_mode = self.vehicleNaviAtcMode if self._use_vehicle_navi_atc_settings() else self.autoTurnControl
+    atc_mode = self.autoTurnControl
     if atc_mode not in [2, 3]:    # auto turn speed control
       atc_desired = atc_desired_next = 250
 

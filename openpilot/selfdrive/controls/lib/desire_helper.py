@@ -324,10 +324,6 @@ class DesireHelper:
     self.atcPreLaneChange = False
     self.atcPreLaneChangeDistance = int(ATC_PRE_LANE_MAX_DIST_M)
     self.atcCityPreLaneChangeDistance = int(CITY_PRE_LANE_MAX_DIST_M)
-    self.vehicleNaviAtcSeparateSettings = False
-    self.vehicleNaviAtcPreLaneChange = False
-    self.vehicleNaviAtcPreLaneChangeDistance = int(ATC_PRE_LANE_MAX_DIST_M)
-    self.vehicleNaviAtcCityPreLaneChangeDistance = int(CITY_PRE_LANE_MAX_DIST_M)
     self.atc_pre_lane_move = False
     self.atc_bsd_block_until = {BLINKER_LEFT: 0.0, BLINKER_RIGHT: 0.0}
     self.atc_bsd_echo_side = BLINKER_NONE
@@ -399,10 +395,8 @@ class DesireHelper:
         self.keepRightLaneTime = max(0, min(120, int(self.params.get_int("KeepRightLaneTime"))))
       except (KeyError, AssertionError, TypeError, ValueError):
         self.keepRightLaneTime = 30
+      self._read_pre_lane_settings()
     if self.frame % 100 == 0:
-      self.atcPreLaneChange = self.params.get_bool("AtcPreLaneChange")
-      self.vehicleNaviAtcSeparateSettings = self.params.get_bool("VehicleNaviAtcSeparateSettings")
-      self.vehicleNaviAtcPreLaneChange = self.params.get_bool("VehicleNaviAtcPreLaneChange")
       self.laneChangeNeedTorque = self.params.get_int("LaneChangeNeedTorque")
       self.laneChangeBsd = self.params.get_int("LaneChangeBsd")
       self.laneLineCheck = self.params.get_int("LaneLineCheck")
@@ -411,6 +405,16 @@ class DesireHelper:
       self.blinkerLatchedTurn = self.params.get_int("BlinkerLatchedTurn") * CV.KPH_TO_MS
       self.laneChangeLeverWait = self.params.get_bool("LaneChangeLeverWait")
       self.kick_model = self.params.get_bool("CanfdBlinkerKick") and self.params.get_int("CanfdBlinkerKickModelMode") != 1
+
+  def _read_pre_lane_settings(self):
+    self.atcPreLaneChange = self.params.get_bool("AtcPreLaneChange")
+    self.atcPreLaneChangeDistance = self._get_clamped_int_param("AtcPreLaneChangeDistance", 2000, 0, 3500)
+    self.atcCityPreLaneChangeDistance = self._get_clamped_int_param("AtcCityPreLaneChangeDistance", 500, 0, 1000)
+
+  def _pre_lane_distances(self):
+    if self.atcPreLaneChange:
+      return self.atcPreLaneChangeDistance, self.atcCityPreLaneChangeDistance
+    return 0, 0
 
   def _get_clamped_int_param(self, key: str, default: int, min_val: int, max_val: int) -> int:
     try:
@@ -543,22 +547,22 @@ class DesireHelper:
     return near_junction and not (atc_valid and self._mainline_pass_clear_of_junction(carstate, carrotMan))
 
   @staticmethod
-  def _atc_blocks_auto_overtake(carrotMan) -> bool:
+  def _atc_blocks_auto_overtake(carrotMan, preparation_m=0) -> bool:
     atc_type = str(getattr(carrotMan, "atcType", "") or "")
     if atc_type in ("", "none", "none prepare", "straight", "straight prepare"):
       return False
     if atc_type.endswith(" prepare"):
       # Distant highway navigation ("fork right prepare" 10-50 km ahead) is ordinary cruising;
-      # only block once inside the 2 km pre-lane / exit preparation window.
+      # Keep the existing exit buffer even when preparation is shorter or disabled.
       dist = float(getattr(carrotMan, "xDistToTurn", 0.0) or 0.0)
-      return not (dist > ATC_PRE_LANE_MAX_DIST_M)
+      return not (dist > max(ATC_PRE_LANE_MAX_DIST_M, preparation_m))
     return True
 
   @classmethod
-  def _atc_blocks_merge_left(cls, carrotMan) -> bool:
+  def _atc_blocks_merge_left(cls, carrotMan, preparation_m=0) -> bool:
     # A left fork/turn ahead is in the same direction as merging left into the mainline (000003f4 s8);
     # only block automatic left merge for right/ambiguous exits or non-left maneuvers within 2 km.
-    if not cls._atc_blocks_auto_overtake(carrotMan):
+    if not cls._atc_blocks_auto_overtake(carrotMan, preparation_m):
       return False
     atc_type = str(getattr(carrotMan, "atcType", "") or "")
     return atc_type.removesuffix(" prepare") not in ("fork left", "atc left", "turn left")
@@ -1025,7 +1029,7 @@ class DesireHelper:
 
     if below_lane_change_speed or remote or self.turn_desire_state or \
        self._vehicle_navi_junction_overtake_blocked(carstate, carrotMan, atc_valid=atc_valid) or \
-       self._atc_blocks_auto_overtake(carrotMan):
+       self._atc_blocks_auto_overtake(carrotMan, self._pre_lane_distances()[0]):
       self.auto_overtake_slow_timer = 0.0
       self.auto_overtake_fast_timer = 0.0
       self.auto_overtake_left_clear_timer = 0.0
@@ -1290,7 +1294,7 @@ class DesireHelper:
       self.merge_left_wait_timer += DT_MDL
     if (self.merge_left_pending and self.merge_left_wait_timer >= MERGE_LEFT_WAIT_MAX_S) or \
        not controlled_access or self.laneChangeNeedTorque != 0 or \
-       approaching_tollgate or self._atc_blocks_merge_left(carrotMan):
+       approaching_tollgate or self._atc_blocks_merge_left(carrotMan, self._pre_lane_distances()[0]):
       self.merge_left_pending = False
       self.merge_left_wait_timer = 0.0
       self.merge_left_clear_timer = 0.0
@@ -1401,7 +1405,7 @@ class DesireHelper:
     if below_lane_change_speed or carstate.vEgo < KEEP_RIGHT_MIN_SPEED_KPH * CV.KPH_TO_MS or \
        remote or self.turn_desire_state or \
        self._junction_blocks_keep_right(carstate, carrotMan) or \
-       self._atc_blocks_auto_overtake(carrotMan):
+       self._atc_blocks_auto_overtake(carrotMan, self._pre_lane_distances()[0]):
       self.keep_right_lane1_timer = 0.0
       self.keep_right_clear_timer = 0.0
       return
@@ -1494,8 +1498,7 @@ class DesireHelper:
     if atc_type not in ("fork right", "atc right", "fork"):
       return False
     lane, count = self._effective_highway_lane_position(cs)
-    stock_atc_settings = self.vehicleNaviAtcSeparateSettings and getattr(nav, "vehicleNaviAtcActive", False)
-    configured_dist = self.vehicleNaviAtcPreLaneChangeDistance if stock_atc_settings else self.atcPreLaneChangeDistance
+    configured_dist, _ = self._pre_lane_distances()
     # Reserve room to regain the exit lane after passing, plus time for the pass itself.
     prep_after_pass = self._atc_pre_lane_distance(
       count - lane + 1, base_distance=max(float(configured_dist), ATC_PRE_LANE_MAX_DIST_M))
@@ -1885,9 +1888,10 @@ class DesireHelper:
 
     # blinkers
     driver_input_valid = not self.kick_supported or indicator_valid and carstate.canValid
-    stock_atc_settings = self.vehicleNaviAtcSeparateSettings and getattr(carrotMan, "vehicleNaviAtcActive", False)
-    pre_lane_enabled = self.vehicleNaviAtcPreLaneChange if stock_atc_settings else self.atcPreLaneChange
-    stock_city_side = city_signal_direction(carstate, carrotMan, pre_lane_enabled) if self.city_lane_signal_enabled else BLINKER_NONE
+    highway_distance, city_distance = self._pre_lane_distances()
+    pre_lane_enabled = (highway_distance if self._controlled_access_road(carstate) else city_distance) > 0
+    stock_city_side = (city_signal_direction(carstate, carrotMan, city_distance > 0, city_distance)
+                       if self.city_lane_signal_enabled else BLINKER_NONE)
     driver_st, driver_changed, driver_enabled = self._update_driver_blinker(
       carstate, valid=driver_input_valid, allow_tbt_lane=not (stock_city_side or self.city_lane_signal.request_ns or
                                                              self.city_lane_signal.blocked_direction))
@@ -1991,10 +1995,10 @@ class DesireHelper:
                                  carrotMan, radarState, driver_enabled, stalk_press, remote, driver_st=driver_st)
     self._update_centerline_return_guard(carstate, lateral_active, below_lane_change_speed, trailer_maneuver_blocked,
                                          carrotMan, driver_enabled, stalk_press, remote)
-    pre_lane_direction = self._atc_pre_lane_direction(carstate, carrotMan, lateral_active, pre_lane_enabled)
+    pre_lane_direction = self._atc_pre_lane_direction(carstate, carrotMan, lateral_active, pre_lane_enabled, highway_distance)
     city_direction = self._city_pre_lane_direction(
       carstate, carrotMan, radarState, pre_lane_enabled and atc_valid and lateral_active and
-      not below_lane_change_speed and not trailer_maneuver_blocked and not driver_enabled)
+      not below_lane_change_speed and not trailer_maneuver_blocked and not driver_enabled, max_distance=city_distance)
     if city_direction != BLINKER_NONE:
       pre_lane_direction = city_direction
     earlier_exit = self._earlier_exit(carstate, carrotMan)

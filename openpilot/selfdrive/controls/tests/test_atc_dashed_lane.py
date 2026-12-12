@@ -820,7 +820,7 @@ def test_ev4_native_city_requires_sent_request_and_fresh_lamp(city_drive, fault)
 @pytest.mark.parametrize("distance, allowed", [(2001, False), (2000, True), (1500, True)])
 def test_ev4_highway_stock_preparation_limit(drive, distance, allowed):
   d = drive
-  d.h.ev4_lane_checks = d.h.vehicleNaviAtcSeparateSettings = d.h.vehicleNaviAtcPreLaneChange = True
+  d.h.ev4_lane_checks = d.h.atcPreLaneChange = True
   d.nav.vehicleNaviAtcActive = d.cs.vehicleNaviControlledAccessRoad = True
   d.cs.vehicleNaviCurrentLane, d.cs.vehicleNaviLaneCount = 2, 4
   d.cs.rightLaneLine = 15
@@ -844,3 +844,47 @@ def test_ev4_freeway_preparation_full_admission(drive, side, block):
   d.nav.atcType, d.nav.xDistToTurn = f"fork {side} prepare", 1800
   began = any(d.step() == LCS.laneChangeStarting for _ in range(60))
   assert began == (block == "none")
+
+
+@pytest.mark.parametrize("stock,separate,highway,city", [
+  (False, False, 1200, 250), (False, True, 1200, 250), (True, False, 1200, 250), (True, True, 1200, 250)])
+@pytest.mark.parametrize("freeway", [True, False])
+def test_pre_lane_distance_source_and_edge(drive, stock, separate, highway, city, freeway):
+  d = drive
+  values = dict(AtcPreLaneChange=True, VehicleNaviAtcPreLaneChange=True, VehicleNaviAtcSeparateSettings=separate,
+                AtcPreLaneChangeDistance=1200, AtcCityPreLaneChangeDistance=250,
+                VehicleNaviAtcPreLaneChangeDistance=3100, VehicleNaviAtcCityPreLaneChangeDistance=850)
+  d.h.params = NS(get_bool=values.__getitem__, get_int=values.__getitem__)
+  d.h._read_pre_lane_settings()
+  d.nav.vehicleNaviAtcActive = stock
+  d.nav.atcType = 'fork right prepare' if freeway else 'turn right prepare'
+  d.nav.xTurnInfo = 2
+  d.cs.vehicleNaviControlledAccessRoad = freeway
+  d.cs.vehicleNaviCurrentLane, d.cs.vehicleNaviLaneCount = 2, 4
+  d.cs.rightLaneLine = 15
+  d.nav.xDistToTurn = (highway if freeway else city) + 1
+  d.step(8)
+  assert not d.h.atc_pre_lane_move
+  d.nav.xDistToTurn -= 1
+  d.step(3)
+  assert d.h.atc_pre_lane_move
+  key = 'Atc' + ('PreLaneChangeDistance' if freeway else 'CityPreLaneChangeDistance')
+  values[key] = 0
+  d.h._read_pre_lane_settings()
+  d.step(3)
+  assert not d.h.atc_pre_lane_move
+  assert d.h._pre_lane_distances() == ((0, city) if freeway else (highway, 0))
+
+
+def test_stock_city_presignal_follows_city_distance(city_drive):
+  d = city_drive
+  d.h.atcPreLaneChange = True
+  d.h.atcCityPreLaneChangeDistance = 800
+  d.nav.atcType, d.nav.xTurnInfo, d.nav.xDistToTurn = 'turn right prepare', 2, 801
+  d.step(15)
+  assert not d.h.city_lane_signal.request_ns
+  d.nav.xDistToTurn = 800
+  city_request(d, 2)
+  d.h.atcCityPreLaneChangeDistance = 0
+  d.step()
+  assert not d.h.city_lane_signal.request_ns
