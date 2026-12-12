@@ -401,13 +401,6 @@ async function refreshDeviceSshPanel() {
 }
 
 async function getDeviceGroupValues(groupId) {
-  if (groupId === "Jetson") {
-    try {
-      return await getJson("/api/egpu/model");
-    } catch (error) {
-      return { error: error.message };
-    }
-  }
   if (groupId === "Network") {
     await loadDeviceNetwork(true);
     return deviceParamValues;
@@ -457,11 +450,13 @@ async function renderDeviceItems(groupId, showItemsScreen = true, options = {}) 
     itemsContainer.innerHTML = `<div class="muted mt-md text-center">${escapeHtml(getUIText("loading", "Loading..."))}</div>`;
   }
 
-  const values = options.preparedValues || await (
+  const [values, jetlink] = await Promise.all([options.preparedValues || (
     silentRefresh && groupId === "Network"
       ? loadDeviceNetwork(false).then(() => deviceParamValues)
       : getDeviceGroupValues(groupId)
-  );
+  ), groupId === "Device"
+    ? getJson("/api/egpu/model").catch((error) => ({ error: error.message }))
+    : null]);
 
   if (CURRENT_SETTING_TAB !== "device" || CURRENT_DEVICE_GROUP !== groupId) {
     syncDeviceNetworkRefresh();
@@ -472,7 +467,7 @@ async function renderDeviceItems(groupId, showItemsScreen = true, options = {}) 
   // Wrap device items in the same card box the CarrotPilot tab uses
   // (setting-section-block > setting-group-card > setting-group-card__body) so
   // the device submenu looks identical, not the old flat rows.
-  const deviceItemsHtml = renderDeviceGroupItems(groupId, values);
+  const deviceItemsHtml = renderDeviceGroupItems(groupId, values, jetlink);
   const nextHtml = deviceItemsHtml
     ? `<div class="setting-section-block"><div class="setting-group-card"><div class="setting-group-card__body">${deviceItemsHtml}</div></div></div>`
     : `<div class="muted mt-md text-center">-</div>`;
@@ -520,8 +515,7 @@ function renderJetlinkSettings(status) {
   </div></div>`;
 }
 
-function renderDeviceGroupItems(groupId, values) {
-  if (groupId === "Jetson") return renderJetlinkSettings(values);
+function renderDeviceGroupItems(groupId, values, jetlink = null) {
   const data = { ...deviceParamValues, ...(values || {}) };
 
   if (groupId === "Device") {
@@ -542,6 +536,7 @@ function renderDeviceGroupItems(groupId, values) {
       language: data.LanguageSetting || "main_en",
       languages: DEVICE_LANGUAGES,
     });
+    if (jetlink) html += renderJetlinkSettings(jetlink);
     return html;
   }
 

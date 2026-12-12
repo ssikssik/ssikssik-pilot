@@ -13,6 +13,7 @@ from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog, BigConfirmatio
 from openpilot.selfdrive.ui.mici.widgets.pairing_dialog import PairingDialog
 from openpilot.selfdrive.ui.mici.onroad.driver_camera_dialog import DriverCameraDialog
 from openpilot.selfdrive.ui.mici.layouts.onboarding import TrainingGuide, TermsPage
+from openpilot.selfdrive.ui.mici.layouts.settings.jetlink import JetlinkSettingsLayout
 from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets import Widget
@@ -337,8 +338,12 @@ class DeviceLayoutMici(NavScroller):
     terms_btn = BigButton("terms &\nconditions", "", gui_app.texture("icons_mici/settings/device/info.png", 64, 64))
     terms_btn.set_click_callback(lambda: gui_app.push_widget(ReviewTermsPage()))
 
+    jetlink_btn = BigButton("Jetlink")
+    jetlink_btn.set_click_callback(lambda: gui_app.push_widget(JetlinkSettingsLayout()))
+
     self._scroller.add_widgets([
       DeviceInfoLayoutMici(),
+      jetlink_btn,
       UpdateOpenpilotBigButton(),
       PairBigButton(),
       review_training_guide_btn,

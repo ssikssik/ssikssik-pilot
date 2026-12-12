@@ -47,8 +47,8 @@ def test_the_catalogue_is_readable_and_populated(params):
 def test_tesla_switches_have_a_dedicated_browser_group(settings):
   _, by_name, _ = group_index(settings)
   categories = build_menu_categories(settings, by_name)
-  extras = next(category for category in categories if category["id"] == "SSIKSSIK")
-  tesla = next(group for group in extras["groups"] if group["id"] == "TESLA")
+  vehicle = next(category for category in categories if category["id"] == "VEHICLE")
+  tesla = next(group for group in vehicle["groups"] if group["id"] == "TESLA")
   expected = ["TeslaAutoTurnSignals", "TeslaCanTrafficStop", "TeslaManualLaneSignals",
               "TeslaModelDesireSignals", "TeslaModelPathSignals", "TeslaAutoSpeedLimit"]
   assert tesla["count"] == 6
@@ -403,7 +403,7 @@ def test_c3x_lite_hardware_setting_is_exposed(settings, params):
 
   vehicle = next(category for category in settings["menu"] if category["id"] == "VEHICLE")
   device_hardware = next(group for group in vehicle["groups"] if group["id"] == "VEH_DEVICE")
-  assert device_hardware["params"] == ["HardwareC3xLite"]
+  assert device_hardware["params"] == ["HardwareC3xLite", "CommaPedalEnabled"]
 
 
 def test_comma_pedal_toggle_is_default_off_and_under_device_hardware(settings, params):
@@ -420,8 +420,8 @@ def test_comma_pedal_toggle_is_default_off_and_under_device_hardware(settings, p
   assert pedal["risk"] == "high"
   params_keys = PARAMS_KEYS_PATH.read_text(encoding="utf-8")
   assert '{"CommaPedalEnabled", {PERSISTENT, INT, "0"}}' in params_keys
-  extras = next(category for category in settings["menu"] if category["id"] == "SSIKSSIK")
-  device_hardware = next(group for group in extras["groups"] if group["id"] == "SSIKSSIK_VEH_DEVICE")
+  vehicle = next(category for category in settings["menu"] if category["id"] == "VEHICLE")
+  device_hardware = next(group for group in vehicle["groups"] if group["id"] == "VEH_DEVICE")
   assert pedal["name"] in device_hardware["params"]
 
 
@@ -450,8 +450,8 @@ def test_cpu_and_gpu_clock_mode_settings_are_exposed_independently(settings, par
     assert item["control"] == "segmented"
     assert all(len(item["options"][lang]) == 3 for lang in ("ko", "en", "zh"))
 
-  extras = next(category for category in settings["menu"] if category["id"] == "SSIKSSIK")
-  perf = next(group for group in extras["groups"] if group["id"] == "SYS_PERF")
+  system = next(category for category in settings["menu"] if category["id"] == "SYSTEM")
+  perf = next(group for group in system["groups"] if group["id"] == "SYS_PERF")
   assert perf["params"] == ["CpuClockMode", "GpuClockMode"]
 
   params_keys = PARAMS_KEYS_PATH.read_text(encoding="utf-8")
@@ -495,9 +495,9 @@ def test_atc_is_directly_accessible_and_stock_settings_source_is_first(settings)
   _, by_name, _ = group_index(settings)
   categories = build_menu_categories(settings, by_name)
   driving = next(category for category in categories if category["id"] == "DRIVING")
-  assert [c["id"] for c in categories] == ["DRIVING", "VEHICLE", "DISPLAY", "SYSTEM", "SSIKSSIK"]
-  extras = {g["id"]: g for g in categories[-1]["groups"]}
-  card, general, stock = (extras[k] for k in ("VNAVI", "ATC_GENERAL", "ATC_VNAVI"))
+  assert [c["id"] for c in categories] == ["DRIVING", "VEHICLE", "DISPLAY", "SYSTEM"]
+  groups = {g["id"]: g for g in driving["groups"]}
+  card, stock = (groups[k] for k in ("VNAVI", "ATC_VNAVI"))
   assert [section["id"] for section in card["sections"]] == ["VNAVI_CURVE"]
   master, tbt = stock["sections"]
   assert [section["id"] for section in stock["sections"]] == ["VNAVI_SETTINGS", "VNAVI_TBT"]
@@ -519,17 +519,17 @@ def test_atc_is_directly_accessible_and_stock_settings_source_is_first(settings)
   lane_change = next(section for section in steering["sections"] if section["id"] == "STEER_LANECHANGE")
   assert {"AutoTurnControl", "AutoTurnControlSpeedTurn", "AutoTurnControlTurnEnd", "AutoTurnMapChange",
           "LaneChangeNeedTorque", "LaneChangeDelay", "LaneChangeBsd", "LaneLineCheck"} <= set(lane_change["items"])
-  assert set(general["sections"][0]["items"]) == {
+  assert set(lane_change["items"]) >= {
     "AutoTurnControlRightLaneChange", "AtcPreLaneChange", "AtcPreLaneChangeDistance", "AtcCityPreLaneChangeDistance",
   }
   assert not by_name["AutoTurnControlRightLaneChange"].get("detail_parent")
-  assert (general["count"], stock["count"]) == (4, 12)
+  assert stock["count"] == 12
   assert "UseHiPass" in tbt["items"]
   assert "UseHiPass" not in lane_change["items"]
   assert by_name["UseHiPass"]["default"] == 0
   assert by_name["UseHiPass"]["control"] == "toggle"
   assert '{"UseHiPass", {PERSISTENT, BOOL, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
-  assert placements["AutoTurnControlRightLaneChange"][:2] == ("SSIKSSIK", "ATC_GENERAL")
+  assert placements["AutoTurnControlRightLaneChange"] == ("DRIVING", "STEER", "STEER_LANECHANGE")
 
 
 def test_shared_indicator_settings_are_listed_under_vehicle(settings):
@@ -543,7 +543,7 @@ def test_shared_indicator_settings_are_listed_under_vehicle(settings):
     assert placements[name] == ("VEHICLE", "VEH_INDICATORS", "INDICATOR_AUTO")
   for name in ("CanfdBlinkerKick", "CanfdBlinkerKickMode"):
     assert placements[name] == ("VEHICLE", "VEH_INDICATORS", "INDICATOR_OUTPUT")
-  assert placements["CanfdBlinkerKickModelMode"] == ("SSIKSSIK", "LAB_BLINKER", "LAB_BLINKER_KICK")
+  assert placements["CanfdBlinkerKickModelMode"] == ("VEHICLE", "VEH_INDICATORS", "INDICATOR_OUTPUT")
 
 
 def test_vehicle_navi_can_control_exposes_route_filter_modes(settings, params):
@@ -630,8 +630,8 @@ def test_speedcam_decel_cancel_and_section_average_settings_are_opt_in(settings,
 
 
 def test_vehicle_navi_curve_control_settings_present(settings):
-  extras = next(category for category in settings["menu"] if category["id"] == "SSIKSSIK")
-  vnavi = next(group for group in extras["groups"] if group["id"] == "VNAVI")
+  driving = next(category for category in settings["menu"] if category["id"] == "DRIVING")
+  vnavi = next(group for group in driving["groups"] if group["id"] == "VNAVI")
   curve = next(group for group in vnavi["groups"] if group["id"] == "VNAVI_CURVE")
   expected = [
     "VehicleNaviCurveControl",
@@ -654,7 +654,7 @@ def test_vehicle_navi_route_drive_setting_defaults_off(settings, params):
   by_name = {p["name"]: p for p in params}
   atc = by_name["VehicleNaviRouteDrive"]
   assert (atc["control"], atc["min"], atc["max"], atc["default"]) == ("toggle", 0, 1, 0)
-  category = next(category for category in settings["menu"] if category["id"] == "SSIKSSIK")
+  category = next(category for category in settings["menu"] if category["id"] == "DRIVING")
   vnavi = next(group for group in category["groups"] if group["id"] == "ATC_VNAVI")
   tbt = next(group for group in vnavi["groups"] if group["id"] == "VNAVI_TBT")
   assert "VehicleNaviRouteDrive" in tbt["params"]
@@ -766,6 +766,7 @@ def test_carrot_radar_is_fixed_without_mode_or_sensitivity(settings, params):
     "EnableRadarTracks",
     "RadarTrackFlip",
     "EnableCornerRadar",
+    "RadarCutInLoadShed",
   ]
 
 
@@ -871,9 +872,9 @@ def test_live_geometry_has_zero_default_and_no_enable_switch(settings, params):
   assert '{"CenterToFrontRatio", {PERSISTENT, INT, "0"}}' in keys
   assert '{"CenterToFrontRatioEnabled", {PERSISTENT, BOOL}}' in keys  # Migration only, no recreated default.
   categories = build_menu_categories(settings, by_name)
-  extras = next(category for category in categories if category['id'] == 'SSIKSSIK')
-  section = next(section for group in extras['groups'] for section in group['sections'] if ratio['name'] in section['items'])
-  assert section['id'] == 'SSIKSSIK_STEER_FEEL'
+  driving = next(category for category in categories if category['id'] == 'DRIVING')
+  section = next(section for group in driving['groups'] for section in group['sections'] if ratio['name'] in section['items'])
+  assert section['id'] == 'STEER_FEEL'
   for raw, expected in ((0, 0), (1, 31), (30, 31), (40, 40), (60, 60), (99, 69)):
     assert clamp_numeric(raw, ratio) == expected
   assert clamp_numeric(1, by_name['SteerActuatorDelay']) == 1

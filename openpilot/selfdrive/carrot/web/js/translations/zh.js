@@ -6,7 +6,6 @@ window.CarrotTranslations.register("zh", {
   shortName: "ZH",
   strings: {
     jetlink_model: "Jetson 模型",
-    ssikssik_tools: "ssikssik 专用",
     setting_jump_missing: "此车型不显示该设置：{name}",
     setting_profile_apply_partial: "{count} 项设置未能应用：{detail}",
     setting_range: "范围",

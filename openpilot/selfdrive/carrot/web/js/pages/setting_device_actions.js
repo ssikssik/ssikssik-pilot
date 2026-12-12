@@ -12,8 +12,8 @@ function bindDeviceTabEvents(container) {
       } catch (error) {
         showAppToast(error.message, { tone: "error" });
       }
-      if (CURRENT_SETTING_TAB === "device" && CURRENT_DEVICE_GROUP === "Jetson" && usb.isConnected) {
-        await renderDeviceItems("Jetson", false);
+      if (CURRENT_SETTING_TAB === "device" && CURRENT_DEVICE_GROUP === "Device" && usb.isConnected) {
+        await renderDeviceItems("Device", false);
       }
     };
     usb.onchange = () => save("orin_usb", usb.checked);

@@ -255,7 +255,6 @@ function renderUIText() {
     btnToolsPower.title = powerLabel;
   }
   setText("gitCommandsTitle", getUIText("tools_section_update", "Update"));
-  setText("toolsSsikssikTitle", getUIText("ssikssik_tools", "ssikssik extras"));
   setText("toolsAssistantLabel", getUIText("assistant_title", "ChatGPT assistant"));
   setText("toolsShortcutsTitle", getUIText("tools_section_shortcuts", "Shortcuts"));
   setText("userSystemTitle", getUIText("tools_section_device", "Device"));

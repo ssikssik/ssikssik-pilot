@@ -6,7 +6,6 @@ window.CarrotTranslations.register("ko", {
   shortName: "KO",
   strings: {
     jetlink_model: "젯슨 모델",
-    ssikssik_tools: "ssikssik 전용",
     setting_jump_missing: "이 차에서는 보이지 않는 설정입니다: {name}",
     setting_profile_apply_partial: "설정 {count}개를 적용하지 못했습니다: {detail}",
     setting_range: "범위",

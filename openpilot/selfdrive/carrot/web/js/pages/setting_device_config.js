@@ -9,7 +9,6 @@ const DEVICE_GROUPS = [
   { id: "Toggles", labelKey: "device_group_toggles", defaultLabel: "Toggles" },
   { id: "Software", labelKey: "device_group_software", defaultLabel: "Software" },
   { id: "Developer", labelKey: "device_group_developer", defaultLabel: "Developer" },
-  { id: "Jetson", labelKey: "ssikssik_tools", defaultLabel: "ssikssik extras" },
 ];
 
 const DEVICE_INFO_PARAMS = [

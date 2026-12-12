@@ -6,7 +6,6 @@ window.CarrotTranslations.register("en", {
   shortName: "EN",
   strings: {
     jetlink_model: "Jetson model",
-    ssikssik_tools: "ssikssik extras",
     setting_jump_missing: "This setting is not shown for this car: {name}",
     setting_profile_apply_partial: "{count} settings were not applied: {detail}",
     setting_range: "Range",

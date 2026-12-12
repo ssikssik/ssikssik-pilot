@@ -120,32 +120,31 @@ Carrot Web 설정 화면에서는 다음 기능을 사용할 수 있습니다.
 
 ## 전체 설정 지도
 
-Carrot Web에는 304개 설정이 있습니다. 위에서부터 WIP-FR의 네 분류가 나타나고, 마지막에 **ssikssik 전용**이 있습니다. 차종과 장치 상태에 따라 보이는 항목은 달라집니다.
+Carrot Web에는 304개 설정이 있습니다. 모든 항목은 기존 네 분류에 기능별로 나뉩니다. 차종과 장치 상태에 따라 보이는 항목은 달라집니다.
 
 | 대분류 | 항목 수 | 주요 내용 |
 |---|---:|---|
-| 주행 제어 | 140 | 시작·오토, 버튼·프리셋, 차량 조향, 속도·감속, 크루즈·차간 |
-| 차량·하드웨어 | 17 | 차종, CAN FD, 레이더, 운전자 감시, 기기 하드웨어 |
-| 화면 표시 | 36 | 정보 표시, 경로, 밝기·주행화면, 외부 HUD |
-| 시스템 | 11 | 녹화·전원, 카메라, 네트워크·지도, 사운드, 소프트웨어 |
-| ssikssik 전용 | 100 | 순정 내비 ATC·커브, 추가 차량 설정, 성능·클럭, Joongyu Lab, ej |
+| 주행 제어 | 198 | 시작·오토, 버튼·프리셋, 차량 조향, 속도·감속, 크루즈·차간 |
+| 차량·하드웨어 | 53 | 차종, CAN FD, 레이더, 운전자 감시, 기기 하드웨어 |
+| 화면 표시 | 40 | 정보 표시, 경로, 밝기·주행화면, 외부 HUD |
+| 시스템 | 13 | 녹화·전원, 카메라, 네트워크·지도, 사운드, 소프트웨어 |
 
-웹의 **설정 → 디바이스 → ssikssik 전용**에서 Jetlink USB 상태와 젯슨 모델을 확인할 수 있습니다. USB와 모델 변경은 주차 중에 적용할 수 있습니다. C4 본체에서는 **설정 → ssikssik**으로 엽니다.
+웹의 **설정 → 디바이스 → 기기 정보**에서 Jetlink USB 상태와 젯슨 모델을 확인할 수 있습니다. USB와 모델 변경은 주차 중에 적용할 수 있습니다. C4 본체에서는 **설정 → device → Jetlink**으로 엽니다.
 
 ## ATC · 자동회전
 
-공통 ATC 항목은 **주행 제어 → 차량 조향 → 차로 변경**에 있습니다. 추가 ATC 항목은 **ssikssik 전용 → 공통 ATC**, 순정 내비 설정은 **ssikssik 전용 → 순정 내비 ATC**에서 엽니다.
+공통 ATC는 **주행 제어 → 차량 조향 → 차로 변경**, 순정 내비 ATC는 **주행 제어 → 순정 내비 ATC**에 있습니다.
 
 | 메뉴 | 설정 |
 |---|---|
-| 공통 ATC | `AutoTurnControl`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange`, `AtcPreLaneChange`; 우회전 전 차로변경 거리는 **ssikssik 전용 → 공통 ATC**의 `AutoTurnControlRightLaneChange` |
+| 공통 ATC | `AutoTurnControl`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange`, `AtcPreLaneChange`; 우회전 전 차로변경 거리는 **주행 제어 → 차량 조향 → 차로 변경**의 `AutoTurnControlRightLaneChange` |
 | 순정 내비 ATC | `VehicleNaviRouteDrive`, `VehicleNaviAtcSeparateSettings`, `VehicleNaviAtcMode`, `VehicleNaviAtcTurnSpeed`, `VehicleNaviAtcHighwaySpeed`, `UseHiPass`, `VehicleNaviAtcTurnEnd`, `VehicleNaviAtcMapChange`, `VehicleNaviAtcRightLaneChange`, `VehicleNaviAtcPreLaneChange` |
 
 순정 내비의 **ATC 설정 출처**를 끄면 공통 ATC 값을 따르고, 켜면 순정 내비 전용 값을 사용합니다. 일반 차로변경의 토크·지연·차선·BSD 조건은 **주행 제어 → 차량 조향 → 차로 변경**에 있습니다. [ATC 동작과 제한](lane-change.md)을 확인하세요.
 
 ## 주행 제어
 
-주행 제어 분류에는 140개 항목이 있습니다. 아래에서는 ssikssik 전용에 있는 관련 설정도 함께 설명합니다. 한 번에 여러 값을 변경하지 마세요.
+주행 제어 분류에는 198개 항목이 있습니다. 한 번에 여러 값을 변경하지 마세요.
 
 <a id="start-auto"></a>
 ### 시작·오토 — 9개; Tesla — 6개
@@ -221,7 +220,7 @@ VW MEB(ID.4 포함)에도 수동 조향비와 학습 비율이 적용됩니다. 
 
 끄면 이 NNFF 옵션을 사용하지 않으며 별도 `NNFFLite` 값은 바꾸지 않습니다. 변경은 다음 주행 시작 또는 기기 재부팅 후 적용되며, 주행 중 즉시 바뀌지 않습니다. 시작 안내 문구가 보이지 않는 것만으로 적용 여부를 판단하지 마세요.
 
-웹당근 **설정 → ssikssik 전용 → 차량 조향 → 광각 모델 입력**에서 `ModelWideFov`를 선택합니다. 기본(약 59°), 65°, 70°, 75°, 80°를 지원합니다. 캘리브레이션이 완료된 광각 카메라의 모델 입력에만 약 0.25초 안에 반영되며, 기본으로 돌아가면 원래 투영을 사용합니다. 일반각 입력과 카메라 화면에는 적용되지 않습니다. 조향·감속 동작은 실차 검증 전입니다.
+웹당근 **설정 → 주행 제어 → 차량 조향 → 광각 모델 입력**에서 `ModelWideFov`를 선택합니다. 기본(약 59°), 65°, 70°, 75°, 80°를 지원합니다. 캘리브레이션이 완료된 광각 카메라의 모델 입력에만 약 0.25초 안에 반영되며, 기본으로 돌아가면 원래 투영을 사용합니다. 일반각 입력과 카메라 화면에는 적용되지 않습니다. 조향·감속 동작은 실차 검증 전입니다.
 
 #### 운전자 개입 후 조향 복구
 
@@ -260,7 +259,7 @@ VW MEB(ID.4 포함)에도 수동 조향비와 학습 비율이 적용됩니다. 
 <a id="vnavi"></a>
 ### 순정 내비 (vNAVI) — 상위 12개 + 감속 취소 상세 5개
 
-순정 내비 카메라·구간 감속은 **주행 제어 → 속도·감속**에 있습니다. 커브·분기는 **ssikssik 전용 → 순정 내비 (vNAVI)**, 경로주행과 회전 안내는 **ssikssik 전용 → 순정 내비 ATC**에서 엽니다.
+순정 내비 카메라·구간 감속은 **주행 제어 → 속도·감속**에 있습니다. 커브·분기는 **주행 제어 → 순정 내비 (vNAVI)**, 경로주행과 회전 안내는 **주행 제어 → 순정 내비 ATC**에서 엽니다.
 
 | 세부 구역 | 파라미터 | 용도 |
 |---|---|---|

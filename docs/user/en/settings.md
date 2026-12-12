@@ -120,32 +120,31 @@ Ignoring `x0.01`, `x0.001`, `cm`, `km/h`, or `%` can make a value appear one hun
 
 ## Settings map
 
-Carrot Web lists 304 settings. The four WIP-FR categories come first, followed by **ssikssik extras**. The visible settings depend on the vehicle and device.
+Carrot Web lists 304 settings. All settings are organized in the four existing categories. The visible settings depend on the vehicle and device.
 
 | Category | Settings | Contents |
 |---|---:|---|
-| Driving | 140 | Startup, buttons, steering, speed and deceleration, cruise and following gap |
-| Vehicle & Hardware | 17 | Vehicle, CAN FD, radar, driver monitoring and device hardware |
-| Display | 36 | Information, path, brightness, driving view and external HUD |
-| System | 11 | Recording, power, camera, navigation, sound and software |
-| ssikssik extras | 100 | Stock navigation ATC and curves, additional vehicle settings, clocks, Joongyu Lab and ej |
+| Driving | 198 | Startup, buttons, steering, speed and deceleration, cruise and following gap |
+| Vehicle & Hardware | 53 | Vehicle, CAN FD, radar, driver monitoring and device hardware |
+| Display | 40 | Information, path, brightness, driving view and external HUD |
+| System | 13 | Recording, power, camera, navigation, sound and software |
 
-Open **Settings → Device → ssikssik extras** to see Jetlink USB status and the selected Jetson model. USB and model selection are available while parked. On C4, open **Settings → ssikssik**.
+Open **Settings → Device → Device Info** to see Jetlink USB status and the selected Jetson model. USB and model selection are available while parked. On C4, open **Settings → Device → Jetlink**.
 
 ## ATC · Auto Turn
 
-Find shared ATC settings under **Driving → Steering → Lane Change**. Additional settings are under **ssikssik extras → General ATC** and **ssikssik extras → Stock Navi ATC**.
+Find shared ATC settings under **Driving → Steering → Lane Change** and stock navigation ATC under **Driving → Stock Navi ATC**.
 
 | Menu | Settings |
 |---|---|
-| General ATC | `AutoTurnControl`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange`, `AtcPreLaneChange`; `AutoTurnControlRightLaneChange` is available under **ssikssik extras → General ATC** |
+| General ATC | `AutoTurnControl`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange`, `AtcPreLaneChange`; `AutoTurnControlRightLaneChange` is available under **Driving → Steering → Lane Change** |
 | Stock Navi ATC | `VehicleNaviRouteDrive`, `VehicleNaviAtcSeparateSettings`, `VehicleNaviAtcMode`, `VehicleNaviAtcTurnSpeed`, `VehicleNaviAtcHighwaySpeed`, `UseHiPass`, `VehicleNaviAtcTurnEnd`, `VehicleNaviAtcMapChange`, `VehicleNaviAtcRightLaneChange`, `VehicleNaviAtcPreLaneChange` |
 
 With **ATC Settings Source** off, stock navigation follows General ATC values; with it on, dedicated stock-navigation values apply. Ordinary lane-change torque, delay, lane-line and BSD settings remain under **Driving → Steering → Lane Change**. See [ATC behavior and limits](lane-change.md).
 
 ## Driving control
 
-The Driving category contains 140 settings. The sections below also describe related entries from ssikssik extras. Change one item at a time.
+The Driving category contains 198 settings. Change one item at a time.
 
 <a id="start-auto"></a>
 ### Startup and auto — 9 settings; Tesla — 6 settings
@@ -221,7 +220,7 @@ Previously ignored ID.4 values now take effect. For example, with `CustomSR=0`, 
 
 Disabling turns off this NNFF option without changing the separate `NNFFLite` value. Changes apply at the next onroad start or after a device reboot, rather than immediately during a drive. An absent startup notice alone does not establish whether NNFF is active.
 
-In Carrot Web **Settings → ssikssik extras → Steering → Wide Model Input**, select `ModelWideFov`: stock (about 59°), 65°, 70°, 75°, or 80°. It changes only the calibrated wide camera input in about 0.25 seconds. Stock restores the original projection; the narrow input and camera display are unchanged. Vehicle steering and braking behavior are unvalidated.
+In Carrot Web **Settings → Driving → Steering → Wide Model Input**, select `ModelWideFov`: stock (about 59°), 65°, 70°, 75°, or 80°. It changes only the calibrated wide camera input in about 0.25 seconds. Stock restores the original projection; the narrow input and camera display are unchanged. Vehicle steering and braking behavior are unvalidated.
 
 #### Steering recovery after driver intervention
 
@@ -260,7 +259,7 @@ Route geometry checks small isolated kinks against a wider section and plans bra
 <a id="vnavi"></a>
 ### Stock Navi (vNAVI) — 12 top-level + 5 cancel-detail settings
 
-Stock-navigation camera and section limits are under **Driving → Speed and deceleration**. Open **ssikssik extras → Stock Navi (vNAVI)** for curves and junctions or **ssikssik extras → Stock Navi ATC** for route and turn guidance.
+Stock-navigation camera and section limits are under **Driving → Speed and deceleration**. Open **Driving → Stock Navi (vNAVI)** for curves and junctions or **Driving → Stock Navi ATC** for route and turn guidance.
 
 | Section | Parameters | Purpose |
 |---|---|---|

@@ -78,7 +78,7 @@ class JetlinkWifiPage(NavScroller):
     self._scroller.add_widgets(items)
 
 
-class SsikssikSettingsLayout(NavScroller):
+class JetlinkSettingsLayout(NavScroller):
   def __init__(self):
     super().__init__()
     self._jetlink_refresh = 0.

@@ -5,7 +5,6 @@ from openpilot.selfdrive.ui.mici.layouts.settings.toggles import TogglesLayoutMi
 from openpilot.selfdrive.ui.mici.layouts.settings.network.network_layout import NetworkLayoutMici
 from openpilot.selfdrive.ui.mici.layouts.settings.device import DeviceLayoutMici, PairBigButton
 from openpilot.selfdrive.ui.mici.layouts.settings.developer import DeveloperLayoutMici
-from openpilot.selfdrive.ui.mici.layouts.settings.ssikssik import SsikssikSettingsLayout
 from openpilot.selfdrive.ui.mici.layouts.settings.firehose import FirehoseLayout
 from openpilot.selfdrive.ui.mici.layouts.settings.usbgpu import UsbGpuLayoutMici
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -48,9 +47,6 @@ class SettingsLayout(NavScroller):
                           ui_state.params.get("GitBranch") == "carrot-egpu")
     usbgpu_btn.set_click_callback(lambda: gui_app.push_widget(usbgpu_panel))
 
-    ssikssik_btn = SettingsBigButton("ssikssik", "", gui_app.texture("icons_mici/settings/developer_icon.png", 64, 60))
-    ssikssik_btn.set_click_callback(lambda: gui_app.push_widget(SsikssikSettingsLayout()))
-
     self._scroller.add_widgets([
       toggles_btn,
       network_btn,
@@ -60,7 +56,6 @@ class SettingsLayout(NavScroller):
       firehose_btn,
       usbgpu_btn,
       developer_btn,
-      ssikssik_btn,
     ])
 
     self._font_medium = gui_app.font(FontWeight.MEDIUM)
