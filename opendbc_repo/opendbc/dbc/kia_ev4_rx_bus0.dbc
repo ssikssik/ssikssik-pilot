@@ -29,20 +29,51 @@ BO_ 144 EV4_RX_090: 32 XXX
 
 BO_ 147 EV4_RX_093: 24 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
+ SG_ PROLONG_CYCLIC_COUNTER : 123|2@1+ (1,0) [0|3] "" XXX
 
 BO_ 148 EV4_RX_094: 32 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
+ SG_ PROSHORT_CYCLIC_COUNTER : 122|2@1+ (1,0) [0|3] "" XXX
 
 BO_ 152 EV4_RX_098: 16 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
+ SG_ PROSHORT_CYCLIC_COUNTER : 122|2@1+ (1,0) [0|3] "" XXX
 
 BO_ 153 EV4_RX_099: 24 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
+ SG_ SEGMENT_OFFSET : 64|13@1+ (1,0) [0|8191] "m" XXX
+ SG_ SEGMENT_PATH_INDEX : 77|6@1+ (1,0) [0|63] "" XXX
+ SG_ SEGMENT_CALCULATED_ROUTE : 86|2@1+ (1,0) [0|3] "" XXX
+ SG_ SEGMENT_FUNCTIONAL_ROAD_CLASS : 88|3@1+ (1,0) [0|7] "" XXX
  SG_ SEGMENT_FOW : 96|4@1+ (1,0) [0|15] "" XXX
  SG_ SEGMENT_LANE_COUNT : 100|4@1+ (1,0) [0|15] "" XXX
+ SG_ SEGMENT_CYCLIC_COUNTER : 109|2@1+ (1,0) [0|3] "" XXX
+ SG_ SEGMENT_OFFSET_2 : 128|13@1+ (1,0) [0|8191] "m" XXX
+ SG_ SEGMENT_PATH_INDEX_2 : 141|6@1+ (1,0) [0|63] "" XXX
+ SG_ SEGMENT_CALCULATED_ROUTE_2 : 150|2@1+ (1,0) [0|3] "" XXX
+ SG_ SEGMENT_FUNCTIONAL_ROAD_CLASS_2 : 152|3@1+ (1,0) [0|7] "" XXX
+ SG_ SEGMENT_FOW_2 : 160|4@1+ (1,0) [0|15] "" XXX
+ SG_ SEGMENT_LANE_COUNT_2 : 164|4@1+ (1,0) [0|15] "" XXX
+ SG_ SEGMENT_CYCLIC_COUNTER_2 : 173|2@1+ (1,0) [0|3] "" XXX
 
 BO_ 154 EV4_RX_09A: 24 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
+ SG_ STUB_OFFSET : 64|13@1+ (1,0) [0|8191] "m" XXX
+ SG_ STUB_PATH_INDEX : 77|6@1+ (1,0) [0|63] "" XXX
+ SG_ STUB_BRANCH_TYPE : 88|8@1+ (1,0) [0|255] "" XXX
+ SG_ STUB_ROAD_CLASS_RAW : 96|3@1+ (1,0) [0|7] "" XXX
+ SG_ STUB_ROUTE_FLAG : 99|1@1+ (1,0) [0|1] "" XXX
+ SG_ STUB_FOW : 112|4@1+ (1,0) [0|15] "" XXX
+ SG_ STUB_LANE_COUNT_RAW : 116|4@1+ (1,0) [0|15] "" XXX
+ SG_ STUB_CYCLIC_COUNTER : 120|2@1+ (1,0) [0|3] "" XXX
+ SG_ STUB_OFFSET_2 : 128|13@1+ (1,0) [0|8191] "m" XXX
+ SG_ STUB_PATH_INDEX_2 : 141|6@1+ (1,0) [0|63] "" XXX
+ SG_ STUB_BRANCH_TYPE_2 : 152|8@1+ (1,0) [0|255] "" XXX
+ SG_ STUB_ROAD_CLASS_RAW_2 : 160|3@1+ (1,0) [0|7] "" XXX
+ SG_ STUB_ROUTE_FLAG_2 : 163|1@1+ (1,0) [0|1] "" XXX
+ SG_ STUB_FOW_2 : 176|4@1+ (1,0) [0|15] "" XXX
+ SG_ STUB_LANE_COUNT_RAW_2 : 180|4@1+ (1,0) [0|15] "" XXX
+ SG_ STUB_CYCLIC_COUNTER_2 : 184|2@1+ (1,0) [0|3] "" XXX
 
 BO_ 160 EV4_RX_0A0: 24 XXX
  SG_ WHEEL_TICK_COUNT_1 : 24|8@1+ (1,0) [0|254] "count" XXX
@@ -161,6 +192,10 @@ BO_ 565 EV4_RX_235: 32 XXX
  SG_ BMS_SOC : 80|8@1+ (0.5,0) [0|100] "%" XXX
  SG_ PACK_VOLTAGE : 104|16@1+ (0.1,0) [0|6553.5] "V" XXX
 
+BO_ 577 EV4_RX_241: 32 XXX
+ SG_ LATITUDE : 128|32@1+ (8.381903171539307e-08,0) [0|90] "deg" XXX
+ SG_ LONGITUDE : 160|32@1+ (8.381903171539307e-08,0) [0|180] "deg" XXX
+
 BO_ 578 EV4_RX_242: 16 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
  SG_ RX_SEQUENCE : 16|8@1+ (1,0) [0|255] "" XXX
@@ -235,6 +270,8 @@ BO_ 865 EV4_RX_361: 16 XXX
 
 BO_ 867 EV4_RX_363: 16 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
+ SG_ POS_PATH_INDEX_RAW : 77|5@1+ (1,0) [0|31] "" XXX
+ SG_ POS_CYCLIC_COUNTER : 82|2@1+ (1,0) [0|3] "" XXX
 
 BO_ 868 EV4_RX_364: 16 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
@@ -300,6 +337,8 @@ BO_ 1047 EV4_RX_417: 32 XXX
 BO_ 1048 EV4_RX_418: 32 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
  SG_ RX_SEQUENCE : 16|8@1+ (1,0) [0|255] "" XXX
+ SG_ LATITUDE : 64|32@1+ (0.000001,0) [0|90] "deg" XXX
+ SG_ LONGITUDE : 96|32@1+ (0.000001,0) [0|180] "deg" XXX
 
 BO_ 1051 EV4_RX_41B: 16 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
@@ -350,3 +389,9 @@ SG_MUL_VAL_ 538 CELL_VOLTAGE_COPY_01_RAW CELL_COPY_PAGE 1-1;
 SG_MUL_VAL_ 538 CELL_VOLTAGE_COPY_02_RAW CELL_COPY_PAGE 1-1;
 SG_MUL_VAL_ 538 CELL_VOLTAGE_COPY_03_RAW CELL_COPY_PAGE 1-1;
 SG_MUL_VAL_ 538 OTHER_PAGE_BYTES_25_30 CELL_COPY_PAGE 0-0, 2-255;
+
+CM_ BO_ 153 "EV4 wrapped segment records at bytes 8 and 16 (_2). Ignore all-FF and all-zero slots. Lane values are map codes, never lane recommendations.";
+CM_ BO_ 154 "EV4 wrapped stub records at bytes 8 and 16 (_2). Ignore all-FF and all-zero slots. For type 0xA9, road class and route flag correlate with the matching segment. The second slot does not imply a chosen branch.";
+CM_ SG_ 867 POS_PATH_INDEX_RAW "Observed EV4 path bits below the two-bit position counter. Only path 8 and inactive 0 observed. Full index width unverified.";
+CM_ BO_ 577 "Bus 0 recent vehicle position. Zero pair means unavailable in EV4 logs. Positive coordinates only verified. Ignore for route lookahead.";
+CM_ BO_ 1048 "Bus 0 recent vehicle position. Positive coordinates only verified. Neither a destination nor a route point.";

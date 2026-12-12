@@ -19,6 +19,13 @@ BO_ 675 CANFD_NAVI_TBT_2A3: 24 XXX
  SG_ TBT_COMBINED_SIDE_STREET : 116|4@1+ (1,0) [0|15] "" XXX
  SG_ TBT_BAR_GRAPH_LEVEL : 120|4@1+ (1,0) [0|15] "" XXX
  SG_ TBT_DIST_DECIMAL : 124|4@1+ (1,0) [0|15] "" XXX
+ SG_ TBT_SCALE_COPY : 128|4@1+ (1,0) [0|15] "" XXX
+ SG_ TBT_DIST_DECIMAL_COPY : 132|4@1+ (1,0) [0|15] "" XXX
  SG_ TBT_NEXT_DIST_DECIMAL : 136|4@1+ (1,0) [0|15] "" XXX
  SG_ TBT_NEXT_SCALE : 140|4@1+ (1,0) [0|15] "" XXX
+ SG_ TBT_DISTANCE_TURN_POINT_COPY : 144|16@1+ (1,0) [0|65535] "" XXX
  SG_ TBT_NEXT_DISTANCE : 160|16@1+ (1,0) [0|65535] "m" XXX
+
+CM_ SG_ 675 TBT_DISTANCE_TURN_POINT_COPY "EV4 current maneuver distance copy. Scale 0 uses meters, scale 1 uses kilometers plus tenths from TBT_DIST_DECIMAL_COPY. May update before the primary display. Reject 65535.";
+CM_ SG_ 675 TBT_DISPLAY_TYPE "Roundabout labels apply to EV4 stock navigation only (TBT_SIDE_STREET != 65535). Exit number and direction are unconfirmed.";
+VAL_ 675 TBT_DISPLAY_TYPE 97 "EV4_STOCK_ROUNDABOUT_61" 104 "EV4_STOCK_ROUNDABOUT_68" 107 "EV4_STOCK_ROUNDABOUT_6B";

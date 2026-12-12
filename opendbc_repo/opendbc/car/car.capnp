@@ -335,6 +335,13 @@ struct CarState {
 
   vehicleNaviRightBranchConfirmed @151 :Bool; # selected horizon agrees with native right TBT, never a maneuver by itself
   vehicleNaviStockTbtMonoTime @150 :UInt64; # accepted native 24-byte TBT receipt, zero for projected or unavailable guidance
+  vehicleNaviForkPreview @152 :VehicleNaviForkPreview; # EV4 display only, independent of ATC and exit points
+
+  struct VehicleNaviForkPreview {
+    distance @0 :Float32; # metres to the nearest corroborated diverge, 0 when absent
+    side @1 :UInt8; # display side: 1 left, 2 right; selected leg when guidanceMatches, otherwise 0x49
+    guidanceMatches @2 :Bool; # explicit TBT agrees in both distance and direction
+  }
 
   struct VehicleNaviExitPoint {
     source @0 :UInt8; # 1 stub (0x09A/0x4B5 branch point), 2 taper (0x094 ptype 16 lane zone start)

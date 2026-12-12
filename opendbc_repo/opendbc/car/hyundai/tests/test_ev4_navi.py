@@ -1330,22 +1330,46 @@ def test_ev4_tbt_overpass_right_exit_0x51_and_0x2c_direction(display_type, direc
   assert decoded['turn_info'] == expected_turn
 
 
-@pytest.mark.parametrize("approach", [0x60, 0x69])
-@pytest.mark.parametrize("exit_link,side,expected", [(6, 0, 10), (5, 0, 2), (6, 0xFFFF, 2)])
-def test_ev4_stock_roundabout_tbt_preserves_confirmed_exit(ev4, approach, exit_link, side, expected):
+@pytest.fixture
+def roundabout_tbt(ev4):
   state, parsers, packer = ev4
   parser = parsers[Bus.pt]
   state.controls_ready_count = 122
+  tbt_packer = CANPacker(carstate.CANFD_NAVI_TBT_DBC)
 
   def tbt(time_s, code, distance, link=5, source=0):
     receive(state, parsers, time_s, [
       _hda_lc_frame(packer, parser.bus, 50, link_class=link),
-      CANPacker(carstate.CANFD_NAVI_TBT_DBC).make_can_msg(carstate.CANFD_NAVI_TBT_MSG, parser.bus, {
+      tbt_packer.make_can_msg(carstate.CANFD_NAVI_TBT_MSG, parser.bus, {
         "TBT_DISPLAY_TYPE": code, "TBT_SIDE_STREET": source, "TBT_DISTANCE_TURN_POINT": distance,
       }),
     ])
     return output(state, parser).vehicleNaviTurnInfo
 
+  return state, tbt
+
+
+@pytest.mark.parametrize("approach,remaining,link,distance,expected", [
+  (0x61, 5, 0, 0, 10),  # 000003b9/35
+  (0x61, 0, 6, 20, 10),  # 000003b9/36
+  (0x61, 5, 6, 10, 10),  # 000003bc/33
+  (0x68, 5, 6, 50, 10),  # 000003c6/27
+  (0x6B, 5, 6, 20, 10),  # 000003bb/9
+  (0x61, 5, 0, 10, 2), (0x61, 10, 0, 0, 2), (0x61, 5, 5, 0, 2), (0x68, 5, 0, 0, 2),
+])
+def test_ev4_stock_roundabout_exit_transitions(roundabout_tbt, approach, remaining, link, distance, expected):
+  _, tbt = roundabout_tbt
+  assert tbt(1.0, approach, remaining, 5) == 10
+  assert tbt(1.2, 0x43, distance, link) == expected
+  assert tbt(1.4, 0x43, distance, link) == expected
+  assert tbt(1.6, 0x43, 0, link) == expected
+  assert tbt(1.8, 0x43, 10, link) == 2
+
+
+@pytest.mark.parametrize("approach", [0x60, 0x61, 0x68, 0x69, 0x6B])
+@pytest.mark.parametrize("exit_link,side,expected", [(6, 0, 10), (5, 0, 2), (6, 0xFFFF, 2)])
+def test_ev4_stock_roundabout_tbt_preserves_confirmed_exit(roundabout_tbt, approach, exit_link, side, expected):
+  state, tbt = roundabout_tbt
   assert tbt(1.0, approach, 700, source=0xFFFF) == -1
   assert tbt(1.2, approach, 700) == 10
   assert tbt(1.4, approach, 5) == 10
@@ -1393,3 +1417,245 @@ def test_ev4_segment_road_horizon_preserves_future_boundary_on_nearer_update(ev4
   state.totalDistance = 2850.0
   state._sync_vehicle_navi_segment_road_class()
   assert state.vehicleNaviRoadClass == 6
+
+
+# EV4 0000040a: independent path-9 segment followed 506 ms later by the path-8 stub.
+FORK_SEGMENT = bytes.fromhex('66ce98ffffffffffffffffffffffffffcf2739491510fcff')
+FORK_STUB = bytes.fromhex('441480ffffffffffc0073949a10b15e3ffffffffffffffff')
+FORK_HDA = bytes.fromhex('a3fc9a000000000041649a0900000100')
+FORK_RIGHT = bytes.fromhex('dc18cd000000000093ffff0c2600000000ff2600ffff0000')
+
+
+def fork_sample(ev4, time_s, distance, *messages):
+  state, parsers, _ = ev4
+  parser = parsers[Bus.pt]
+  state.totalDistance = distance
+  receive(state, parsers, time_s, [(addr, data, parser.bus) for addr, data in messages])
+  ret = structs.CarState()
+  state._update_vehicle_navi_events(parser, ret, False)
+  return ret
+
+
+def test_ev4_fork_preview_separate_from_navigation_control(ev4):
+  ev4[0].controls_ready_count = 122
+  ret = fork_sample(ev4, 1., 0., (0x364, FORK_HDA), (0x099, FORK_SEGMENT))
+  assert ret.vehicleNaviForkPreview.distance == 0
+  ret = fork_sample(ev4, 1.506, 15., (0x09A, FORK_STUB))
+  assert ret.vehicleNaviForkPreview.distance == 1984 and ret.vehicleNaviForkPreview.side == 2
+  assert not ret.vehicleNaviForkPreview.guidanceMatches
+  assert ret.vehicleNaviTurnInfo == -1 and ret.vehicleNaviJunctionType == 0
+  ret = fork_sample(ev4, 1.55, 16., (0x09A, FORK_STUB))
+  assert ret.vehicleNaviForkPreview.distance == 1983
+  ret = fork_sample(ev4, 1.7, 1961., (0x2A3, FORK_RIGHT))
+  assert ret.vehicleNaviForkPreview.guidanceMatches
+  assert ret.vehicleNaviTurnInfo == 4 and ret.vehicleNaviTurnSource == 1
+  assert fork_sample(ev4, 1.8, 2000.).vehicleNaviForkPreview.distance == 0
+
+
+@pytest.mark.parametrize('fault', ['late', 'distance', 'lanes', 'form', 'road', 'path', 'kind', 'angle', 'missing', 'stale', 'reset'])
+def test_ev4_fork_preview_requires_fresh_unique_geometry(ev4, fault):
+  ev4[0].controls_ready_count = 122
+  fork_sample(ev4, 1., 0., (0x364, FORK_HDA), (0x099, FORK_SEGMENT if fault != 'missing' else bytes([255])*24))
+  stub = bytearray(FORK_STUB)
+  for key, byte, mask in [('lanes', 14, 0x10), ('form', 14, 1), ('road', 12, 1), ('path', 9, 0x20),
+                          ('kind', 11, 1), ('angle', 13, 11)]:
+    if fault == key:
+      stub[byte] ^= mask
+  if fault == 'reset':
+    reset = bytes(8) + (8 << 13 | 2 << 22).to_bytes(8, 'little') + bytes([255])*8
+    fork_sample(ev4, 1.2, 5., (0x099, reset), (0x099, bytes([255])*24))
+  ret = fork_sample(ev4, 2.2 if fault == 'late' else 1.5, 50. if fault == 'distance' else 15., (0x09A, bytes(stub)))
+  if fault == 'stale':
+    assert ret.vehicleNaviForkPreview.side == 2
+    ret = fork_sample(ev4, 3.1, 55.)
+  assert ret.vehicleNaviForkPreview.distance == 0
+
+
+@pytest.mark.parametrize('icon,source,meters,expected', [
+  (0x42, 0, 1984, True), (0x42, 0, 1700, False), (0x41, 0, 1984, False),
+  (0x41, 65535, 1984, False), (0x95, 65535, 1984, False), (0x02, 0, 1984, False),
+])
+def test_ev4_fork_preview_cross_checks_explicit_turn(ev4, icon, source, meters, expected):
+  ev4[0].controls_ready_count = 122
+  fork_sample(ev4, 1., 0., (0x364, FORK_HDA), (0x099, FORK_SEGMENT))
+  packer = CANPacker(carstate.CANFD_NAVI_TBT_DBC)
+  addr, payload, _ = packer.make_can_msg(carstate.CANFD_NAVI_TBT_MSG, 0, {
+    'TBT_DISPLAY_TYPE': icon, 'TBT_SIDE_STREET': source, 'TBT_DISTANCE_TURN_POINT': meters,
+  })
+  ret = fork_sample(ev4, 1.5, 15., (0x09A, FORK_STUB), (addr, payload))
+  assert ret.vehicleNaviForkPreview.distance == 1984
+  assert ret.vehicleNaviForkPreview.guidanceMatches == expected
+
+
+@pytest.mark.parametrize('second', ['opposite', 'competing', 'padding'])
+def test_ev4_fork_preview_burst_keeps_control_inputs_unchanged(ev4, second):
+  state = ev4[0]
+  state.controls_ready_count = 122
+  fork_sample(ev4, 1., 0., (0x364, FORK_HDA), (0x099, FORK_SEGMENT))
+  extra = bytearray(FORK_STUB)
+  if second == 'opposite':
+    extra[13] = 245
+  elif second == 'competing':
+    extra[8] -= 80
+  else:
+    extra[:] = bytes([255])*24
+  packer = CANPacker(carstate.CANFD_NAVI_TBT_DBC)
+  addr, payload, _ = packer.make_can_msg(carstate.CANFD_NAVI_TBT_MSG, 0, {
+    'TBT_DISPLAY_TYPE': 0x42, 'TBT_DISTANCE_TURN_POINT': 1950,
+  })
+  ret = fork_sample(ev4, 1.5, 15., (0x09A, FORK_STUB), (0x09A, bytes(extra)), (addr, payload))
+  assert ret.vehicleNaviForkPreview.guidanceMatches == (second == 'padding')
+  assert ret.vehicleNaviTurnInfo == 4 and ret.vehicleNaviTurnDistance == 1950
+  assert ret.vehicleNaviJunctionType == 0
+
+
+FORK_RESET = bytes(8) + (8 << 13 | 2 << 22).to_bytes(8, 'little') + bytes([255])*8
+
+
+def fork_offset(payload, offset, slot=8):
+  raw = bytearray(payload)
+  raw[slot:slot+2] = ((raw[slot+1] & 0xe0) << 8 | offset).to_bytes(2, 'little')
+  return bytes(raw)
+
+
+def test_ev4_fork_stub_first_at_consecutive_exits(ev4):
+  # 000003d0: the following exit's stub arrives ~54 s before its segment.
+  ev4[0].controls_ready_count = 122
+  stub = bytes.fromhex('c0073949a10f13e2')
+  segment = bytes.fromhex('8a2139491310fcff')
+  fork_sample(ev4, 1., 0., (0x364, FORK_HDA), (0x09A, bytes(8) + stub + bytes([255])*8))
+  for t in range(2, 55):
+    assert not fork_sample(ev4, t, (t - 1)*29., (0x364, FORK_HDA)).vehicleNaviForkPreview.distance
+  ret = fork_sample(ev4, 55., 1576., (0x099, bytes(8) + bytes([255])*8 + segment))
+  assert ret.vehicleNaviForkPreview.distance == 408 and ret.vehicleNaviForkPreview.side == 2
+  assert ret.vehicleNaviTurnInfo == -1 and not ret.vehicleNaviForkPreview.guidanceMatches
+  ret = fork_sample(ev4, 55.1, 1579., (0x099, bytes(8) + bytes([255])*8 + segment))
+  assert ret.vehicleNaviForkPreview.distance == 405 and len(ev4[0].ev4_fork_preview.forks) == 1
+
+
+@pytest.mark.parametrize('fault', ['expired', 'reset', 'stale', 'angle', 'lanes', 'distance', 'conflict', 'passed', 'boundary'])
+def test_ev4_reverse_pair_guards(ev4, fault):
+  ev4[0].controls_ready_count = 122
+  stub = bytearray(FORK_STUB)
+  if fault == 'angle':
+    stub[13] = 0
+  if fault == 'lanes':
+    stub[14] ^= 0x10
+  fork_sample(ev4, 1., 0., (0x364, FORK_HDA), (0x09A, bytes(stub)))
+  if fault == 'conflict':
+    stub[13] = 245
+    fork_sample(ev4, 1.1, 1., (0x09A, bytes(stub)))
+  if fault == 'reset':
+    fork_sample(ev4, 1.2, 2., (0x099, FORK_RESET))
+  if fault == 'stale':
+    fork_sample(ev4, 2.5, 15.)
+    fork_sample(ev4, 3.1, 21.)
+  for t in range(4 if fault == 'stale' else 2, 61):
+    fork_sample(ev4, t, (t - 1)*30., (0x364, FORK_HDA))
+  distance = 1985. if fault == 'passed' else 1800.
+  offset = {'distance': 200, 'passed': 1}.get(fault, 184)
+  ret = fork_sample(ev4, 61.01 if fault == 'expired' else 61., distance, (0x099, fork_offset(FORK_SEGMENT, offset, 16)))
+  assert ret.vehicleNaviForkPreview.distance == (184 if fault == 'boundary' else 0)
+
+
+@pytest.mark.parametrize('case', ['repeat', 'later', 'different_angle', 'separate', 'different_lanes'])
+def test_ev4_fork_reannouncement_needs_fresh_pair(ev4, case):
+  ev4[0].controls_ready_count = 122
+  fork_sample(ev4, 1., 0., (0x364, FORK_HDA), (0x099, FORK_SEGMENT))
+  fork_sample(ev4, 1.5, 15., (0x09A, FORK_STUB))
+  preview = ev4[0].ev4_fork_preview
+  first = preview.forks[0]
+  assert not fork_sample(ev4, 2., 30., (0x099, FORK_RESET)).vehicleNaviForkPreview.distance
+  for t in (3., 4.):
+    assert not fork_sample(ev4, t, 30*(t-1), (0x364, FORK_HDA)).vehicleNaviForkPreview.distance
+  offset = 1920 if case == 'separate' else 1915
+  stub = bytearray(fork_offset(FORK_STUB, offset))
+  segment = bytearray(fork_offset(FORK_SEGMENT, offset - 10, 16))
+  if case == 'different_angle':
+    stub[13] += 1
+  if case == 'different_lanes':
+    stub[14] = segment[20] = 0x25
+  assert not fork_sample(ev4, 4.3, 100., (0x09A, bytes(stub))).vehicleNaviForkPreview.distance
+  ret = fork_sample(ev4, 5.01 if case == 'later' else 4.7, 110., (0x099, bytes(segment)))
+  assert len(preview.forks) == 1
+  assert (preview.forks[0].timestamp == first.timestamp) == (case == 'repeat')
+  assert ret.vehicleNaviForkPreview.distance == (1889 if case == 'repeat' else offset - 10)
+  assert not ret.vehicleNaviForkPreview.guidanceMatches
+
+
+def test_ev4_consecutive_stubs_remain_distinct(ev4):
+  ev4[0].controls_ready_count = 122
+  fork_sample(ev4, 1., 0., (0x364, FORK_HDA), (0x09A, fork_offset(FORK_STUB, 500)), (0x09A, fork_offset(FORK_STUB, 850)))
+  ret = fork_sample(ev4, 2., 30., (0x099, fork_offset(FORK_SEGMENT, 820, 16)), (0x099, fork_offset(FORK_SEGMENT, 470, 16)))
+  assert ret.vehicleNaviForkPreview.distance == 470
+  assert len(ev4[0].ev4_fork_preview.forks) == 2
+  assert fork_sample(ev4, 2.5, 501.).vehicleNaviForkPreview.distance == 349
+
+
+def alternate_stub(angle=-4, offset=1999):
+  stub = bytearray(fork_offset(FORK_STUB, offset))
+  stub[10:15] = bytes([0x19, 0xA9, 0xA1, angle & 255, 0x22])
+  return 0x09A, bytes(stub)
+
+
+def fork_guidance(meters, icon=0x41):
+  addr, payload, _ = CANPacker(carstate.CANFD_NAVI_TBT_DBC).make_can_msg(carstate.CANFD_NAVI_TBT_MSG, 0, {
+    'TBT_DISPLAY_TYPE': icon, 'TBT_SIDE_STREET': 0, 'TBT_DISTANCE_TURN_POINT': meters,
+  })
+  return addr, payload
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('side', [1, 2])
+def test_ev4_alternate_preview_needs_live_countdown(ev4, reverse, side):
+  ev4[0].controls_ready_count = 122
+  sign = 1 if side == 1 else -1
+  stub = bytearray(FORK_STUB)
+  stub[13] = (sign * 11) & 255
+  segment = (0x099, FORK_SEGMENT)
+  alt = alternate_stub(-4 * sign)
+  first = fork_sample(ev4, 1., 0., (0x364, FORK_HDA), alt, alt, *([] if reverse else [segment]))
+  assert not first.vehicleNaviForkPreview.distance
+  if reverse:
+    fork_sample(ev4, 1.4, 15., (0x09A, bytes(stub)))
+  for i in range(3):
+    ret = fork_sample(ev4, 1.5 + 0.5*i, 15. + 5*i, (0x364, FORK_HDA), segment if reverse else (0x09A, bytes(stub)),
+                      fork_guidance(1984 - 5*i, 0x40 + side))
+    preview = ret.vehicleNaviForkPreview
+    assert preview.guidanceMatches == (i == 2)
+    assert preview.side == (side if i == 2 else 3 - side)
+    assert ev4[0].ev4_fork_preview.forks[0].side == 3 - side
+    assert ret.vehicleNaviTurnInfo == side + 2 and ret.vehicleNaviJunctionType == 0
+  # No new 0x2A3 receipt. The arrow must drop the alternate even with fresh road data.
+  stale = fork_sample(ev4, 3.06, 30., (0x364, FORK_HDA)).vehicleNaviForkPreview
+  assert not stale.guidanceMatches and stale.side == 3 - side
+  direct = fork_sample(ev4, 3.1, 31., fork_guidance(1968, 0x43 - side)).vehicleNaviForkPreview
+  assert direct.guidanceMatches and direct.side == 3 - side
+
+
+@pytest.mark.parametrize('fault', ['zero', 'same', 'sharp', 'far', 'conflict', 'reset', 'late', 'frozen', 'gap', 'increase',
+                                   'distance', 'competing', 'no_primary', 'projection'])
+def test_ev4_alternate_preview_rejects_ambiguous_or_stale_evidence(ev4, fault):
+  ev4[0].controls_ready_count = 122
+  alt = alternate_stub({'zero': 0, 'same': 3, 'sharp': -32}.get(fault, -4), 1950 if fault == 'far' else 1999)
+  fork_sample(ev4, 1., 0., (0x364, FORK_HDA), alt)
+  if fault == 'reset':
+    fork_sample(ev4, 1.1, 0., (0x099, FORK_RESET))
+  if fault == 'conflict':
+    fork_sample(ev4, 1.1, 0., alternate_stub(-6))
+  start = 3.1 if fault == 'late' else 1.5
+  fork_sample(ev4, start - 0.2, 0., (0x364, FORK_HDA), (0x099, FORK_SEGMENT))
+  messages = [] if fault == 'no_primary' else [(0x09A, FORK_STUB)]
+  if fault == 'competing':
+    messages.append((0x09A, fork_offset(FORK_STUB, 1920)))
+  for i in range(3):
+    meters = 1984 if fault == 'frozen' else 1984 - i*5
+    if fault == 'increase' and i == 2:
+      meters = 1980
+    if fault == 'distance' and i == 1:
+      meters = 1700
+    sample_time = start + i*(0.6 if fault == 'gap' else 0.5)
+    ret = fork_sample(ev4, sample_time, 15. + i*5, (0x364, FORK_HDA), *messages, fork_guidance(meters, 0x95 if fault == 'projection' else 0x41))
+    messages = []
+    assert not ret.vehicleNaviForkPreview.guidanceMatches
+    assert ret.vehicleNaviForkPreview.side == (0 if fault == 'no_primary' else 2)

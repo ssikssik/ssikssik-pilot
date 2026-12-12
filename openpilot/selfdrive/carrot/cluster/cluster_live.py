@@ -44,6 +44,7 @@ from openpilot.selfdrive.carrot.deceleration_source import (
     deceleration_source_presentation,
     external_navigation_connected,
     format_vehicle_navi_junction,
+    vehicle_navi_fork_preview_badge,
 )
 VEHICLE_NAVI_CURVE_SPEED_MAX_KPH = 250.0
 
@@ -460,6 +461,8 @@ class OpenpilotLiveSource:
                 int(safe_get(carrot_man, "vehicleNaviJunctionSide", 0) or 0),
                 float(safe_get(carrot_man, "vehicleNaviJunctionDistance", 0) or 0),
             )
+            if not vehicle_navi_junction_badge and car_state is not None:
+                vehicle_navi_junction_badge = vehicle_navi_fork_preview_badge(self.sm)
         if state.cruise_kph is not None and state.cruise_display_state != "off":
             # Keep this priority and the thresholds in sync with mici's SetSpeedOverride.
             longitudinal_plan = self._service_data("longitudinalPlan")
