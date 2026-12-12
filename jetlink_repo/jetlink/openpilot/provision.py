@@ -229,7 +229,7 @@ class ProvisioningRun:
         if self.parts.models.selected_model()['oid'] in N16_SHAS and (gadget.read_record(gadget.SERVER) or {}).get('ssik_n16') != 1:
           self.parts.progress.report('waiting', 0., 'waiting for N16 server', code='waiting_for_host')
           return  # do not prefetch 815 MB for a missing or incompatible host
-      if server_fetches():
+      if server_fetches() and (self.parts.models.selected_model() or {}).get("server_fetch", True):
         self.parts.progress.report('waiting', 0.0, 'the jetson downloads it when it is on', code='waiting_for_host')
         return
       if self.fetch_model() is None:

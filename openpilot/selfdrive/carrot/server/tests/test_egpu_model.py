@@ -370,3 +370,29 @@ def test_jetlink_web_selection_matches_the_device_store(feature, monkeypatch, tm
   assert request('orin', 'unknown-model').status == 409
   session.update(params, False)
   assert selected_sha(params) == FAIRY
+
+
+def test_offroad_maintenance_exposes_new_jetlink_choice(feature, monkeypatch, tmp_path):
+  import io
+  from openpilot import jetlink_catalog, jetlink_models
+  from openpilot.common.params import Params
+  params = Params(str(tmp_path))
+  params.put_bool('IsOffroad', True)
+  params.put_bool(jetlink_models.USB_KEY, True)
+  monkeypatch.setenv('CARROT_BIG_MODEL_DIR', str(tmp_path / 'models'))
+  monkeypatch.setattr(feature, 'Params', lambda: params)
+  monkeypatch.setattr(feature, 'HAS_PARAMS', True)
+  monkeypatch.setattr(jetlink_catalog, '_next_check', 0)
+  sha = 'a' * 64
+  rows = [{'sha': key, 'size': row[1]} for key, row in jetlink_models.MODELS.items()]
+  rows.append({'sha': sha, 'name': 'Extra', 'size': 123, 'jetlink': 'standard-v1'})
+  monkeypatch.setattr('urllib.request.urlopen', lambda *a, **kw: io.BytesIO(json.dumps(rows).encode()))
+  feature.maintain_library_once()
+  assert [sha, 'Extra', sha] in feature.jetson_library()['orin_models']
+
+  async def body():
+    return {'action': 'orin', 'model': sha}
+
+  result = asyncio.run(feature.api_library(SimpleNamespace(json=body)))
+  assert result.status == 200
+  assert json.loads(result.body)['library']['orin_next_model'] == sha

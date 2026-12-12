@@ -29,10 +29,10 @@ class DriveModelSelection:
       boot = boot_id()
       if not origin or origin == boot or "desktop" in (origin, boot):
         return
-    from openpilot.jetlink_models import MODELS, selected_sha
+    from openpilot.jetlink_models import lookup, selected_sha
     sha = request.get("sha256")
-    if isinstance(sha, str) and sha in MODELS and sha != selected_sha(params):
-      params.put(MODEL_KEY, {"sha256": sha, "displayName": MODELS[sha][0]})
+    if (row := lookup(sha)) and sha != selected_sha(params):
+      params.put(MODEL_KEY, {"sha256": sha, "displayName": row[0]})
     # Writers only update NEXT_MODEL_KEY. Do not remove a newer concurrent request.
 
 

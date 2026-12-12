@@ -1,8 +1,9 @@
-"""Local, hash-pinned Jetlink choices. No catalog fetch or model manager in the UI."""
+"""Built-in Jetlink choices plus validated local snapshots of compatible additions."""
 from jetlink.openpilot.models import Models
 from jetlink.registry.index import NetworkError, Pointer, RegistryError, VerifyError
 from jetlink.registry.lfs import lfs_download
 from jetlink.spec import N16_BYTES, N16_KR5_SHA, N16_KR8_SHA, N16_SHA, N16_SHAS
+from openpilot.jetlink_catalog import additions
 from openpilot.jetlink_adapter import MODEL_KEY, NEXT_MODEL_KEY, USB_KEY
 
 FAIRY = "be6030a8b0c6a5a0d8b77675c6f1bd652ccfc32c818fbb914b2bc4a8799345b7"
@@ -103,10 +104,25 @@ def _bind_behavior(source, dest, should_stop):
   return source.replace(dest)
 
 
+def model_groups():
+  extra = additions()
+  return {"신규 모델": extra, **MODEL_GROUPS} if extra else MODEL_GROUPS
+
+
+def available_models():
+  return {**MODELS, **additions()}
+
+
+def lookup(sha):
+  if isinstance(sha, str):
+    return MODELS.get(sha) or additions().get(sha)
+  return None
+
+
 def selected_sha(params) -> str:
   slot = params.get(MODEL_KEY)
   sha = slot.get("sha256") if isinstance(slot, dict) else None
-  return sha if isinstance(sha, str) and sha in MODELS else FAIRY
+  return sha if lookup(sha) else FAIRY
 
 
 def n16_selected(params) -> bool:
@@ -116,12 +132,12 @@ def n16_selected(params) -> bool:
 def requested_sha(params) -> str | None:
   request = params.get(NEXT_MODEL_KEY)
   sha = request.get("sha256") if isinstance(request, dict) else None
-  return sha if isinstance(sha, str) and sha in MODELS else None
+  return sha if lookup(sha) else None
 
 
 def choose_model(params, sha: str) -> bool:
   from openpilot.common.big_model_catalog import boot_id
-  if sha not in MODELS or not params.get_bool(USB_KEY) or not (params.get_bool("IsOffroad") or params.get_bool("IsOnroad")):
+  if not lookup(sha) or not params.get_bool(USB_KEY) or not (params.get_bool("IsOffroad") or params.get_bool("IsOnroad")):
     return False
   params.put(NEXT_MODEL_KEY, {"sha256": sha, "boot": boot_id()})
   return True
@@ -133,9 +149,9 @@ class DrivingModels(Models):
   # The local selector owns this slot. Never overwrite it with another host's last pick.
   def selected_model(self):
     sha = selected_sha(self.op)
-    name, size, _ = MODELS[sha]
-    # Only the comma can bind behavior_cond. The resulting hash is not on a public mirror.
-    return {"oid": sha, "name": name, "size": size, "ref": None, "server_fetch": sha != BEHAVIOR}
+    name, size, _ = lookup(sha)
+    # The comma supplies new exports by USB even if the Jetson has internet but lacks their catalog.
+    return {"oid": sha, "name": name, "size": size, "ref": None, "server_fetch": sha in MODELS and sha != BEHAVIOR}
 
   def adopt(self):
     pass
@@ -145,10 +161,10 @@ class DrivingModels(Models):
     return None
 
   def name_for(self, oid):
-    return MODELS[oid][0] if oid in MODELS else super().name_for(oid)
+    return row[0] if (row := lookup(oid)) else super().name_for(oid)
 
   def _fetch_once(self, pointer, dest, progress, should_stop):
-    export = MODELS[pointer.oid][2]
+    export = lookup(pointer.oid)[2]
     if pointer.oid == BEHAVIOR:
       # Only publish the bound file. Interrupted network transfers keep their .part.
       source = dest.with_suffix(".source")

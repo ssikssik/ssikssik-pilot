@@ -115,12 +115,12 @@ def jetson_library():
   from openpilot.selfdrive.modeld.model_library import status
   result = status()
   if HAS_PARAMS:
-    from openpilot.jetlink_models import MODELS, USB_KEY, requested_sha, selected_sha
+    from openpilot.jetlink_models import USB_KEY, available_models, requested_sha, selected_sha
     params = Params()
     active, requested = selected_sha(params), requested_sha(params)
     offroad = params.get_bool('IsOffroad')
     result.update(orin_model=active, orin_next_model=requested if requested != active else None,
-                  orin_models=[[sha, row[0], sha] for sha, row in MODELS.items()], orin_enabled=params.get_bool(USB_KEY),
+                  orin_models=[[sha, row[0], sha] for sha, row in available_models().items()], orin_enabled=params.get_bool(USB_KEY),
                   orin_editable=offroad, orin_can_schedule=offroad or params.get_bool('IsOnroad'))
   return result
 
@@ -226,7 +226,11 @@ async def api_library(request: web.Request) -> web.Response:
 def maintain_library_once():
   from openpilot.selfdrive.modeld.model_library import reconcile_retired
   if HAS_PARAMS and Params is not None:
-    return reconcile_retired(Params())
+    from openpilot.jetlink_catalog import refresh
+    params = Params()
+    result = reconcile_retired(params)
+    refresh(params)
+    return result
   return []
 
 

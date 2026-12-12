@@ -9,18 +9,19 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 class JetlinkModelPage(NavScroller):
   def __init__(self, settings, group: str | None = None):
     super().__init__()
-    from openpilot.jetlink_models import MODEL_GROUPS, N16_SHAS, selected_sha
+    from openpilot.jetlink_models import N16_SHAS, model_groups, selected_sha
+    groups = model_groups()
     self._settings = settings
     current = selected_sha(ui_state.params)
     buttons = []
     if group is None:
-      for title, models in MODEL_GROUPS.items():
+      for title, models in groups.items():
         detail = models[current][0] if current in models else f"{len(models)} models"
         button = BigButton(title, detail)
         button.set_click_callback(lambda key=title: gui_app.push_widget(JetlinkModelPage(settings, key)))
         buttons.append(button)
     else:
-      for sha, (name, size, _) in MODEL_GROUPS[group].items():
+      for sha, (name, size, _) in groups.get(group, {}).items():
         detail = "selected" if sha == current else f"{size // 1_000_000} MB"
         if sha in N16_SHAS:
           detail += " · N16 server"
@@ -107,8 +108,8 @@ class JetlinkSettingsLayout(NavScroller):
         label = LABELS.get(status.get("state"), default) if config else "off"
         if label != self._jetlink_wifi.get_value():
           self._jetlink_wifi.set_value(label)
-        from openpilot.jetlink_models import MODELS, selected_sha
-        name = MODELS[selected_sha(ui_state.params)][0]
+        from openpilot.jetlink_models import lookup, selected_sha
+        name = lookup(selected_sha(ui_state.params))[0]
         if name != self._jetlink_model.get_value():
           self._jetlink_model.set_value(name)
         from openpilot.jetlink_adapter import status_label
