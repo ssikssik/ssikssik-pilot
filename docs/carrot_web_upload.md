@@ -45,48 +45,45 @@ The deployed defaults are:
 - 10 GiB free-space floor; existing files are never deleted automatically
 - strict device, segment, filename, file-type, and path-confinement checks
 
-Uploaded content has no public download route and is never executed. The DSM
-container runs without root privileges, with a read-only root filesystem and a
-single writable data volume.
-
-## DSM deployment
-
-Use the standalone receiver in `tools/carrot_upload_server`. The ssikssik
-Container Manager project stores its files in the named volume
-`ssikssik-upload_upload_logs`, under `/data/openpilot/data` in the receiver. Route HTTPS requests for
-`logs.ssikssik.synology.me` on port 443 to `http://127.0.0.1:18080` through the
-DSM reverse proxy. Match this exact hostname and leave the DSM management
-hostname unchanged. Verify that `/api/v1/health` returns JSON with `ok: true`
-and `service: "carrot-upload"` before testing a segment. The default DSM
-landing page can return HTTP 200 with HTML even when no receiver is running.
-
+Uploaded content has no public download route and is never executed.
 Session issuance is automatic for clients with a valid device ID format.
 Any installation that can reach the server can upload.
 
-### File Station
+## DSM deployment with direct File Station storage
 
-Use the separate [File Station project](../tools/carrot_upload_server/compose.filestation.yml)
-alongside the named-volume receiver. Leave the receiver and reverse proxy running.
+Use the standalone [receiver YAML](../tools/carrot_upload_server/compose.filestation.yml)
+in the **ssikssik-upload** project. The file embeds the server for DSM's
+single-file editor. The packaging test checks it against the Python source.
 
-1. In File Station, create `docker/ssikssik-upload/logs` if missing. Use a
-   private folder on volume 1 owned by the DSM user who will view the logs.
-   Check inherited permissions before copying location data or video.
-2. In Container Manager create a **new** project called `ssikssik-files` in
-   a separate empty folder such as `docker/ssikssik-files`. Upload the YAML
-   linked above. Leave Web Station disabled. No proxy or port is needed.
-3. Start the project. In File Station look under `docker/ssikssik-upload/logs`.
-   Drives are in `routes/<CarName> <DongleID>/<segment>`, diagnostics and
-   toggle snapshots in `<GitBranch>/<CarName> <DongleID>`. The container log
-   reports copy and error counts. Empty folders are expected before uploads.
+1. In File Station, check that `docker/ssikssik-upload/logs` exists, belongs
+   to a regular DSM user and is private. The receiver needs write access.
+   A root-owned or anonymous directory fails startup. Leave existing files
+   and permissions in place.
+2. If the old `ssikssik-files` copy project is installed, stop it and
+   disable its automatic restart. Wait for active uploads to finish.
+3. Edit the existing **ssikssik-upload** project's YAML and redeploy it
+   in place. Keep the project path `docker/ssikssik-upload`. Do not clean
+   or delete the project or remove the old volume. For a new installation
+   create the receiver project in that directory with Web Station disabled.
+4. The storage and dependency containers exit after setup. The receiver
+   drops privileges to the folder owner before importing the server. It
+   tests writes under `routes` and `main` before accepting traffic. Check
+   its log for `File Station direct storage ready` and the listening port.
+5. Keep the reverse proxy from HTTPS `logs.ssikssik.synology.me` on port
+   443 to `http://127.0.0.1:18080`. Leave the DSM management hostname and
+   public ports unchanged. Check that `/api/v1/health` returns JSON with
+   `ok: true` and `service: "carrot-upload"`. Check an uploaded segment
+   and a diagnostic in File Station to confirm the destination.
 
-The exporter mounts the original volume read-only. It reads as the receiver
-UID and writes as the destination folder owner. It never changes existing
-permissions or deletes originals. It scans on startup and 15 seconds after
-each pass. It skips staging files and internal session data. A different
-file at the same path is preserved and the new copy gets a timestamp prefix.
-Deleting an exported file causes a fresh copy on the next scan. To stop
-copying, stop only `ssikssik-files`.
+The receiver streams new files directly into the project's `logs` directory.
+Temporary files are renamed there after validation. There is no second log
+store, copy job or backfill. Paths relative to that directory are:
 
-Allow space for a second copy. The exporter pauses new copies that would
-leave less than 10 GiB free. The receiver and exporter may share a disk.
-Do not remove the receiver volume when managing the projects.
+- Drive logs and video: `routes/<CarName> <DongleID>/<segment>/`
+- Diagnostics and settings: `<GitBranch>/<CarName> <DongleID>/`
+
+The old `ssikssik-upload_upload_logs` volume stays detached. Files already
+exported to File Station stay there. As before, a new upload to the same
+path replaces the file. Sessions, daily counters and completion manifests
+use a separate private `receiver_state` volume. Switching from the old
+layout starts new sessions and counters once. Later restarts reuse them.

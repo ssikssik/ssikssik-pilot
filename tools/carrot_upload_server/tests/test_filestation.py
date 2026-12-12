@@ -1,98 +1,115 @@
+import asyncio
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import yaml
+from aiohttp import FormData
+from aiohttp.test_utils import TestClient, TestServer
 
-COMPOSE = Path(__file__).resolve().parents[1] / "compose.filestation.yml"
+from ..server import Config, create_app
+from .test_server import CLIENT_IP, DEVICE, session
 
-
-@pytest.fixture
-def exporter(tmp_path):
-  project = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
-  service = project["services"]["file-station"]
-  assert project["volumes"]["upload_logs"] == {"external": True, "name": "ssikssik-upload_upload_logs"}
-  assert service["volumes"] == ["upload_logs:/source:ro", {
-    "type": "bind", "source": "/volume1/docker/ssikssik-upload/logs", "target": "/export", "bind": {"create_host_path": False},
-  }]
-  assert service["network_mode"] == "none" and service["read_only"]
-  assert service["cap_drop"] == ["ALL"] and set(service["cap_add"]) == {"SETGID", "SETUID"}
-  assert service["command"][:-1] == ["python", "-IBu", "-c"]
-  source, target = tmp_path / "data", tmp_path / "logs"
-  source.mkdir()
-  target.mkdir()
-  script = {"__name__": "export_test"}
-  exec(compile(service["command"][-1], str(COMPOSE), "exec"), script)
-  script.update(SOURCE=source, TARGET=target, RESERVE=0)
-  return source, target, lambda: script["sync"](os.getuid())
+ROOT = Path(__file__).resolve().parents[1]
+PROJECT = yaml.safe_load((ROOT / "compose.filestation.yml").read_text(encoding="utf-8"))
+SERVICES = PROJECT["services"]
+APP = SERVICES["ssikssik-upload"]
 
 
-def put(root, relative, data):
-  file = root / relative
-  file.parent.mkdir(parents=True, exist_ok=True)
-  file.write_bytes(data)
-  return file
+def test_direct_mount_and_standalone_server():
+  assert set(SERVICES) == {"storage", "dependencies", "ssikssik-upload"}
+  bind = {"type": "bind", "source": "./logs", "target": "/logs", "bind": {"create_host_path": False}}
+  assert APP["volumes"] == [bind, "receiver_state:/private", "packages:/packages:ro"]
+  assert SERVICES["storage"]["volumes"] == [dict(bind, read_only=True), "receiver_state:/private", "packages:/packages"]
+  assert SERVICES["dependencies"]["volumes"] == ["packages:/packages"]
+  assert APP["environment"]["CARROT_UPLOAD_ROOT"] == "/logs"
+  assert APP["environment"]["CARROT_UPLOAD_DB"] == "/private/db/uploads.sqlite3"
+  assert APP["read_only"] and APP["ports"] == ["127.0.0.1:18080:8080"]
+  assert APP["cap_drop"] == ["ALL"] and set(APP["cap_add"]) == {"SETUID", "SETGID"}
+  assert APP["command"][:3] == ["python", "-IBu", "-c"]
+  for name, service in SERVICES.items():
+    compile(service["command"][3], name, "exec")
+  # Compose expands each pair of dollar signs to one literal dollar sign.
+  assert APP["command"][4].replace("$$", "$") == (ROOT / "server.py").read_text(encoding="utf-8")
+  assert (ROOT / "requirements.txt").read_text().strip() in SERVICES["dependencies"]["command"][3]
 
 
-def test_backfill_follow_and_skip_private_state(exporter):
-  src, dst, sync = exporter
-  drive = "routes/TEST 0123456789abcdef/route--0/rlog.zst"
-  diag = "main/TEST 0123456789abcdef/onroad-20261213-001000-main.txt"
-  for name in ("tmux/.state/uploads.sqlite3", "tmux/.state/manifests/test/test.json",
-               "main/TEST 0123456789abcdef/.carrot-incoming-01/tmux.log", "routes/TEST 0123456789abcdef/route--0/.qcamera.ts.tmp.part"):
-    put(src, name, b"hidden")
-  put(src, drive, b"data")
-  assert sync() == (1, 0)
-  assert sync() == (0, 0)
-  put(src, diag, b"diagnostic")
-  assert sync() == (1, 0)
-  assert {str(p.relative_to(dst)) for p in dst.rglob("*") if p.is_file()} == {drive, diag}
-  assert (dst / diag).read_bytes() == b"diagnostic"
-  assert (dst / drive).read_bytes() == (src / drive).read_bytes() == b"data"
-
-
-def test_keep_local_edits_and_new_versions(exporter):
-  src, dst, sync = exporter
-  name = "routes/TEST 0123456789abcdef/route--0/qcamera.ts"
-  original = put(src, name, b"new video")
-  existing = put(dst, name, b"edited")
-  assert sync() == (1, 0)
-  assert sync() == (0, 0)
-  assert existing.read_bytes() == b"edited"
-  assert existing.with_name(f"{original.stat().st_mtime_ns}-qcamera.ts").read_bytes() == b"new video"
-
-
-def test_refuse_symlinks(exporter, tmp_path):
-  src, dst, sync = exporter
-  other = tmp_path / "elsewhere"
-  other.mkdir()
-  real = put(src, "main/TEST 0123456789abcdef/test.txt", b"content")
-  (src / "other").symlink_to(real.parent.parent)
-  real.with_name("alias.txt").symlink_to(real)
-  (dst / "main").symlink_to(other)
-  assert sync() == (0, 1)
-  assert not list(other.iterdir())
-  (dst / "main").unlink()
-  assert sync() == (1, 0)
-  assert not list(dst.rglob("alias.txt")) and not (dst / "other").exists()
-
-
-def test_space_and_failed_publication(exporter, monkeypatch):
-  src, dst, sync = exporter
-  path = "main/TEST 0123456789abcdef/toggles-20261213-001000.json"
-  put(src, path, b"{}")
-  with monkeypatch.context() as patch:
-    patch.setattr(os, "fstatvfs", lambda _: SimpleNamespace(f_bavail=0, f_frsize=4096))
-    assert sync() == (0, 1)
-    assert not (dst / path).exists()
-
-  def interrupt(*args, **kwargs):
-    raise OSError("interrupted")
+def launch_probe(folder, monkeypatch, uid=1037):
+  # Intercept privilege changes, never change the test runner's UID, groups or umask.
+  steps = []
+  def fake_os(name):
+    return lambda *args: steps.append((name, *args))
 
   with monkeypatch.context() as patch:
-    patch.setattr(os, "link", interrupt)
-    assert sync() == (0, 1)
-    assert not (dst / path).exists()
-    assert not list(dst.rglob("*.part"))
-  assert sync() == (1, 0)
+    patch.setenv("CARROT_UPLOAD_ROOT", str(folder))
+    patch.setattr(sys, "argv", ["-c", "steps.append(('serve',))"])
+    patch.setattr(sys, "path", sys.path.copy())
+    patch.setattr(os, "getresuid", lambda: (uid,) * 3, raising=False)
+    for name in ("umask", "setgroups", "setgid", "setuid"):
+      patch.setattr(os, name, fake_os(name))
+    real_stat = Path.stat
+    patch.setattr(Path, "stat", lambda p, **kw: SimpleNamespace(st_uid=uid, st_gid=100) if p == folder else real_stat(p, **kw))
+    exec(APP["command"][3], {"steps": steps})
+  return steps
+
+
+def test_folder_owner_and_startup_probe(tmp_path, monkeypatch):
+  logs = tmp_path / "logs"
+  logs.mkdir()
+  old = logs / "data"
+  old.mkdir()
+  (old / "keep").write_bytes(b"existing")
+  for _ in range(2):
+    assert launch_probe(logs, monkeypatch) == [
+      ("umask", 0o077), ("setgroups", []), ("setgid", 100), ("setuid", 1037), ("serve",),
+    ]
+    assert not list((logs / "routes").iterdir())
+    assert not list((logs / "main").iterdir())
+    assert (old / "keep").read_bytes() == b"existing"
+
+
+def test_refuse_unsafe_owner_or_symlink(tmp_path, monkeypatch):
+  for owner in (0, 65534):
+    with pytest.raises(RuntimeError, match="DSM user"):
+      launch_probe(tmp_path, monkeypatch, owner)
+  (tmp_path / "routes").symlink_to(tmp_path)
+  with pytest.raises(RuntimeError, match="symlink"):
+    launch_probe(tmp_path, monkeypatch)
+
+
+def test_write_error_prevents_listening(tmp_path, monkeypatch):
+  def fail(*args, **kwargs):
+    raise PermissionError("not writable")
+
+  monkeypatch.setattr("tempfile.NamedTemporaryFile", fail)
+  with pytest.raises(PermissionError, match="not writable"):
+    launch_probe(tmp_path, monkeypatch)
+
+
+def test_uploads_go_directly_to_file_station(tmp_path):
+  async def run():
+    logs = tmp_path / "logs"
+    db = tmp_path / "private" / "db" / "uploads.sqlite3"
+    config = Config(storage_root=logs, db_path=db, min_free_bytes=0)
+    async with TestClient(TestServer(create_app(config, start_cleanup=False))) as client:
+      token = await session(client)
+      headers = {"Authorization": f"Bearer {token}", "X-File-Size": "4", "X-Forwarded-For": CLIENT_IP}
+      response = await client.put(f"/api/v1/upload/{DEVICE}/trip--0/rlog.zst", data=b"test", headers=headers)
+      assert response.status == 200
+      assert (logs / "routes" / f"TEST {DEVICE}" / "trip--0" / "rlog.zst").read_bytes() == b"test"
+      token = await session(client, purpose="tmux", metadata={"branch": "main"})
+      form = FormData()
+      form.add_field("files[0]", b"diagnostic", filename="tmux.log")
+      form.add_field("files[1]", b"{}", filename="toggle_values.json")
+      headers = {"Authorization": f"Bearer {token}", "X-Forwarded-For": CLIENT_IP}
+      response = await client.post("/api/v1/tmux/upload", data=form, headers=headers)
+      assert response.status == 200
+      diagnostics = logs / "main" / f"TEST {DEVICE}"
+      assert next(diagnostics.glob("*.txt")).read_bytes() == b"diagnostic"
+      assert next(diagnostics.glob("*.json")).read_bytes() == b"{}"
+      assert db.is_file()
+      assert len([p for p in logs.rglob("*") if p.is_file()]) == 3
+
+  asyncio.run(run())
