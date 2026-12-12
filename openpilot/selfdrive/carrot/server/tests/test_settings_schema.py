@@ -503,13 +503,10 @@ def test_atc_is_directly_accessible_and_stock_settings_source_is_first(settings)
   assert [section["id"] for section in stock["sections"]] == ["VNAVI_SETTINGS", "VNAVI_TBT"]
   assert master["items"] == ["VehicleNaviAtcSeparateSettings"]
   assert by_name[master["items"][0]]["default"] == 0
-  assert "VehicleNaviAtcPreLaneChange" in tbt["items"]
-  assert by_name["VehicleNaviAtcPreLaneChange"]["default"] == 0
-  assert '{"VehicleNaviAtcPreLaneChange", {PERSISTENT, BOOL, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
-  assert "VehicleNaviAtcPreLaneChangeDistance" in tbt["items"]
-  assert by_name["VehicleNaviAtcPreLaneChangeDistance"]["default"] == 2000
-  assert "VehicleNaviAtcCityPreLaneChangeDistance" in tbt["items"]
-  assert by_name["VehicleNaviAtcCityPreLaneChangeDistance"]["default"] == 500
+  assert "VehicleNaviAtcPreLaneChange" not in by_name
+  assert "AtcPreLaneChange" not in by_name
+  assert "VehicleNaviAtcPreLaneChange" not in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+  assert "AtcPreLaneChange" not in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
 
   placements = {name: (cat["id"], group["id"], section["id"])
                 for cat in categories for group in cat["groups"] for section in group["sections"] for name in section["items"]}
@@ -520,10 +517,10 @@ def test_atc_is_directly_accessible_and_stock_settings_source_is_first(settings)
   assert {"AutoTurnControl", "AutoTurnControlSpeedTurn", "AutoTurnControlTurnEnd", "AutoTurnMapChange",
           "LaneChangeNeedTorque", "LaneChangeDelay", "LaneChangeBsd", "LaneLineCheck"} <= set(lane_change["items"])
   assert set(lane_change["items"]) >= {
-    "AutoTurnControlRightLaneChange", "AtcPreLaneChange", "AtcPreLaneChangeDistance", "AtcCityPreLaneChangeDistance",
+    "AutoTurnControlRightLaneChange",
   }
   assert not by_name["AutoTurnControlRightLaneChange"].get("detail_parent")
-  assert stock["count"] == 12
+  assert stock["count"] == 9
   assert "UseHiPass" in tbt["items"]
   assert "UseHiPass" not in lane_change["items"]
   assert by_name["UseHiPass"]["default"] == 0

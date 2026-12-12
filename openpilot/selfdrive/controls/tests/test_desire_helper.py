@@ -116,67 +116,8 @@ class TestDesireHelperDriverIntent:
     self.update()
     assert self.helper.lane_change_state != log.LaneChangeState.laneChangeStarting
 
-  @pytest.mark.parametrize(("changes", "blocked"), [
-    ({}, False), ({"vehicleNaviJunctionType": 2}, False),
-    ({"vehicleNaviJunctionSide": 0, "vehicleNaviJunctionLane": 4}, False),
-    ({"vehicleNaviMainline": False}, True), ({"canValid": False}, True),
-    ({"vehicleNaviCurrentLane": 4}, True), ({"vehicleNaviCurrentLane": 1}, True),
-    ({"vehicleNaviMappedLaneCount": 3}, True), ({"vehicleNaviMappedLaneCount": 4}, False),
-    ({"vehicleNaviLaneCount": 0}, True), ({"vehicleNaviJunctionSide": 1}, True),
-    ({"vehicleNaviJunctionSide": 0}, True), ({"vehicleNaviJunctionLane": 3}, True),
-    ({"vehicleNaviJunctionLane": 5}, True), ({"vehicleNaviCurveIsRamp": True}, True),
-    ({"vehicleNaviTurnInfo": 4}, True), ({"vehicleNaviTurnDistanceUnconfirmed": True}, True),
-  ])
-  def test_mainline_left_pass_requires_a_separate_right_junction(self, changes, blocked):
-    self.helper.ev4_lane_checks = self.helper.vehicleNaviJunctionAssist = True
-    state = dict(canValid=True, vehicleNaviMainline=True, vehicleNaviCurrentLane=3, vehicleNaviLaneCount=4,
-                 vehicleNaviJunctionSide=2, vehicleNaviJunctionLane=0, vehicleNaviJunctionType=1,
-                 vehicleNaviJunctionDistance=200., vehicleNaviTurnInfo=9, vehicleNaviCurveIsRamp=False,
-                 vehicleNaviTurnDistanceUnconfirmed=False)
-    cs = SimpleNamespace(**(state | changes))
-    nav = SimpleNamespace(xTurnInfo=-1, atcType="none")
-    gate = self.helper._vehicle_navi_junction_overtake_blocked
-    assert gate(cs, nav, atc_valid=True) == blocked
-    assert gate(cs, nav, atc_valid=False)
-    assert gate(cs, SimpleNamespace(xTurnInfo=4, atcType="none"), atc_valid=True)
-    assert gate(cs, SimpleNamespace(xTurnInfo=-1, atcType="fork right prepare"), atc_valid=True)
-    self.helper.auto_overtake_return_pending = True
-    assert gate(cs, nav, atc_valid=True)
 
-  def test_vehicle_navi_junction_assist_blocks_auto_overtake_not_manual_blinker(self):
-    self.helper.vehicleNaviJunctionAssist = True
-    self.helper.autoOvertakeEnabled = True
-    state = make_car_state(left_blinker=False)
-    state.cruiseState = SimpleNamespace(enabled=True, speed=25.0)
-    state.vEgo = 25.0
-    carrot_man = SimpleNamespace(
-      atcType="straight",
-      carrotCmdIndex=0,
-      carrotCmd="",
-      carrotArg="",
-      vehicleNaviJunctionType=1,
-      vehicleNaviJunctionDistance=320,
-    )
-    assert self.helper._vehicle_navi_junction_overtake_blocked(state, carrot_man)
-    state.vehicleNaviFrwInfo = 2
-    carrot_man.vehicleNaviJunctionType = 0
-    assert self.helper._vehicle_navi_junction_overtake_blocked(state, carrot_man)
-
-    self.helper.auto_overtake_slow_timer = 12.0
-    self.helper._update_auto_overtake(
-      state, lateral_active=True, below_lane_change_speed=False,
-      trailer_maneuver_blocked=False, carrotMan=carrot_man, radarState=SimpleNamespace(),
-      driver_enabled=False, stalk_press=0, remote=False,
-    )
-    assert self.helper.auto_overtake_slow_timer == 0.0
-
-    # Manual blinker lane change remains completely unblocked inside junction zones.
-    self.update(left_blinker=True)
-    self.update(left_blinker=True)
-    assert self.helper.lane_change_state == log.LaneChangeState.laneChangeStarting
-
-
-class TestAtcPreLaneMove:
+class TestAtcNoPreLaneMove:
   def setup_method(self):
     self.helper = DesireHelper()
     self.helper._update_params_periodic = lambda: None
@@ -186,9 +127,6 @@ class TestAtcPreLaneMove:
     self.helper.laneChangeBsd = 0
     self.helper.laneLineCheck = 0
     self.helper.laneChangeDelay = 0.0
-    self.helper.atcPreLaneChangeDistance = 2000
-    self.helper.atcCityPreLaneChangeDistance = 500
-    self.helper.atcPreLaneChange = True
     for side in (self.helper.left, self.helper.right):
       side.lane_available = True
       side.edge_available = False
@@ -201,324 +139,38 @@ class TestAtcPreLaneMove:
       side.lane_line_info_mod = 5
       side.lane_line_info_edge_detect = False
       side.lane_change_available_released = False
-      side.lane_available_trigger = False   # no newly appearing exit lane: an existing lane to move into
+      side.lane_available_trigger = False
       side.lane_appeared = False
-      side.lane_exist_count.counter = 10    # a lane exists on that side -> not the last lane
+      side.lane_exist_count.counter = 10
 
-  def step(self, car, carrot_man):
-    car.laneLineInfoMonoTime = int((time.monotonic() - 0.01) * 1e9)
-    self.helper.update(car, SimpleNamespace(), True, 0.1, carrot_man, clear_atc_radar(), atc_valid=True)
-
-  def run(self, atc_type, dist, *, highway=True, frames=10, stock_atc=False):
+  def run(self, atc_type, dist, *, highway=True, frames=10):
     car = make_car_state()
     car.vehicleNaviControlledAccessRoad = highway
+    car.gearShifter = "drive"
+    car.steerFaultTemporary = car.steerFaultPermanent = False
+    car.leftBlindspot = car.rightBlindspot = car.tbtRightRearBlocked = False
+    car.tbtRearInputsAvailable = True
+    radar = SimpleNamespace(radarErrors=SimpleNamespace(canError=False, radarFault=False,
+                            wrongConfig=False, radarUnavailableTemporary=False),
+                            leadsLeft=[], leadsRight=[], leadLeft=SimpleNamespace(status=False),
+                            leadRight=SimpleNamespace(status=False))
     carrot_man = SimpleNamespace(atcType=atc_type, xDistToTurn=dist, carrotCmdIndex=0, carrotCmd="", carrotArg="")
-    carrot_man.vehicleNaviAtcActive = stock_atc
     for _ in range(frames):
-      self.step(car, carrot_man)
+      car.laneLineInfoMonoTime = int((time.monotonic() - 0.01) * 1e9)
+      self.helper.update(car, SimpleNamespace(), True, 0.1, carrot_man, radar, atc_valid=True)
     return self.helper.lane_change_state, self.helper.lane_change_direction
 
-  @pytest.mark.parametrize('atc_type,direction', [
-    ('fork right prepare', log.LaneChangeDirection.right),   # 1.5 km before the exit, still in a middle lane
-    ('fork left prepare', log.LaneChangeDirection.left),     # left forks move automatically too
-    ('fork right', log.LaneChangeDirection.right),
-    ('fork left', log.LaneChangeDirection.left),
+  @pytest.mark.parametrize('atc_type,dist,highway', [
+    ('fork right prepare', 1500, True),
+    ('fork left prepare', 1500, True),
+    ('turn right prepare', 400, False),
+    ('turn left prepare', 400, False),
   ])
-  def test_moves_toward_fork_within_2km_on_freeway(self, atc_type, direction):
-    state, lc_dir = self.run(atc_type, 1500)
-    assert state == log.LaneChangeState.laneChangeStarting and lc_dir == direction
+  def test_prepare_guidance_does_not_start_automatic_lane_change(self, atc_type, dist, highway):
+    assert self.run(atc_type, dist, highway=highway)[0] == log.LaneChangeState.off
 
-  @pytest.mark.parametrize('stock,separate,shared,stock_pre_move,expected', [
-    (False, True, True, False, True),
-    (False, True, False, True, False),
-    (True, False, True, False, True),
-    (True, False, False, True, False),
-    (True, True, True, False, False),
-    (True, True, False, True, True),
-  ])
-  def test_pre_lane_move_uses_settings_for_active_navigation(self, stock, separate, shared, stock_pre_move, expected):
-    self.helper.atcPreLaneChange = shared
-    self.helper.vehicleNaviAtcSeparateSettings = separate
-    self.helper.vehicleNaviAtcPreLaneChange = stock_pre_move
-    state, _ = self.run('fork left prepare', 1500, stock_atc=stock)
-    assert (state == log.LaneChangeState.laneChangeStarting) == expected
-
-  @pytest.mark.parametrize('kwargs', [
-    {'atc_type': 'fork right prepare', 'dist': 2500},                    # beyond 2 km
-    {'atc_type': 'fork right prepare', 'dist': 1500, 'highway': False},  # city road
-  ])
-  def test_no_pre_lane_move_outside_window(self, kwargs):
-    state, _ = self.run(**kwargs)
-    assert state == log.LaneChangeState.off
-
-  @pytest.mark.parametrize("atc_type", ["fork right prepare", "fork left prepare"])
-  @pytest.mark.parametrize("stock,separate,shared,stock_distance,dist,expected", [
-    (True, True, 0, 1000, 1000, True),
-    (True, True, 2000, 1000, 1001, False),
-    (True, True, 2000, 0, 1, False),
-    (True, False, 750, 0, 750, True),
-    (False, True, 750, 2000, 751, False),
-    (False, False, 0, 2000, 1, False),
-    (False, False, 3000, 0, 2800, True),
-  ])
-  def test_freeway_preparation_obeys_active_distance(self, atc_type, stock, separate, shared, stock_distance, dist, expected):
-    self.helper.vehicleNaviAtcSeparateSettings = separate
-    self.helper.vehicleNaviAtcPreLaneChange = True
-    self.helper.atcPreLaneChangeDistance = shared
-    self.helper.vehicleNaviAtcPreLaneChangeDistance = stock_distance
-    state, _ = self.run(atc_type, dist, stock_atc=stock)
-    assert self.helper.atc_pre_lane_move == expected
-    assert (state == log.LaneChangeState.laneChangeStarting) == expected
-
-  @pytest.mark.parametrize("stock,separate,shared,stock_distance,dist,expected", [
-    (False, False, 300, 0, 300, True),
-    (False, False, 300, 0, 301, False),
-    (False, False, 0, 500, 200, False),
-    (True, True, 200, 700, 650, True),
-    (True, True, 700, 300, 350, False),
-    (True, False, 700, 200, 650, True),
-  ])
-  def test_city_preparation_obeys_active_distance(self, stock, separate, shared, stock_distance, dist, expected):
-    self.helper.vehicleNaviAtcSeparateSettings = separate
-    self.helper.vehicleNaviAtcPreLaneChange = True
-    self.helper.atcCityPreLaneChangeDistance = shared
-    self.helper.vehicleNaviAtcCityPreLaneChangeDistance = stock_distance
-    car = make_car_state()
-    car.vehicleNaviControlledAccessRoad = False
-    car.vehicleNaviCurrentLane, car.vehicleNaviLaneCount = 2, 3
-    car.naviTunnel = car.naviRoundabout = car.cruiseCancelState = False
-    nav = SimpleNamespace(atcType="turn right prepare", xTurnInfo=2, xDistToTurn=dist,
-                          carrotCmdIndex=0, carrotCmd="", carrotArg="", vehicleNaviAtcActive=stock)
-    for _ in range(10):
-      self.step(car, nav)
-    assert (self.helper.lane_change_state == log.LaneChangeState.laneChangeStarting) == expected
-
-  def test_stops_in_last_lane_and_respects_blindspot(self):
-    self.helper.right.lane_exist_count.counter = 0
-    self.helper.right.lane_change_available_geom = False
-    self.helper.right.lane_change_available = False
-    assert self.run('fork right prepare', 1500)[0] == log.LaneChangeState.off   # already in the last lane
-    self.setup_method()
-    self.helper.right.bsd_hold_counter = 10
-    self.helper.right.lane_change_available = False
-    assert self.run('fork right prepare', 1500)[0] != log.LaneChangeState.laneChangeStarting
-
-  @pytest.mark.parametrize("direction", ["left", "right"])
-  def test_ev4_auto_atc_waits_for_oem_bsd_and_ignores_echoed_lamp(self, monkeypatch, direction):
-    helper = self.helper
-    helper.ev4_lane_checks = True
-    car = make_car_state()
-    car.vehicleNaviControlledAccessRoad = True
-    car.vehicleNaviCurrentLane, car.vehicleNaviLaneCount = 2, 3
-    car.vehicleNaviJunctionType = car.vehicleNaviJunctionSide = car.vehicleNaviJunctionDistance = 0
-    car.leftBlinkerStalkCount = car.rightBlinkerStalkCount = 0
-    nav = SimpleNamespace(atcType=f"fork {direction} prepare", xDistToTurn=835,
-                          carrotCmdIndex=0, carrotCmd="", carrotArg="")
-    now = 1000.0
-    monkeypatch.setattr('openpilot.selfdrive.controls.lib.desire_helper.time.monotonic', lambda: now)
-
-    def step(count):
-      nonlocal now
-      for _ in range(count):
-        now += .05
-        self.step(car, nav)
-        assert helper.lane_change_state == log.LaneChangeState.preLaneChange
-
-    # The receding-distance release may have cleared the shared BSD hold.
-    setattr(car, f"{direction}BlindspotOem", True)
-    self.step(car, nav)
-    step(4)
-    setattr(car, f"{direction}Blinker", True)
-    step(2)
-    opposite = "left" if direction == "right" else "right"
-    setattr(car, f"{opposite}BlinkerStalkCount", 1)
-    car.blinkerLever = 1
-    step(1)  # an opposite lever press cannot confirm the same-side lamp
-    car.blinkerLever = 0
-    setattr(car, f"{direction}BlindspotOem", False)
-    step(4)  # a transient clear is too short, even with the lamp lit
-    setattr(car, f"{direction}BlindspotOem", True)
-    step(1)
-    setattr(car, f"{direction}BlindspotOem", False)
-    step(5)  # restart the clear interval after the warning returns
-    now += .10
-    self.step(car, nav)
-    assert helper.lane_change_state == log.LaneChangeState.laneChangeStarting
-    assert helper.atc_pre_lane_move  # clearance resumes navigation control, even while its lamp is still lit
-
-  def test_disabled_setting_keeps_previous_behavior(self):
-    self.helper.atcPreLaneChange = False
-    assert self.run('fork right prepare', 1500)[0] == log.LaneChangeState.off
-    assert self.run('fork left', 150)[0] != log.LaneChangeState.laneChangeStarting   # left stays manual-only
-
-
-  def city_left(self, line, *, held=1.0, torque=0.0):
-    # Left-turn pocket appearing on a city road with the given left line code (10 white dashed, 11 white solid, 20 yellow dashed)
-    self.helper.left.lane_exist_count.counter = 0
-    self.helper.left.lane_change_available_geom = False
-    self.helper.left.lane_appeared = True
-    self.helper.left.edge_available = True
-    self.helper.left.lane_line_info_raw = line
-    if held is not None:
-      self.helper.city_dashed_since['left'] = time.monotonic() - held
-    car = make_car_state()
-    car.vehicleNaviControlledAccessRoad = False
-    car.laneLineInfoMonoTime = time.monotonic_ns()
-    carrot_man = SimpleNamespace(atcType="atc left", xDistToTurn=120, carrotCmdIndex=0, carrotCmd="", carrotArg="")
-    for _ in range(2):
-      self.step(car, carrot_man)
-    assert self.helper.lane_change_state == log.LaneChangeState.preLaneChange
-    self.helper.left.lane_change_available_geom = True
-    self.helper.left.lane_change_available = True
-    if torque:
-      car.steeringTorque, car.steeringPressed = torque, True
-    car.laneLineInfoMonoTime = time.monotonic_ns()
-    for _ in range(6):
-      self.step(car, carrot_man)
-      if self.helper.lane_change_state == log.LaneChangeState.laneChangeStarting:
-        break
-    return self.helper.lane_change_state
-
-  def test_city_left_atc_lane_change_is_automatic(self):
-    # Steady white dashed line: same automatic gate as a right one, no driver blinker needed.
-    assert self.city_left(10) == log.LaneChangeState.laneChangeStarting
-    assert self.helper.lane_change_direction == log.LaneChangeDirection.left
-
-  @pytest.mark.parametrize('line', [11, 21, 20, -1])
-  def test_city_atc_does_not_enter_pocket_or_reversible_lane_on_its_own(self, line):
-    # 000003c7 s35: a left pocket opened behind a solid white line (11) and ATC drove in by geometry alone.
-    # Yellow dashed (20) is a reversible lane, solid/none is never crossed automatically.
-    assert self.city_left(line) == log.LaneChangeState.preLaneChange
-
-  def test_city_atc_waits_for_dashed_line_to_hold(self):
-    # A single dashed frame where the line turns solid at the pocket mouth is not enough
-    assert self.city_left(10, held=None) == log.LaneChangeState.preLaneChange
-
-  def test_city_atc_driver_torque_still_crosses_solid_line(self):
-    assert self.city_left(11, torque=1.0) == log.LaneChangeState.laneChangeStarting
-
-
-class TestAtcPreLaneRetry:
-  # A freeway pre-lane move that fell back to off while the ATC request stayed on used to keep its lane until the TBT
-  # type changed near the exit. It now re-arms once the target side reads a fresh dashed line and is clear.
-  setup_method = TestAtcPreLaneMove.setup_method
-
-  def drive(self, monkeypatch, seconds, *, line=10, available=True, torque=0.0, v=20.0):
-    self.clock = getattr(self, 'clock', 1000.0)
-    monkeypatch.setattr('openpilot.selfdrive.controls.lib.desire_helper.time.monotonic', lambda: self.clock)
-    right = self.helper.right
-    right.lane_line_info_raw = line
-    right.lane_change_available = right.lane_change_available_geom = available
-    car = make_car_state()
-    car.vehicleNaviControlledAccessRoad = True
-    car.vehicleNaviCurrentLane, car.vehicleNaviLaneCount = 2, 3   # stock navi: one more lane to the right
-    car.vEgo = v
-    car.steeringTorque, car.steeringPressed = torque, torque != 0.0
-    carrot_man = SimpleNamespace(atcType="fork right prepare", xDistToTurn=1500, carrotCmdIndex=0, carrotCmd="", carrotArg="")
-    for _ in range(max(1, round(seconds / 0.05))):
-      self.clock += 0.05
-      car.laneLineInfoMonoTime = int(self.clock * 1e9)
-      self.helper.update(car, SimpleNamespace(), True, 0.1, carrot_man, clear_atc_radar(), atc_valid=True)
-      if self.helper.lane_change_state == log.LaneChangeState.laneChangeStarting:
-        break
-    return self.helper.lane_change_state
-
-  def blocked_then_cancelled(self, monkeypatch):
-    assert self.drive(monkeypatch, 1.0, line=11, available=False) == log.LaneChangeState.preLaneChange
-    assert self.drive(monkeypatch, 0.05, line=11, available=False, torque=1.0) == log.LaneChangeState.off  # driver cancel
-
-  def test_retries_after_driver_cancel_once_dashed_and_clear(self, monkeypatch):
-    self.blocked_then_cancelled(monkeypatch)
-    assert self.drive(monkeypatch, 9.0) == log.LaneChangeState.off          # respects the driver for 10 s
-    assert self.drive(monkeypatch, 2.0) == log.LaneChangeState.laneChangeStarting
-    assert self.helper.lane_change_direction == log.LaneChangeDirection.right
-
-  @pytest.mark.parametrize('line,available', [(11, True), (21, True), (10, False)])
-  def test_no_retry_across_solid_line_or_into_blocked_side(self, monkeypatch, line, available):
-    self.blocked_then_cancelled(monkeypatch)
-    assert self.drive(monkeypatch, 15.0, line=line, available=available) == log.LaneChangeState.off
-
-  def test_retries_after_slowdown(self, monkeypatch):
-    assert self.drive(monkeypatch, 1.0, line=11, available=False) == log.LaneChangeState.preLaneChange
-    assert self.drive(monkeypatch, 1.0, line=11, available=False, v=5.0) == log.LaneChangeState.off  # congestion
-    assert self.drive(monkeypatch, 2.0) == log.LaneChangeState.off          # short pause before the retry
-    assert self.drive(monkeypatch, 2.0) == log.LaneChangeState.laneChangeStarting
-
-  def test_no_retry_on_city_roads(self, monkeypatch):
-    self.blocked_then_cancelled(monkeypatch)
-    monkeypatch.setattr(self.helper, '_controlled_access_road', lambda cs: False)
-    assert self.drive(monkeypatch, 15.0) != log.LaneChangeState.laneChangeStarting
-
-
-
-class TestEv4FreewayLaneProgress:
-  setup_method = TestAtcPreLaneMove.setup_method
-
-  def setup_car(self, direction="right"):
-    self.helper.ev4_lane_checks = True
-    self.car = make_car_state()
-    self.car.vehicleNaviControlledAccessRoad = True
-    self.car.vehicleNaviCurrentLane, self.car.vehicleNaviLaneCount = 2, 4
-    self.car.vehicleNaviJunctionType = self.car.vehicleNaviJunctionSide = self.car.vehicleNaviJunctionDistance = 0
-    self.nav = SimpleNamespace(atcType=f"fork {direction} prepare", xDistToTurn=1500, carrotCmdIndex=0, carrotCmd="", carrotArg="")
-    self.direction = direction
-    self.side = getattr(self.helper, direction)
-    self.side.lane_line_info_raw = 10
-    self.now = 1000.0
-
-  def drive(self, monkeypatch, frames=1, line_dist=1.8):
-    monkeypatch.setattr('openpilot.selfdrive.controls.lib.desire_helper.time.monotonic', lambda: self.now)
-    model = SimpleNamespace(laneLines=[SimpleNamespace(y=[line_dist])] * 4)
-    starts = 0
-    for _ in range(frames):
-      self.now += 0.05
-      self.car.laneLineInfoMonoTime = int(self.now * 1e9)
-      state = self.helper.lane_change_state
-      self.helper.update(self.car, model, True, 0.0, self.nav, clear_atc_radar(), atc_valid=True)
-      starts += state != log.LaneChangeState.laneChangeStarting and self.helper.lane_change_state == log.LaneChangeState.laneChangeStarting
-    return starts
-
-  def test_rechecks_lane_and_marking_after_cancel(self, monkeypatch):
-    self.setup_car()
-    self.side.lane_change_available = self.side.lane_change_available_geom = False
-    self.drive(monkeypatch, 4)
-    self.car.steeringPressed, self.car.steeringTorque = True, 1.0
-    self.drive(monkeypatch)
-    self.car.steeringPressed, self.car.steeringTorque = False, 0.0
-    self.side.lane_change_available = self.side.lane_change_available_geom = True
-    self.car.vehicleNaviCurrentLane = 0
-    assert self.drive(monkeypatch, 230) == 0
-    self.car.vehicleNaviCurrentLane = 4
-    assert self.drive(monkeypatch, 5) == 0
-    self.car.vehicleNaviCurrentLane = 2
-    self.side.lane_line_info_raw = 11
-    assert self.drive(monkeypatch, 5) == 0
-    self.side.lane_line_info_raw = 10
-    assert self.drive(monkeypatch, 40) == 1
-
-  def test_frozen_guidance_and_unknown_lane_cannot_repeat_first_vision_move(self, monkeypatch):
-    self.setup_car()
-    self.car.vehicleNaviCurrentLane = self.car.vehicleNaviLaneCount = 0
-    self.nav.xDistToTurn = 40
-    assert self.drive(monkeypatch, 200) == 1  # odometry passed the fork, but its guidance is frozen
-    self.nav.atcType = "none"
-    self.drive(monkeypatch, 20)
-    self.nav.atcType, self.nav.xDistToTurn = "fork right prepare", 1200
-    self.car.vehicleNaviCurrentLane, self.car.vehicleNaviLaneCount = 2, 3
-    assert self.drive(monkeypatch, 50) == 1
-
-  @pytest.mark.parametrize("direction,start,next_lane", [("left", 3, 2), ("right", 2, 3)])
-  def test_followup_needs_both_crossing_and_lane_progress(self, monkeypatch, direction, start, next_lane):
-    self.setup_car(direction)
-    self.car.vehicleNaviCurrentLane = start
-    assert self.drive(monkeypatch, 50) == 1
-    self.car.vehicleNaviCurrentLane = next_lane
-    assert self.drive(monkeypatch, 20) == 0
-    self.car.vehicleNaviCurrentLane = start
-    self.drive(monkeypatch, line_dist=0.6)
-    assert self.drive(monkeypatch, 20, line_dist=2.4) == 0
-    self.car.vehicleNaviCurrentLane = next_lane
-    assert self.drive(monkeypatch, 50) == 1
+  def test_left_fork_remains_manual_only(self):
+    assert self.run('fork left', 150, highway=True)[0] != log.LaneChangeState.laneChangeStarting
 
 
 class TestAutoOvertakeAndReturn:

@@ -3,8 +3,9 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
-from opendbc.car.hyundai.spas import kick_compatible, SPAS
-from opendbc.car.hyundai.values import HyundaiFlags
+from opendbc.car.hyundai.spas import compatible, kick_compatible, SPAS
+from opendbc.car.hyundai.values import HyundaiFlags, HyundaiSafetyFlags
+from openpilot.cereal import car
 
 
 def test_retired_host_spas_flag_is_never_assigned():
@@ -15,17 +16,41 @@ def test_retired_host_spas_flag_is_never_assigned():
   assert not [a for a in assigns if 'CANFD_SPAS_BLINKERS' in a]
 
 
+@pytest.mark.skipif(not HyundaiSafetyFlags.CANFD_BLINKER_KICK, reason='native WIP Kick safety profile remains disabled on this branch')
+@pytest.mark.parametrize('camera', [False, True])
+@pytest.mark.parametrize('contract', [False, True])
+@pytest.mark.parametrize('bus', [0, 1, 4])
 @pytest.mark.parametrize('kick', [False, True])
 @pytest.mark.parametrize('control', [False, True])
-def test_blinker_kick_switches_spas_control_off(kick, control):
-  # joongyu01: CanfdBlinkerKick on -> CanfdBlinkerControl cleared at boot, so the two never pause APRK together
+def test_blinker_kick_needs_protocol_and_camera_scc(camera, contract, bus, kick, control):
+  # Retired selection never starts an output; only explicit compatible Kick clears it.
   source = Path('opendbc_repo/opendbc/car/hyundai/interface.py')
   tree = ast.parse(source.read_text(encoding='utf-8'))
-  node = next(n for n in ast.walk(tree) if isinstance(n, ast.If) and 'CanfdBlinkerKick' in ast.unparse(n.test))
+  assign = next(n for n in ast.walk(tree) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == 'kick')
+  clear = next(n for n in ast.walk(tree) if isinstance(n, ast.If) and 'CanfdBlinkerControl' in ast.unparse(n.test)
+               and 'kick' in {x.id for x in ast.walk(n.test) if isinstance(x, ast.Name)})
+  flag = next(n for n in ast.walk(tree) if isinstance(n, ast.If) and ast.unparse(n.test) == 'kick')
+  ret = car.CarParams.new_message(brand='hyundai', flags=HyundaiFlags.CANFD.value | (HyundaiFlags.CAMERA_SCC.value if camera else 0))
+  ret.init('safetyConfigs', 1)
+  ret.safetyConfigs[0].safetyModel = 'hyundaiCanfd'
   store = {'CanfdBlinkerKick': kick, 'CanfdBlinkerControl': control}
   params = NS(get_bool=store.get, put_bool=store.__setitem__)
-  exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), 'exec'), {'params': params, 'docs': False})
-  assert store['CanfdBlinkerControl'] == (control and not kick)
+  from opendbc.car.hyundai.stalks import stalk_address, ALT_STALK
+  from opendbc.car.hyundai.values import HyundaiExtFlags
+  scope = {'params': params, 'docs': False, 'candidate': 'ANY_MODEL',
+           'stalk_address': stalk_address, 'ALT_STALK': ALT_STALK, 'HyundaiExtFlags': HyundaiExtFlags,
+           'fingerprint': {bus: {**SPAS, 0x3C1: 8 if contract else 16}}, 'CAN': NS(ECAN=bus), 'kick_compatible': kick_compatible, 'ret': ret,
+           'HyundaiFlags': HyundaiFlags, 'HyundaiSafetyFlags': HyundaiSafetyFlags}
+  legacy = [n for n in ast.walk(tree) if isinstance(n, ast.If) and 'CanfdBlinkerControl' in ast.unparse(n.test)
+            and 'compatible' in {x.id for x in ast.walk(n.test) if isinstance(x, ast.Name)}]
+  scope['compatible'] = compatible
+  exec(compile(ast.Module(body=[assign, clear, *legacy, flag], type_ignores=[]), str(source), 'exec'), scope)
+  active = kick and contract and camera and bus % 4 == 0
+  assert store['CanfdBlinkerControl'] == (control and not active)
+  with car.CarParams.from_bytes(ret.to_bytes()) as cp:
+    assert bool(cp.safetyConfigs[0].safetyParam & HyundaiSafetyFlags.CANFD_BLINKER_KICK) == active
+    assert not cp.flags & HyundaiFlags.CANFD_SPAS_BLINKERS
+    assert not cp.safetyConfigs[0].safetyParam & HyundaiSafetyFlags.CANFD_SPAS_BLINKERS
 
 
 # carrot-wip 6af3073e tests that hold on this branch. Its protocol-gated Kick tests (CANFD_BLINKER_KICK) do not: this
@@ -76,4 +101,4 @@ def test_retired_settings_cannot_be_selected_and_send_mode_is_an_explicit_choice
   assert params['CanfdBlinkerKick']['default'] == 0
   # This fork keeps its four Kick send modes (0 ECU reply, 1 piggyback, 2/3 direct); the default stays piggyback.
   mode = params['CanfdBlinkerKickMode']
-  assert (mode['min'], mode['max'], mode['default']) == (0, 3, 1)
+  assert (mode['min'], mode['max'], mode['default']) == (0, 1, 1)

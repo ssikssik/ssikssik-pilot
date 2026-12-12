@@ -55,34 +55,22 @@ ATC_SOLID_HOLD_S = 1.0  # a solid reading keeps automatic ATC from crossing this
 ATC_OEM_BSD_CLEAR_S = 0.3
 
 
-# ATC pre-lane move: on freeways/motorway-only roads, once a fork/exit is within this distance the car moves one lane
-# at a time toward it (either side) instead of waiting in a middle lane for an exit lane that never appears there.
+EARLIER_EXIT_ROUTE_WINDOW_M = 250.0  # route exit stub may sit this far from the TBT point (logs: -109..+14 m)
+EARLIER_EXIT_MIN_GAP_M = 100.0
+EARLIER_EXIT_MARGIN_M = 30.0
+EARLIER_EXIT_TAPER_SEARCH_M = 450.0
+
 ATC_PRE_LANE_MAX_DIST_M = 2000.0
 ATC_PRE_LANE_EXTRA_LANE_DIST_M = 500.0
 ATC_PRE_LANE_MAX_SCALED_DIST_M = 3500.0
 CITY_PRE_LANE_MIN_DIST_M = 40.0
 CITY_PRE_LANE_MAX_DIST_M = 500.0
 ATC_LANE_CHANGE_TYPES = ("fork left", "fork right", "atc left", "atc right")
-# City ATC changes lanes on its own only across a steady white dashed line. The geometry release (a lane opening
-# beside the car) otherwise drove into turn pockets behind a solid white line and into yellow-dashed reversible lanes
-# (000003c7 s35, 2026-12-04: left pocket entered across a solid line 51 m before the turn, driver steered back).
 CITY_ATC_DASHED_LINES = (10, 15)
 CITY_ATC_DASHED_HOLD_S = 0.3
-# Freeway pre-lane move that fell back to off (driver torque cancel, speed dip, timeout) while the ATC request stayed
-# on never re-armed: the off->preLaneChange edge needs the request to turn on again, so the car kept its lane until
-# the TBT type changed a few hundred metres before the exit (000003c7 s12, 2026-12-04: off at 478 m, re-armed at 346 m).
-# Retry once the target side reads a fresh dashed line and is clear, after a pause (longer after a driver cancel).
 ATC_PRE_LANE_EXIT_MARGIN_M = 100.0
-EARLIER_EXIT_ROUTE_WINDOW_M = 250.0  # route exit stub may sit this far from the TBT point (logs: -109..+14 m)
-EARLIER_EXIT_MIN_GAP_M = 100.0
-EARLIER_EXIT_MARGIN_M = 30.0
-EARLIER_EXIT_TAPER_SEARCH_M = 450.0
 ATC_PRE_LANE_RETRY_S = 3.0
 ATC_PRE_LANE_CANCEL_RETRY_S = 10.0
-
-# Post-merge auto left lane change: after passing a highway merge point from the right-hand merge lane
-# (vehicleNaviJunctionType == 2, vehicleNaviJunctionSide == 1 reaching 0 m), execute one left lane change
-# into the mainline as soon as safety conditions (dashed/allowed line, clear left lane/BSD/radar) hold.
 MERGE_LEFT_APPROACH_MAX_DIST_M = 600.0
 MERGE_LEFT_DRIVER_GUARD_DIST_M = 120.0
 MERGE_LEFT_PASS_DIST_M = 1.0
@@ -92,14 +80,10 @@ MERGE_LEFT_WAIT_MAX_S = 20.0
 MERGE_LEFT_CLEAR_CONFIRM_S = 0.3
 MERGE_LEFT_COOLDOWN_S = 20.0
 MERGE_LEFT_TOLLGATE_BLOCK_DIST_M = 600.0
-# Start the merge before the 0 m junction point once the left line already reads dashed: in the 2026-12-04/05 logs it
-# did 1-4 s earlier (30-70 m) while the move only began 0.2 s after 0 m. A longer clear confirm guards the gore.
-MERGE_LEFT_EARLY_ARM_S = 3.5  # driver request: 2.5 s still felt late
+MERGE_LEFT_EARLY_ARM_S = 3.5
 MERGE_LEFT_EARLY_MIN_DIST_M = 30.0
-MERGE_LEFT_EARLY_MAX_DIST_M = 110.0  # keeps the full 3.5 s up to ~113 km/h
+MERGE_LEFT_EARLY_MAX_DIST_M = 110.0
 MERGE_LEFT_EARLY_CONFIRM_S = 0.8
-
-# Auto-overtake right-lane return safety gates (require both vision and radar confirmation).
 AUTO_OVERTAKE_RETURN_MIN_WAIT_S = 5.0
 AUTO_OVERTAKE_RETURN_CLEAR_S = 3.0
 AUTO_OVERTAKE_RETURN_MIN_LANE_PROB = 0.5
@@ -107,8 +91,6 @@ AUTO_OVERTAKE_RETURN_FRONT_MIN_GAP_M = 25.0
 AUTO_OVERTAKE_RETURN_FRONT_GAP_TIME_S = 1.2
 AUTO_OVERTAKE_RETURN_FRONT_PROJECT_S = 3.0
 AUTO_OVERTAKE_RETURN_FRONT_TTC_S = 5.0
-
-# CanfdBlinkerKick (EV4 etc.): hold TBT turn blinker from approach/standstill through full turn completion.
 TBT_TURN_BLINKER_ENTER_DEG = 45.0
 TBT_TURN_BLINKER_ENTER_FAR_DEG = 60.0
 TBT_TURN_BLINKER_ENTER_DISABLE_DEG = 35.0
@@ -139,8 +121,6 @@ AUTO_OVERTAKE_FAST_MAX_DIST_M = 130.0
 AUTO_OVERTAKE_FAST_MIN_LEAD_SPEED_KPH = 30.0
 AUTO_OVERTAKE_FAST_MIN_LEAD_ACCEL_MPS2 = -1.5
 AUTO_OVERTAKE_BLUE_LANE_HOLD_S = 10.0
-
-# Prolonged Lane-1 keep-right assist (highways/controlled-access roads >= 60 kph).
 KEEP_RIGHT_MIN_SPEED_KPH = 60.0
 KEEP_RIGHT_CLEAR_S = 3.0
 KEEP_RIGHT_LEFT_MAX_PROB = 0.3
@@ -206,23 +186,8 @@ class DesireHelper:
     self.atc_type = ""
     self.atc_active = 0  # 0: 없음, 1: ATC 동작, 2: 충돌
     self.atc_lane_change = False
-    self.atcPreLaneChange = False
-    self.atcPreLaneChangeDistance = int(ATC_PRE_LANE_MAX_DIST_M)
-    self.atcCityPreLaneChangeDistance = int(CITY_PRE_LANE_MAX_DIST_M)
-    self.vehicleNaviAtcSeparateSettings = False
-    self.vehicleNaviAtcPreLaneChange = False
-    self.vehicleNaviAtcPreLaneChangeDistance = int(ATC_PRE_LANE_MAX_DIST_M)
-    self.vehicleNaviAtcCityPreLaneChangeDistance = int(CITY_PRE_LANE_MAX_DIST_M)
-    self.atc_pre_lane_move = False
-    self.atc_bsd_block_until = {BLINKER_LEFT: 0.0, BLINKER_RIGHT: 0.0}
-    self.atc_bsd_echo_side = BLINKER_NONE
-    self.freeway_pre_lane_side = BLINKER_NONE
-    self.freeway_pre_lane_retry = False
-    self.freeway_pre_lane_start = None
-    self.freeway_pre_lane_crossing = LaneCrossing()
-    self.freeway_pre_lane_remaining = 0.0
-    self.freeway_pre_lane_closest = 0.0
-    self.city_pre_lane_start = 0
+    self.atc_unverified_lamp = BLINKER_NONE
+    self.atc_solid_time = {BLINKER_LEFT: -1e9, BLINKER_RIGHT: -1e9}
 
     # auto lane change
     self.auto_lane_change_enable = False
@@ -353,9 +318,24 @@ class DesireHelper:
     self.lane_change_available_left = False
     self.lane_change_available_right = False
 
-  # ─────────────────────────────────────────────
-  # params/model
-  # ─────────────────────────────────────────────
+    self.atcPreLaneChange = False
+    self.atcPreLaneChangeDistance = int(ATC_PRE_LANE_MAX_DIST_M)
+    self.atcCityPreLaneChangeDistance = int(CITY_PRE_LANE_MAX_DIST_M)
+    self.vehicleNaviAtcSeparateSettings = False
+    self.vehicleNaviAtcPreLaneChange = False
+    self.vehicleNaviAtcPreLaneChangeDistance = int(ATC_PRE_LANE_MAX_DIST_M)
+    self.vehicleNaviAtcCityPreLaneChangeDistance = int(CITY_PRE_LANE_MAX_DIST_M)
+    self.atc_pre_lane_move = False
+    self.atc_bsd_block_until = {BLINKER_LEFT: 0.0, BLINKER_RIGHT: 0.0}
+    self.atc_bsd_echo_side = BLINKER_NONE
+    self.freeway_pre_lane_side = BLINKER_NONE
+    self.freeway_pre_lane_retry = False
+    self.freeway_pre_lane_start = None
+    self.freeway_pre_lane_crossing = LaneCrossing()
+    self.freeway_pre_lane_remaining = 0.0
+    self.freeway_pre_lane_closest = 0.0
+    self.city_pre_lane_start = 0
+
   def _update_params_periodic(self):
     if self.kick_supported or self.boundary_indicator_supported and (self.frame == 1 or self.frame % 20 == 0):
       mode = self.params.get_int("AutoBlinkerControl")
@@ -415,17 +395,6 @@ class DesireHelper:
         self.keepRightLaneTime = 30
     if self.frame % 100 == 0:
       self.laneChangeNeedTorque = self.params.get_int("LaneChangeNeedTorque")
-      self.atcPreLaneChange = self.params.get_bool("AtcPreLaneChange")
-      self.atcPreLaneChangeDistance = self._get_clamped_int_param(
-        "AtcPreLaneChangeDistance", int(ATC_PRE_LANE_MAX_DIST_M), 0, int(ATC_PRE_LANE_MAX_SCALED_DIST_M))
-      self.atcCityPreLaneChangeDistance = self._get_clamped_int_param(
-        "AtcCityPreLaneChangeDistance", int(CITY_PRE_LANE_MAX_DIST_M), 0, 1000)
-      self.vehicleNaviAtcSeparateSettings = self.params.get_bool("VehicleNaviAtcSeparateSettings")
-      self.vehicleNaviAtcPreLaneChange = self.params.get_bool("VehicleNaviAtcPreLaneChange")
-      self.vehicleNaviAtcPreLaneChangeDistance = self._get_clamped_int_param(
-        "VehicleNaviAtcPreLaneChangeDistance", int(ATC_PRE_LANE_MAX_DIST_M), 0, int(ATC_PRE_LANE_MAX_SCALED_DIST_M))
-      self.vehicleNaviAtcCityPreLaneChangeDistance = self._get_clamped_int_param(
-        "VehicleNaviAtcCityPreLaneChangeDistance", int(CITY_PRE_LANE_MAX_DIST_M), 0, 1000)
       self.laneChangeBsd = self.params.get_int("LaneChangeBsd")
       self.laneLineCheck = self.params.get_int("LaneLineCheck")
       self.lane_type_on = lane_marking.rate_of(self.params) > 0
@@ -453,9 +422,6 @@ class DesireHelper:
     else:
       self.turn_disable_count = max(0, self.turn_disable_count - 1)
 
-  # ─────────────────────────────────────────────
-  # blinkers/ATC (원본 로직 유지, side 계산은 별개)
-  # ─────────────────────────────────────────────
   def _update_driver_blinker(self, carstate, *, valid=True):
     self.tbt_lane_input = False
     lamps = carstate.leftBlinker * 1 + carstate.rightBlinker * 2
@@ -1614,7 +1580,7 @@ class DesireHelper:
       return BLINKER_NONE
     return direction
 
-  def _update_atc_blinker(self, carrotMan, driver_blinker_state, remote=None, pre_lane_direction=BLINKER_NONE):
+  def _update_atc_blinker(self, carrotMan, driver_blinker_state, remote=None):
     atc_type = carrotMan.atcType
     atc_blinker_state = BLINKER_NONE
 
@@ -1640,11 +1606,6 @@ class DesireHelper:
     elif atc_type in ("fork left", "fork right", "atc left", "atc right"):
       if self.atc_active != 2:
         atc_blinker_state = BLINKER_LEFT if atc_type in ("fork left", "atc left") else BLINKER_RIGHT
-        self.atc_active = 1
-    elif pre_lane_direction != BLINKER_NONE:
-      # Prepare-stage requests use their road-specific distance and lane checks.
-      if self.atc_active != 2:
-        atc_blinker_state = pre_lane_direction
         self.atc_active = 1
     else:
       self.atc_active = 0
@@ -1706,9 +1667,6 @@ class DesireHelper:
       self._auto_app_direction, self._auto_app_wait = requested, 0.0
       self._auto_app_deadline = now + AUTO_APP_WAIT_S
 
-  # ─────────────────────────────────────────────
-  # per-side processing (핵심: 좌/우 모두 매 프레임 계산)
-  # ─────────────────────────────────────────────
   def _recognised_yellow(self, side, camera_raw, now_ns, changing=False):
     """HDA1 CCNC cameras send no lane colour (camera_raw // 10 == 0: 'no info', which LaneLineCheck 0 allows). With
     CcncLaneTypeDetection on, a yellow the recogniser confirmed in the last RECOGNISED_YELLOW_HOLD_NS blocks like the
@@ -1856,9 +1814,6 @@ class DesireHelper:
   def _is_last_lane(side: SideState) -> bool:
     return side.lane_exist_count.counter <= 0 and not side.lane_change_available_geom
 
-  # ─────────────────────────────────────────────
-  # main update
-  # ─────────────────────────────────────────────
   def update(self, carstate, modeldata, lateral_active, lane_change_prob, carrotMan, radarState, *,
              indicator_valid=False, indicator_curvature=None, assistant_valid=False, turn_hold_allowed=False, turn_pose=None,
              indicator_yaw_rate=None, atc_valid=False, commanded_lamps=0):
@@ -2018,39 +1973,25 @@ class DesireHelper:
                                  carrotMan, radarState, driver_enabled, stalk_press, remote, driver_st=driver_st)
     self._update_centerline_return_guard(carstate, lateral_active, below_lane_change_speed, trailer_maneuver_blocked,
                                          carrotMan, driver_enabled, stalk_press, remote)
-    stock_atc_settings = self.vehicleNaviAtcSeparateSettings and getattr(carrotMan, "vehicleNaviAtcActive", False)
-    pre_lane_enabled = self.vehicleNaviAtcPreLaneChange if stock_atc_settings else self.atcPreLaneChange
-    pre_lane_distance = (
-      self.vehicleNaviAtcPreLaneChangeDistance if stock_atc_settings else self.atcPreLaneChangeDistance
-    )
-    city_pre_lane_distance = (
-      self.vehicleNaviAtcCityPreLaneChangeDistance if stock_atc_settings else self.atcCityPreLaneChangeDistance
-    )
-    pre_lane_direction = self._atc_pre_lane_direction(
-      carstate, carrotMan, lateral_active, pre_lane_enabled, pre_lane_distance)
-    city_direction = self._city_pre_lane_direction(
-      carstate, carrotMan, radarState, pre_lane_enabled and atc_valid and lateral_active and
-      not below_lane_change_speed and not trailer_maneuver_blocked and not driver_enabled,
-      max_distance=city_pre_lane_distance)
-    if city_direction != BLINKER_NONE:
-      pre_lane_direction = city_direction
-    atc_st, atc_enabled = self._update_atc_blinker(carrotMan, driver_st, remote, pre_lane_direction)
-    if (self.fork_cancel is not None and self.fork_cancel.side and atc_st == self.fork_cancel.side and
-        not self._auto_app_direction and self.carrot_lane_change_count == 0):
-      atc_st, atc_enabled = BLINKER_NONE, False
-    # 3d1 2026-12-06 00:10:20: a right lamp nobody commanded lit as ATC asked for left at a left turn; read as the
-    # driver's blinker it cancelled ATC and ran a torque-free right change away from the turn lane. Without lever
-    # evidence such an opposite lamp still cancels ATC but its own change needs the driver's steering torque.
-    lever_evidence = bool(lever or physical_stalk_press or (
-      getattr(carstate, "turnSignalDriverValid", False) and getattr(carstate, "turnSignalDriverDirection", 0)))
-    conflict = getattr(self, "atc_lamp_conflict", BLINKER_NONE)
-    if driver_st == BLINKER_NONE or lever_evidence:
+    pre_lane_enabled = False
+    pre_lane_direction = city_direction = BLINKER_NONE
+    self.atc_pre_lane_move = False
+    earlier_exit = self._earlier_exit(carstate, carrotMan)
+    now = time.monotonic()
+    for direction, side_state in ((BLINKER_LEFT, self.left), (BLINKER_RIGHT, self.right)):
+      if side_state.lane_line_info_mod == 1:
+        self.atc_solid_time[direction] = now
+    atc_st, atc_enabled = self._update_atc_blinker(carrotMan, driver_st, remote)
+    # An unconfirmed lamp opposite to ATC cancels ATC but still needs driver torque to change lanes.
+    confirmed_driver = bool(lever or physical_stalk_press or
+                            (getattr(carstate, "turnSignalDriverValid", False) and
+                             getattr(carstate, "turnSignalDriverDirection", 0) == driver_st))
+    if driver_st != self.atc_unverified_lamp:
       self.atc_unverified_lamp = BLINKER_NONE
-    elif conflict != BLINKER_NONE and conflict == driver_st:
-      self.atc_unverified_lamp = driver_st
-    # A pre-lane move is an ordinary one-lane change into an existing lane (not a newly appearing exit lane).
-    self.atc_pre_lane_move = bool(atc_enabled and not driver_enabled and pre_lane_direction != BLINKER_NONE and
-                                  atc_st == pre_lane_direction and self.carrot_lane_change_count == 0)
+    if confirmed_driver:
+      self.atc_unverified_lamp = BLINKER_NONE
+    elif self.atc_lamp_conflict != BLINKER_NONE:
+      self.atc_unverified_lamp = self.atc_lamp_conflict
 
     desire_enabled = driver_enabled or atc_enabled
     blinker_state = driver_st if driver_enabled else atc_st
@@ -2061,18 +2002,21 @@ class DesireHelper:
       atc_enabled and not self._auto_app_direction and
       self.atc_type in ("fork left", "fork right", "atc left", "atc right")
     )
-    # When the selected ATC settings allow it, left lane changes use the same gates as right ones.
     atc_lane_change_manual_only = (
       atc_lane_change_requested and
       not driver_enabled and
-      self.atc_type in ("fork left", "atc left") and
-      not pre_lane_enabled
+      self.atc_type in ("fork left", "atc left")
     )
     atc_lane_change_only = atc_lane_change_requested and not driver_enabled
     # Re-evaluate the complete admission, not just the one-frame dashed edge.
     # A yellow dashed -> white dashed transition otherwise loses that edge, as
     # does a dashed line reached while BSD/geometry still blocks the maneuver.
-    # Only an executing right ATC may repeat; manual blinkers retain torque confirmation.
+    # Manual blinkers retain torque confirmation.
+    right_atc_lane_change = (atc_lane_change_only and blinker_state == BLINKER_RIGHT and
+                             self.atc_type in ("fork right", "atc right"))
+    target_left = blinker_state == BLINKER_LEFT
+    target_bsd = (getattr(carstate, 'leftBlindspot', True) if target_left else
+                  getattr(carstate, 'rightBlindspot', True) or getattr(carstate, 'tbtRightRearBlocked', True))
     line_stamp = getattr(carstate, 'laneLineInfoMonoTime', 0) * 1e-9
     atc_now = time.monotonic()
     atc_bsd_blocked = False
@@ -2115,7 +2059,7 @@ class DesireHelper:
           self.city_dashed_since[name] = atc_now
       else:
         self.city_dashed_since[name] = None
-    city_atc_auto = atc_lane_change_only and not atc_controlled and not self.atc_pre_lane_move
+    city_atc_auto = False  # WIP right-ATC admission replaces retired city preparation
     city_dashed_ok = False
     if side is not None:
       since = self.city_dashed_since['left' if side is self.left else 'right']
@@ -2138,7 +2082,7 @@ class DesireHelper:
       (not getattr(carstate, 'leftBlindspot', True) and not getattr(carstate, 'tbtLeftRearBlocked', False))
     )
     atc_dashed_clear = (
-      (new_automatic_move or (atc_lane_change_only and (atc_is_right_dir or atc_is_left_dir))) and
+      right_atc_lane_change and
       self.lane_change_state == LaneChangeState.preLaneChange and self.laneChangeNeedTorque == 0 and
       (not self.next_lane_change or self.atc_repeat_crossed) and
       atc_valid and lateral_active and carstate.canValid and not trailer_maneuver_blocked and
@@ -2148,14 +2092,10 @@ class DesireHelper:
       not getattr(carstate, 'steerFaultTemporary', True) and not getattr(carstate, 'steerFaultPermanent', True) and
       line_stamp > 0 and 0 <= atc_now - line_stamp < .35 and
       # Hyundai type 0 is an ordinary dashed line; type 5 is DLM inner-dashed.
-      # Color 0 is unknown. Keep both dashed types for known white/blue lines;
-      # blue (bus-lane) lines stay excluded for left moves.
-      ((city_direction == blinker_state == BLINKER_RIGHT) or
-       side.lane_line_info_raw in (atc_allowed_dashed + ((10, 15, 30, 35) if atc_is_right_dir else (10, 15)))) and
-      side.lane_change_available and
+      # Color 0 is unknown. Keep both dashed types for known white/blue lines.
+      side.lane_line_info_raw in (10, 15, 30, 35) and side.lane_change_available and
       side.bsd_hold_counter == 0 and not side.side_object_detected and
-      atc_side_bsd_clear and getattr(carstate, 'tbtRearInputsAvailable', False) and
-      target_front_clear(radarState, left=blinker_state == BLINKER_LEFT)
+      not target_bsd and getattr(carstate, 'tbtRearInputsAvailable', False) and target_front_clear(radarState, left=target_left)
     )
     if not 0 <= atc_now - self.atc_dashed_time <= .15:
       self.atc_dashed_count = 0
@@ -2175,11 +2115,6 @@ class DesireHelper:
     if desire_enabled and side is not None and not trailer_maneuver_blocked:
       # carrot_lane_change_count>0이면 강제 허용
       if self.carrot_lane_change_count > 0 or (self.tesla_auto_signals and self._auto_app_direction):
-        if self.centerline_return_active and side is self.right:
-          auto_lane_change_trigger = (not side.side_object_detected) and (side.bsd_hold_counter == 0) and (not carstate.rightBlindspot)
-        else:
-          auto_lane_change_trigger = side.lane_change_available
-      elif self.atc_pre_lane_move:
         auto_lane_change_trigger = side.lane_change_available
       else:
         # 기존 조건: edge_available + (trigger or appeared) + not side_object_detected
@@ -2230,7 +2165,7 @@ class DesireHelper:
         )
       else:
         new_type = "none"
-      if (self.tesla_auto_signals and self._auto_app_direction) or (city_direction and self.atc_pre_lane_move):
+      if self.tesla_auto_signals and self._auto_app_direction:
         new_type = "lane_change"
       if self.assistant_lane.active and not self.assistant_lane.active['began'] and new_type != 'lane_change':
         try:
@@ -2411,27 +2346,15 @@ class DesireHelper:
               # admission when ATC starts across a dashed boundary without torque.
               # Raw 0 also occurs on cars without OEM lane-type input; retain
               # their existing geometry-based admission rather than requiring
-              # Hyundai-only lane/BSD metadata from those cars. Ordinary dashed
-              # lines only use the stable admission where it exists (right, or
-              # controlled-access left); city left keeps the city dashed gate.
-              if can_start and atc_lane_change_only and not self.atc_pre_lane_move and not torque_applied and (
-                side.lane_line_info_mod == 5 or (side.lane_line_info_raw in (10, 30) and (atc_is_right_dir or atc_is_left_dir))
+              # Hyundai-only lane/BSD metadata from those cars.
+              if can_start and right_atc_lane_change and not torque_applied and (
+                side.lane_line_info_mod == 5 or side.lane_line_info_raw in (10, 30)
               ):
                 can_start = atc_dashed_ready
-              if can_start and new_automatic_move and not driver_enabled and not torque_applied:
-                can_start = atc_dashed_ready
-              if can_start and not driver_enabled and (self.atc_pre_lane_move or atc_lane_change_only) and self._earlier_exit(carstate, carrotMan):
-                can_start = False
-              if atc_bsd_blocked or not freeway_pre_ready:
-                can_start = False
-              # 3d0 2026-12-05 21:44:39: the last-lane geometry release crossed a solid white line on an exit ramp
-              # into a bus lane (one 25 frame among 11s let it go). Automatic ATC never crosses a line read solid
-              # (white/yellow/blue) within ATC_SOLID_HOLD_S; the driver's torque still can.
-              solid_recent = atc_now - self.atc_solid_time['left' if side is self.left else 'right'] < ATC_SOLID_HOLD_S
-              if can_start and (atc_lane_change_only or self.atc_pre_lane_move) and not driver_enabled and not torque_applied and solid_recent:
-                can_start = False
-              if can_start and city_atc_auto and not torque_applied and not city_dashed_ok:
-                can_start = False
+              if can_start and atc_lane_change_only and not driver_enabled and not torque_applied:
+                oem_bsd = getattr(carstate, "leftBlindspotOem" if target_left else "rightBlindspotOem", False)
+                can_start = (not earlier_exit and not oem_bsd and
+                             now - self.atc_solid_time.get(blinker_state, -1e9) >= ATC_SOLID_HOLD_S)
               if can_start and assistant_direction and not self.tesla_auto_signals and self.assistant_lane.signal_route != 'ordinary':
                 # Reserve our lamp before publishing its intent. A delayed blink must never become driver input.
                 self.boundary_indicator.own(time.monotonic(), blinker_state)
@@ -2468,19 +2391,8 @@ class DesireHelper:
                   self.auto_overtake_left_clear_timer = 0.0
                   self.auto_overtake_cooldown = 0.0
               if can_start:
-                if freeway_pre_move:
-                  self.freeway_pre_lane_side = blinker_state
-                  self.freeway_pre_lane_start = atc_nav_lane
-                  self.freeway_pre_lane_crossing = LaneCrossing()
-                  self.freeway_pre_lane_remaining = self.freeway_pre_lane_closest = carrotMan.xDistToTurn
-                if city_direction and self.atc_pre_lane_move:
-                  self.city_pre_lane_start = -carstate.vehicleNaviCurrentLane if city_direction == BLINKER_LEFT else carstate.vehicleNaviCurrentLane
-                if self.kick_model and not driver_enabled and not (carstate.leftBlinker or carstate.rightBlinker):
-                  # carcontroller.kick_pulse lights this side on the Starting edge only when this mask bit rides in the
-                  # same modelV2: the kicked lamp must never read back as the driver's blinker (re-entry, 2nd change)
-                  self.boundary_indicator.own(time.monotonic(), blinker_state)
-                if self.auto_overtake_in_progress or self.auto_overtake_return_in_progress or \
-                   self.merge_lane_change_in_progress or self.keep_right_in_progress:
+                if (self.auto_overtake_in_progress or self.auto_overtake_return_in_progress or
+                    self.merge_lane_change_in_progress or self.keep_right_in_progress):
                   self.carrot_lane_change_count = 0
                 self.lane_change_state = LaneChangeState.laneChangeStarting
 
@@ -2516,10 +2428,6 @@ class DesireHelper:
               # made during finishing (same side as the lamp) is an explicit request and does not.
               self.next_lane_change = not (driver_enabled and self.queued_lane_change == blinker_state)
               self.atc_repeat_crossed = crossed
-              if getattr(self, "atc_pre_lane_move", False) and not driver_enabled:
-                # Chained ATC pre-lane moves: the next lane needs no torque, only the usual delay and safety gates.
-                self.next_lane_change = False
-                self.lane_change_delay = self.laneChangeDelay
               self.queued_wait = 0.0
             else:
               self.lane_change_state = LaneChangeState.off
@@ -2643,7 +2551,7 @@ class DesireHelper:
     elif prev_lane_change_state not in (LaneChangeState.laneChangeStarting, LaneChangeState.laneChangeFinishing):
       self.atc_lane_change = bool(
         not assistant_direction and not self._auto_app_direction and self.carrot_lane_change_count == 0 and
-        ((atc_enabled and not driver_enabled and (atc_lane_change_only or self.atc_pre_lane_move)) or
+        ((atc_enabled and not driver_enabled and atc_lane_change_only) or
          (self.tbt_lane_input and driver_enabled and not physical_stalk_press))
       )
     continuing = changing if self.auto_turn_signal_lane_change else turning
@@ -2653,7 +2561,7 @@ class DesireHelper:
       if turning and self.atc_type in ("turn left", "turn right"):
         self.auto_turn_signal = self.lane_change_direction
         self.auto_turn_signal_lane_change = False
-      elif self.lane_change_state == LaneChangeState.laneChangeStarting and (atc_lane_change_only or city_direction):
+      elif self.lane_change_state == LaneChangeState.laneChangeStarting and atc_lane_change_only:
         self.auto_turn_signal = self.lane_change_direction
         self.auto_turn_signal_lane_change = True
 

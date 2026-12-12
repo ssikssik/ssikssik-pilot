@@ -5,6 +5,15 @@ CLASSIC_STALK = 0x3C1
 ALT_STALK = 0x417
 
 
+def stalk_address(fingerprint, bus):
+  messages = fingerprint.get(bus, {})
+  # Bind at fingerprint time; never switch inputs during an output request.
+  for address in (CLASSIC_STALK, ALT_STALK):
+    if messages.get(address) == 8:
+      return address
+  return None
+
+
 def decode_stalk(address, data):
   """Return (direction mask, one-touch mask), or None for an invalid frame.
 

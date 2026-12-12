@@ -3,6 +3,7 @@
 # (safety_rx_tx_hook) instead of queueing it at a random moment next to the stock one (same-id collision, bus-off).
 from opendbc.car.structs import CarParams
 from opendbc.car.hyundai.spas import SPAS, checksum, frame
+from opendbc.car.hyundai.values import HyundaiSafetyFlags
 from opendbc.safety.tests.libsafety import libsafety_py
 
 PARAM = 1 | 4 | 8 | 16  # EV gas, long, camera SCC, HDA2 (Ioniq 5 PE)
@@ -45,6 +46,18 @@ def test_direct_while_the_ecu_is_silent():
   d.advance(150_000)  # stream gone for longer than HYUNDAI_SPAS_PB_STOCK_US
   assert d.tx(SPAS2, 11) == (True, False)
   assert d.stock(SPAS2, 2) is None
+
+
+def test_carnival_alternate_lever_is_receive_only_and_spas_still_works():
+  d = Device(188 | int(HyundaiSafetyFlags.CANFD_BLINKER_KICK))  # Recorded configuration and this branch's Kick permission.
+  # This branch retains 0x3C1 as the existing cruise-button TX; do not assert the native Kick-only contract.
+  for address, data in ((0x417, bytes.fromhex('4f20000700040001')),):
+    for bus in (0, 1, 2):
+      assert not d.s.safety_tx_hook(libsafety_py.make_CANPacket(address, bus, data))
+  for side in ('left', 'right'):
+    d.stock(SPAS2, 1)
+    assert d.tx(SPAS2, 2, side) == (True, True)
+    assert d.stock(SPAS2, 2) == bytes(frame(SPAS2, 3, side, 0).dat)
 
 
 def test_held_and_sent_right_behind_the_next_stock_frame():

@@ -225,6 +225,8 @@ def test_camera_blue_lane_line_blocks_with_flicker_hold():
   # After the 10 s hold fully expires on white dashed line, auto-overtake is allowed again.
   for _ in range(150):
     h.update(_car(left_line=10, lane=2, count=3), _model(), True, 0.0, _cm(), _radar())
+    if h.auto_overtake_in_progress:
+      break  # Faster admission may finish the maneuver before the full observation window ends.
   assert h.auto_overtake_in_progress
 
 
