@@ -76,18 +76,13 @@ jobs:
           CARROT_NATIVE_CPU: '0'
         run: |
           pip install pytest pytest-mock pytest-subtests numpy pycapnp cffi setproctitle requests pycryptodome zstandard pyserial parameterized jeepney pyzmq cryptography
-          python - <<'PYTHON'
-          from opendbc.car.hyundai.values import CAR, CarControllerParams, steering_angle_max
-
-          assert CarControllerParams.ANGLE_LIMITS.STEER_ANGLE_MAX == 175
-          assert all(steering_angle_max(CAR.KIA_EV4, speed) == 175 for speed in (0, 5, 15, 35))
-          PYTHON
           bash tools/agnos/c4_bluetooth/test-slots.sh
           python tools/signal_validation/run.py \
             openpilot/selfdrive/carrot/tests/test_lane_change_fast_accel.py \
             openpilot/selfdrive/controls/tests/test_atc_dashed_lane.py \
             openpilot/selfdrive/controls/tests/test_desire_helper.py \
             opendbc_repo/opendbc/car/hyundai/tests/test_aprk_blinkers.py \
+            opendbc_repo/opendbc/car/hyundai/tests/test_park_assist_and_steer_test.py \
             openpilot/selfdrive/modeld/tests/test_ssikssik_jetlink_wifi.py \
             openpilot/system/tests/test_c3_agnos_manifest.py \
             openpilot/system/hardware/tici/tests/test_cpu_freq.py \

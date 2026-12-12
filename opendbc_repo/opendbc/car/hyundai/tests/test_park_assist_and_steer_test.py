@@ -2,25 +2,34 @@ from types import SimpleNamespace
 
 import pytest
 
-from opendbc.car.hyundai.carcontroller import CarController
-from opendbc.car.hyundai.values import CAR
+from opendbc.car.hyundai.carcontroller import apply_steer_angle_limits_physics
+from opendbc.car.hyundai.values import CarControllerParams
 
 
-def angle_max(car, kph):
-  cc = SimpleNamespace(CP=SimpleNamespace(carFingerprint=car),
-                       params=SimpleNamespace(ANGLE_LIMITS=SimpleNamespace(STEER_ANGLE_MAX=175)))
-  return CarController.steer_angle_max(cc, kph / 3.6)
+@pytest.mark.parametrize("kph", [0, 5, 15, 20, 30, 35, 40, 50, 110])
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_standard_angle_max(kph, sign):
+  limit = CarControllerParams.ANGLE_LIMITS.STEER_ANGLE_MAX
+  assert limit == 175
+  for active in (False, True):
+    angle = apply_steer_angle_limits_physics(sign * 200, sign * 175, kph / 3.6, sign * 190, active, 2.83, 14.5, limit, ev4=True)
+    assert 0 < angle * sign <= 175
+    if not active or kph == 0:
+      assert angle == sign * 175
 
 
-@pytest.mark.parametrize("kph, expected", [(kph, 175) for kph in (0, 5, 20, 30, 35, 40, 50)])
-def test_low_speed_angle_max(kph, expected):
-  assert angle_max(CAR.KIA_EV4, kph) == pytest.approx(expected)
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_large_angle_unwind(sign):
+  def command(last, target, kph=10, ev4=True):
+    return sign * apply_steer_angle_limits_physics(sign * target, sign * last, kph / 3.6, sign * last,
+                                                   True, 2.83, 14.5, 175., ev4=ev4)
 
-
-@pytest.mark.parametrize("kph", [0, 5, 20, 30, 35, 40, 50])
-@pytest.mark.parametrize("car", [CAR.HYUNDAI_IONIQ_5_PE, CAR.KIA_EV9])
-def test_other_cars_keep_standard_angle_max(car, kph):
-  assert angle_max(car, kph) == 175
+  assert command(100, 0) == pytest.approx(97.6)
+  assert command(100, 0, ev4=False) == pytest.approx(97.8)
+  assert command(85, 0) == pytest.approx(82.6)
+  assert command(100, 99) == pytest.approx(99)
+  for last, target, kph in ((84, 0, 10), (100, 150, 10), (100, 0, 30)):
+    assert command(last, target, kph) == command(last, target, kph, ev4=False)
 
 
 def test_park_assist_stand_aside_only_at_parking_speeds():

@@ -16,7 +16,7 @@ from opendbc.car.hyundai.shudder_damping import AngleStepSmoother, ShudderDamper
 from opendbc.car.carlog import carlog
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import (HyundaiFlags, HyundaiSafetyFlags, Buttons, CarControllerParams, CAR, CAN_GEARS,
-                                        HyundaiExtFlags, steering_angle_max)
+                                        HyundaiExtFlags)
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.hyundai.values import get_pedal_interceptor_params
@@ -57,6 +57,7 @@ PARK_ASSIST_MAX_KPH = 10.
 # latActive stands aside only where VALUE63 15 was seen to mean the stock auto park (other cars: unverified, 11-12 review)
 PARK_ASSIST_YIELD_CARS = (CAR.HYUNDAI_IONIQ_5_PE,)
 STEER_ANGLE_TEST_RATE = 1.0  # deg/tick toward SteerAngleTest
+EV4_LARGE_ANGLE_UNWIND_RATE = 2.4  # deg/tick, still subject to the physics limits
 LARGE_ANGLE_UNWIND_RATE = 2.2  # deg/tick: allow a quicker return from the EPS fault-angle region
 CANFD_JERK_UPPER_MIN = 1.0
 CANFD_JERK_LIMIT_MAX = 5.0
@@ -240,7 +241,7 @@ def apply_steer_angle_limits_physics(desired_sw_deg: float,
                                      wheelbase_m: float,
                                      steer_ratio: float,
                                      steer_sw_max_deg: float,
-                                     model_v2=None) -> float:
+                                     model_v2=None, *, ev4: bool = False) -> float:
   max_lat_accel = 8.5   # m/s^2
   max_lat_jerk  = 4.0   # m/s^3
   y_std_1s = 0.1
@@ -283,7 +284,7 @@ def apply_steer_angle_limits_physics(desired_sw_deg: float,
   # turn keeps all existing limits.
   unwinding_large_angle = abs(last_sw_deg) >= MAX_ANGLE and last_sw_deg * (target_sw - last_sw_deg) < 0.0
   if unwinding_large_angle:
-    max_sw_rate_deg_per_tick = max(max_sw_rate_deg_per_tick, LARGE_ANGLE_UNWIND_RATE)
+    max_sw_rate_deg_per_tick = max(max_sw_rate_deg_per_tick, EV4_LARGE_ANGLE_UNWIND_RATE if ev4 else LARGE_ANGLE_UNWIND_RATE)
 
   max_drw_per_tick_deg = min(
     max_drw_per_tick_deg,
@@ -308,9 +309,6 @@ def park_assist_active(CS):
 
 
 class CarController(CarControllerBase):
-  def steer_angle_max(self, v_ego_raw):
-    return steering_angle_max(self.CP.carFingerprint, v_ego_raw, self.params.ANGLE_LIMITS.STEER_ANGLE_MAX)
-
   def __init__(self, dbc_names, CP):
     super().__init__(dbc_names, CP)
     self.CAN = CanBus(CP)
@@ -971,8 +969,8 @@ class CarController(CarControllerBase):
       CC.latActive,
       self.CP.wheelbase,
       self.CP.steerRatio,
-      self.steer_angle_max(CS.out.vEgoRaw),
-      CS.modelV2,
+      self.params.ANGLE_LIMITS.STEER_ANGLE_MAX,
+      CS.modelV2, ev4=self.CP.carFingerprint == CAR.KIA_EV4,
     )
 
 
@@ -1141,9 +1139,9 @@ class CarController(CarControllerBase):
       apply_angle = rate_limit(target, self.apply_angle_last, -STEER_ANGLE_TEST_RATE, STEER_ANGLE_TEST_RATE)
       steering_authority = self.angle_max_torque
 
-    if angle_control and self.CP.carFingerprint == CAR.KIA_EV4:
-      limit = self.params.ANGLE_LIMITS.STEER_ANGLE_MAX
-      apply_angle = clip_float(apply_angle, -limit, limit)
+      if self.CP.carFingerprint == CAR.KIA_EV4:
+        limit = self.params.ANGLE_LIMITS.STEER_ANGLE_MAX
+        apply_angle = clip_float(apply_angle, -limit, limit)
     self.apply_angle_last = apply_angle
 
     # Hold torque with induced temporary fault when cutting the actuation bit

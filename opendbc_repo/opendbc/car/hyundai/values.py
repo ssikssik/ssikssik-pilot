@@ -1137,7 +1137,3 @@ if __name__ == "__main__":
   cars.sort()
   for c in cars:
     print(c)
-
-
-def steering_angle_max(fingerprint, v_ego_raw, standard_max=CarControllerParams.ANGLE_LIMITS.STEER_ANGLE_MAX):
-  return standard_max
