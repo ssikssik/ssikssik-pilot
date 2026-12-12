@@ -2968,6 +2968,9 @@ class CarState(CarStateBase):
       link_class, _, hda_fresh = self._vehicle_navi_hda_state(cp)
       turn = turn_receiver.update(cp, self.totalDistance, hda_fresh=hda_fresh, link_class=link_class,
                                   tbt_present=ret.vehicleNaviTurnSource == 1)
+      ret.vehicleNaviRightBranchConfirmed = bool(
+        ret.vehicleNaviTurnSource == 1 and ret.vehicleNaviTurnInfo == 2 and ret.vehicleNaviTurnDisplayType == 0x43 and
+        ret.vehicleNaviStockTbtMonoTime and turn_receiver.confirms_right_branch(ret.vehicleNaviTurnDistance, link_class))
       if ret.vehicleNaviTurnSource == 0:
         ret.vehicleNaviTurnSource = 2
         if turn is not None:

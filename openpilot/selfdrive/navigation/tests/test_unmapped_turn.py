@@ -16,7 +16,7 @@ class SM(dict):
 
 def make_client(side=2):
   step = _inst('turn', 'right' if side == 2 else 'left', 30.)
-  cs = NS(canValid=True, vehicleNaviControlledAccessRoad=False, gearShifter='drive', vEgo=4., yawRate=0., steeringPressed=False,
+  cs = NS(canValid=True, vehicleNaviRightBranchConfirmed=False, vehicleNaviControlledAccessRoad=False, gearShifter='drive', vEgo=4., yawRate=0., steeringPressed=False,
           vehicleNaviTurnSource=1, vehicleNaviTurnDisplayType=0x43 if side == 2 else 0x46,
           vehicleNaviTurnInfo=side, vehicleNaviCurveRouteState=1, vehicleNaviTurnDistance=30.,
           vehicleNaviTurnDistanceUnconfirmed=False, leftBlinker=side == 1, rightBlinker=side == 2,
@@ -153,3 +153,52 @@ def test_existing_curve_is_not_an_unmapped_branch():
   synth = VehicleNaviRouteSynthesizer()
   assert synth.synthesize(_gps(), _inst('turn', 'right', 10.), MapRenderer(_FakeMapboxArchive([road])), now=10.) is None
   assert not synth.missing_branch
+
+
+@pytest.mark.parametrize('case', ['entrance', 'no_branch', 'lost_branch', 'translation', 'left', 'shoulder', 'brief', 'flat_right',
+                                  'stale', 'unstable', 'override', 'blindspot', 'lost_camera', 'short'])
+def test_right_entrance_on_continuing_street(monkeypatch, case):
+  client, sm = make_client()
+  cs = sm['carState']
+  cs.vehicleNaviRightBranchConfirmed = case != 'no_branch'
+  for i in range(101):
+    now = 4.99 + i * .05
+    assert not tick(monkeypatch, client, sm, now, 30. - i * .2).any()
+    e = camera(now, 0)
+    x = np.linspace(0., 14. if case == 'short' else 32., 33)
+    flare = np.clip((15. - x) / 11., 0., 1.)
+    left, right = np.full(33, -2.7), np.full(33, 1.8)
+    if case == 'unstable' and i % 2:
+      right += 1.
+    if i >= (97 if case == 'brief' else 94):
+      if case == 'translation':
+        left += 1.
+        right += 1.
+      elif case == 'left':
+        left -= 1.4 * flare
+      elif case == 'flat_right':
+        right += .9
+        left += .4 - .8 * flare
+      elif case == 'shoulder':
+        right += 1.4
+      else:
+        left -= .4 * flare
+        right += .9 * flare
+    e.modelV2.roadEdges = [dict(x=x.tolist(), y=y.tolist()) for y in (left, right)]
+    e.valid = not (case == 'lost_camera' and i == 99)
+    client.observe_camera(e)
+  cs.steeringPressed = case == 'override'
+  cs.rightBlindspot = case == 'blindspot'
+  if case == 'lost_branch':
+    cs.vehicleNaviRightBranchConfirmed = False
+  result = tick(monkeypatch, client, sm, 10.2 if case == 'stale' else 10.05, 9.8)
+  assert bool(result[10]) == (case == 'entrance')
+
+
+def test_only_opted_in_missing_branch_gets_faster_refresh():
+  from openpilot.selfdrive.navigation.mapsd import next_render_interval
+  assert next_render_interval(.01, False, True, True) == .2
+  assert next_render_interval(.06, False, True, True) == pytest.approx(.6)
+  assert next_render_interval(.01, False, False, True) == 1.
+  assert next_render_interval(.01, False, True, False) == 1.
+  assert next_render_interval(.01, True, False, False) == .1

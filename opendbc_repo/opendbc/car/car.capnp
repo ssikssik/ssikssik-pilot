@@ -333,6 +333,7 @@ struct CarState {
   citySignalSentRequest @149 :UInt64; # recent matching SPAS request, independent of lamp confirmation
   vehicleNaviTurnSource @147 :UInt8; # 0 unavailable/older producer, 1 explicit TBT, 2 ADASIS receiver (including inactive)
 
+  vehicleNaviRightBranchConfirmed @151 :Bool; # selected horizon agrees with native right TBT, never a maneuver by itself
   vehicleNaviStockTbtMonoTime @150 :UInt64; # accepted native 24-byte TBT receipt, zero for projected or unavailable guidance
 
   struct VehicleNaviExitPoint {

@@ -67,6 +67,15 @@ def render_interval(cpu_seconds):
   return max(.1, cpu_seconds * 10)
 
 
+def next_render_interval(cpu, valid, missing_branch, experimental):
+  # A confirmed map gap is useful input during a short camera observation.
+  # Keep normal CPU pacing, and retain the backoff for actual failures.
+  interval = render_interval(cpu)
+  if valid:
+    return interval
+  return max(.2 if experimental and missing_branch else 1., interval)
+
+
 def main():
   from openpilot.selfdrive.navigation.tiles import RemoteTiles
   from openpilot.selfdrive.navigation.mapbox_tiles import MapboxTiles
@@ -133,6 +142,7 @@ def main():
         car_heading = heading_mode != '0'
         route_align = heading_mode == '2'
         vehicle_navi_route_drive = params.get_bool('VehicleNaviRouteDrive')
+        experimental = vehicle_navi_route_drive and params.get_int('NavModelCommand') == 2
         raw_token = os.environ.get('MAPBOX_TOKEN', '').strip() or params.get('MapboxPublicKey') or ''
         if isinstance(raw_token, bytes):
           raw_token = raw_token.decode('utf-8', errors='ignore')
@@ -230,11 +240,12 @@ def main():
           valid = False
           reason = 'slow'
         cpu = time.process_time() - cpu_started
-        next_render = finished + (render_interval(cpu) if valid else max(1., render_interval(cpu)))
+        gap = missing_branch and reason == 'route_match' and finished - started < .5
+        next_render = finished + next_render_interval(cpu, valid, gap, experimental)
         # Timestamp at render START prevents a slow tile request looking fresh.
         server.send(VisionStreamType.VISION_STREAM_MAP, image.tobytes(), rk.frame,
                     route_id, int(started * 1e9))
-        if missing_branch and reason == 'route_match' and finished - started < .5:
+        if gap:
           event = messaging.new_message('navMissingBranch', valid=True)
           event.navMissingBranch.routeId = route_id
           event.navMissingBranch.mapMonoTime = int(started * 1e9)

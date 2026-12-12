@@ -1,23 +1,33 @@
 """Opt-in, short stock maneuver hints. Never turn a model plan into a map."""
 import math
+from collections import deque
 
 import numpy as np
 
 
-def edge_bend(model) -> int:
-  """Both visible boundaries must bend together. An opening on one side is insufficient."""
+def _bounds(model):
   if len(model.roadEdges) != 2 or len(model.roadEdgeStds) != 2:
-    return 0
+    return None
   if not all(0. < sigma <= 1. for sigma in model.roadEdgeStds):
-    return 0
+    return None
   bounds = []
   for edge in model.roadEdges:
     x, y = np.asarray(edge.x), np.asarray(edge.y)
     if (len(x) != 33 or len(y) != 33 or not np.isfinite(x).all() or not np.isfinite(y).all() or
         x[0] > 1 or x[-1] < 12 or np.any(np.diff(x) <= 0)):
-      return 0
-    bounds.append(np.interp([1., 4., 8., 12.], x, y))
-  left, right = bounds
+      return None
+    bounds.append(np.interp([1., 4., 8., 12., 15.], x, y))
+  return bounds
+
+
+def edge_bend(model) -> int:
+  return _bend(_bounds(model))
+
+
+def _bend(bounds):
+  if bounds is None:
+    return 0
+  left, right = (y[:4] for y in bounds)
   width = right - left
   if not (left[0] < -1. and right[0] > 1. and np.all((width >= 3.) & (width <= 9.)) and np.ptp(width) <= 2.):
     return 0
@@ -27,6 +37,51 @@ def edge_bend(model) -> int:
     if all(sign * delta > 1.25 for delta in shifts) and all(sign * (y[3] - y[2]) > .75 for y in bounds):
       return side
   return 0
+
+
+class RightEntrance:
+  """A local widening on the right while the original street continues ahead."""
+  def __init__(self):
+    self.samples = deque(maxlen=20)
+    self.reference = None
+    self.frames = 0
+
+  def observe(self, bounds, distance, continuous):
+    if not continuous or bounds is None:
+      self.frames = 0
+      self.reference = None
+      self.samples.clear()
+    if bounds is None:
+      return
+    left, right = bounds
+    widths = right - left
+    near = (widths[0] + widths[1]) * .5
+    curb = (right[0] + right[1]) * .5
+    if not (left[0] < -1 and right[0] > 1 and np.all((widths >= 3.) & (widths <= 8.))):
+      self.frames = 0
+      self.reference = None
+      self.samples.clear()
+      return
+    if distance > 25.:
+      self.reference = None
+      self.frames = 0
+      self.samples.append((near, curb))
+      return
+    if self.reference is None and len(self.samples) == self.samples.maxlen:
+      if np.all(np.ptp(self.samples, axis=0) <= .8):
+        self.reference = np.median(self.samples, axis=0)
+      self.samples.clear()
+    if self.reference is None:
+      return
+    width, edge = self.reference
+    # Reject lateral translation, a left-side opening and a lasting width change.
+    growth, shift = near - width, curb - edge
+    if (distance <= 12. and growth >= 1. and shift >= .65 and shift > growth * .5 and
+        growth >= shift and near > widths[2] > widths[4] and near - widths[4] >= .6 and
+        abs(widths[4] - width) <= 1. and curb - right[4] >= .1):
+      self.frames += 1
+    else:
+      self.frames = 0
 
 
 class UnmappedTurn:
@@ -42,13 +97,19 @@ class UnmappedTurn:
     self.frames = 0
     self.capture = 0.
     self.side = 0
+    self.entrance = RightEntrance()
+    self.confirmed = False
 
   def observe(self, event):
-    if self.key is None or self.approach is None or self.last_distance > 20.:
+    if self.key is None or self.approach is None:
       return
     m = event.modelV2
     capture = m.timestampEof * 1e-9
-    side = edge_bend(m) if event.valid and str(m.meta.laneChangeState) == 'off' else 0
+    bounds = _bounds(m) if event.valid and str(m.meta.laneChangeState) == 'off' else None
+    if self.confirmed:
+      complete = bounds is not None and all(e.x[-1] >= 15. for e in m.roadEdges)
+      self.entrance.observe(bounds if complete else None, self.last_distance, .02 <= capture - self.capture <= .12)
+    side = _bend(bounds) if self.last_distance <= 20. else 0
     if not side or side != self.side or not .02 <= capture - self.capture <= .12:
       self.frames = 0
     self.frames += int(bool(side))
@@ -80,8 +141,12 @@ class UnmappedTurn:
       self.reset()
       self.key = (route, side)
     if self.last_distance is not None and distance > self.last_distance + 1.:
-      self.frames = 0
+      self.frames = self.entrance.frames = 0
       self.until = 0.
+    confirmed = side == 2 and cs.vehicleNaviRightBranchConfirmed
+    if self.confirmed and not confirmed:
+      self.entrance = RightEntrance()
+    self.confirmed = confirmed
     self.last_time, self.last_distance = now, distance
     if distance > 25.:
       self.used = False
@@ -96,7 +161,7 @@ class UnmappedTurn:
             not cs.leftBlindspot and not cs.rightBlindspot and
             (cs.leftBlinker, cs.rightBlinker) == (side == 1, side == 2) and
             math.isfinite(cs.yawRate) and (cs.yawRate if side == 1 else -cs.yawRate) >= -.03 and
-            self.frames >= 3 and self.side == side and 0 <= now - self.capture < .15):
+            ((self.frames >= 3 and self.side == side) or self.entrance.frames >= 5) and 0 <= now - self.capture < .15):
       self.until = 0.
       return False
     # Output influenced by a hint cannot extend it or qualify for another.

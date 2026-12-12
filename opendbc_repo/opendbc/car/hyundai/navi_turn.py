@@ -57,7 +57,7 @@ class NaviTurn:
     live = (hda_fresh and position_time > 0 and 0 <= now - position_time <= 1_000_000_000 and
             int(position.get('POS_OFFSET', 8191)) != 8191 and
             int(position.get('POS_RANGE_AVG_SPEED', 511)) < 510)
-    if not live or tbt_present:
+    if not live:
       self.points = []
 
     packets = []
@@ -91,7 +91,7 @@ class NaviTurn:
           self.reset_time = timestamp
         self.path = path if route == 1 and path not in (0, 63) else None
         self.route_time = timestamp
-      elif live and not tbt_present and timestamp > self.reset_time and self.path is not None:
+      elif live and timestamp > self.reset_time and self.path is not None:
         if (int(values['STUB_BRANCH_TYPE']) != 0xA9 or int(values['STUB_SUB_PATH_FLAGS']) != 0 or
             int(values['STUB_PATH_INDEX']) != self.path):
           continue
@@ -113,7 +113,7 @@ class NaviTurn:
           if near['side'] != side:
             near['side'] = 0
           continue
-        point = {'target': target, 'side': side, 'angle': angle, 'created': timestamp, 'passed': None}
+        point = {'target': target, 'offset': offset, 'side': side, 'angle': angle, 'created': timestamp, 'passed': None}
         for other in self.points:
           # Two sharp nearby turns may describe a U-turn/compound junction.
           # Do not reduce that geometry to two independent city-turn commands.
@@ -125,7 +125,7 @@ class NaviTurn:
 
     if self.path is None or not 0 <= now - self.route_time <= 600_000_000_000:
       self.path, self.points = None, []
-    if not live or tbt_present:
+    if not live:
       return None
     remaining = []
     for point in self.points:
@@ -137,7 +137,7 @@ class NaviTurn:
     self.points = remaining
     # Only the observed ordinary-road classes; exclude motorway/IC/JC,
     # roundabout and unknown classes from geometry-derived city turns.
-    if link_class not in (0, 5) or not self.points or self.points[0]['side'] == 0:
+    if tbt_present or link_class not in (0, 5) or not self.points or self.points[0]['side'] == 0:
       return None
     point = self.points[0]
     # Neighboring horizon points arrive in separate bursts (~0.5 s apart).
@@ -145,3 +145,14 @@ class NaviTurn:
     if now - point['created'] < 1_000_000_000:
       return None
     return point['side'], point['target'] - distance
+
+  def confirms_right_branch(self, remaining, link_class):
+    # Corroborate a native instruction only. Long-range offsets accumulate
+    # odometry error, so never use the estimated point to time the maneuver.
+    if link_class not in (0, 5) or not self.points or not 0 < remaining <= 60:
+      return False
+    point = self.points[0]
+    return (point['side'] == 2 and 70 <= point['angle'] <= 110 and point['passed'] is None and
+            self.last_time - point['created'] >= 1_000_000_000 and
+            abs(point['target'] - self.last_distance - remaining) <= 5. + .01 * point['offset'] and
+            (len(self.points) == 1 or self.points[1]['target'] - point['target'] >= 60))

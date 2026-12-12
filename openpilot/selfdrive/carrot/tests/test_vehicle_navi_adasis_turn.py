@@ -215,3 +215,17 @@ def test_external_navigation_and_setting_own_atc(owner):
     cs.vehicleNaviTurnInfo = -1
     serv._apply_vehicle_navi_tbt(cs)
     assert not serv.vehicle_navi_tbt_active
+
+
+@pytest.mark.parametrize('angle,offset,expected', [(90, 54, True), (-90, 54, False), (90, 105, False), (55, 54, False)])
+def test_native_right_branch_requires_matching_selected_route(navi, angle, offset, expected):
+  n = navi
+  bus = Bus.navi if Bus.navi in n.parsers else Bus.pt
+  packet = CANPacker(CANFD_NAVI_TBT_DBC).make_can_msg(CANFD_NAVI_TBT_MSG, n.parsers[bus].bus,
+    {'TBT_DISPLAY_TYPE': 0x43, 'TBT_DISTANCE_TURN_POINT': 50})
+  assert not n.tick(1.01, (bus, packet)).vehicleNaviRightBranchConfirmed
+  n.tick(1.02, n.stub(angle=angle, offset=offset))
+  ret = n.tick(2.04, *n.heartbeat(), (bus, packet))
+  assert ret.vehicleNaviTurnSource == 1 and ret.vehicleNaviTurnInfo == 2
+  assert ret.vehicleNaviRightBranchConfirmed == expected
+  assert not n.tick(2.05, n.route(2), (bus, packet)).vehicleNaviRightBranchConfirmed
