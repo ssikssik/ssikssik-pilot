@@ -1,4 +1,5 @@
 pub mod alert;
+pub mod clock_face;
 pub mod confidence_ball;
 pub mod debug_plot;
 pub mod driver_camera;

@@ -92,6 +92,7 @@ pub struct Road {
     confidence: Option<compact::confidence_ball::ConfidenceBall>,
     traffic: Option<compact::traffic_light::TrafficLight>,
     navigation: Option<compact::navigation::Navigation>,
+    clock: Option<compact::clock_face::ClockFace>,
     fade: Option<Texture>,
     label: UnifiedLabel,
     pub suppress_camera: bool,
@@ -181,6 +182,11 @@ impl Road {
             }),
             traffic: (!big).then(|| compact::traffic_light::TrafficLight::new(context.clone())),
             navigation: (!big).then(|| compact::navigation::Navigation::new(context.clone())),
+            clock: if big {
+                None
+            } else {
+                Some(compact::clock_face::ClockFace::new(canvas, 20.0)?)
+            },
             fade: if big {
                 None
             } else {
@@ -345,6 +351,23 @@ impl Widget for Road {
             height: content.height.trunc(),
         }))?;
         let mode = if big { 0 } else { self.road_view_mode()? };
+        // The compact alert presentation reads NewUi, so it runs before the
+        // camera: the clock switch and the alert layer share this frame's mode.
+        let compact_alerts = match &mut self.alerts {
+            Alerts::Compact(alerts) => Some((
+                alerts.will_render()?,
+                alerts.timer_visible(),
+                alerts.new_ui_mode(),
+            )),
+            Alerts::Big(_) => None,
+        };
+        // NewUi 2: the clock replaces the camera, model and HUD while onroad;
+        // alerts still draw on top. NewUi 3 (robot face, not ported) keeps
+        // the camera view.
+        let clock = self.clock.is_some()
+            && compact_alerts
+                .as_ref()
+                .is_some_and(|(_, _, new_ui)| compact::clock_face::replaces_view(started, *new_ui));
         let mut values = [0.0; 6];
         let mut measure =
             |index: usize, run: &mut dyn FnMut() -> Result<(), Error>| -> Result<(), Error> {
@@ -362,7 +385,19 @@ impl Widget for Road {
                 result
             };
         measure(0, &mut || {
-            if self.suppress_camera || matches!(mode, 2 | 3) {
+            if clock {
+                // Like the source, the face fills the whole view (its
+                // content rect), not the narrower camera area.
+                draw.scissor(Some(Rect {
+                    x: rect.x.trunc(),
+                    y: rect.y.trunc(),
+                    width: rect.width.trunc(),
+                    height: rect.height.trunc(),
+                }))?;
+                if let Some(face) = &mut self.clock {
+                    face.render(&self.context, rect, draw)?;
+                }
+            } else if self.suppress_camera || matches!(mode, 2 | 3) {
                 draw.rounded(content, 0.0, color(0, 0, 0, 255))?;
             } else {
                 self.camera.prepare(frame, draw)?;
@@ -396,7 +431,7 @@ impl Widget for Road {
             },
             !frame.events.is_empty(),
         )?;
-        if !self.suppress_camera && (big || matches!(mode, 0 | 2)) {
+        if !clock && !self.suppress_camera && (big || matches!(mode, 0 | 2)) {
             measure(1, &mut || {
                 Self::render_child(self.model.widget(), content, frame, draw)
             })?;
@@ -422,7 +457,7 @@ impl Widget for Road {
                 Ok(())
             })?;
         } else {
-            if !self.suppress_camera {
+            if !clock && !self.suppress_camera {
                 measure(5, &mut || {
                     if let Some(texture) = self.fade {
                         paint::image(
@@ -444,17 +479,11 @@ impl Widget for Road {
                     Ok(())
                 })?;
             }
-            let ((alert, absent), timer_visible, new_ui) = match &mut self.alerts {
-                Alerts::Compact(alerts) => (
-                    alerts.will_render()?,
-                    alerts.timer_visible(),
-                    alerts.new_ui_mode(),
-                ),
-                Alerts::Big(_) => return Err(Error::Contract("compact alert renderer")),
-            };
+            let ((alert, absent), timer_visible, new_ui) =
+                compact_alerts.ok_or(Error::Contract("compact alert renderer"))?;
             measure(2, &mut || {
                 self.driver
-                    .draw_onroad(rect, alert.is_some(), frame.monotonic, draw)?;
+                    .draw_onroad(rect, clock || alert.is_some(), frame.monotonic, draw)?;
                 Ok(())
             })?;
             if let Hud::Compact(hud) = &mut self.hud {
@@ -466,21 +495,28 @@ impl Widget for Road {
                         .is_some_and(|alert| !absent && alert.visual_alert == 2),
                 );
             }
-            measure(3, &mut || {
-                Self::render_child(self.hud.widget(), content, frame, draw)?;
-                if let Some(vision) = &mut self.vision {
-                    Self::render_child(vision, content, frame, draw)?;
-                }
-                Ok(())
-            })?;
+            // TODO(#79): the source keeps the corner badges over the clock
+            // (wayon_hud.corner_badge_opacity); hook them in here with the
+            // Wayon HUD port. The rest of the HUD stays hidden.
+            if !clock {
+                measure(3, &mut || {
+                    Self::render_child(self.hud.widget(), content, frame, draw)?;
+                    if let Some(vision) = &mut self.vision {
+                        Self::render_child(vision, content, frame, draw)?;
+                    }
+                    Ok(())
+                })?;
+            }
             if started {
+                // Over the clock the alerts use the face's full view, as in the source.
+                let alert_rect = if clock { rect } else { content };
                 measure(4, &mut || {
-                    Self::render_child(self.alerts.widget(), content, frame, draw)
+                    Self::render_child(self.alerts.widget(), alert_rect, frame, draw)
                 })?;
             }
             measure(5, &mut || {
                 draw.rounded_outline(
-                    content,
+                    if clock { rect } else { content },
                     RoundedOutline {
                         roundness: 0.2 * 1.02,
                         segments: 10,
@@ -518,7 +554,9 @@ impl Widget for Road {
             if big {
                 self.border(draw, rect)?;
             } else {
-                if let Some(traffic) = &mut self.traffic {
+                // The source's NewUi view has no signal or confidence rail;
+                // keep it off the clock face.
+                if let Some(traffic) = self.traffic.as_mut().filter(|_| !clock) {
                     Self::render_child(traffic, rect, frame, draw)?;
                     if !traffic.visible() {
                         if let Some(confidence) = &mut self.confidence {
