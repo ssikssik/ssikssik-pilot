@@ -29,6 +29,9 @@ export function wifiActions(value) {
   if (view.trusted) return view.state === "different" ? ["stop"] : ["sync", "stop"];
   if (view.state === "off") return ["find"];
   if (view.state === "confirm") return ["trust", "stop"];
+  // Python search has no deadline, so trusted search above keeps sync as its
+  // only retry. Rust rejects find during search; stop and find again instead.
+  if (view.state === "search") return ["stop"];
   return ["find", "stop"];
 }
 

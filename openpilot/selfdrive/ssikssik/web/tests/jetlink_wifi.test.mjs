@@ -12,7 +12,7 @@ const outcomes = ["pending", "denied", "cancelled", "expired", "disconnected"];
 
 test("actions match Python search, confirmation, trusted retry and stop", () => {
   assert.deepEqual(wifiActions(view("off")), ["find"]);
-  for (const state of ["search", "upgrade", "failed"]) {
+  for (const state of ["upgrade", "failed"]) {
     assert.deepEqual(wifiActions(view(state)), ["find", "stop"]);
   }
   assert.deepEqual(wifiActions(confirm), ["trust", "stop"]);
@@ -20,6 +20,12 @@ test("actions match Python search, confirmation, trusted retry and stop", () => 
     assert.deepEqual(wifiActions(trusted(state)), ["sync", "stop"]);
   }
   assert.deepEqual(wifiActions(trusted("different")), ["stop"]);
+});
+
+test("search keeps only stop untrusted and the sync retry trusted", () => {
+  // Rust rejects find while searching; Python search never expires, so trusted sync stays.
+  assert.deepEqual(wifiActions(view("search")), ["stop"]);
+  assert.deepEqual(wifiActions(trusted("search")), ["sync", "stop"]);
 });
 
 test("no actions without exact booleans, matching state and a valid public fingerprint", () => {

@@ -319,7 +319,7 @@ async def check(browser, port):
 
   await expect("off", ["find"])
   current = view("search")
-  await expect("search", ["find", "stop"])
+  await expect("search", ["stop"])
   current = view("confirm", PEER)
   await expect("confirm", ["trust", "stop"], True)
   trust = card.locator('[data-action="trust"]')
