@@ -74,6 +74,8 @@ pub struct SlowParams {
     pub usbgpu_loading: bool,
     pub usbgpu_active: bool,
     pub usbgpu_startup_failed: bool,
+    /// `ObdBleDongle`: the compact guidance panel leaves room for OBD values.
+    pub obd_ble_dongle: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_badge: Option<Badge>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -132,6 +134,8 @@ impl SlowParams {
         self.usbgpu_loading = params.boolean("UsbGpuLoading")?;
         self.usbgpu_active = params.boolean("UsbGpuActive")?;
         self.usbgpu_startup_failed = params.boolean("UsbGpuStartupFailed")?;
+        // Optional panel spacing: a read failure must not stop the other refreshes.
+        self.obd_ble_dongle = params.boolean("ObdBleDongle").unwrap_or(false);
         self.internal_model_badge =
             internal_model_badge(params.bytes("InternalDrivingModelStatus")?.as_deref());
         Ok(())

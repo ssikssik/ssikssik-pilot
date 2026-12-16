@@ -179,12 +179,7 @@ impl Widget for VisionRenderer {
             return Ok(RenderResult::None);
         }
         let state = self.display_state();
-        let card = Rect {
-            x: float(f64::from(rect.x) + f64::from(rect.width) - 98.0),
-            y: float(f64::from(rect.y) + f64::from(rect.height) - 96.0),
-            width: 84.0,
-            height: 78.0,
-        };
+        let card = share_data_card(rect);
         draw.rounded_segments(card, 0.14, 6, color(0, 0, 0, 190), false)?;
         let status_color = match state.state {
             Status::Running => CYAN,
@@ -254,5 +249,15 @@ impl Widget for VisionRenderer {
             72.0,
         )?;
         Ok(RenderResult::None)
+    }
+}
+
+/// The ShareData camera-BSD status card in the camera area's lower right.
+pub(crate) fn share_data_card(rect: Rect) -> Rect {
+    Rect {
+        x: float(f64::from(rect.x) + f64::from(rect.width) - 98.0),
+        y: float(f64::from(rect.y) + f64::from(rect.height) - 96.0),
+        width: 84.0,
+        height: 78.0,
     }
 }

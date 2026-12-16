@@ -272,6 +272,18 @@ fn b1_status(now: f64) -> Option<&'static str> {
     Some(state.unwrap_or("offline"))
 }
 
+/// `b1_badge.current_status`: [`b1_status`] re-read at most every 0.35 s.
+pub(crate) fn b1_current_status(now: f64) -> Option<&'static str> {
+    BADGE.with(|badge| {
+        let mut badge = badge.borrow_mut();
+        if now >= badge.0 {
+            badge.1 = b1_status(now);
+            badge.0 = now + 0.35;
+        }
+        badge.1
+    })
+}
+
 /// Persistent B1 link indicator on the home and driving screens.
 pub fn draw_b1_badge(
     draw: &mut dyn Draw,
@@ -280,14 +292,7 @@ pub fn draw_b1_badge(
     top: Option<f64>,
     right_margin: Option<f64>,
 ) -> Result<(), Error> {
-    let state = BADGE.with(|badge| {
-        let mut badge = badge.borrow_mut();
-        if now >= badge.0 {
-            badge.1 = b1_status(now);
-            badge.0 = now + 0.35;
-        }
-        badge.1
-    });
+    let state = b1_current_status(now);
     let Some((label, (r, g, b))) = state.and_then(b1_label) else {
         return Ok(());
     };

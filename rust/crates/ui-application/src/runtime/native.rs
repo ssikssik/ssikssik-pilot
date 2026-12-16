@@ -68,7 +68,7 @@ impl Runtime {
             )?)),
             messages: Rc::new(RefCell::new(
                 openpilot_messaging::runtime::SubMaster::for_runtime(
-                    &messages::SERVICES,
+                    &messages::services(graphics.large_viewport),
                     Default::default(),
                 )
                 .map_err(|error| Error::Io(std::io::Error::other(error)))?,

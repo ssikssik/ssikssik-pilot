@@ -91,6 +91,7 @@ pub struct Road {
     vision: Option<compact::vision_renderer::VisionRenderer>,
     confidence: Option<compact::confidence_ball::ConfidenceBall>,
     traffic: Option<compact::traffic_light::TrafficLight>,
+    navigation: Option<compact::navigation::Navigation>,
     fade: Option<Texture>,
     label: UnifiedLabel,
     pub suppress_camera: bool,
@@ -179,6 +180,7 @@ impl Road {
                 compact::confidence_ball::ConfidenceBall::new(context.clone(), 20.0, false)
             }),
             traffic: (!big).then(|| compact::traffic_light::TrafficLight::new(context.clone())),
+            navigation: (!big).then(|| compact::navigation::Navigation::new(context.clone())),
             fade: if big {
                 None
             } else {
@@ -442,8 +444,12 @@ impl Widget for Road {
                     Ok(())
                 })?;
             }
-            let ((alert, absent), timer_visible) = match &mut self.alerts {
-                Alerts::Compact(alerts) => (alerts.will_render()?, alerts.timer_visible()),
+            let ((alert, absent), timer_visible, new_ui) = match &mut self.alerts {
+                Alerts::Compact(alerts) => (
+                    alerts.will_render()?,
+                    alerts.timer_visible(),
+                    alerts.new_ui_mode(),
+                ),
                 Alerts::Big(_) => return Err(Error::Contract("compact alert renderer")),
             };
             measure(2, &mut || {
@@ -483,6 +489,29 @@ impl Widget for Road {
                     },
                 )
             })?;
+            // The source draws guidance in the full view (its content rect
+            // is the widget rect), not in this narrower camera area. Drawn
+            // after the border, which in the source never reaches the panel,
+            // so this area's corner cannot notch it. Alerts draw nothing
+            // while it is shown.
+            if started
+                && !self.suppress_camera
+                && matches!(mode, 0 | 1)
+                && alert.is_none()
+                && !timer_visible
+            {
+                if let Some(navigation) = &mut self.navigation {
+                    measure(3, &mut || {
+                        draw.scissor(Some(Rect {
+                            x: rect.x.trunc(),
+                            y: rect.y.trunc(),
+                            width: rect.width.trunc(),
+                            height: rect.height.trunc(),
+                        }))?;
+                        navigation.draw(rect, content, new_ui, draw)
+                    })?;
+                }
+            }
         }
         draw.scissor(None)?;
         measure(5, &mut || {

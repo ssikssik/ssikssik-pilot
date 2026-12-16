@@ -5,6 +5,7 @@ pub mod driver_camera;
 pub mod driver_state;
 pub mod hud;
 pub mod model_renderer;
+pub mod navigation;
 pub mod torque_bar;
 pub mod traffic_light;
 pub mod vision_renderer;

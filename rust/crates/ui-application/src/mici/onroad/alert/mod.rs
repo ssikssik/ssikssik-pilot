@@ -5,7 +5,6 @@ use crate::{
     cache::TimedCache,
     context::Context,
     onroad::alert::{policy::Selection, Alert, Input, Policy},
-    params::Read,
     state::messages,
 };
 use icons::Side;
@@ -94,6 +93,16 @@ impl Presentation {
             alert,
             timer: timer.filter(|_| !parked),
         }
+    }
+}
+
+/// `ui_state.new_ui_mode` on an int()-normalized value: clock 2 and robot 3,
+/// everything else (old 0, bools, unknown, unparsable) Wayon 1.
+fn new_ui_mode(value: Option<&str>) -> i32 {
+    match value {
+        Some("2") => 2,
+        Some("3") => 3,
+        _ => 1,
     }
 }
 
@@ -191,12 +200,10 @@ impl Alerts {
             alert.as_ref().is_some_and(|a| a.status == 2),
         );
         let mode = *self.mode.refresh(now, || {
-            self.context.params.bytes("NewUi").map(|value| {
-                value
-                    .as_deref()
-                    .and_then(crate::params::numeric::integer)
-                    .unwrap_or(1)
-            })
+            // ui_state.new_ui_mode(params.get("NewUi", return_default=True)):
+            // Python int() rules; only 2 (clock) and 3 (robot) leave Wayon.
+            crate::params::typed::integer_value(self.context.params.as_ref(), "NewUi", true)
+                .map(|value| new_ui_mode(value.as_deref()))
         });
         let view =
             Presentation::select(alert, timer, mode, sample.is_some_and(|(_, parked)| parked));
@@ -204,6 +211,12 @@ impl Alerts {
             self.previous = None;
         }
         Ok(view)
+    }
+
+    /// The `NewUi` mode this frame's presentation used, shared with the
+    /// guidance panel so both switch on the same frame.
+    pub fn new_ui_mode(&self) -> i32 {
+        self.mode.value
     }
 
     pub fn will_render(&mut self) -> Result<(Option<Alert>, bool), Error> {
@@ -268,6 +281,21 @@ impl Widget for Alerts {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn new_ui_mode_follows_python_int() {
+        use crate::params::typed::integer_bytes;
+        let mode = |raw: &[u8]| new_ui_mode(integer_bytes(raw).as_deref());
+        assert_eq!(mode(b"2"), 2);
+        assert_eq!(mode(b"3"), 3);
+        assert_eq!(mode(b" +3\n"), 3);
+        assert_eq!(mode(b"0"), 1);
+        assert_eq!(mode(b"1"), 1);
+        assert_eq!(mode(b"4"), 1);
+        assert_eq!(mode(b"2.0"), 1);
+        assert_eq!(mode(b"3abc"), 1);
+        assert_eq!(new_ui_mode(None), 1);
+    }
+
     use super::*;
     use openpilot_cereal::log_capnp::event;
 

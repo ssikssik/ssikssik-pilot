@@ -1,8 +1,8 @@
-//! Typed cereal extraction from the final-source 30-service SubMaster boundary.
+//! Typed cereal extraction from the final-source SubMaster boundary.
 use super::{ControlState, Input, Panda};
 use crate::Error;
 use openpilot_messaging::state::State;
-pub const SERVICES: [&str; 30] = [
+pub const SERVICES: [&str; 31] = [
     "modelV2",
     "controlsState",
     "onroadEvents",
@@ -33,7 +33,16 @@ pub const SERVICES: [&str; 30] = [
     "lateralPlan",
     "customReservedRawData0",
     "customReservedRawData1",
+    "obdData",
 ];
+/// `ui_state.py`: the compact UI alone also reads turn guidance.
+pub fn services(big: bool) -> Vec<&'static str> {
+    let mut services = SERVICES.to_vec();
+    if !big {
+        services.push("navInstructionCarrot");
+    }
+    services
+}
 #[derive(Clone, Copy)]
 pub struct Clock {
     pub now: f64,
@@ -142,6 +151,12 @@ reader!(
     openpilot_cereal::log_capnp::driver_monitoring_state::Reader<'_>
 );
 
+reader!(
+    nav_instruction_carrot,
+    "navInstructionCarrot",
+    NavInstructionCarrot,
+    openpilot_cereal::log_capnp::nav_instruction::Reader<'_>
+);
 reader!(
     car_state,
     "carState",
