@@ -31,13 +31,17 @@ impl Projection {
             && y >= f64::from(self.clip.y)
             && y <= f64::from(self.clip.y) + f64::from(self.clip.height)
     }
-    pub fn point(&self, point: SamplePoint) -> Option<ScreenPoint> {
+    /// Unclipped homogeneous projection of one point (`transform @ point`).
+    pub fn raw_point(&self, point: SamplePoint) -> [f64; 3] {
         let [x, y, z] = point.0;
         // NumPy's single-vector dgemv accumulates columns 1,0,2 on this source backend.
-        let projected = std::array::from_fn::<_, 3, _>(|i| {
+        std::array::from_fn::<_, 3, _>(|i| {
             let [a, b, c] = self.transform[i].map(f64::from);
             c.mul_add(z, a.mul_add(x, b * y))
-        });
+        })
+    }
+    pub fn point(&self, point: SamplePoint) -> Option<ScreenPoint> {
+        let projected = self.raw_point(point);
         if projected[2].abs() < 1e-6 {
             return None;
         }

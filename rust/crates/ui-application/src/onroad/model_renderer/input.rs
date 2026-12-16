@@ -14,6 +14,7 @@ pub struct Input<'a> {
     pub controls: log::controls_state::Reader<'a>,
     pub selfdrive: log::selfdrive_state::Reader<'a>,
     pub output: car::car_output::Reader<'a>,
+    pub control: car::car_control::Reader<'a>,
 }
 macro_rules! reader {
     ($state:expr,$name:literal,$variant:ident) => {
@@ -37,6 +38,7 @@ impl<'a> Input<'a> {
             controls: reader!(messages, "controlsState", ControlsState),
             selfdrive: reader!(messages, "selfdriveState", SelfdriveState),
             output: reader!(messages, "carOutput", CarOutput),
+            control: reader!(messages, "carControl", CarControl),
         })
     }
     pub fn valid(&self, name: &str) -> Result<bool, Error> {

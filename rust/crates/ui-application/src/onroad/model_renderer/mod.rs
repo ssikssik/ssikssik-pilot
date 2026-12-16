@@ -17,6 +17,7 @@ pub mod points;
 pub mod projection;
 mod radar;
 pub mod settings;
+pub mod stop_object;
 mod tire;
 use crate::{context::Context, render_diagnostics::RenderDiagnostics, Error};
 use carrot::Carrot;
@@ -89,7 +90,8 @@ impl ModelRenderer {
             timing.finish()
         })();
         self.diagnostics = Some(timing);
-        result
+        result?;
+        self.draw_stop_object(&input, draw)
     }
 }
 impl Widget for ModelRenderer {
