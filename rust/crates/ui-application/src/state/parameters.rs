@@ -130,7 +130,13 @@ impl SlowParams {
         self.usbgpu_compile_pending = models.compile_pending;
         self.delivery_badge = models.delivery_badge;
         self.recovery_badge = models.recovery_badge;
-        self.jetlink_badge = models.jetlink_badge;
+        // Like the source, no Jetlink badge while its USB link is off: a
+        // stale status file must not keep an old badge.
+        self.jetlink_badge = if params.boolean("SsikssikJetlinkUSB").unwrap_or(false) {
+            models.jetlink_badge
+        } else {
+            None
+        };
         self.usbgpu_loading = params.boolean("UsbGpuLoading")?;
         self.usbgpu_active = params.boolean("UsbGpuActive")?;
         self.usbgpu_startup_failed = params.boolean("UsbGpuStartupFailed")?;

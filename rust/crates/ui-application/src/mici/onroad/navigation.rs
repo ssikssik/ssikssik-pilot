@@ -18,9 +18,7 @@ const ACCENT: u32 = color(155, 230, 185, 255);
 const PANEL_BACKGROUND: u32 = color(7, 13, 18, 205);
 const WHITE: u32 = color(255, 255, 255, 255);
 const PANEL_WIDTH: f64 = 224.;
-/// `blind_spot_indicators.SIDE_MARGIN` / `COMPACT_WIDTH`.
-const SIDE_MARGIN: f64 = 20.;
-const COMPACT_WIDTH: f64 = 80.;
+use super::hud::blind_spot::{COMPACT_WIDTH, SIDE_MARGIN};
 const NAVIGATION: &str = "navInstructionCarrot";
 
 fn kind_label(kind: &str) -> &'static str {
@@ -256,35 +254,9 @@ pub(crate) struct Placement {
     /// B1 or eGPU status is shown at the top right.
     pub lowered: bool,
     pub right_blindspot: bool,
-    /// The Rust vision renderer is drawing its right BSD warning (bar and
-    /// "BSD" text under the panel area). The source HUD has no such
-    /// element; never cover a live blind-spot warning.
-    pub bsd_warning: bool,
     /// The OBD dongle is enabled and `obdData` is alive.
     pub obd: bool,
     pub jetlink: bool,
-}
-
-/// Same condition the vision renderer uses to draw the right BSD warning.
-fn bsd_warning(sm: &State, started_frame: i64) -> Result<bool, crate::Error> {
-    let topic = sm.topic("carState")?;
-    Ok(topic.valid
-        && topic.alive
-        && topic.receive_frame >= started_frame
-        && messages::car_state(sm)?.get_right_blindspot())
-}
-
-/// Whether the drawn panel (guidance, lane label or both) overlaps `card`.
-pub(crate) fn covers((x, y): (f64, f64), instruction: bool, lane: bool, card: Rect) -> bool {
-    let height = match (instruction, lane) {
-        (true, true) => 96. + 34.,
-        (true, false) => 92.,
-        (false, true) => 34.,
-        (false, false) => return false,
-    };
-    let (left, top) = (f64::from(card.x), f64::from(card.y));
-    let (right, bottom) = (left + f64::from(card.width), top + f64::from(card.height));
-    x < right && left < x + PANEL_WIDTH && y < bottom && top < y + height
 }
 
 /// `draw_navigation`'s top-left corner, or none when nothing is drawn.
@@ -293,7 +265,6 @@ pub(crate) fn origin(rect: Rect, placement: Placement, instruction: bool) -> Opt
         debug,
         lowered,
         right_blindspot,
-        bsd_warning,
         obd,
         jetlink,
     } = placement;
@@ -301,7 +272,7 @@ pub(crate) fn origin(rect: Rect, placement: Placement, instruction: bool) -> Opt
         return None;
     }
     let y = f64::from(rect.y) + if lowered { 84. } else { 8. };
-    if (lowered && !debug && right_blindspot) || bsd_warning {
+    if lowered && !debug && right_blindspot {
         return None;
     }
     let mut right_margin = 8.;
@@ -473,13 +444,16 @@ impl Navigation {
         }
     }
 
-    fn panel(
-        &self,
-        rect: Rect,
-        content: Rect,
-        now: f64,
-        debug: bool,
-    ) -> Result<Option<Panel>, crate::Error> {
+    /// `ui_state.show_lane_position` (`ShowLanePosition`), also read by the
+    /// HUD to lay out its blind-spot warning beside the lane label.
+    pub fn lane_position(&mut self, now: f64) -> bool {
+        let params = &self.context.params;
+        *self
+            .lane_position
+            .refresh(now, || params.boolean("ShowLanePosition"))
+    }
+
+    fn panel(&self, rect: Rect, now: f64, debug: bool) -> Result<Option<Panel>, crate::Error> {
         let context = &self.context;
         let ui = context.ui.borrow();
         let subscriber = context.messages.borrow();
@@ -504,24 +478,12 @@ impl Navigation {
             lowered,
             // Read only when it can hide the panel, as in the source.
             right_blindspot: lowered && !debug && messages::car_state(sm)?.get_right_blindspot(),
-            bsd_warning: bsd_warning(sm, started_frame)?,
             obd: slow.obd_ble_dongle && sm.topic("obdData")?.alive,
             jetlink,
         };
         let Some(origin) = origin(rect, placement, instruction.is_some()) else {
             return Ok(None);
         };
-        // Rust-only ShareData camera-BSD card: never cover it.
-        if slow.share_data
-            && covers(
-                origin,
-                instruction.is_some(),
-                debug,
-                super::vision_renderer::share_data_card(content),
-            )
-        {
-            return Ok(None);
-        }
         let lane = if debug {
             let position = messages::model(sm)?.get_meta()?.get_lane_position();
             Some(lane_text(
@@ -553,26 +515,22 @@ impl Navigation {
 
     /// Like the source, reads the clock when the panel is drawn, not when the
     /// frame started, so a sample cannot outlive its age limit by one frame.
-    /// `rect` is the full view (the source's content rect); `content` is
-    /// the narrower camera area the vision renderer draws in. `new_ui` is
-    /// the alert renderer's mode for this frame: 2 (clock) and 3 (robot)
-    /// hide guidance in the source.
+    /// `rect` is the full view (the source's content rect). `new_ui` is the
+    /// alert renderer's mode for this frame: 2 (clock) and 3 (robot) hide
+    /// guidance in the source.
+    /// `debug` is this frame's `lane_position`, shared with the HUD.
     pub fn draw(
         &mut self,
         rect: Rect,
-        content: Rect,
         new_ui: i32,
+        debug: bool,
         draw: &mut dyn Draw,
     ) -> Result<(), Error> {
         if matches!(new_ui, 2 | 3) {
             return Ok(());
         }
         let now = (self.context.now_monotonic)();
-        let params = &self.context.params;
-        let debug = *self
-            .lane_position
-            .refresh(now, || params.boolean("ShowLanePosition"));
-        let Some(panel) = self.panel(rect, content, now, debug)? else {
+        let Some(panel) = self.panel(rect, now, debug)? else {
             return Ok(());
         };
         render(

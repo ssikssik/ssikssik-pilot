@@ -78,7 +78,10 @@ impl Widget for TurnIntent {
             match event.get_name().map_err(crate::Error::from)? {
                 EventName::PreLaneChangeLeft => left = true,
                 EventName::PreLaneChangeRight => right = true,
-                EventName::LaneChange => change = true,
+                EventName::LaneChange
+                | EventName::AutoOvertake
+                | EventName::AutoOvertakeReturn
+                | EventName::KeepRightLane => change = true,
                 _ => {}
             }
         }

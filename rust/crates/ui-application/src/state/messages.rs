@@ -218,6 +218,12 @@ reader!(
     openpilot_cereal::custom_capnp::carrot_man::Reader<'_>
 );
 reader!(
+    obd_data,
+    "obdData",
+    ObdData,
+    openpilot_cereal::custom_capnp::obd_data::Reader<'_>
+);
+reader!(
     carrot_navi,
     "carrotNavi",
     CarrotNavi,

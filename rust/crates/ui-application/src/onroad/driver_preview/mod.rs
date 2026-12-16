@@ -112,14 +112,8 @@ impl DriverPreview {
             "warning" => color(255, 90, 60, 255),
             _ => color(255, 195, 70, 255),
         };
-        let [x, y, width, height] = policy::rect(
-            f64::from(parent.x),
-            f64::from(parent.y),
-            f64::from(parent.width),
-            f64::from(parent.height),
-            self.compact,
-        )
-        .map(float);
+        let [x, y, width, height] =
+            policy::rect(f64::from(parent.x), f64::from(parent.y), self.compact).map(float);
         let rect = Rect {
             x,
             y,

@@ -31,9 +31,12 @@ pub fn state(input: Input) -> (&'static str, &'static str) {
         ("tracking", "DM FACE")
     }
 }
-pub fn rect(x: f64, y: f64, width: f64, height: f64, compact: bool) -> [f64; 4] {
+pub fn rect(x: f64, y: f64, compact: bool) -> [f64; 4] {
     if compact {
-        [x + width - 154.0, y + height - 96.0, 84.0, 84.0]
+        // Top left like the Wayon preview (`parent.x + 16, parent.y + 10`);
+        // the set speed hides it while shown, and the right blind-spot
+        // warning keeps the bottom right.
+        [x + 16.0, y + 10.0, 84.0, 84.0]
     } else {
         [x + 40.0, y + 220.0, 260.0, 180.0]
     }

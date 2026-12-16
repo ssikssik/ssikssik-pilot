@@ -4,7 +4,7 @@ pub mod messages;
 mod parameters;
 use crate::{cache::TimedCache, params::Read, Error};
 pub use input::{ControlState, Input, Panda};
-pub use parameters::{CarConfig, ModelStatus, RealtimeParams, SlowParams};
+pub use parameters::{Badge, CarConfig, ModelStatus, RealtimeParams, SlowParams};
 use serde::Serialize;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]

@@ -56,7 +56,8 @@ impl Hud {
     fn overlay_state(&mut self, state: crate::overlay_state::Shared) {
         match self {
             Self::Big(widget) => widget.set_overlay_state(state),
-            Self::Compact(widget) => widget.set_overlay_state(state),
+            // The Wayon HUD is redrawn every frame, without a cached layer.
+            Self::Compact(_) => {}
         }
     }
     fn widget(&mut self) -> &mut dyn Widget {
@@ -88,11 +89,11 @@ pub struct Road {
     hud: Hud,
     alerts: Alerts,
     driver: onroad::driver_preview::DriverPreview,
-    vision: Option<compact::vision_renderer::VisionRenderer>,
-    confidence: Option<compact::confidence_ball::ConfidenceBall>,
-    traffic: Option<compact::traffic_light::TrafficLight>,
     navigation: Option<compact::navigation::Navigation>,
     clock: Option<compact::clock_face::ClockFace>,
+    /// Last frame was settled on this screen while onroad (the side
+    /// column label trigger).
+    side_shown: bool,
     fade: Option<Texture>,
     label: UnifiedLabel,
     pub suppress_camera: bool,
@@ -176,17 +177,13 @@ impl Road {
             hud,
             alerts,
             driver: onroad::driver_preview::DriverPreview::new(context.clone(), canvas, name)?,
-            vision: (!big).then(|| compact::vision_renderer::VisionRenderer::new(context.clone())),
-            confidence: (!big).then(|| {
-                compact::confidence_ball::ConfidenceBall::new(context.clone(), 20.0, false)
-            }),
-            traffic: (!big).then(|| compact::traffic_light::TrafficLight::new(context.clone())),
             navigation: (!big).then(|| compact::navigation::Navigation::new(context.clone())),
             clock: if big {
                 None
             } else {
                 Some(compact::clock_face::ClockFace::new(canvas, 20.0)?)
             },
+            side_shown: false,
             fade: if big {
                 None
             } else {
@@ -301,6 +298,26 @@ impl Widget for Road {
         _: &mut dyn Draw,
     ) -> Result<(), Error> {
         if !self.context.big {
+            // With the OBD dongle connected the first tap names the side
+            // numbers for 5 s and stays here; a tap while they show (or
+            // without the dongle) goes home as before.
+            if let Hud::Compact(hud) = &mut self.hud {
+                let connected = {
+                    let ui = self.context.ui.borrow();
+                    let messages = self.context.messages.borrow();
+                    ui.started
+                        && ui.slow.obd_ble_dongle
+                        && messages
+                            .state
+                            .topic("obdData")
+                            .map_err(crate::Error::from)?
+                            .alive
+                        && messages::obd_data(&messages.state)?.get_connected()
+                };
+                if connected && hud.show_side_labels() {
+                    return Ok(());
+                }
+            }
             self.state.release(frame.now);
         }
         Ok(())
@@ -335,10 +352,8 @@ impl Widget for Road {
                 height: rect.height - 60.0,
             }
         } else {
-            Rect {
-                width: rect.width - 60.0,
-                ..rect
-            }
+            // The Wayon screen uses the whole view.
+            rect
         };
         if !self.suppress_camera {
             self.switch()?;
@@ -464,12 +479,7 @@ impl Widget for Road {
                             draw,
                             paint::Image {
                                 texture,
-                                rect: Rect {
-                                    x: content.x,
-                                    y: content.y,
-                                    width: texture.width,
-                                    height: texture.height,
-                                },
+                                rect: content,
                                 origin: Point::default(),
                                 rotation: 0.0,
                                 tint: color(255, 255, 255, 255),
@@ -481,11 +491,19 @@ impl Widget for Road {
             }
             let ((alert, absent), timer_visible, new_ui) =
                 compact_alerts.ok_or(Error::Contract("compact alert renderer"))?;
-            measure(2, &mut || {
-                self.driver
-                    .draw_onroad(rect, clock || alert.is_some(), frame.monotonic, draw)?;
-                Ok(())
-            })?;
+            let show_navigation = !clock
+                && started
+                && !self.suppress_camera
+                && matches!(mode, 0 | 1)
+                && alert.is_none()
+                && !timer_visible
+                && !matches!(new_ui, 2 | 3);
+            // One read per frame for both the HUD layout and the panel.
+            let lane_setting = self
+                .navigation
+                .as_mut()
+                .is_some_and(|navigation| navigation.lane_position(now));
+            let lane_position = show_navigation && lane_setting;
             if let Hud::Compact(hud) = &mut self.hud {
                 hud.set_status_timer_visible(timer_visible);
                 hud.set_can_draw_top_icons(alert.is_none());
@@ -494,15 +512,17 @@ impl Widget for Road {
                         .as_ref()
                         .is_some_and(|alert| !absent && alert.visual_alert == 2),
                 );
+                hud.set_lane_position_visible(lane_position);
             }
-            // TODO(#79): the source keeps the corner badges over the clock
-            // (wayon_hud.corner_badge_opacity); hook them in here with the
-            // Wayon HUD port. The rest of the HUD stays hidden.
+            // The clock replaces the HUD; the corner badges and OBD column
+            // below still draw over it, as in the source.
             if !clock {
                 measure(3, &mut || {
                     Self::render_child(self.hud.widget(), content, frame, draw)?;
-                    if let Some(vision) = &mut self.vision {
-                        Self::render_child(vision, content, frame, draw)?;
+                    if show_navigation {
+                        if let Some(navigation) = &mut self.navigation {
+                            navigation.draw(content, new_ui, lane_setting, draw)?;
+                        }
                     }
                     Ok(())
                 })?;
@@ -525,45 +545,49 @@ impl Widget for Road {
                     },
                 )
             })?;
-            // The source draws guidance in the full view (its content rect
-            // is the widget rect), not in this narrower camera area. Drawn
-            // after the border, which in the source never reaches the panel,
-            // so this area's corner cannot notch it. Alerts draw nothing
-            // while it is shown.
-            if started
-                && !self.suppress_camera
-                && matches!(mode, 0 | 1)
-                && alert.is_none()
-                && !timer_visible
-            {
-                if let Some(navigation) = &mut self.navigation {
-                    measure(3, &mut || {
-                        draw.scissor(Some(Rect {
-                            x: rect.x.trunc(),
-                            y: rect.y.trunc(),
-                            width: rect.width.trunc(),
-                            height: rect.height.trunc(),
-                        }))?;
-                        navigation.draw(rect, content, new_ui, draw)
-                    })?;
+            draw.scissor(None)?;
+            let Hud::Compact(hud) = &mut self.hud else {
+                return Err(Error::Contract("compact HUD renderer"));
+            };
+            let mut badge_height = 0.0;
+            measure(3, &mut || {
+                // `corner_badge_opacity`: the clock skips the HUD draw, so
+                // the blind-spot fade that dims the badges updates here.
+                if clock {
+                    hud.update_blind_spots()?;
                 }
-            }
+                badge_height = hud.draw_corner_badges(rect, alert.is_some(), draw)?;
+                Ok(())
+            })?;
+            measure(2, &mut || {
+                self.driver.draw_onroad(
+                    rect,
+                    clock || alert.is_some() || timer_visible || hud.drawing_top_icons(),
+                    frame.monotonic,
+                    draw,
+                )?;
+                Ok(())
+            })?;
+            measure(5, &mut || {
+                // Driving screen scrolled in (hand-over after boot, or back
+                // from home): name the side numbers once. More than half in
+                // view, not "exactly settled": the scroller can rest a few
+                // px off 0.
+                let shown = started && f64::from(rect.x).abs() < f64::from(rect.width) / 2.0;
+                if shown && !self.side_shown {
+                    hud.show_side_labels();
+                }
+                self.side_shown = shown;
+                hud.draw_obd_side(rect, badge_height, draw)
+            })?;
         }
-        draw.scissor(None)?;
+        if big {
+            draw.scissor(None)?;
+        }
         measure(5, &mut || {
             if big {
                 self.border(draw, rect)?;
             } else {
-                // The source's NewUi view has no signal or confidence rail;
-                // keep it off the clock face.
-                if let Some(traffic) = self.traffic.as_mut().filter(|_| !clock) {
-                    Self::render_child(traffic, rect, frame, draw)?;
-                    if !traffic.visible() {
-                        if let Some(confidence) = &mut self.confidence {
-                            Self::render_child(confidence, rect, frame, draw)?;
-                        }
-                    }
-                }
                 if !started {
                     draw.rounded(
                         Rect {
