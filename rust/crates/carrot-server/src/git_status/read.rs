@@ -4,7 +4,8 @@ use tokio::sync::watch;
 
 pub(super) struct Context<'a> {
     pub service: &'a Service,
-    pub lock: Arc<File>,
+    // None only for read-only Git queries the original also ran outside the repository lock.
+    pub lock: Option<Arc<File>>,
     pub stopped: watch::Receiver<bool>,
 }
 

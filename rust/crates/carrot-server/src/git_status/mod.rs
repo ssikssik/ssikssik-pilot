@@ -1,7 +1,9 @@
 mod commands;
+mod pending;
 mod read;
 mod status;
 
+pub use pending::Commit;
 pub use status::{State, Status};
 use std::{
     fs::OpenOptions,
@@ -125,7 +127,7 @@ impl Service {
     ) -> LockedCommands<'_> {
         LockedCommands(read::Context {
             service: self,
-            lock,
+            lock: Some(lock),
             stopped,
         })
     }
@@ -227,7 +229,7 @@ impl Service {
             let _transaction = transaction;
             let context = read::Context {
                 service: &service,
-                lock: file,
+                lock: Some(file),
                 stopped,
             };
             let status = context.read().await?;

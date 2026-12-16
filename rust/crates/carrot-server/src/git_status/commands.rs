@@ -4,7 +4,6 @@ use std::{
     io::Read,
     os::{fd::AsFd, unix::process::ExitStatusExt},
     process::ExitStatus,
-    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -139,9 +138,10 @@ async fn run_program(
         cwd: context.service.repository.directory.clone(),
         argv,
     };
-    let lock = Arc::clone(&context.lock);
-    let (child, pipe) = tokio::task::spawn_blocking(move || {
-        request.spawn_session_merged_with_lock(&[], lock.as_fd())
+    let lock = context.lock.clone();
+    let (child, pipe) = tokio::task::spawn_blocking(move || match &lock {
+        Some(lock) => request.spawn_session_merged_with_lock(&[], lock.as_fd()),
+        None => request.spawn_session_merged_with_env(&[]),
     })
     .await??;
     let pid = i32::try_from(child.process.id())
