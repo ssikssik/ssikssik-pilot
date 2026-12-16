@@ -88,6 +88,9 @@ pub(crate) async fn dispatch(
     if path == crate::jetlink_wifi::ROUTE {
         return Ok(crate::jetlink_wifi::handle(request, Arc::clone(&app)).await);
     }
+    if crate::phone_media::matches(request.uri().path(), &path) {
+        return Ok(crate::phone_media::handle(request, &path).await);
+    }
     if crate::egpu_model::matches(&path) {
         let files = Arc::clone(&app.egpu_model);
         return Ok(crate::egpu_model::handle(request, app, files, &path).await);
