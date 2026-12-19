@@ -1,0 +1,73 @@
+name: TEMP EV4 cancel test (delete with branch)
+
+on:
+  pull_request:
+    branches:
+      - ssikssik-rust
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.head_ref == 'tmp/ev4-cancel-test'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    env:
+      OPENPILOT_BUILD_STORE: /tmp/ssikssik-store
+      CARGO_TARGET_DIR: /tmp/ssikssik-target
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-13 g++-13 libc6-dev binutils pkg-config zstd python3-zstandard \
+            libclang-18-dev libx264-164 \
+            libasound2-dev portaudio19-dev \
+            libudev-dev libusb-1.0-0-dev \
+            libdbus-1-dev libsystemd-dev \
+            libdrm-dev libgbm-dev libegl-dev libgles-dev libsdl2-dev \
+            libssl-dev libsqlite3-dev libzmq3-dev zlib1g-dev \
+            gcc-arm-none-eabi scons python3-pip
+          python3 -m pip install --break-system-packages --no-cache-dir pycryptodome
+      - name: Restore Rust SDK cache (read-only)
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /tmp/ssikssik-store/sdk
+            /tmp/ssikssik-store/runtime-inputs
+            /tmp/ssikssik-store/egpu-test
+            /tmp/ssikssik-store/ssikssik-models
+            /tmp/ssikssik-store/ssikssik-scarab
+          key: ssikssik-rust-sdk-v1-${{ hashFiles('rust/ci/runtime/ssikssik-assets.sha256', 'rust/ci/runtime/ssikssik-local-models.sha256', 'rust/ci/runtime/ssikssik-scarab.sha256', 'rust/ci/runtime/egpu-test.sha256', 'rust/tools/ssikssik_build.sh') }}
+      - name: Restore Cargo release target cache (read-only)
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /tmp/ssikssik-target/release
+            /tmp/ssikssik-target/aarch64-unknown-linux-gnu/release
+            /tmp/ssikssik-target/.source-mtimes.json
+          key: ssikssik-rust-target-v2-${{ hashFiles('rust/Cargo.lock') }}-none
+          restore-keys: |
+            ssikssik-rust-target-v2-${{ hashFiles('rust/Cargo.lock') }}-
+            ssikssik-rust-target-v2-
+      - name: Restore unchanged source mtimes
+        run: |
+          set -euo pipefail
+          mkdir -p "$CARGO_TARGET_DIR"
+          python3 rust/tools/ci_restore_git_mtime.py restore --repo . --state "$CARGO_TARGET_DIR/.source-mtimes.json"
+      - name: Build Panda firmware (dev, fresh object dir)
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/fw && mkdir -p /tmp/fw/scratch /tmp/fw/root
+          PYTHONPATH=rust/tools:. python3 -c "import sys; sys.path.insert(0,'rust/tools'); import ssikssik_runtime as r; from pathlib import Path; r.firmware(Path('/tmp/fw/root'), Path('/tmp/fw/scratch'))"
+          ls -la /tmp/fw/root/panda/board/obj
+      - name: Rust tests (card, controlsd, selfdrived and peers)
+        run: |
+          set -euo pipefail
+          export CARGO_BUILD_JOBS=$(nproc)
+          bash rust/tools/ssikssik_build.sh test
