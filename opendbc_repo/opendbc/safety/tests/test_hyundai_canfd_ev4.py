@@ -94,8 +94,8 @@ def test_separate_steering_and_cruise_grants(button, always):
     assert tx_angle() and tx_scc()
 
 
-@pytest.mark.parametrize("button", [4, 8, 0x84, 0x88])
-def test_cancel_and_main_clear_both_queues_until_new_intent(button):
+@pytest.mark.parametrize("button", [8, 0x88])
+def test_main_clears_both_queues_until_new_intent(button):
   stream = Inputs()
   for b in [0, 1, 0]:
     stream.tick(b)
@@ -107,6 +107,31 @@ def test_cancel_and_main_clear_both_queues_until_new_intent(button):
   stream.tick(0x80)
   stream.tick()
   assert not forwarded_active() and tx_angle() and not tx_scc()
+
+
+@pytest.mark.parametrize("button", [4, 0x84])
+@pytest.mark.parametrize("always", [0, ALWAYS])
+def test_cancel_ends_cruise_but_keeps_always_lateral(button, always):
+  # origin/main parity: CANCEL ends longitudinal authority only.
+  stream = Inputs(EV4 | always)
+  for b in [0, 1, 0]:
+    stream.tick(b)
+  assert tx_angle() and tx_angle() and forwarded_active() and tx_scc()
+  stream.tick(button)
+  # The existing always-on stream keeps its next camera frame while held.
+  assert not panda.get_controls_allowed() and not tx_scc()
+  assert forwarded_active() == bool(always)
+  assert tx_angle() == bool(always)
+  stream.tick()
+  assert not panda.get_controls_allowed() and not tx_scc()
+  assert tx_angle() == bool(always) and forwarded_active() == bool(always)
+  assert not tx_angle(1751) and not tx_angle(-1751)
+  # Releasing CANCEL is not a new cruise request; RES/SET still is.
+  stream.tick()
+  assert not panda.get_controls_allowed() and not tx_scc()
+  stream.tick(1)
+  stream.tick()
+  assert panda.get_controls_allowed() and tx_scc() and tx_angle()
 
 
 @pytest.mark.parametrize("buttons", [[1, 0], [0, 1, 2, 0], [0, 2, 3, 0], [0, 1, 0x80, 0], [0, 0x81, 0], [0, 8, 0], [0, 0x80, 0]])
@@ -209,7 +234,7 @@ def test_brake_continues_only_existing_always_lateral(always, with_cruise):
   assert tx_angle() == bool(always)
 
 
-@pytest.mark.parametrize("stop", ["inactive", "standstill", "gear", "cancel", "main", "timeout", "relay", "crc", "stale_tx"])
+@pytest.mark.parametrize("stop", ["inactive", "standstill", "gear", "main", "timeout", "relay", "crc", "stale_tx"])
 def test_braking_cannot_start_or_restart_steering(stop):
   stream = Inputs()
   stream.tick(brake=True)
@@ -224,8 +249,8 @@ def test_braking_cannot_start_or_restart_steering(stop):
     stream.tick(brake=True, moving=False)
   elif stop == "gear":
     stream.tick(brake=True, gear=6)
-  elif stop in ("cancel", "main"):
-    stream.tick(4 if stop == "cancel" else 8, brake=True)
+  elif stop == "main":
+    stream.tick(8, brake=True)
   elif stop == "timeout":
     for _ in range(4):
       stream.tick(brake=True, omit=0xEA)
@@ -243,6 +268,18 @@ def test_braking_cannot_start_or_restart_steering(stop):
   assert not forwarded_active()
   stream.tick(brake=True)
   assert not tx_angle() and not tx_scc() and not forwarded_active()
+
+
+def test_cancel_while_braking_keeps_existing_always_lateral():
+  stream = Inputs()
+  stream.tick()
+  assert tx_angle() and tx_angle() and forwarded_active()
+  stream.tick(brake=True, dt=10000)
+  assert tx_angle()
+  stream.tick(4, brake=True)
+  assert tx_angle() and forwarded_active() and not tx_scc()
+  stream.tick(brake=True)
+  assert tx_angle() and not tx_scc() and not panda.get_controls_allowed()
 
 
 def test_gas_policy_relay_fault_and_bounds_apply_without_cruise():

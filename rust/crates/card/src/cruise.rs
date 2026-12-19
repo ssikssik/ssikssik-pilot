@@ -81,7 +81,8 @@ pub(crate) fn is_ev4_alt2(cp: car_params::Reader<'_>) -> Result<bool, capnp::Err
         }))
 }
 
-/// Mirror physical CANCEL/MAIN. Removing this lock never enables steering by itself.
+/// Mirror physical MAIN; CANCEL ends cruise only, as on origin/main.
+/// Removing this lock never enables steering by itself.
 #[derive(Default)]
 struct Ev4LateralLock {
     keep_on_gas: bool,
@@ -95,7 +96,7 @@ impl Ev4LateralLock {
         let events = cs.get_button_events()?;
         if events
             .iter()
-            .any(|b| matches!(b.get_type(), Ok(Button::Cancel | Button::MainCruise)))
+            .any(|b| matches!(b.get_type(), Ok(Button::MainCruise)))
         {
             self.locked = true;
             self.pending = None;
@@ -531,9 +532,36 @@ impl StateTail for CruiseCarrot {
 mod ev4_lateral_tests {
     use super::*;
 
+    fn lock_tick(lock: &mut Ev4LateralLock, ms: u64, kind: Button, pressed: bool) -> bool {
+        let mut msg = capnp::message::Builder::new_default();
+        let mut cs = msg.init_root::<car_state::Builder<'_>>();
+        cs.set_can_valid(true);
+        cs.set_gear_shifter(car_state::GearShifter::Drive);
+        let mut batch = cs.reborrow().init_radar_input();
+        batch.set_can_packet_count(1);
+        batch.set_last_can_mono_time(ms * 1_000_000);
+        batch.set_receive_mono_time(ms * 1_000_000 + 1);
+        let mut event = cs.reborrow().init_button_events(1).get(0);
+        event.set_type(kind);
+        event.set_pressed(pressed);
+        lock.update(cs.reborrow_as_reader()).unwrap();
+        lock.locked
+    }
+
     #[test]
-    fn physical_cancel_and_main_need_a_fresh_paired_release() {
-        for cancel in [Button::Cancel, Button::MainCruise] {
+    fn physical_cancel_ends_cruise_only_and_keeps_lateral() {
+        // origin/main parity: only MAIN locks always-on steering.
+        let mut lock = Ev4LateralLock::default();
+        assert!(!lock_tick(&mut lock, 10, Button::Cancel, true));
+        assert!(!lock_tick(&mut lock, 50, Button::Cancel, false));
+        assert!(lock_tick(&mut lock, 90, Button::MainCruise, true));
+        // A later CANCEL neither releases nor extends the MAIN lock.
+        assert!(lock_tick(&mut lock, 130, Button::Cancel, true));
+    }
+
+    #[test]
+    fn physical_main_needs_a_fresh_paired_release() {
+        for cancel in [Button::MainCruise] {
             for resume in [Button::AccelCruise, Button::DecelCruise, Button::LfaButton] {
                 let mut lock = Ev4LateralLock::default();
                 let mut tick = |ms: u64, kind, pressed, brake| {

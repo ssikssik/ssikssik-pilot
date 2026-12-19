@@ -281,7 +281,9 @@ impl Controller {
             let Ok(kind) = event.get_type() else {
                 continue;
             };
-            if event.get_pressed() && matches!(kind, Button::Cancel | Button::MainCruise) {
+            // CANCEL ends cruise only, as on origin/main; MAIN also ends
+            // always-on steering.
+            if event.get_pressed() && kind == Button::MainCruise {
                 self.ev4_lateral_cancelled = true;
             } else if !event.get_pressed()
                 && ev4_ready
@@ -762,5 +764,38 @@ mod tests {
                 190_000_000,
             )
             .unwrap());
+
+        // origin/main parity: CANCEL ends cruise only; MAIN also ends steering.
+        let with_button = |kind: car_state::button_event::Type| {
+            let mut msg = make_cs(30.0, false, false, car_state::GearShifter::Drive);
+            let mut event = msg
+                .get_root::<car_state::Builder<'_>>()
+                .unwrap()
+                .init_button_events(1)
+                .get(0);
+            event.set_type(kind);
+            event.set_pressed(true);
+            msg
+        };
+        let cs_cancel = with_button(car_state::button_event::Type::Cancel);
+        assert!(ctrl
+            .ev4_angle_allowed(
+                cc_always.get_root_as_reader().unwrap(),
+                cs_cancel.get_root_as_reader().unwrap(),
+                Some(false),
+                200_000_000,
+            )
+            .unwrap());
+        assert!(!ctrl.ev4_lateral_cancelled);
+        let cs_main = with_button(car_state::button_event::Type::MainCruise);
+        assert!(!ctrl
+            .ev4_angle_allowed(
+                cc_always.get_root_as_reader().unwrap(),
+                cs_main.get_root_as_reader().unwrap(),
+                Some(false),
+                210_000_000,
+            )
+            .unwrap());
+        assert!(ctrl.ev4_lateral_cancelled);
     }
 }

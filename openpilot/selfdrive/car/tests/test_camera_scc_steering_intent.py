@@ -61,9 +61,9 @@ def setup_driver(monkeypatch):
   return setup
 
 
-@pytest.mark.parametrize("cancel", ["cancel", "mainCruise"])
+@pytest.mark.parametrize("cancel", ["mainCruise"])
 @pytest.mark.parametrize("resume", ["accelCruise", "decelCruise", "lfaButton"])
-def test_ev4_cancel_lock_needs_a_paired_driver_action(setup_driver, cancel, resume):
+def test_ev4_main_lock_needs_a_paired_driver_action(setup_driver, cancel, resume):
   _, helper, tick = setup_driver(auto_engage=1, ev4_mode=189 | 8192 | 16384)
   assert tick(False).latEnabled
   assert not tick(False, event=(cancel, True)).latEnabled
@@ -77,12 +77,22 @@ def test_ev4_cancel_lock_needs_a_paired_driver_action(setup_driver, cancel, resu
   assert not tick(True, event=("lfaButton", False)).latEnabled
 
 
+def test_ev4_cancel_ends_cruise_but_keeps_lateral(setup_driver):
+  # origin/main parity: CANCEL does not lock steering; CancelButtonMode 0 keeps it.
+  _, helper, tick = setup_driver(auto_engage=1, ev4_mode=189 | 8192 | 16384)
+  assert tick(False).latEnabled
+  assert tick(False, event=("cancel", True)).latEnabled
+  assert tick(False, event=("cancel", False)).latEnabled
+  assert tick(False).latEnabled
+  assert not helper.ev4_lateral_lock.locked
+
+
 @pytest.mark.parametrize("fault", ["brakePressed", "regenBraking", "gasPressed", "canTimeout", "reverse", "stale", "gap"])
 def test_ev4_lateral_lock_rejects_invalid_release(fault):
   lock = cruise.EV4LateralLock(car.CarParams())
   cs = car.CarState(canValid=True, gearShifter="drive")
   cs.radarInput.canPacketCount = 1
-  for stamp, kind, pressed in [(10, "cancel", True), (50, "accelCruise", True), (90, "accelCruise", False)]:
+  for stamp, kind, pressed in [(10, "mainCruise", True), (50, "accelCruise", True), (90, "accelCruise", False)]:
     cs.radarInput.lastCanMonoTime = stamp * 1_000_000
     cs.buttonEvents = [dict(type=kind, pressed=pressed)]
     if not pressed:

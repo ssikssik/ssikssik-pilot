@@ -981,7 +981,8 @@ class CarController(CarControllerBase):
       ev4_ready = not motion_inhibited and inputs_fresh and not CS.out.brakePressed
       btn_type = structs.CarState.ButtonEvent.Type
       for b in getattr(CS.out, "buttonEvents", ()):
-        if b.pressed and b.type in (btn_type.cancel, btn_type.mainCruise):
+        # CANCEL ends cruise only, as on origin/main; MAIN also ends always-on steering.
+        if b.pressed and b.type == btn_type.mainCruise:
           self.ev4_lateral_cancelled = True
         elif not b.pressed and ev4_ready and b.type in (btn_type.accelCruise, btn_type.decelCruise, btn_type.lfaButton):
           self.ev4_lateral_cancelled = False

@@ -50,7 +50,7 @@ def is_hold_interlock_active(CS) -> bool:
 
 
 class EV4LateralLock:
-  """Mirror a physical CANCEL/MAIN without granting lateral control."""
+  """Mirror a physical MAIN without granting lateral control. CANCEL ends cruise only (origin/main)."""
   def __init__(self, cp):
     self.keep_on_gas = bool(cp.alternativeExperience & ALTERNATIVE_EXPERIENCE.DISABLE_DISENGAGE_ON_GAS)
     self.locked = False
@@ -60,7 +60,7 @@ class EV4LateralLock:
   def update(self, cs):
     # Only original CarState events, before any remote button substitution.
     events = cs.buttonEvents
-    if any(b.type in (ButtonType.cancel, ButtonType.mainCruise) for b in events):
+    if any(b.type == ButtonType.mainCruise for b in events):
       self.locked = True
       self.pending = None
     if not self.locked:

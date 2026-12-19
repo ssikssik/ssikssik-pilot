@@ -127,10 +127,17 @@ static void hyundai_ev4_buttons(const CANPacket_t *pkt) {
   }
   hyundai_ev4.counter = counter;
   hyundai_ev4.button_us = now;
-  if (((button & 0xfU) == HYUNDAI_BTN_CANCEL) || ((button & 0xfU) == HYUNDAI_EV4_MAIN)) {
+  if ((button & 0xfU) == HYUNDAI_EV4_MAIN) {
     hyundai_ev4.lateral_cancelled = true;
     hyundai_ev4.cruise_cancelled = true;
     hyundai_ev4_revoke();
+  } else if ((button & 0xfU) == HYUNDAI_BTN_CANCEL) {
+    // As on origin/main, CANCEL ends only longitudinal authority. An existing
+    // always-on angle stream continues; the host withdraws it if configured.
+    hyundai_ev4.cruise_cancelled = true;
+    hyundai_ev4.resume = EV4_RESUME_IDLE;
+    hyundai_ev4.pressed = HYUNDAI_EV4_WAIT_NEUTRAL;
+    controls_allowed = false;
   } else if (button == HYUNDAI_BTN_NONE) {
     const uint8_t released = hyundai_ev4.pressed;
     hyundai_ev4.pressed = 0U;
