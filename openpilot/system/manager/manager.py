@@ -25,7 +25,7 @@ from openpilot.common.repo_update import release_boot_lock
 from openpilot.common.text_window import TextWindow
 from openpilot.system.hardware import HARDWARE
 from openpilot.system.manager.camera_config import configure_wide_camera
-from openpilot.selfdrive.monitoring.config import configure_monitoring
+from openpilot.selfdrive.monitoring.config import configure_dongle_monitoring_session, configure_monitoring
 from openpilot.system.manager.helpers import unblock_stdout, write_onroad_params, save_bootlog
 from openpilot.system.manager.process import ensure_running
 from openpilot.system.manager.process_config import managed_processes
@@ -136,6 +136,7 @@ def manager_init() -> UpdateStatus:
     dongle_id = reg_res
   else:
     raise Exception(f"Registration failed for device {serial}")
+  configure_dongle_monitoring_session(params)
   os.environ['DONGLE_ID'] = dongle_id  # Needed for swaglog
   os.environ['GIT_ORIGIN'] = build_metadata.openpilot.git_normalized_origin # Needed for swaglog
   os.environ['GIT_BRANCH'] = build_metadata.channel # Needed for swaglog
@@ -178,6 +179,7 @@ def clear_ignition_on_params(params: Params) -> None:
   # it first so an old-session write cannot land after the ignition reset.
   managed_processes["dmonitoringd"].stop(block=True)
   params.clear_all(ParamKeyFlag.CLEAR_ON_IGNITION_ON)
+  configure_dongle_monitoring_session(params)
 
 
 def read_rss_kb(pid: int) -> int:
