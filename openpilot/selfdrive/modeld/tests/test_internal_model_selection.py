@@ -1,6 +1,7 @@
 import ast
 import hashlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -63,6 +64,88 @@ def test_dtr6_highest_weight_trajectory_and_legacy_outputs():
   assert out['plan_hypotheses'].shape == (1, 5, 33, 15) and 'action' not in out
   np.testing.assert_allclose(out['desired_curvature'], [[.01]])
   np.testing.assert_allclose(out['desire_state'], [[.125] * 8])
+
+
+@pytest.mark.parametrize('kind', ['cheddar', 'scarab'])
+def test_unloadable_internal_model_uses_cd210_for_this_boot_only(monkeypatch, tmp_path, kind):
+  monkeypatch.setenv('CARROT_BIG_MODEL_DIR', str(tmp_path))
+  monkeypatch.setattr(catalog, 'boot_id', lambda: 'first')
+  internal.select(kind)
+  internal.freeze_boot()
+
+  def broken(*args):
+    raise RuntimeError('cannot load')
+
+  monkeypatch.setattr(client, 'CheddarModelState', broken)
+  with pytest.raises(RuntimeError, match='cannot load'):
+    internal_model.load_isolated(1344, 760, tmp_path / 'model.pkl', kind, allow_fallback=False)
+  assert internal.effective_id() == kind and not internal.failed()
+  assert internal_model.load_isolated(1344, 760, tmp_path / 'model.pkl', kind, allow_fallback=True) is None
+  assert internal.freeze_boot() == 'cd210' and internal.failed() and internal.selected() == kind
+  monkeypatch.setattr(catalog, 'boot_id', lambda: 'second')
+  assert internal.freeze_boot() == kind and not internal.failed()
+
+
+def test_cd210_failure_and_a_stale_boot_record_are_not_hidden(monkeypatch, tmp_path):
+  monkeypatch.setenv('CARROT_BIG_MODEL_DIR', str(tmp_path))
+  monkeypatch.setattr(catalog, 'boot_id', lambda: 'first')
+  assert not internal_model.fall_back('scarab')  # nothing frozen for this boot
+  internal.select('cd210')
+  internal.freeze_boot()
+  assert not internal_model.fall_back('cd210') and not internal.failed()
+
+
+DTR6_JITS = {'metadata': {'input_shapes': {'lateral_control_params': (1, 2)}, 'output_slices': {}}, 'run_policy': 1, (1344, 760): 1}
+CD210_JITS = {'metadata': {'input_shapes': {}, 'output_slices': {}}, 'run_policy': 1, (1344, 760): 1}
+
+
+@pytest.mark.parametrize('broken', [
+  None, {}, CD210_JITS, {k: v for k, v in DTR6_JITS.items() if k != (1344, 760)},
+  {k: v for k, v in DTR6_JITS.items() if k != 'run_policy'},
+], ids=['unreadable', 'empty', 'other-model', 'no-camera', 'no-policy'])
+@pytest.mark.parametrize('kind,external,explicit,recovers', [
+  ('dtr6', False, None, True), ('cd210', False, None, False),
+  ('dtr6', True, None, False), ('dtr6', False, 'explicit.pkl', False),
+])
+def test_shared_loader_recovers_only_the_selected_internal_model(monkeypatch, tmp_path, kind, external, explicit, recovers, broken):
+  monkeypatch.setenv('CARROT_BIG_MODEL_DIR', str(tmp_path))
+  monkeypatch.setattr(catalog, 'boot_id', lambda: 'first')
+  internal.select(kind)
+  internal.freeze_boot()
+  path = Path(__file__).parents[1] / 'modeld.py'
+  cls = next(n for n in ast.parse(path.read_text(encoding='utf8')).body if isinstance(n, ast.ClassDef) and n.name == 'ModelState')
+  method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == '__init__')
+  load = next(n for n in method.body if isinstance(n, ast.Try))
+  helper = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == 'load_jits')
+  helper.decorator_list = []
+  if broken is CD210_JITS and kind == 'cd210':
+    broken = DTR6_JITS
+  if broken is CD210_JITS and external:
+    broken = {}  # an eGPU artifact is not compared with the internal choice
+  opened = []
+
+  def load_oob(artifact):
+    opened.append(artifact)
+    if len(opened) > 1:
+      return CD210_JITS
+    if broken is None:
+      raise ValueError('bad artifact')
+    return broken
+
+  scope = {'load_oob': load_oob, 'open_file_chunked': lambda p: Path(p).name, 'pkl_path': explicit, 'usbgpu': external,
+           'modeld_pkl_path': lambda usb: 'big.pkl' if usb else internal.pkl_path(), 'effective_id': internal.effective_id,
+           'cam_w': 1344, 'cam_h': 760}
+  exec(compile(ast.fix_missing_locations(ast.Module(body=[helper], type_ignores=[])), str(path), 'exec'), scope)
+  scope['self'] = SimpleNamespace(load_jits=scope['load_jits'])
+  code = compile(ast.fix_missing_locations(ast.Module(body=[load], type_ignores=[])), str(path), 'exec')
+  if recovers:
+    exec(code, scope)
+    assert scope['jits'] is CD210_JITS and opened == ['driving_dtr6_tinygrad.pkl', 'driving_cd210_tinygrad.pkl']
+    assert internal.effective_id() == 'cd210' and internal.failed()
+  else:
+    with pytest.raises((ValueError, KeyError)):
+      exec(code, scope)
+    assert len(opened) == 1 and internal.effective_id() == kind and not internal.failed()
 
 
 def test_k_model_internal_only_and_fallback_for_one_boot(monkeypatch, tmp_path):

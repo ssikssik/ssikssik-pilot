@@ -4,7 +4,7 @@ const EN = {
   title: "Driving models", internal: "Internal model",
   pick: "Change", guide: "Model guide", egpu: "eGPU model", boot: "This boot",
   after_boot: "Next boot", help: "eGPU changes apply after a restart. Jetson model selection requires Jetlink USB.",
-  internal_failed: "K-model Nav could not start. Using CD210 for this boot.",
+  internal_failed: "The selected internal model could not start. Using CD210 for this boot.",
   internal_saved: "Saved. Park, turn ignition off and reboot comma to apply the internal model.",
   internal_missing: "not in this version",
   internal_next: "Internal model after restart", internal_help: "Internal model changes apply after reboot. Park, turn ignition off and reboot comma. First use compiles the selected model. External Jetson/eGPU selection is independent.",

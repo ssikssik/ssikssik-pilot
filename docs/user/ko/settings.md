@@ -606,7 +606,7 @@ ssikssik Web의 **도구 → Nav Map / 내비 지도**에서 지도를 보고 �
 
 지도는 onroad에서 위치와 안내가 유효할 때 생성됩니다. 순정 내비가 경로 이탈이나 미등록 도로를 알리거나 도로 매칭이 안 되면, vNAVI 경로주행을 켠 상태에서 현재 위치와 주변 도로만 표시합니다. 웹에 ‘주변 지도 표시 중’이 뜨는 동안에는 경로선이 없으며 이 화면은 주행 모델에 전달되지 않습니다. 위치와 주변 도로 데이터가 필요합니다. USB 화면은 `ClusterHudScreenMode=7`로 주행 화면 오른쪽에 같은 이미지를 표시합니다. N16 Nav는 eGPU와 Jetson 모두에서 내비 경로 입력을 사용합니다. Jetson에서는 **LS2 Nav** 그룹의 **LS2 Nav v2 A0**와 **LS2 Nav L10B**도 경로 지도를 사용합니다. Flip Flop, Light speed, 일반 Light Speed 2, 일반 Springbok은 NOO를 지원하지 않으며 콤마 내부 주행 모델과 운전자 감시 모델은 별도로 유지됩니다. Mapbox 검색·경로·타일은 네트워크와 사용 가능한 계정/키가 필요하며, 저장 가능한 검색 결과를 요청하므로 Permanent Geocoding 권한이 필요합니다. [설계·검증 범위](../../nav_model_integration_20261012.md)를 참고하세요.
 
-내부 모델은 CD210, Cheddar, Scarab, DTR6, K-model Nav 중에서 선택합니다. K-model Nav는 콤마 내부에서 경로 지도를 사용합니다. `NavModelCommand`를 켜면 회전 안내도 입력받습니다. 외부 JetLink 모델 선택은 그대로 유지됩니다. K-model Nav가 없거나 부팅 전 파일 검사에 실패하면 검증을 통과한 CD210을 이번 부팅에만 사용합니다.
+내부 모델은 CD210, Cheddar, Scarab, DTR6, K-model Nav 중에서 선택합니다. K-model Nav는 콤마 내부에서 경로 지도를 사용합니다. `NavModelCommand`를 켜면 회전 안내도 입력받습니다. 외부 JetLink 모델 선택은 그대로 유지됩니다. 선택한 내부 모델이 없거나 불러오지 못하면 이번 부팅에만 CD210을 사용합니다. 저장한 선택은 그대로 남아 다음 부팅에 다시 시도합니다.
 
 **JetLink V3에서 Springbok NOO v8 사용하기(실험)**
 

@@ -5,7 +5,7 @@ use crate::{
 };
 use openpilot_model_runtime::catalog::{Bundle, Catalog, Dtype, Kind, Metadata};
 use serde::Deserialize;
-use std::{collections::BTreeMap, fs, path::Path, sync::LazyLock};
+use std::{collections::BTreeMap, fs, io::Write, path::Path, sync::LazyLock};
 
 #[derive(Deserialize)]
 struct Contract {
@@ -45,6 +45,40 @@ pub fn selected() -> Result<&'static Model, Error> {
         &fs::read(root.join("internal-boot-selection.json"))?,
         boot.trim(),
     )
+}
+
+/// Keep CD210 for the rest of this boot after `model` failed to load, so that a
+/// restart does not try it again. Same record as Python's `mark_failed`.
+pub fn mark_failed(model: &Model) -> Result<(), Error> {
+    let root =
+        openpilot_ssikssik::internal_model_store().ok_or(Error::Contract("no model directory"))?;
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    record_failure(&root, boot.trim(), model)
+}
+
+fn record_failure(root: &Path, boot: &str, model: &Model) -> Result<(), Error> {
+    let lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(root.join(".library.lock"))?;
+    lock.lock()?;
+    let path = root.join("internal-boot-selection.json");
+    if resolve(&fs::read(&path)?, boot)?.id != model.id || model.id == internal_model::CD210.id {
+        return Ok(());
+    }
+    let temporary = root.join(format!(".internal-boot-{}", std::process::id()));
+    let result = (|| {
+        let mut file = fs::File::create(&temporary)?;
+        let record = serde_json::json!({"boot": boot, "selected": internal_model::CD210.id,
+            "failed": true, "failed_model": model.id});
+        writeln!(file, "{record}")?;
+        file.sync_all()?;
+        fs::rename(&temporary, &path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    Ok(result?)
 }
 
 pub fn metadata(id: &str) -> Result<&'static Metadata, Error> {
@@ -190,6 +224,41 @@ mod tests {
         ] {
             assert!(resolve(invalid.as_bytes(), "a").is_err());
         }
+    }
+
+    #[test]
+    fn load_failure_keeps_cd210_for_this_boot_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("internal-boot-selection.json");
+        let model = |id: &str| {
+            internal_model::MODELS
+                .iter()
+                .find(|model| model.id == id)
+                .unwrap()
+        };
+        for id in ["scarab", "cheddar", "dtr6", "k-model"] {
+            let frozen = json!({"boot":"a","selected":id}).to_string();
+            fs::write(&path, &frozen).unwrap();
+            // Another model's failure or an earlier boot changes nothing.
+            record_failure(temp.path(), "a", model("cd210")).unwrap();
+            assert!(record_failure(temp.path(), "b", model(id)).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), frozen);
+            record_failure(temp.path(), "a", model(id)).unwrap();
+            let bytes = fs::read(&path).unwrap();
+            assert_eq!(resolve(&bytes, "a").unwrap().id, "cd210");
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+                json!({"boot":"a","selected":"cd210","failed":true,"failed_model":id})
+            );
+        }
+        fs::write(&path, r#"{"boot":"a","selected":"springbock"}"#).unwrap();
+        record_failure(temp.path(), "a", model("scarab")).unwrap();
+        assert_eq!(resolve(&fs::read(&path).unwrap(), "a").unwrap().id, "cd210");
+        let names: Vec<_> = fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
     }
 
     fn fixture(id: &str) -> Bundle {

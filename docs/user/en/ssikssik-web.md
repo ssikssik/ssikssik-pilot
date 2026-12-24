@@ -308,7 +308,7 @@ If only video is missing, check whether another browser owns the stream, whether
 
 In **Tools → Change model**, choose Scarab (1.0), CD210, Cheddar, DTR6 or K-model Nav as the internal model for the next boot. Scarab is the default. A model marked "not in this version" is not included in the installed package and cannot be selected. Park, turn the ignition off and reboot comma to apply the choice.
 
-K-model Nav uses route maps on comma and accepts turn instructions when `NavModelCommand` is enabled. The external JetLink choice stays unchanged. If K-model Nav is missing or fails the startup file check, comma uses CD210 for that boot after verifying it.
+K-model Nav uses route maps on comma and accepts turn instructions when `NavModelCommand` is enabled. The external JetLink choice stays unchanged. If the selected internal model is missing or fails to load, comma uses CD210 for that boot. Your choice is kept and tried again on the next boot.
 
 When either Springbok option is selected or in use, the model dialog displays [Parallax](cruise-gap.md) cautions. Expand the version line to review V4.2.14 camera processing and highway lane centering. The model can drift on highways and may fail to stop for pedestrians. The version shown comes from the software installed on comma.
 

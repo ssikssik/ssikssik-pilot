@@ -4207,12 +4207,10 @@ class CarState(CarStateBase):
         ret.leftBlindspot |= front[0]
         ret.rightBlindspot |= front[1]
       if self.adrv_0x161 is not None:
-        if rear_input_fresh(cp_cam, "ADRV_0x161", 0x161, 32, now):
-          ret.leftBlindspot |= bool(self.adrv_0x161.get("BCA_LEFT", 0) > 0)
-          ret.rightBlindspot |= bool(self.adrv_0x161.get("BCA_RIGHT", 0) > 0)
-        else:
-          ret.leftBlindspot = True
-          ret.rightBlindspot = True
+        # Last received value, without an age limit of its own. The parser
+        # timeout still reports a lost message as a CAN error.
+        ret.leftBlindspot |= bool(self.adrv_0x161.get("BCA_LEFT", 0) > 0)
+        ret.rightBlindspot |= bool(self.adrv_0x161.get("BCA_RIGHT", 0) > 0)
 
     prev_main_buttons = self.main_buttons[-1]
     if self.cruise_buttons_alt2 is not None:
@@ -4272,10 +4270,7 @@ class CarState(CarStateBase):
         self.cp_bsm, now, self.cp_bsm_front,
         ev4_extended=(self.CP.carFingerprint == CAR.KIA_EV4))
       if ret.tbtRearInputsAvailable and self.adrv_0x161 is not None:
-        if rear_input_fresh(cp_cam, "ADRV_0x161", 0x161, 32, now):
-          ret.tbtRightRearBlocked |= bool(self.adrv_0x161.get("BCA_RIGHT", 0) > 0)
-        else:
-          ret.tbtRightRearBlocked = True
+        ret.tbtRightRearBlocked |= bool(self.adrv_0x161.get("BCA_RIGHT", 0) > 0)
 
     speed_limit_cam = False
     corner = False

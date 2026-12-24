@@ -313,3 +313,32 @@ def test_ev6_rear_bsd_discovery_and_recovery(monkeypatch, bus):
   assert sample(1150, FR_INDICATOR=1) == (False, True)
   assert _read(pair, 1350) == (True, True)
   assert sample(1400) == (False, False)
+
+
+def test_stock_camera_bsd_keeps_the_last_value_through_a_gap(monkeypatch):
+  # carrot-ssikssik and the Rust card use the last 0x161 value. Only 0x1BA has its own age limit.
+  pair = _setup(monkeypatch, car=CAR.KIA_EV6)
+  cs, parsers = pair
+  packer = CANPacker("hyundai_canfd_generated")
+  rear, camera = parsers[Bus.pt], parsers[Bus.cam]
+  rear.controls_ready = camera.controls_ready = True
+
+  def sample(ms, stock=None):
+    frames = [packer.make_can_msg("BLINDSPOTS_REAR_CORNERS", rear.bus, {})]
+    if stock is not None:
+      frames.append(packer.make_can_msg("ADRV_0x161", camera.bus, stock))
+    for parser in parsers.values():
+      parser.update([(ms * 1_000_000, frames)])
+    ret = cs.update(parsers)
+    return ret.leftBlindspot, ret.rightBlindspot, ret.tbtRightRearBlocked
+
+  for ms in (1000, 1050, 1100):
+    result = sample(ms, {})
+  assert cs.adrv_0x161 is not None and result == (False, False, False)
+  for ms in range(1150, 1450, 50):
+    assert sample(ms) == (False, False, False), ms
+  assert sample(1450, {"BCA_RIGHT": 1}) == (False, True, True)
+  for ms in range(1500, 1800, 50):
+    assert sample(ms) == (False, True, True), ms
+  assert sample(1800, {"BCA_LEFT": 1}) == (True, False, False)
+  assert sample(1850, {}) == (False, False, False)

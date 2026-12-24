@@ -480,7 +480,6 @@ impl Library {
         let pending = self.internal_selected();
         let frozen = read_json(&self.storage.join("internal-boot-selection.json"));
         let failed = frozen.get("failed").and_then(Value::as_bool) == Some(true)
-            && frozen.get("failed_model").and_then(Value::as_str) == Some("k-model")
             && frozen.get("boot").and_then(Value::as_str) == Some(self.boot_id().as_str());
         let models: Vec<Value> = INTERNAL_MODELS
             .iter()
@@ -1095,9 +1094,15 @@ mod tests {
         assert_eq!(lib.internal_selected(), "k-model");
         fs::remove_file(lib.binaries.join("driving-models-k-model/current.json")).unwrap();
         assert!(lib.select_internal("k-model").is_err());
-        fs::write(lib.storage.join("internal-boot-selection.json"),
-            serde_json::json!({"boot": lib.boot_id(), "selected": "cd210", "failed": true, "failed_model": "k-model"}).to_string()).unwrap();
-        assert_eq!(lib.internal_status()["failed"], true);
+        let frozen = lib.storage.join("internal-boot-selection.json");
+        for model in ["k-model", "scarab", "cheddar", "dtr6"] {
+            let mut value = serde_json::json!({"boot": lib.boot_id(), "selected": "cd210", "failed": true, "failed_model": model});
+            fs::write(&frozen, value.to_string()).unwrap();
+            assert_eq!(lib.internal_status()["failed"], true, "{model}");
+            value["boot"] = "earlier".into();
+            fs::write(&frozen, value.to_string()).unwrap();
+            assert_eq!(lib.internal_status()["failed"], false, "{model}");
+        }
     }
 
     #[test]

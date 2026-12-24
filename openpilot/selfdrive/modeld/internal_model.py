@@ -46,16 +46,21 @@ def prepare():
     marker.write_text(identity.hexdigest())
 
 
+def fall_back(kind):
+  """Switch this boot to CD210 after `kind` failed to load. Call from an except block."""
+  if kind == internal.FALLBACK:
+    return False
+  traceback.print_exc()
+  internal.mark_failed(kind)
+  return internal.effective_id() == internal.FALLBACK
+
+
 def load_isolated(width, height, artifact, kind, *, allow_fallback):
   from openpilot.selfdrive.modeld.cheddar_model import CheddarModelState
   try:
     return CheddarModelState(width, height, artifact, kind)
   except Exception:
-    if kind != 'k-model' or not allow_fallback:
-      raise
-    traceback.print_exc()
-    internal.mark_failed(kind)
-    if internal.effective_id() != 'cd210':
+    if not allow_fallback or not fall_back(kind):
       raise
     try:
       artifact.with_suffix('.stamp').unlink(missing_ok=True)
@@ -68,7 +73,5 @@ if __name__ == '__main__':
   try:
     prepare()
   except Exception:
-    traceback.print_exc()
-    internal.mark_failed('k-model')
-    if internal.effective_id() != 'cd210':
+    if not fall_back('k-model'):
       raise

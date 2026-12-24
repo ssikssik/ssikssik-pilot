@@ -148,7 +148,15 @@ class ModelState:
   def __init__(self, cam_w: int, cam_h: int, usbgpu: bool, pkl_path=None, *, enable_shadow=True):
     input_devices = get_tg_input_devices(PROCESS_NAME, usbgpu)
     self.WARP_DEV, self.QUEUE_DEV = input_devices['WARP_DEV'], input_devices['QUEUE_DEV']
-    jits = load_oob(open_file_chunked(pkl_path or modeld_pkl_path(usbgpu)))
+    from openpilot.common.internal_model_catalog import effective_id, onnx_path
+    try:
+      jits = self.load_jits(pkl_path or modeld_pkl_path(usbgpu), (cam_w, cam_h), usbgpu)
+    except Exception:
+      # DTR6 uses this loader too. An explicit path or an eGPU model never falls back here.
+      from openpilot.selfdrive.modeld.internal_model import fall_back
+      if usbgpu or pkl_path is not None or not fall_back(effective_id()):
+        raise
+      jits = self.load_jits(modeld_pkl_path(False), (cam_w, cam_h), False)
     metadata = jits['metadata']
     self.input_shapes = metadata['input_shapes']
     self.vision_input_names = [k for k in self.input_shapes if 'img' in k]
@@ -163,15 +171,25 @@ class ModelState:
     self._reset_queues = prepare_queue_reset(self.input_queues)
     self.full_frames: dict[str, Tensor] = {}
     self._blob_cache: dict[int, Tensor] = {}
-    from openpilot.common.internal_model_catalog import effective_id, onnx_path
     self.is_dtr6 = not usbgpu and effective_id() == 'dtr6'
-    if not usbgpu and self.is_dtr6 != ('lateral_control_params' in self.input_shapes):
-      raise ValueError('Internal model input contract does not match the boot selection')
     self.parser = DTR6Parser() if self.is_dtr6 else Parser()
     self.frame_buf_params = {k: get_nv12_info(cam_w, cam_h) for k in ('img', 'big_img')}
     self.run_policy = jits['run_policy']
     self.warp = jits[(cam_w,cam_h)]
     self.signal_shadow = ShadowClient.optional(onnx_path()) if enable_shadow and not usbgpu and not self.is_dtr6 else None
+
+  @staticmethod
+  def load_jits(path, camera: tuple[int, int], usbgpu: bool) -> dict:
+    """Open an artifact and check everything __init__ takes from it."""
+    from openpilot.common.internal_model_catalog import effective_id
+    jits = load_oob(open_file_chunked(path))
+    metadata = jits['metadata']
+    if not usbgpu and (effective_id() == 'dtr6') != ('lateral_control_params' in metadata['input_shapes']):
+      raise ValueError('Internal model input contract does not match the boot selection')
+    missing = [key for key in ('run_policy', camera) if key not in jits]
+    if missing or 'output_slices' not in metadata:
+      raise ValueError(f'Incomplete model artifact: {missing or "output_slices"}')
+    return jits
 
   def slice_outputs(self, model_outputs: np.ndarray, output_slices: dict[str, slice]) -> dict[str, np.ndarray]:
     parsed_model_outputs = {k: model_outputs[np.newaxis, v] for k,v in output_slices.items()}

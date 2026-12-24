@@ -4,7 +4,7 @@ from openpilot.common import big_model_catalog as C, model_policy
 
 DEFAULT = 'scarab'
 MODELS = C.INTERNAL
-ISOLATED_MODELS = ('k-model',)
+FALLBACK = 'cd210'  # always built, used for the rest of a boot when the chosen model cannot load
 # Scarab was saved as 'springbock' before it was told apart from the eGPU Springbok model.
 LEGACY_IDS = {'springbock': 'scarab'}
 ROOT = Path(__file__).resolve().parents[1] / 'selfdrive/modeld/models'
@@ -54,12 +54,12 @@ def select(key):
 
 @C.synchronized
 def mark_failed(key=None):
-  # Never retry a failed isolated worker on every modeld restart during this boot.
+  # Never retry a model that failed to load on every modeld restart during this boot.
   path = C.storage() / 'internal-boot-selection.json'
-  value = C.read_json(path)
+  value = _read('internal-boot-selection.json')
   current = value.get('selected')
-  if value.get('boot') == C.boot_id() and current in ISOLATED_MODELS and (key is None or current == key):
-    C.atomic_json(path, {**value, 'selected': 'cd210', 'failed': True, 'failed_model': current})
+  if value.get('boot') == C.boot_id() and current in MODELS and current != FALLBACK and (key is None or current == key):
+    C.atomic_json(path, {**value, 'selected': FALLBACK, 'failed': True, 'failed_model': current})
 
 
 def onnx_path(key=None):

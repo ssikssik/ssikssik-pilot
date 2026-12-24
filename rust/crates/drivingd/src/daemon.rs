@@ -66,7 +66,8 @@ pub fn run(
         u32::try_from(layout.width).map_err(|_| Error::Contract("camera width"))?,
         u32::try_from(layout.height).map_err(|_| Error::Contract("camera height"))?,
     ];
-    let (wanted, catalog, mut selection_error) = if options.ssikssik {
+    let mut load_error = None;
+    let (wanted, standby, catalog, mut selection_error) = if options.ssikssik {
         let selected = ssikssik::selected()?;
         let standby = ssikssik::standby(selected, camera);
         let reason =
@@ -74,14 +75,17 @@ pub fn run(
         let catalog = if standby.id == "scarab" {
             None
         } else {
-            Some(ssikssik::load(&options.catalog, standby)?)
+            ssikssik::load(&options.catalog, standby)
+                .map_err(|error| load_error = Some(error))
+                .ok()
         };
-        (selected, catalog, reason)
+        (selected, standby, catalog, reason)
     } else {
         let selected = internal_model::selected(
             parameters::integer(&params, "InternalDrivingModel").unwrap_or(0),
         );
-        (selected, Some(Catalog::load(&options.catalog)?), None)
+        let catalog = Some(Catalog::load(&options.catalog)?);
+        (selected, &internal_model::CD210, catalog, None)
     };
     let usb_selection::Initial {
         model,
@@ -98,23 +102,41 @@ pub fn run(
             .map_err(|error| selection_error = Some(format!("model files: {error}")))
             .ok()
     };
-    let mut runtime = if let Some(catalog) = &catalog {
+    let loaded = if let Some(error) = load_error {
+        Err(error)
+    } else if let Some(catalog) = &catalog {
         match alternative
             .as_ref()
             .map(|alternative| process::model(alternative, &layout, logger))
         {
-            Some(Ok(runtime)) => runtime,
+            Some(Ok(runtime)) => Ok(runtime),
             Some(Err(error)) => {
                 selection_error = Some(format!("load: {error}"));
-                process::model(catalog, &layout, logger)?
+                process::model(catalog, &layout, logger)
             }
-            None => process::model(catalog, &layout, logger)?,
+            None => process::model(catalog, &layout, logger),
         }
+    } else if (layout.width, layout.height) != (1344, 760) {
+        Err(Error::Contract("Scarab requires comma 4"))
     } else {
-        if (layout.width, layout.height) != (1344, 760) {
-            return Err(Error::Contract("Scarab requires comma 4"));
+        openpilot_driving_modeld::runtime::DrivingRuntime::scarab(&options.catalog)
+    };
+    let spare;
+    let mut runtime = match loaded {
+        Ok(runtime) => runtime,
+        // Same rule as the Python modeld: a model that cannot load gives way
+        // to CD210 for the rest of the boot. The saved choice is kept.
+        Err(error) if options.ssikssik && standby.id != internal_model::CD210.id => {
+            eprintln!("internal model {} cannot load: {error}", standby.id);
+            spare = ssikssik::load(&options.catalog, &internal_model::CD210)?;
+            let runtime = process::model(&spare, &layout, logger)?;
+            selection_error = Some(format!("load: {error}"));
+            if let Err(error) = ssikssik::mark_failed(wanted) {
+                eprintln!("cannot record the internal model failure: {error}");
+            }
+            runtime
         }
-        openpilot_driving_modeld::runtime::DrivingRuntime::scarab(&options.catalog)?
+        Err(error) => return Err(error),
     };
     if let Some(error) = &selection_error {
         logger.emit(

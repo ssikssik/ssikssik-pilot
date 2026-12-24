@@ -220,7 +220,7 @@ window.SsikssikTranslations.register("en", {
     model_library_noo: "NOO supported",
     model_library_no_noo: "NOO not supported",
     model_library_shared: "N16 models, LS2 Nav and the internal K-model Nav accept navigation inputs. LS2 Nav requires a Jetson server with N16 support.",
-    model_library_internal_failed: "K-model Nav could not start. Using CD210 for this boot.",
+    model_library_internal_failed: "The selected internal model could not start. Using CD210 for this boot.",
     model_library_orin_v8_requested: "NOO v8 requested",
     model_library_orin_v8_active: "NOO v8 running",
     model_library_orin_v8_off: "NOO v8 off",

@@ -81,16 +81,19 @@ fn freeze_checked(
         "current.json"
     };
     let packaged = binaries.join(directory).join(marker).is_file();
-    // Only the first selection may fall back. Never replace a model after
+    // Only the first selection may fall back here. Never replace a model after
     // the manager has frozen the choice, including on a mid-drive restart.
-    let fallback = current.is_none() && selected == "k-model" && (!packaged || !verify(selected)?);
+    // drivingd switches a packaged model that it cannot load to CD210 itself.
+    let fallback = current.is_none()
+        && selected != "cd210"
+        && (!packaged || (selected == "k-model" && !verify(selected)?));
     if fallback {
         if !binaries.join("driving-models/current.json").is_file() || !verify("cd210")? {
-            return Err(Error::Unavailable(
-                "K-model Nav and CD210 both failed validation".into(),
-            ));
+            return Err(Error::Unavailable(format!(
+                "internal models {selected} and cd210 are both unavailable"
+            )));
         }
-        eprintln!("K-model Nav unavailable, using verified CD210 for this boot");
+        eprintln!("internal model {selected} unavailable, using verified CD210 for this boot");
     } else if !packaged {
         return Err(Error::Unavailable(format!(
             "internal model {selected} is not packaged"
@@ -160,6 +163,51 @@ mod tests {
         );
         fs::remove_file(marker).unwrap();
         assert!(freeze(bin, &store, "c").is_err());
+    }
+
+    #[test]
+    fn any_missing_model_falls_back_and_a_packaged_one_is_not_probed() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path();
+        let store = bin.join("store");
+        fs::create_dir(&store).unwrap();
+        fs::create_dir(bin.join("driving-models")).unwrap();
+        fs::write(bin.join("driving-models/current.json"), "{}").unwrap();
+        fs::write(
+            bin.join("ssikssik-internal-model.json"),
+            r#"{"selected":"scarab"}"#,
+        )
+        .unwrap();
+        let pending = store.join("internal-selection.json");
+        let path = store.join("internal-boot-selection.json");
+        for (id, marker) in [
+            ("scarab", "graph.json"),
+            ("cheddar", "current.json"),
+            ("dtr6", "current.json"),
+        ] {
+            let choice = json!({"selected":id}).to_string();
+            fs::write(&pending, &choice).unwrap();
+            assert!(freeze_checked(bin, &store, id, |_| Ok(false)).is_err());
+            freeze_checked(bin, &store, id, |probed| {
+                assert_eq!(probed, "cd210");
+                Ok(true)
+            })
+            .unwrap();
+            assert_eq!(
+                read(&path).unwrap().unwrap(),
+                json!({"boot":id,"selected":"cd210","failed":true,"failed_model":id})
+            );
+            assert_eq!(fs::read_to_string(&pending).unwrap(), choice);
+            let graph = bin.join(format!("driving-models-{id}"));
+            fs::create_dir(&graph).unwrap();
+            fs::write(graph.join(marker), "{}").unwrap();
+            let next = format!("{id}-next");
+            freeze_checked(bin, &store, &next, |_| panic!("no extra boot check")).unwrap();
+            assert_eq!(
+                read(&path).unwrap().unwrap(),
+                json!({"boot":next,"selected":id})
+            );
+        }
     }
 
     #[test]
