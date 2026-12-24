@@ -114,22 +114,26 @@ const FALLBACK_STRINGS = {
   jetpack_lost: "No response",
   jetpack_failed: "Update failed",
   jetpack_check: "Checking",
+  jetpack_confirm_state: "Confirm data use",
   jetpack_download: "Downloading",
   jetpack_ready: "Waiting to install",
   jetpack_install: "Installing",
   jetpack_reboot: "Restarting",
   jetpack_finish: "Installing Jetson server",
   jetpack_wait_hint: "Stay in Park and wait for the Jetson to connect.",
-  jetpack_download_hint: "Keep the Jetson powered and online. Installation starts only in Park.",
+  jetpack_download_hint: "Keep the Jetson powered and its USB connected. Installation starts only in Park.",
+  jetpack_confirm_hint: "About {size} is downloaded over the comma's LTE. On Wi-Fi it starts automatically.",
   jetpack_install_hint: "Do not turn off the Jetson. The update continues after it restarts.",
   jetpack_lost_hint: "Check the Jetson's power and USB connection.",
   jetpack_update: "Update to {target}",
+  jetpack_use_lte: "Download {size} over LTE",
   jetpack_title: "JetPack update",
-  jetpack_confirm: "Update the Jetson to JetPack {target}?\n\n\u2022 This is experimental. If it fails, you may need a PC to reinstall the Jetson.\n\u2022 The comma cannot go back to the previous version.\n\u2022 Stay in Park. Keep the Jetson powered and online.\n\u2022 About 3 GB is downloaded and the Jetson restarts. At least 8 GB must be free.\n\u2022 Model engines are built again afterwards.",
+  jetpack_confirm: "Update the Jetson to JetPack {target}?\n\n\u2022 This is experimental. If it fails, you may need a PC to reinstall the Jetson.\n\u2022 The comma cannot go back to the previous version.\n\u2022 Stay in Park. Keep the Jetson powered and its USB connected.\n\u2022 If the Jetson is offline, the comma's internet is used. On LTE you see the size and are asked again.\n\u2022 About 3 GB is downloaded and the Jetson restarts. At least 10 GB must be free.\n\u2022 Model engines are built again afterwards.",
   jetpack_error_board: "This Jetson board is not supported.",
   jetpack_error_version: "This JetPack version is not supported.",
   jetpack_error_space: "The Jetson does not have enough free space.",
-  jetpack_error_network: "Check the Jetson's internet connection and try again.",
+  jetpack_error_network: "Neither the Jetson nor the comma could reach the update servers. Check the internet connection and try again.",
+  jetpack_error_data: "Stopped because LTE data use was not confirmed. Try again.",
   jetpack_error_plan: "Not started: it conflicts with other installed packages.",
   jetpack_error_packages: "Not started: the Jetson's packages have a problem.",
   jetpack_error_server: "The new Jetson server could not be prepared. Try again.",
@@ -289,7 +293,7 @@ function renderServerVersion(server, update = null) {
     : t("version_hint");
 }
 
-const JETPACK_STEPS = ["check", "download", "ready", "install", "reboot", "finish"];
+const JETPACK_STEPS = ["check", "confirm", "download", "ready", "install", "reboot", "finish"];
 
 function renderJetpack(jetpack) {
   const row = document.getElementById("jetpackVersion");
@@ -302,27 +306,31 @@ function renderJetpack(jetpack) {
   document.getElementById("jetpackVersionName").textContent =
     `JetPack ${version || "—"}` + (running || state === "requested" ? ` → ${target}` : "");
   row.dataset.state = running || state === "requested" ? "pending" : state;
-  document.getElementById("jetpackVersionState").textContent = t(`jetpack_${state}`) + (measured ? ` ${percent}%` : "");
+  document.getElementById("jetpackVersionState").textContent = t(state === "confirm" ? "jetpack_confirm_state" : `jetpack_${state}`) + (measured ? ` ${percent}%` : "");
   const progress = document.getElementById("jetpackVersionProgress");
   progress.hidden = !measured;
   progress.ariaValueNow = measured ? String(percent) : null;
   document.getElementById("jetpackVersionProgressBar").style.width = measured ? `${percent}%` : "0%";
+  const mb = Number(jetpack.mb) || 0;
+  const size = mb >= 1000 ? `${(mb / 1000).toFixed(1)}GB` : `${mb}MB`;
   const reason = `jetpack_error_${jetpack.error || "internal"}`;
   document.getElementById("jetpackVersionDetail").textContent = {
-    requested: t("jetpack_wait_hint"), check: t("jetpack_download_hint"), download: t("jetpack_download_hint"),
+    requested: t("jetpack_wait_hint"), check: t("jetpack_download_hint"),
+    confirm: t("jetpack_confirm_hint").replace("{size}", size), download: t("jetpack_download_hint"),
     ready: t("version_keep"), install: t("jetpack_install_hint"), reboot: t("jetpack_install_hint"), finish: t("jetpack_install_hint"),
     lost: t("jetpack_lost_hint"), failed: t(Object.hasOwn(FALLBACK_STRINGS, reason) ? reason : "jetpack_error_internal"),
   }[state] || "";
   const button = document.getElementById("btnJetpackUpdate");
   button.hidden = !jetpack.can_start;
   button.disabled = jetpackPending;
-  button.textContent = t("jetpack_update").replace("{target}", target);
+  button.textContent = state === "confirm" ? t("jetpack_use_lte").replace("{size}", size) : t("jetpack_update").replace("{target}", target);
 }
 
 async function requestJetpack() {
   const target = lastStatus?.library?.orin_jetpack?.target;
   if (jetpackPending || !target) return;
-  if (!await appConfirm(t("jetpack_confirm").replace("{target}", target), { title: t("jetpack_title") })) return;
+  // The button for cellular data already names the size.
+  if (lastStatus.library.orin_jetpack.state !== "confirm" && !await appConfirm(t("jetpack_confirm").replace("{target}", target), { title: t("jetpack_title") })) return;
   if (jetpackPending || !lastStatus?.library?.orin_jetpack?.can_start) return;
   jetpackPending = true;
   render();

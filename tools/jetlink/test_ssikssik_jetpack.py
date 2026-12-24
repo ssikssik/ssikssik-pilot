@@ -1,4 +1,11 @@
+import base64
+import contextlib
+import http.server
+import socket
 import subprocess
+import tempfile
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -24,12 +31,12 @@ def host(tmp_path, monkeypatch):
   monkeypatch.setattr(jetpack, "package_version", lambda _: "39.2.1-20260901")
   steps = ("check", "download_server", "install", "finish")
   for name in steps:
-    monkeypatch.setattr(jetpack, name, lambda name=name: calls.append((name, jetpack.load()["phase"])))
+    monkeypatch.setattr(jetpack, name, lambda *_, name=name: calls.append((name, jetpack.load()["phase"])))
   monkeypatch.setattr(jetpack, "run_apt", lambda *_: True)
   return SimpleNamespace(calls=calls, steps=lambda: [c for c in calls if isinstance(c, tuple) and c[0] != "apt-get"])
 
 
-def test_receiver_only_forwards_the_two_fixed_requests(tmp_path, monkeypatch):
+def test_receiver_only_forwards_the_fixed_requests(tmp_path, monkeypatch):
   monkeypatch.setattr(receiver, "ROOT", tmp_path)
   (tmp_path / "0.9/bin").mkdir(parents=True)
   (tmp_path / "0.9/VERSION").write_text("0.11.2-ssikssik-0.9.4e")
@@ -37,7 +44,8 @@ def test_receiver_only_forwards_the_two_fixed_requests(tmp_path, monkeypatch):
   monkeypatch.setattr(receiver.signal, "signal", lambda *_: None)
   ran = []
   monkeypatch.setattr(receiver.os, "execv", lambda path, args: ran.append(args[1:]))
-  for request, action in (("jetpack-status-1", "status"), ("jetpack-7.2.2-1", "start")):
+  for request, action in (("jetpack-status-1", "status"), ("jetpack-7.2.2-1", "start"), ("jetpack-status-2", "status-usb"),
+                          ("jetpack-7.2.2-2", "start-usb"), ("jetpack-net-1", "net")):
     monkeypatch.setattr(receiver, "receive", lambda _, request=request: request)
     receiver.main()
     assert ran.pop() == ["-I", "-B", "-u", str((tmp_path / "0.9").resolve() / "bin/ssikssik_jetpack.py"), action]
@@ -84,7 +92,7 @@ def test_upgrade_then_finishes_after_the_reboot(host):
 
 
 def test_power_loss_resumes_the_installation_without_a_comma(host, monkeypatch):
-  monkeypatch.setattr(jetpack, "check", lambda: pytest.fail("planned a half-installed system"))
+  monkeypatch.setattr(jetpack, "check", lambda _: pytest.fail("planned a half-installed system"))
   monkeypatch.setattr(jetpack, "time", SimpleNamespace(sleep=lambda _: jetpack.touch_lease(), monotonic=lambda: 100.))
   jetpack.save("install")
   jetpack.run()
@@ -119,7 +127,7 @@ def test_second_press_never_restarts_running_work(host):
 
 
 def test_unexpected_error_is_reported_without_details(host, monkeypatch):
-  monkeypatch.setattr(jetpack, "check", lambda: (_ for _ in ()).throw(subprocess.TimeoutExpired("secret", 1)))
+  monkeypatch.setattr(jetpack, "check", lambda _: (_ for _ in ()).throw(subprocess.TimeoutExpired("secret", 1)))
   jetpack.save("check")
   jetpack.run()
   assert jetpack.status() == "jetpack 39.2.1 failed 0 internal"
@@ -131,3 +139,245 @@ def test_installed_jetpack_packages_are_upgraded_by_name(monkeypatch):
   command = jetpack.upgrade("-s")
   assert "--no-remove" in command
   assert command[command.index("dist-upgrade"):] == ("dist-upgrade", *jetpack.TRT_PACKAGES, "nvidia-jetpack-runtime")
+
+
+def comma(name=""):
+  """What the comma does with one helper session, without its server list."""
+  streams = {}
+  out = bytearray()
+  def frame(stream, kind, data=b""):
+    out.extend(jetpack.FRAME.pack(stream, kind, len(data)) + data)
+  def exchange(blob):
+    for stream, kind, data in jetpack.frames(blob):
+      if kind == jetpack.OPEN:
+        host, port = data.decode().rsplit(":", 1)
+        if name and host != name:
+          frame(stream, jetpack.CLOSE)
+          continue
+        streams[stream] = socket.create_connection(("127.0.0.1", int(port)), 5)
+        streams[stream].settimeout(0.05)
+        frame(stream, jetpack.OPENED)
+      elif kind == jetpack.DATA:
+        streams[stream].sendall(data)
+      elif stream in streams:
+        streams.pop(stream).close()
+    for stream, sock in list(streams.items()):
+      with contextlib.suppress(TimeoutError):
+        data = sock.recv(jetpack.BLOCK)
+        frame(stream, jetpack.DATA if data else jetpack.CLOSE, data)
+        if not data:
+          streams.pop(stream).close()
+    reply = bytes(out)
+    out.clear()
+    return reply
+  exchange.streams = streams
+  return exchange
+
+
+@pytest.fixture
+def relay(monkeypatch):
+  # A socket path has to stay short.
+  with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+    monkeypatch.setattr(jetpack, "RUN_DIR", jetpack.Path(folder))
+    yield jetpack.Relay()
+
+
+@pytest.fixture
+def web():
+  class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+      paths.append(self.path)
+      body = bytes(range(256)) * 4000
+      self.send_response(200)
+      self.send_header("Content-Length", str(len(body)))
+      self.end_headers()
+      self.wfile.write(body)
+
+    def log_message(self, *_):
+      pass
+  paths = []
+  server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+  threading.Thread(target=server.serve_forever, daemon=True).start()
+  yield f"http://localhost:{server.server_port}/file", paths
+  server.shutdown()
+  server.server_close()
+
+
+@contextlib.contextmanager
+def connected(relay, exchange):
+  stop = threading.Event()
+  conn = socket.socket(socket.AF_UNIX)
+  conn.connect(str(jetpack.RUN_DIR / "usb.sock"))
+  conn.settimeout(10)
+  def work():
+    blob = b""
+    with contextlib.suppress(OSError, EOFError):
+      while not stop.is_set():
+        conn.sendall(jetpack.struct.pack(">I", len(blob)) + blob)
+        blob = exchange(jetpack.read_exact(conn, jetpack.struct.unpack(">I", jetpack.read_exact(conn, 4))[0]))
+        time.sleep(0.001)
+  thread = threading.Thread(target=work)
+  thread.start()
+  try:
+    while not relay.connected():
+      time.sleep(0.01)
+    yield conn
+  finally:
+    stop.set()
+    thread.join()
+    conn.close()
+    for stream in exchange.streams.values():
+      stream.close()
+
+
+def test_downloads_through_the_comma_arrive_complete(relay, web):
+  url, paths = web
+  with connected(relay, comma()):
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(jetpack.fetch(url, 1 << 21, relay.port))) for _ in range(3)]
+    for thread in threads:
+      thread.start()
+    for thread in threads:
+      thread.join()
+  assert results == [bytes(range(256)) * 4000] * 3
+  assert paths == [url] * 3  # Origin servers accept the absolute form.
+  with pytest.raises(jetpack.Stop, match="network"):
+    jetpack.fetch(url, 1 << 21, relay.port)
+
+
+def test_a_server_the_comma_refuses_is_a_network_error(relay, web):
+  with connected(relay, comma("github.com")):
+    for url in (web[0], web[0].replace("http:", "https:")):
+      with pytest.raises(jetpack.Stop, match="network"):
+        jetpack.fetch(url, 1 << 21, relay.port)
+  assert not web[1]
+
+
+def test_losing_the_comma_ends_the_download(relay):
+  with socket.create_server(("127.0.0.1", 0)) as silent, connected(relay, comma()) as conn:
+    port = silent.getsockname()[1]
+    threading.Timer(0.5, lambda: conn.shutdown(socket.SHUT_RDWR)).start()
+    with pytest.raises(jetpack.Stop, match="network"):
+      jetpack.fetch(f"http://localhost:{port}/", 100, relay.port)
+  assert not relay.clients
+
+
+def test_a_truncated_download_is_a_network_error():
+  with socket.create_server(("127.0.0.1", 0)) as server:
+    def serve():
+      conn, _ = server.accept()
+      with conn:
+        conn.recv(4096)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort")
+    threading.Thread(target=serve, daemon=True).start()
+    with pytest.raises(jetpack.Stop, match="network"):
+      jetpack.fetch(f"http://localhost:{server.getsockname()[1]}/", 100)
+
+
+# The helper is its own process. Its exit closes the socket.
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+def test_usb_helper_carries_blobs_and_the_consent(relay, monkeypatch, capfd):
+  monkeypatch.setattr(jetpack, "package_version", lambda _: "39.2.1-20260901")
+  jetpack.STATE_DIR, state = jetpack.RUN_DIR, jetpack.STATE_DIR
+  source, sink = jetpack.os.pipe()
+  try:
+    jetpack.save("confirm", mb=2900)
+    (jetpack.RUN_DIR / "usb-wanted").touch()
+    with jetpack.os.fdopen(source) as stdin:
+      monkeypatch.setattr(jetpack.sys, "stdin", stdin)
+      jetpack.os.write(sink, b"net \nstatus\napprove\n")
+      jetpack.os.close(sink)
+      jetpack.serve_net()
+  finally:
+    jetpack.STATE_DIR = state
+  line = "jetpack 39.2.1 confirm 0 - usb 2900"
+  assert capfd.readouterr().out.splitlines() == [line, "net " + base64.b64encode(b"").decode(), line, line]
+  assert (jetpack.RUN_DIR / "approved").exists() and jetpack.parked()
+
+
+def test_only_a_comma_that_can_share_sees_the_new_answer(host):
+  jetpack.save("confirm", mb=5)
+  (jetpack.RUN_DIR / "usb-wanted").touch()
+  assert jetpack.status() == "jetpack 39.2.1 download 0 -"
+  assert jetpack.status(usb=True) == "jetpack 39.2.1 confirm 0 - usb 5"
+  jetpack.close("failed", error="data")
+  assert jetpack.status(usb=True) == "jetpack 39.2.1 failed 0 data - 0"
+
+
+@pytest.fixture
+def network(host, monkeypatch):
+  """The comma connects after three waits."""
+  link = SimpleNamespace(up=False, port=99)
+  link.connected = lambda: link.up
+  monkeypatch.setattr(jetpack, "Relay", lambda: link)
+  monkeypatch.setattr(jetpack.time, "sleep", lambda _: host.calls.append("sleep") or jetpack.touch_lease())
+  jetpack.touch_lease()
+  return SimpleNamespace(link=link, net=jetpack.Network(), calls=host.calls)
+
+
+def test_the_comma_is_used_only_after_the_own_connection_fails(network):
+  tried = []
+  network.net.online(tried.append)
+  assert tried == [None] and network.net.relay is None and not (jetpack.RUN_DIR / "usb-wanted").exists()
+
+  def step(port):
+    tried.append(port)
+    if port is None or len(tried) < 5:
+      raise jetpack.Stop("network")
+    return "ok"
+  network.link.up = True
+  assert network.net.online(step, before=lambda: tried.append("asked")) == "ok"
+  assert tried == [None, None, "asked", 99, "asked", 99]
+  assert (jetpack.RUN_DIR / "usb-wanted").exists()
+  # It stays with the comma for the rest of this upgrade.
+  assert network.net.online(lambda port: port) == 99
+  with pytest.raises(jetpack.Stop, match="space"):
+    network.net.online(lambda _: (_ for _ in ()).throw(jetpack.Stop("space")))
+
+
+def test_without_a_sharing_comma_the_failure_is_reported(network):
+  def step(_):
+    raise jetpack.Stop("network")
+  with pytest.raises(jetpack.Stop, match="network"):
+    network.net.online(step)
+  assert network.calls.count("sleep") == jetpack.USB_WAIT
+  network.link.up = True
+  tried = []
+  with pytest.raises(jetpack.Stop, match="network"):
+    network.net.online(step, before=lambda: tried.append(1))
+  assert len(tried) == jetpack.USB_ATTEMPTS
+  # A connection that never lasts ends too.
+  answers = iter([True, False] * 99)
+  network.link.connected = lambda: next(answers)
+  tried.clear()
+  with pytest.raises(jetpack.Stop, match="network"):
+    network.net.online(step, before=lambda: tried.append(1))
+  assert len(tried) == jetpack.USB_LOSSES
+
+
+def test_cellular_data_waits_for_the_user(network, monkeypatch):
+  monkeypatch.setattr(jetpack, "summary", lambda: "Need to get 2,900 MB of archives.\n")
+  (jetpack.RUN_DIR / "approved").touch()  # An older consent does not count.
+  with pytest.raises(jetpack.Stop, match="data"):
+    jetpack.confirm_data()
+  assert network.calls.count("sleep") == jetpack.CONFIRM_WAIT
+  assert jetpack.load() == {"phase": "confirm", "mb": 2967}
+  monkeypatch.setattr(jetpack.time, "sleep", lambda _: (jetpack.RUN_DIR / "approved").touch())
+  jetpack.confirm_data()
+  assert jetpack.load() == {"phase": "download"}
+
+
+def test_apt_gets_a_proxy_only_for_the_fixed_servers(monkeypatch):
+  ran = []
+  class Child(SimpleNamespace):
+    def __enter__(self):
+      return self
+
+    def __exit__(self, *_):
+      pass
+  monkeypatch.setattr(jetpack.subprocess, "Popen", lambda args, **_: ran.append(args) or Child(returncode=0))
+  assert jetpack.run_apt(("apt-get", "update"), "dlstatus") and not any("Proxy" in part for part in ran.pop())
+  assert jetpack.run_apt(("apt-get", "update"), "dlstatus", 99)
+  assert [part for part in ran[0] if "Proxy" in part] == [
+    f"Acquire::{scheme}::Proxy::{host}=http://127.0.0.1:99" for scheme in ("http", "https") for host in jetpack.APT_HOSTS]
+  assert ran[0][0] == "apt-get" and ran[0][-1] == "update"

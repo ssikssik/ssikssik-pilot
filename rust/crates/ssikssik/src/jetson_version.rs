@@ -4,8 +4,8 @@
 pub const PATCH_BRIDGE: &str = "0.10.4-ssikssik-0.9";
 pub const LETTER_BRIDGE: &str = "0.10.4-ssikssik-0.9.2";
 pub const PREFIX_BRIDGE: &str = "0.10.4-ssikssik-0.9.4";
-pub const TARGET: &str = "0.11.2-ssikssik-0.9.5";
-const TRT11_TARGET: &str = "0.11.2-ssikssik-0.9.5a";
+pub const TARGET: &str = "0.11.2-ssikssik-0.9.6";
+const TRT11_TARGET: &str = "0.11.2-ssikssik-0.9.6a";
 
 pub fn target(trt11: bool) -> &'static str {
     if trt11 {
@@ -28,6 +28,8 @@ pub fn next_for_runtime(version: &str, trt11: bool) -> Option<&'static str> {
 const NOO_PROGRESS: &str = "0.11.2-ssikssik-0.9.4b";
 /// The first server that can upgrade its own JetPack.
 const JETPACK: &str = "0.11.2-ssikssik-0.9.4e";
+/// The first server that can download through the comma.
+const JETPACK_USB: &str = "0.11.2-ssikssik-0.9.6";
 pub const BRIDGE: &str = "0.10.4-ssikssik-n16.5";
 
 fn number(s: &str) -> Option<u32> {
@@ -133,6 +135,10 @@ pub fn jetpack(version: &str) -> bool {
     revision(version) >= revision(JETPACK)
 }
 
+pub fn jetpack_usb(version: &str) -> bool {
+    revision(version) >= revision(JETPACK_USB)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,9 +160,9 @@ mod tests {
         assert_eq!(next_for(TARGET, TARGET), None);
         assert_eq!(next_for("0.11.2-ssikssik-0.9.4a", TARGET), Some(TARGET));
         assert_eq!(next_for("0.11.2-ssikssik-0.9.4b", TARGET), Some(TARGET));
-        assert_eq!(next_for("0.11.2-ssikssik-0.9.5b", TARGET), None);
+        assert_eq!(next_for("0.11.2-ssikssik-0.9.6b", TARGET), None);
         assert!(known(TARGET) && integrated_noo(TARGET));
-        assert!(!newer(TARGET) && newer("0.11.2-ssikssik-0.9.5b") && next(TARGET).is_none());
+        assert!(!newer(TARGET) && newer("0.11.2-ssikssik-0.9.6b") && next(TARGET).is_none());
     }
 
     #[test]
@@ -178,6 +184,10 @@ mod tests {
         for new in [JETPACK, TARGET, TRT11_TARGET, "0.11.2-ssikssik-0.10"] {
             assert!(jetpack(new), "{new}");
         }
+        for old in ["0.11.2-ssikssik-0.9.5", "0.11.2-ssikssik-0.9.5a", ""] {
+            assert!(!jetpack_usb(old), "{old}");
+        }
+        assert!(jetpack_usb(TARGET) && jetpack_usb(TRT11_TARGET));
     }
 
     #[test]
@@ -206,7 +216,7 @@ mod tests {
         assert_eq!(next_for(PATCH_BRIDGE, FIX), Some(FIX));
         assert_eq!(next_for("0.10.4-ssikssik-0.9.2", FIX), Some(FIX));
         assert_eq!(next_for("0.10.4-ssikssik-0.9.11", FIX), None);
-        for target in [TARGET, "0.11.2-ssikssik-0.9.5b"] {
+        for target in [TARGET, "0.11.2-ssikssik-0.9.6b"] {
             for old in [PATCH_BRIDGE, "0.10.4-ssikssik-0.9.1", LETTER_BRIDGE] {
                 assert_eq!(next_for(old, target), Some(PREFIX_BRIDGE));
             }

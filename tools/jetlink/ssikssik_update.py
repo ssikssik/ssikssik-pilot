@@ -267,8 +267,9 @@ def approve_sc7():
   os.execv("/usr/bin/python3", ["/usr/bin/python3", "-I", "-u", str(SC7_HELPER)])
 
 
-# The comma may only read the state or ask for this one fixed upgrade.
-JETPACK_REQUESTS = {"jetpack-status-1": "status", "jetpack-7.2.2-1": "start"}
+# The comma may only read the state, ask for this one fixed upgrade, or carry its downloads.
+JETPACK_REQUESTS = {"jetpack-status-1": "status", "jetpack-7.2.2-1": "start",
+                    "jetpack-status-2": "status-usb", "jetpack-7.2.2-2": "start-usb", "jetpack-net-1": "net"}
 
 
 def jetpack(action):

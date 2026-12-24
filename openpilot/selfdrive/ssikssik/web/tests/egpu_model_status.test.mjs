@@ -373,8 +373,8 @@ test("JetPack row offers the upgrade once and explains every step in each langua
     SsikssikEgpuModel.render({ available: false, jetlink, library: { orin_jetpack: jetpack && { version: "7.2.1", target: "7.2.2", can_start: false, ...jetpack } } });
     return elements.get("jetpackVersion");
   };
-  const states = ["available", "current", "requested", "lost", "failed", "check", "download", "ready", "install", "reboot", "finish"];
-  const errors = ["board", "version", "space", "network", "plan", "packages", "server", "install", "internal"];
+  const states = ["available", "current", "requested", "lost", "failed", "check", "confirm", "download", "ready", "install", "reboot", "finish"];
+  const errors = ["board", "version", "space", "network", "data", "plan", "packages", "server", "install", "internal"];
   for (const language of ["ko", "en", "zh"]) {
     let strings;
     vm.runInNewContext(readFileSync(new URL(`../js/translations/${language}.js`, import.meta.url), "utf8"), {
@@ -387,6 +387,9 @@ test("JetPack row offers the upgrade once and explains every step in each langua
     }
     assert.equal(new Set(errors.map(error => (render({ state: "failed", error }), text("jetpackVersionDetail")))).size, errors.length);
     assert.match(strings.egpu_model_jetpack_confirm, /\{target\}/);
+    render({ state: "confirm", mb: 2967, can_start: true });
+    assert.match(text("jetpackVersionDetail"), /3\.0GB/);
+    assert.match(text("btnJetpackUpdate"), /3\.0GB/);
   }
   delete globalThis.getUIText;
   assert.equal(render(null).hidden, true);
@@ -400,6 +403,11 @@ test("JetPack row offers the upgrade once and explains every step in each langua
   assert.equal(text("jetpackVersionName"), "JetPack 7.2.1 → 7.2.2");
   assert.equal(text("jetpackVersionState"), "Downloading 45%");
   assert.equal(elements.get("jetpackVersionProgressBar").style.width, "45%");
+  render({ state: "confirm", mb: 127, can_start: true });
+  assert.equal(text("btnJetpackUpdate"), "Download 127MB over LTE");
+  assert.equal(elements.get("jetpackVersion").dataset.state, "pending");
+  render({ state: "confirm", mb: 127 });
+  assert.equal(elements.get("btnJetpackUpdate").hidden, true);
   render({ state: "reboot", percent: 100 });
   assert.equal(elements.get("jetpackVersionProgress").hidden, true);
   render({ state: "failed", error: "<unknown>", can_start: true });

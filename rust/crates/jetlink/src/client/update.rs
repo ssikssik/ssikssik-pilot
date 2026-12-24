@@ -27,8 +27,8 @@ const LETTER_BRIDGE_SHA256: &str =
     "4fdd7f0e44fcc4a669f74bfd8c52d3b34ae7442107533ef87a04d4099ad14e0c";
 const PREFIX_BRIDGE_SHA256: &str =
     "544b879555f88d969b09a0dcce3c7e2980bc0edd0b4f30825fea1948c827f45c";
-const TARGET_SHA256: &str = "0149d4416c7810ce2efcf00fe4203e917e397b1b894e4cba0882e45d5d51f980";
-const TRT11_SHA256: &str = "d5bb67d7cb462e56b271018ad65281481925548e239d234eed97c58c5341002e";
+const TARGET_SHA256: &str = "5c5b5c513206423a3934ca79a72d454a01f9036a7ba977aa35cf67521c65acf1";
+const TRT11_SHA256: &str = "2e18b517ae537ab267e1ac1d3ecb3740ba2bb76883071442f61a1b455a30413c";
 const ATTEMPT: &str = "/dev/shm/ssikssik-jetlink-upgrade";
 const BLOCK: usize = 64 * 1024;
 const LIMIT: usize = 64 << 20;
@@ -213,7 +213,7 @@ fn download(
 // DNS can return four IPv4 records before any IPv6 records (or vice
 // versa). Keep the resolver's preferred family first, but give both a
 // chance inside the original 12-second connection budget.
-fn connect_relay<T>(
+pub(super) fn connect_relay<T>(
     addrs: impl Iterator<Item = SocketAddr>,
     mut connect: impl FnMut(&SocketAddr, Duration) -> std::io::Result<T>,
 ) -> Result<T, Error> {
@@ -725,7 +725,7 @@ mod tests {
         assert_eq!(prefix.version, "0.10.4-ssikssik-0.9.4");
         assert_eq!(prefix.digest, PREFIX_BRIDGE_SHA256);
         let letter = release(prefix.version, false).unwrap();
-        assert_eq!(letter.version, "0.11.2-ssikssik-0.9.5");
+        assert_eq!(letter.version, "0.11.2-ssikssik-0.9.6");
         assert_eq!(letter.digest, TARGET_SHA256);
         assert_ne!(prefix.digest, letter.digest);
         assert_eq!(release("0.10.4-ssikssik-0.9.1", false), Some(prefix));
@@ -747,8 +747,8 @@ mod tests {
         }
         for current in [
             TARGET,
-            "0.11.2-ssikssik-0.9.5b",
-            "0.10.4-ssikssik-0.9.5",
+            "0.11.2-ssikssik-0.9.6b",
+            "0.10.4-ssikssik-0.9.6",
             "0.10.4-ssikssik-0.10",
             "0.10.4-ssikssik-0.06",
             "0.10.4-ssikssik-n16.3",
@@ -865,7 +865,7 @@ mod tests {
                 assert!(line.len() <= 100_000);
                 sent += 1;
                 Ok(match line.as_str() {
-                    "start 0.11.2-ssikssik-0.9.5" => "tls dGxz",
+                    "start 0.11.2-ssikssik-0.9.6" => "tls dGxz",
                     "tls YWNr" => "next",
                     "data " => {
                         if accepted {
@@ -874,7 +874,7 @@ mod tests {
                             "failed"
                         }
                     }
-                    "apply 0.11.2-ssikssik-0.9.5" => {
+                    "apply 0.11.2-ssikssik-0.9.6" => {
                         apply = true;
                         "queued"
                     }
@@ -1030,7 +1030,7 @@ mod tests {
         let old = json!({"version": "0.11.2-ssikssik-0.9.4a"});
         assert!(update_due(&json!({}), &marker));
         assert!(update_due(&old, &marker));
-        for version in [json!(TARGET), json!("0.11.2-ssikssik-0.9.5b"), Value::Null] {
+        for version in [json!(TARGET), json!("0.11.2-ssikssik-0.9.6b"), Value::Null] {
             assert!(!update_due(&json!({ "version": version }), &marker));
         }
         for attempt in [TARGET.to_owned(), format!("check {TARGET}")] {
@@ -1204,13 +1204,37 @@ mod tests {
         c.serve_jetpack_with(TARGET, false, &request).unwrap();
         assert_eq!(
             c.transport.jetpack_sent,
-            [jetpack::STATUS, jetpack::START, jetpack::STATUS]
+            [jetpack::STATUS_USB, jetpack::START_USB, jetpack::STATUS_USB]
         );
         assert_eq!(
             (&record()["phase"], &record()["error"]),
             (&json!("failed"), &json!("space"))
         );
         assert!(!request.exists());
+        // An older server only knows the first pair, and cannot share.
+        c.transport.jetpack_sent.clear();
+        jetpack::request(&request, crate::now_ns()).unwrap();
+        c.serve_jetpack_with("0.11.2-ssikssik-0.9.5", false, &request)
+            .unwrap();
+        assert_eq!(c.transport.jetpack_sent, [jetpack::STATUS, jetpack::START]);
+        jetpack::clear_request(&request);
+        c.transport.jetpack_sent.clear();
+        c.transport.jetpack = [
+            "jetpack 39.2.1 check 0 - usb 0",
+            "jetpack 39.2.1 failed 0 data - 0",
+            "jetpack 39.2.1 failed 0 data - 0",
+        ]
+        .into();
+        c.serve_jetpack_with(TARGET, false, &request).unwrap();
+        assert_eq!(
+            c.transport.jetpack_sent,
+            [
+                jetpack::STATUS_USB,
+                "start jetpack-net-1",
+                jetpack::STATUS_USB
+            ]
+        );
+        assert_eq!(record()["error"], "data");
         // While driving, only a Jetson in the middle of the change is refused.
         let hello = json!({"protocol":3,"backend":"trt","device":"Orin-sm87"});
         c.update_gate = Some(|| Err(Error::Closed));

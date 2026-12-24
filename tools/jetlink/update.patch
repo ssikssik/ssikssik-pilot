@@ -19,7 +19,7 @@
 +      host.lock.unlock()
 +      var result = "busy"
 +      if !busy {
-+        if line.hasPrefix("start ") { updater = try? USBUpdate(maintainingNoo: line == "start noo-v8-3") }
++        if line.hasPrefix("start ") { updater = try? USBUpdate(longRunning: ["start noo-v8-3", "start jetpack-net-1"].contains(line)) }
 +        result = (try? updater?.exchange(line)) ?? "failed"
 +      }
 +      if ["failed", "busy", "queued", "ready", "fallback", "deferred"].contains(result) { updater = nil }

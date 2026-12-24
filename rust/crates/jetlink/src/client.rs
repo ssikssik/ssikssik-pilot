@@ -13,6 +13,7 @@ use std::{fs::File, io::Read, time::Duration};
 mod boot;
 pub mod jetpack;
 mod model_cache;
+mod relay;
 mod update;
 mod upload;
 mod wifi;

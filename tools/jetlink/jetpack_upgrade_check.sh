@@ -48,24 +48,75 @@ printf 'Package: *\nPin: origin "*.nvidia.com"\nPin-Priority: 600\n' > /etc/apt/
 
 # The real helper, without the reboot, the server and the systemd unit.
 cat > /tmp/drive.py <<'P'
-import sys, time
+import select, socket, struct, sys, threading, time
 sys.path.insert(0, sys.argv[1])
 import ssikssik_jetpack as j
+carried = {}
+
+def comma():
+  """The comma's part, for a Jetson whose own connection fails."""
+  while not (j.RUN_DIR / "usb.sock").exists():
+    time.sleep(0.1)
+  usb = socket.socket(socket.AF_UNIX)
+  usb.connect(str(j.RUN_DIR / "usb.sock"))
+  streams = {}
+  out = b""
+  while True:
+    j.touch_lease()
+    if j.load().get("phase") == "confirm" and not (j.RUN_DIR / "approved").exists():
+      print("CONSENT", j.status(usb=True), flush=True)
+      (j.RUN_DIR / "approved").touch()
+    usb.sendall(struct.pack(">I", len(out)) + out)
+    out = b""
+    for stream, kind, data in j.frames(j.read_exact(usb, struct.unpack(">I", j.read_exact(usb, 4))[0])):
+      if kind == j.OPEN:
+        host, port = data.decode().rsplit(":", 1)
+        streams[stream] = (socket.create_connection((host, int(port)), 10), host)
+        out += j.FRAME.pack(stream, j.OPENED, 0)
+      elif stream in streams and kind == j.DATA:
+        streams[stream][0].sendall(data)
+      elif stream in streams:
+        streams.pop(stream)[0].close()
+    ready = select.select([sock for sock, _ in streams.values()], [], [], 0.02)[0]
+    for stream, (sock, host) in list(streams.items()):
+      if sock in ready and len(out) + j.FRAME.size + j.BLOCK <= j.EXCHANGE:
+        try:
+          data = sock.recv(j.BLOCK)
+        except OSError:
+          data = b""
+        carried[host] = carried.get(host, 0) + len(data)
+        out += j.FRAME.pack(stream, j.DATA if data else j.CLOSE, len(data)) + data
+        if not data:
+          streams.pop(stream)[0].close()
+
+network = j.Network()
+if sys.argv[2] == "full":
+  online = network.online
+  def offline_first(step, before=None):
+    def through(port):
+      if port is None:
+        raise j.Stop("network")
+      return step(port)
+    return online(through, before)
+  network.online = offline_first
+  threading.Thread(target=comma, daemon=True).start()
 space = j.needed_space
 j.needed_space = lambda text: print("SPACE", space(text) // 10**6, "MB", [line for line in text.splitlines() if line.startswith(("Need", "After"))], flush=True) or space(text)
 j.touch_lease()
-for step in (j.check, j.download_server, lambda: j.run_apt(j.upgrade("--download-only"), "dlstatus") or sys.exit("download"), j.install):
+for step in (lambda: j.check(network), lambda: network.online(j.download, before=j.confirm_data), j.install):
   start = time.monotonic()
   if step is j.install: print("NEEDS", j.subprocess.run(["df", "-h", "/"], capture_output=True, text=True).stdout, flush=True)
   step()
-  print("STEP OK", round(time.monotonic() - start), j.status(), flush=True)
+  print("STEP OK", round(time.monotonic() - start), j.status(), "MB through the comma:", {h: n // 10**6 for h, n in carried.items()}, flush=True)
+if sys.argv[2] == "full" and carried.get("repo.download.nvidia.com", 0) < 10**9:
+  sys.exit("the packages did not come through the comma")
 P
 LC_ALL=C apt-get -qq update
 LC_ALL=C apt-get -s -o APT::Get::Assume-Yes=false dist-upgrade libnvinfer11 libnvinfer-plugin11 libnvonnxparsers11 > /tmp/plan
 grep -E '^Remv|upgraded,' /tmp/plan
 [[ $(dpkg-query -W -f='${Version}' nvidia-l4t-core) == 39.2.1-* ]]
 df -h /
-python3 -B /tmp/drive.py "$here"
+python3 -B /tmp/drive.py "$here" "$1"
 dpkg --audit
 dpkg -l | awk '/nvidia-l4t|nvinfer|nvonnx|cuda|tensorrt/ {print $1, $2, $3}'
 df -h /

@@ -118,7 +118,7 @@ mod tests {
             (PREFIX_BRIDGE, TARGET, false, "confirming"),
             ("0.11.2-ssikssik-0.9.3b", "", false, "pending"),
             ("0.11.2-ssikssik-0.9.4c", "", false, "pending"),
-            ("0.11.2-ssikssik-0.9.5b", "", false, "newer"),
+            ("0.11.2-ssikssik-0.9.6b", "", false, "newer"),
             ("0.10.4-ssikssik-0.10", "", false, "newer"),
             ("0.10.4-ssikssik-0.4", "", false, "unsupported"),
             ("0.10.4-ssikssik-n16.9", "", false, "unsupported"),

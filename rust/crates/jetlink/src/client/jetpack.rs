@@ -1,7 +1,12 @@
 //! Parked USB requests for the Jetson's own JetPack upgrade. The Jetson does
 //! all the work. The comma asks for it once and then only reads its state.
-use super::{update::trt11_peer, Client, Transport};
+use super::{
+    relay::{self, Relay},
+    update::trt11_peer,
+    Client, Transport,
+};
 use crate::Error;
+use base64::{engine::general_purpose::STANDARD, Engine};
 use openpilot_ssikssik::{
     jetpack::{self, Report},
     jetson_version,
@@ -9,7 +14,7 @@ use openpilot_ssikssik::{
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -20,6 +25,8 @@ const AWAKE_NS: u64 = 900_000_000_000;
 /// Both outlive a client: every step here ends in a new connection.
 static CHECK_AT: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_AT: AtomicU64 = AtomicU64::new(0);
+/// The user accepted cellular data for this upgrade. Survives a reconnect.
+static CELLULAR_OK: AtomicBool = AtomicBool::new(false);
 
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
@@ -98,7 +105,12 @@ impl<T: Transport> Client<T> {
             jetpack::clear_request(request);
             return Ok(());
         }
-        let mut line = jetpack::STATUS;
+        let usb = jetson_version::jetpack_usb(version);
+        let mut line = if usb {
+            jetpack::STATUS_USB
+        } else {
+            jetpack::STATUS
+        };
         loop {
             let reply = self.update_packet(line)?;
             let report = match Report::parse(&reply) {
@@ -107,24 +119,17 @@ impl<T: Transport> Client<T> {
                 // The Jetson builds an engine. Ask again on the next connection.
                 None => return Ok(()),
             };
-            let next = report.record(unix_now());
-            // Do not write the flash for every poll of a long step.
-            let changed = ["l4t", "phase", "percent", "error"]
-                .iter()
-                .any(|key| next[*key] != record[*key]);
-            if changed || next["checked"].as_u64() >= record["checked"].as_u64().map(|v| v + 60) {
-                super::write_server_version(&path, &next)?;
-                record = next;
-            }
-            let active = report.active();
-            ACTIVE_AT.store(if active { crate::now_ns() } else { 0 }, Ordering::Release);
+            Self::note_jetpack(&path, &mut record, &report)?;
             let requested = jetpack::requested(request, crate::now_ns());
             let next = jetpack::next(line, &report, trt11, requested);
-            if next == Some(jetpack::START) {
-                line = jetpack::START;
+            if let Some(start @ (jetpack::START | jetpack::START_USB)) = next {
+                line = start;
                 continue;
             }
-            jetpack::clear_request(request);
+            // A press during "confirm" is the consent. The relay takes it.
+            if report.phase != "confirm" {
+                jetpack::clear_request(request);
+            }
             let Some(next) = next else {
                 return Ok(());
             };
@@ -133,10 +138,79 @@ impl<T: Transport> Client<T> {
             if let Ok(mut status) = self.status.lock() {
                 status["preparation"]["message"] = json!("JetPack 7.2.2 업데이트 중");
             }
+            if report.usb {
+                self.relay_jetpack(&path, &mut record, request)?;
+            }
             for _ in 0..20 {
                 std::thread::sleep(Duration::from_millis(100));
                 self.check_update_window()?;
             }
+        }
+    }
+    fn note_jetpack(path: &Path, record: &mut Value, report: &Report) -> Result<(), Error> {
+        let next = report.record(unix_now());
+        // Do not write the flash for every poll of a long step.
+        let changed = ["l4t", "phase", "percent", "error", "mb"]
+            .iter()
+            .any(|key| next[*key] != record[*key]);
+        if changed || next["checked"].as_u64() >= record["checked"].as_u64().map(|v| v + 60) {
+            super::write_server_version(path, &next)?;
+            *record = next;
+        }
+        let active = report.active();
+        ACTIVE_AT.store(if active { crate::now_ns() } else { 0 }, Ordering::Release);
+        if !active {
+            CELLULAR_OK.store(false, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    /// Carry the Jetson's downloads until it no longer needs them. Leaving
+    /// Park, or any other end of the update window, drops every connection.
+    fn relay_jetpack(
+        &mut self,
+        path: &Path,
+        record: &mut Value,
+        request: &Path,
+    ) -> Result<(), Error> {
+        let mut relay = Relay::default();
+        let mut reply = self.update_packet("start jetpack-net-1")?;
+        loop {
+            // "failed": the helper ended. The normal poll decides what is next.
+            let Some(report) = Report::parse(&reply) else {
+                return Ok(());
+            };
+            Self::note_jetpack(path, record, &report)?;
+            if !report.usb {
+                return Ok(());
+            }
+            let cellular = relay::cellular();
+            if report.phase == "confirm" {
+                let pressed = jetpack::requested(request, crate::now_ns());
+                if pressed {
+                    jetpack::clear_request(request);
+                    CELLULAR_OK.store(true, Ordering::Release);
+                }
+                if !cellular || CELLULAR_OK.load(Ordering::Acquire) {
+                    self.update_packet("approve")?;
+                }
+            }
+            // The package lists are small. Everything else needs the consent.
+            relay
+                .allow(!cellular || report.phase == "check" || CELLULAR_OK.load(Ordering::Acquire));
+            let end = crate::now_ns() + CHECK_NS;
+            while crate::now_ns() < end {
+                let line = format!("net {}", STANDARD.encode(relay.collect()));
+                let reply = self.update_packet(&line)?;
+                let Some(data) = reply.strip_prefix("net ") else {
+                    return Ok(());
+                };
+                let data = STANDARD
+                    .decode(data)
+                    .map_err(|_| Error::Contract("invalid Jetson relay data"))?;
+                relay.handle(&data)?;
+            }
+            reply = self.update_packet("status")?;
         }
     }
 }

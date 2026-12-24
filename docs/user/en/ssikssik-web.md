@@ -326,7 +326,7 @@ Starting with 0.9.2a, the Jetson can report its Wi-Fi or Ethernet IPv4 addresses
 
 Servers from 0.9.2a run Springbok NOO v8 r2. They use the system TensorRT on Orin NX (10.16.2.10 on JetPack 7.2.1, 11.4.1.31 on JetPack 7.2.2) to run camera, turn and curb inference in a single model. No separate service is required. Parallax runs on the comma.
 
-1. Park, switch off the ignition and keep both devices powered. Apply the latest comma software and enable JetLink USB. The comma downloads server 0.9.5 (0.9.5a for JetPack 7.2.2) and transfers it over USB. A server update alone does not need the ignition off. It also runs while the car is fully stopped in Park with driving assistance disengaged. The Jetson model disconnects briefly and reconnects. Leaving Park during the transfer stops it until a later attempt. The **Jetson server** row in the model window shows **Downloading** and then **Sending to Jetson**, each with a percentage and a progress bar. After a failure, the comma waits at least 10 minutes before checking again. Servers running 0.5–0.8 or n16.5 first update to 0.9. Version n16.4 goes through n16.5 first. They then continue through 0.9.4 to 0.9.5.
+1. Park, switch off the ignition and keep both devices powered. Apply the latest comma software and enable JetLink USB. The comma downloads server 0.9.6 (0.9.6a for JetPack 7.2.2) and transfers it over USB. A server update alone does not need the ignition off. It also runs while the car is fully stopped in Park with driving assistance disengaged. The Jetson model disconnects briefly and reconnects. Leaving Park during the transfer stops it until a later attempt. The **Jetson server** row in the model window shows **Downloading** and then **Sending to Jetson**, each with a percentage and a progress bar. After a failure, the comma waits at least 10 minutes before checking again. Servers running 0.5–0.8 or n16.5 first update to 0.9. Version n16.4 goes through n16.5 first. They then continue through 0.9.4 to 0.9.6.
 2. Choose **Springbok** in Jetson models. Enable **JetLink V3 · Springbok NOO v8 (experimental)** under Cruise & Gap → ssikssik Cruise. Select navigation command mode 1 for ordinary turns.
 3. Connect the Jetson to the internet and restart the comma. Keep power and USB connected. The Jetson downloads about 802 MiB on first use of r2 and needs at least 12 GiB free on its data partition to build the engine. Engine compilation can take several minutes. A 120-second inference test with synthetic inputs follows installation or upgrade.
    While preparing, the jetSON card in the model window shows **Preparing NOO v8**. From server 0.9.4b it also shows the current step (**model download → engine build → inference check**) and its percentage. The percentage restarts for each step. The inference check is based on elapsed time. From 0.9.4c the engine build also counts its smaller steps, so it moves more often, but it is not proportional to the time left. The overall limit is 40 minutes. If the option turned off before the download finished, check the Jetson internet connection and enable it again. Server 0.9.4b continues from the part already received.
@@ -359,11 +359,18 @@ shows the model the Jetson actually loaded (checked by hash). Before the reconne
 
 The **JetPack** row in the model window updates the Jetson from JetPack 7.2.1 to 7.2.2 without SSH or a PC. The button appears when the Jetson runs server 0.9.4e or later.
 
-1. Stop in Park and disengage driving assistance. Connect the Jetson to the internet and free at least 10 GB of storage.
+1. Stop in Park and disengage driving assistance. Free at least 10 GB of Jetson storage. Either the Jetson or the comma must be online.
 2. Press **Update to 7.2.2** and read the notice.
-3. The Jetson downloads the packages from NVIDIA, installs them and restarts. It then installs the server for JetPack 7.2.2. The same row shows the current step and percentage.
+3. The Jetson downloads the packages, installs them and restarts. It then installs the server for JetPack 7.2.2. The same row shows the current step and percentage.
 4. Keep the Jetson powered until **Up to date** appears. Model engines are built again afterwards.
 
-Installation and restart begin only in Park. If you drive off during the download, the files are kept and the update continues at the next stop. The comma uses its internal model during installation and restart.
+From server 0.9.6, a Jetson that cannot reach the update servers **downloads through the comma's internet over USB**.
+
+- On Wi-Fi, the comma starts automatically.
+- On LTE, the size is shown and the update waits. Press **Download over LTE** to continue. It is cancelled after 10 minutes without a press. Package lists of a few tens of MB are downloaded first to calculate the size.
+- Stay in Park while the comma's internet is used. Driving off pauses the download until the next stop. After more than 10 minutes away it is cancelled. Pressing the button again continues with the files already received.
+- Only the GitHub, NVIDIA and Ubuntu update servers can be reached. Other Jetson traffic never uses this connection.
+
+Installation and restart begin only in Park. If you drive off during a download over the Jetson's own connection, the files are kept and the update continues at the next stop. The comma uses its internal model during installation and restart.
 
 > **Caution:** The comma cannot go back to the previous version. If the Jetson does not boot after the update, it must be reinstalled from a PC. The NVIDIA package upgrade was checked only in a virtual machine. Firmware update and boot on a real Jetson are untested. For boards other than the NVIDIA developer kit, first check that the manufacturer supports JetPack 7.2.2.

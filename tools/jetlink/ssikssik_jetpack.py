@@ -4,22 +4,32 @@ The comma can only ask for this one fixed upgrade and read its state. Packages
 come from the apt sources already configured on the Jetson, and the matching
 server from the same authenticated release metadata as install-n16.sh.
 
+When the Jetson's own connection cannot reach those servers, the same downloads
+go through the comma: a local proxy hands their bytes to the parked USB update
+channel. There is no USB network interface. The comma decides which servers it
+connects to, and apt signatures and TLS are still checked here.
+
 A dedicated systemd unit owns the work, so neither USB nor a server restart can
 interrupt dpkg. The phase is on disk: after a power loss the unit continues.
 """
+import base64
 import contextlib
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import select
 import signal
+import socket
+import struct
 import subprocess
 import sys
+import threading
 import time
-import urllib.error
 import urllib.request
 
 SOURCE_L4T = "39.2.1"
@@ -30,6 +40,10 @@ TRT_PACKAGES = ("libnvinfer11", "libnvinfer-plugin11", "libnvonnxparsers11")
 JETPACK_PACKAGES = ("nvidia-jetpack", "nvidia-jetpack-runtime", "nvidia-jetpack-dev")
 INSTALLER = "https://raw.githubusercontent.com/ssikssik/ssikssik-jetson/main/install-n16.sh"
 RELEASES = "https://github.com/ssikssik/ssikssik-jetson/releases/download"
+# Everything the upgrade needs. The comma has the same list.
+PROBES = (INSTALLER, "https://repo.download.nvidia.com/jetson/common/dists/r39.2/InRelease",
+          "http://ports.ubuntu.com/ubuntu-ports/dists/noble/InRelease")
+APT_HOSTS = ("repo.download.nvidia.com", "ports.ubuntu.com")
 STATE_DIR = Path("/var/lib/ssikssik-jetpack")
 RUN_DIR = Path("/run/ssikssik-jetpack")
 UNIT = "ssikssik-jetpack.service"
@@ -39,8 +53,13 @@ BOARD = Path("/etc/nv_boot_control.conf")
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 SERVER_UNIT = "jetlink-server.service"
 # Every phase before "install" leaves the installed system untouched.
-ACTIVE = ("check", "download", "ready", "install", "reboot", "finish")
+ACTIVE = ("check", "confirm", "download", "ready", "install", "reboot", "finish")
 LEASE = 15
+USB_WAIT = 60
+CONFIRM_WAIT = 600
+AWAY_WAIT = 600
+USB_ATTEMPTS = 5
+USB_LOSSES = 30
 RESERVE = 2 << 30
 MAX_SERVER = 64 << 20
 APT_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8", "HOME": "/root", "DEBIAN_FRONTEND": "noninteractive",
@@ -114,8 +133,11 @@ def package_version(name):
   return version if result.returncode == 0 and status == "installed" else ""
 
 
-def status():
-  """`jetpack <L4T> <phase> <permille> <reason>`, for the comma."""
+def status(usb=False):
+  """`jetpack <L4T> <phase> <permille> <reason>`, for the comma.
+
+  A comma that can share its connection also gets `<usb|-> <MB to download>`.
+  """
   state = load()
   phase = state.get("phase", "idle")
   try:
@@ -123,7 +145,13 @@ def status():
   except (OSError, ValueError):
     done = 0
   l4t = re.match(r"[0-9]+(?:\.[0-9]+){2}", package_version("nvidia-l4t-core"))
-  return f"jetpack {l4t[0] if l4t else '-'} {phase} {done} {state.get('error') or '-'}"
+  if phase == "confirm" and not usb:
+    phase = "download"
+  line = f"jetpack {l4t[0] if l4t else '-'} {phase} {done} {state.get('error') or '-'}"
+  if usb:
+    wanted = phase in ACTIVE and (RUN_DIR / "usb-wanted").exists()
+    line += f" {'usb' if wanted else '-'} {int(state.get('mb') or 0)}"
+  return line
 
 
 def touch_lease():
@@ -171,12 +199,312 @@ def wait_parked():
     time.sleep(2)
 
 
+def hold(ready, limit, reason):
+  """Wait for the parked comma. A long absence ends the attempt: we stay awake for it."""
+  here = away = 0
+  while not ready():
+    if parked():
+      here += 1
+    else:
+      away += 1
+    if here > limit or away > AWAY_WAIT:
+      raise Stop(reason)
+    time.sleep(1)
+
+
+FRAME = struct.Struct(">HBH")  # stream, kind, length
+OPEN, DATA, CLOSE, OPENED = 1, 2, 3, 4
+EXCHANGE = 65536
+BLOCK = EXCHANGE // 4 - FRAME.size
+
+
+def frames(blob):
+  while blob:
+    stream, kind, length = FRAME.unpack_from(blob)
+    data = blob[FRAME.size:FRAME.size + length]
+    if len(data) != length:
+      raise ValueError("short frame")
+    yield stream, kind, data
+    blob = blob[FRAME.size + length:]
+
+
+def read_exact(conn, count):
+  data = b""
+  while len(data) < count:
+    block = conn.recv(count - len(data))
+    if not block:
+      raise EOFError
+    data += block
+  return data
+
+
+class Client:
+  def __init__(self, sock):
+    self.sock = sock
+    self.opened = threading.Event()
+    self.failed = False
+
+
+class Relay:
+  """A proxy on loopback whose connections are made by the comma.
+
+  The USB helper connects to `usb.sock` and trades one blob of frames for
+  another, so a client that reads slowly also slows the comma down.
+  """
+  def __init__(self):
+    self.lock = threading.Condition()
+    self.clients = {}
+    self.outgoing = bytearray()
+    self.next_id = 0
+    self.usb = None
+    self.proxy = socket.create_server(("127.0.0.1", 0))
+    self.port = self.proxy.getsockname()[1]
+    RUN_DIR.mkdir(mode=0o700, exist_ok=True)
+    path = RUN_DIR / "usb.sock"
+    path.unlink(missing_ok=True)
+    self.listener = socket.socket(socket.AF_UNIX)
+    self.listener.bind(str(path))
+    self.listener.listen()
+    for accept in (self.accept_usb, self.accept_clients):
+      threading.Thread(target=accept, daemon=True).start()
+
+  def connected(self):
+    return self.usb is not None
+
+  def accept_usb(self):
+    while True:
+      conn, _ = self.listener.accept()
+      with self.lock:
+        previous, self.usb = self.usb, conn
+        self.reset()
+      if previous:
+        with contextlib.suppress(OSError):
+          previous.shutdown(socket.SHUT_RDWR)
+      threading.Thread(target=self.serve_usb, args=(conn,), daemon=True).start()
+
+  def reset(self):
+    for client in self.clients.values():
+      self.end(client)
+    self.clients.clear()
+    self.outgoing.clear()
+    self.lock.notify_all()
+
+  @staticmethod
+  def end(client):
+    client.failed = True
+    client.opened.set()
+    with contextlib.suppress(OSError):
+      client.sock.shutdown(socket.SHUT_RDWR)
+
+  def serve_usb(self, conn):
+    try:
+      while True:
+        size, = struct.unpack(">I", read_exact(conn, 4))
+        if size > EXCHANGE:
+          raise ValueError("oversized blob")
+        reply = self.exchange(read_exact(conn, size))
+        conn.sendall(struct.pack(">I", len(reply)) + reply)
+    except (OSError, EOFError, ValueError, struct.error) as error:
+      log(f"comma connection ended: {error!r}")
+    finally:
+      conn.close()
+      with self.lock:
+        if self.usb is conn:
+          self.usb = None
+          self.reset()
+
+  def exchange(self, blob):
+    for stream, kind, data in frames(blob):
+      with self.lock:
+        client = self.clients.get(stream)
+      if client is None:
+        continue
+      if kind == OPENED:
+        client.opened.set()
+      elif kind == DATA:
+        try:
+          client.sock.sendall(data)
+        except OSError:
+          self.drop(stream)
+      elif kind == CLOSE:
+        with self.lock:
+          self.clients.pop(stream, None)
+        self.end(client)
+    with self.lock:
+      # Frames are queued whole. Never cut one.
+      size = 0
+      while size < len(self.outgoing):
+        end = size + FRAME.size + FRAME.unpack_from(self.outgoing, size)[2]
+        if end > EXCHANGE:
+          break
+        size = end
+      reply = bytes(self.outgoing[:size])
+      del self.outgoing[:size]
+      self.lock.notify_all()
+    return reply
+
+  def queue(self, client, stream, kind, data=b""):
+    with self.lock:
+      self.lock.wait_for(lambda: self.clients.get(stream) is not client or len(self.outgoing) < 4 * EXCHANGE)
+      if self.clients.get(stream) is not client:
+        raise OSError("relay closed")
+      self.outgoing += FRAME.pack(stream, kind, len(data)) + data
+
+  def drop(self, stream):
+    with self.lock:
+      client = self.clients.pop(stream, None)
+      if client:
+        self.outgoing += FRAME.pack(stream, CLOSE, 0)
+        self.end(client)
+
+  def accept_clients(self):
+    while True:
+      sock, _ = self.proxy.accept()
+      # The comma waits 6 s for each answer.
+      sock.settimeout(4)
+      threading.Thread(target=self.serve_client, args=(sock,), daemon=True).start()
+
+  def serve_client(self, sock):
+    stream = None
+    client = Client(sock)
+    try:
+      head = b""
+      while b"\r\n\r\n" not in head:
+        block = sock.recv(BLOCK)
+        if not block or len(head) > BLOCK:
+          return
+        head += block
+      method, target = head.split(b" ", 2)[:2]
+      tunnel = method == b"CONNECT"
+      # apt sends "GET http://host/path" for plain HTTP. Origin servers accept that form.
+      address = target if tunnel else target.split(b"/", 3)[2]
+      if b":" not in address:
+        address += b":80"
+      with self.lock:
+        if self.usb is None:
+          raise OSError("no comma")
+        while self.next_id in self.clients:
+          self.next_id = (self.next_id + 1) % 65536
+        stream, self.next_id = self.next_id, (self.next_id + 1) % 65536
+        self.clients[stream] = client
+      self.queue(client, stream, OPEN, address)
+      if not client.opened.wait(30) or client.failed:
+        raise OSError("not reachable from the comma")
+      if tunnel:
+        sock.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+      else:
+        for at in range(0, len(head), BLOCK):
+          self.queue(client, stream, DATA, head[at:at + BLOCK])
+      while True:
+        try:
+          data = sock.recv(BLOCK)
+        except TimeoutError:
+          continue
+        if not data:
+          return
+        self.queue(client, stream, DATA, data)
+    except (OSError, ValueError, IndexError) as error:
+      log(f"comma relay: {error}")
+    finally:
+      if stream is not None:
+        with self.lock:
+          mine = self.clients.get(stream) is client
+        if mine:
+          self.drop(stream)
+      sock.close()
+
+
+def serve_net():
+  """USB helper: one line from the comma, one answer, until either side stops."""
+  end = time.monotonic() + 10
+  while True:
+    conn = socket.socket(socket.AF_UNIX)
+    try:
+      conn.connect(str(RUN_DIR / "usb.sock"))
+      break
+    except OSError:
+      conn.close()
+      if time.monotonic() > end:
+        raise
+      time.sleep(0.2)
+  conn.settimeout(30)
+  print(status(usb=True), flush=True)
+  buffer = bytearray()
+  while True:
+    while b"\n" not in buffer:
+      if not select.select([sys.stdin], [], [], LEASE)[0]:
+        return
+      block = os.read(sys.stdin.fileno(), 1 << 17)
+      if not block:
+        return
+      buffer += block
+    line, _, rest = bytes(buffer).partition(b"\n")
+    buffer = bytearray(rest)
+    touch_lease()
+    if line == b"approve":
+      (RUN_DIR / "approved").touch()
+    if line in (b"approve", b"status"):
+      print(status(usb=True), flush=True)
+      continue
+    if not line.startswith(b"net "):
+      raise ValueError("unexpected request")
+    blob = base64.b64decode(line[4:], validate=True)
+    try:
+      conn.sendall(struct.pack(">I", len(blob)) + blob)
+      reply = read_exact(conn, struct.unpack(">I", read_exact(conn, 4))[0])
+    except (OSError, EOFError):
+      return  # The upgrade ended or restarted. The comma asks for the state again.
+    print("net " + base64.b64encode(reply).decode(), flush=True)
+
+
+class Network:
+  """The Jetson's own connection first, then the comma's."""
+  def __init__(self):
+    self.relay = None
+
+  def online(self, step, before=None):
+    """`step(port)` raises Stop("network") to be tried through the comma."""
+    if self.relay is None:
+      try:
+        return step(None)
+      except Stop as reason:
+        if str(reason) != "network":
+          raise
+      log("using the comma's connection")
+      (RUN_DIR / "approved").unlink(missing_ok=True)
+      self.relay = Relay()
+      (RUN_DIR / "usb-wanted").touch()
+    failures = losses = 0
+    while failures < USB_ATTEMPTS and losses < USB_LOSSES:
+      hold(self.relay.connected, USB_WAIT, "network")
+      if before:
+        before()
+      try:
+        return step(self.relay.port)
+      except Stop as reason:
+        if str(reason) != "network":
+          raise
+        # Driving away is not a failure of the server.
+        if self.relay.connected():
+          failures += 1
+        else:
+          losses += 1
+    raise Stop("network")
+
+  @staticmethod
+  def done():
+    (RUN_DIR / "usb-wanted").unlink(missing_ok=True)
+
+
 def capture(*args, timeout=600):
   return subprocess.run(args, env=APT_ENV, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
 
 
-def run_apt(args, kind):
+def run_apt(args, kind, port=None):
   """Run apt and publish its own percentage. `kind` is dlstatus or pmstatus."""
+  if port:
+    proxies = (f"Acquire::{scheme}::Proxy::{host}=http://127.0.0.1:{port}" for scheme in ("http", "https") for host in APT_HOSTS)
+    args = (args[0], *(part for proxy in proxies for part in ("-o", proxy)), *args[1:])
   source, sink = os.pipe()
   try:
     child = subprocess.Popen([args[0], "-o", f"APT::Status-Fd={sink}", *args[1:]], env=APT_ENV, stdin=subprocess.DEVNULL,
@@ -215,13 +543,45 @@ def check_plan(text):
       raise Stop("version")
 
 
-def needed_space(text):
+def download_size(text):
   need = re.search(r"^Need to get (?:([\d.,]+ [kMG]?B)/)?([\d.,]+ [kMG]?B) of archives", text, re.M)
+  return size(need[1] or need[2]) if need else 0
+
+
+def needed_space(text):
   extra = re.search(r"^After this operation, ([\d.,]+ [kMG]?B) of additional disk space", text, re.M)
-  return (size(need[1] or need[2]) if need else 0) + (size(extra[1]) if extra else 0) + RESERVE
+  return download_size(text) + (size(extra[1]) if extra else 0) + RESERVE
 
 
-def check():
+def summary():
+  # An "Assume-Yes" in apt.conf beats --assume-no, so switch it off too.
+  return capture(*upgrade("-o", "APT::Get::Assume-Yes=false", "--assume-no", "--download-only", apt=("apt-get",))).stdout
+
+
+def update_lists(port):
+  # apt only warns about unreachable servers. Tell "no internet" from "no such release".
+  for url in PROBES:
+    fetch(url, 1 << 20, port)
+  if not run_apt(("apt-get", "-o", "DPkg::Lock::Timeout=600", "-o", "Acquire::Retries=3", "update"), "dlstatus", port):
+    raise Stop("network")
+
+
+def confirm_data():
+  """The comma answers at once on Wi-Fi. On cellular its user has to agree."""
+  need = download_size(summary())
+  (RUN_DIR / "approved").unlink(missing_ok=True)
+  save("confirm", mb=need // 10**6 + MAX_SERVER // 10**6)
+  hold((RUN_DIR / "approved").exists, CONFIRM_WAIT, "data")
+  save("download")
+
+
+def download(port):
+  download_server(port)
+  if not run_apt(upgrade("-o", "Acquire::Retries=3", "--download-only"), "dlstatus", port):
+    raise Stop("network")
+
+
+def check(network):
   if os.uname().machine != "aarch64" or not re.search(r"^TNSPEC\s.*3767-", BOARD.read_text() if BOARD.is_file() else "", re.M):
     raise Stop("board")
   if not package_version("nvidia-l4t-core").startswith((SOURCE_L4T + "-", TARGET_L4T + "-")):
@@ -229,10 +589,7 @@ def check():
   # Finish anything an earlier interruption left behind before planning.
   if capture("dpkg", "--audit").stdout.strip() and capture("dpkg", "--configure", "-a", timeout=1800).returncode:
     raise Stop("packages")
-  # apt only warns about stale lists. Tell "no internet" from "no such release".
-  fetch(INSTALLER, 1 << 20)
-  if not run_apt(("apt-get", "-o", "DPkg::Lock::Timeout=600", "-o", "Acquire::Retries=3", "update"), "dlstatus"):
-    raise Stop("network")
+  network.online(update_lists)
   plan = capture(*upgrade("-s"))
   # A refused removal is an error too. Ask again without the guard for the log.
   if plan.returncode:
@@ -241,39 +598,41 @@ def check():
     check_plan(detail.stdout)
     raise Stop("plan")
   check_plan(plan.stdout)
-  # An "Assume-Yes" in apt.conf beats --assume-no, so switch it off too.
-  summary = capture(*upgrade("-o", "APT::Get::Assume-Yes=false", "--assume-no", "--download-only", apt=("apt-get",))).stdout
-  if shutil.disk_usage("/").free < needed_space(summary):
+  if shutil.disk_usage("/").free < needed_space(summary()):
     raise Stop("space")
 
 
-def fetch(url, limit):
+def fetch(url, limit, port=None):
+  proxy = f"http://127.0.0.1:{port}"
+  opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy} if port else {}))
   request = urllib.request.Request(url, headers={"User-Agent": "ssikssik-jetpack"})
   try:
-    with urllib.request.urlopen(request, timeout=30) as response:
-      if not response.url.startswith("https://"):
+    with opener.open(request, timeout=30 if port else 10) as response:
+      if url.startswith("https://") and not response.url.startswith("https://"):
         raise Stop("network")
       data = bytearray()
       while block := response.read(1 << 20):
         data += block
         if len(data) > limit:
           raise Stop("server")
+      if response.length:
+        raise http.client.IncompleteRead(bytes(data), response.length)
       return bytes(data)
-  except (OSError, urllib.error.URLError) as error:
-    log(f"download failed: {error}")
+  except (OSError, http.client.HTTPException) as error:
+    log(f"download failed: {url.split('/')[2]}: {error}")
     raise Stop("network") from error
 
 
-def download_server():
+def download_server(port=None):
   """Keep the matching server ready: the network may be gone after the reboot."""
-  script = fetch(INSTALLER, 1 << 20)
+  script = fetch(INSTALLER, 1 << 20, port)
   text = script.decode()
   version = re.findall(r"^readonly trt11_version=([0-9.]+-ssikssik-0\.[0-9.]+[a-z]?)$", text, re.M)
   digest = re.findall(r"^readonly trt11_sha256=([0-9a-f]{64})$", text, re.M)
   if len(version) != 1 or len(digest) != 1:
     raise Stop("server")
   name = f"jetlink-server-{version[0]}-linux-aarch64-trt11.tar.gz"
-  bundle = fetch(f"{RELEASES}/v{version[0]}/{name}", MAX_SERVER)
+  bundle = fetch(f"{RELEASES}/v{version[0]}/{name}", MAX_SERVER, port)
   if hashlib.sha256(bundle).hexdigest() != digest[0]:
     raise Stop("server")
   folder = STATE_DIR / "server"
@@ -320,6 +679,7 @@ def finish():
 
 
 def close(phase, **extra):
+  Network.done()
   save(phase, **extra)
   subprocess.run(["systemctl", "disable", UNIT], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
   if phase == "done":
@@ -332,6 +692,7 @@ def run():
   phase = state.get("phase")
   if phase not in ACTIVE:
     return
+  Network.done()
   boot = BOOT_ID.read_text().strip()
   try:
     if phase in ("reboot", "finish"):
@@ -351,11 +712,11 @@ def run():
     else:
       with awake():
         save("check")
-        check()
+        network = Network()
+        check(network)
         save("download")
-        download_server()
-        if not run_apt(upgrade("--download-only"), "dlstatus"):
-          raise Stop("network")
+        network.online(download, before=confirm_data)
+        network.done()
       save("ready")
       wait_parked()
       with awake():
@@ -376,11 +737,15 @@ def run():
 
 if __name__ == "__main__":
   os.umask(0o022)
-  if os.geteuid() != 0 or sys.argv[1:] not in (["run"], ["status"], ["start"]):
-    sys.exit("usage: ssikssik_jetpack.py run|status|start (as root)")
-  if sys.argv[1] == "run":
+  action = sys.argv[1] if len(sys.argv) == 2 else ""
+  if os.geteuid() != 0 or action not in ("run", "status", "start", "status-usb", "start-usb", "net"):
+    sys.exit("usage: ssikssik_jetpack.py run|status|start|status-usb|start-usb|net (as root)")
+  if action == "run":
     run()
+  elif action == "net":
+    touch_lease()
+    serve_net()
   else:
     # The comma sends these only while it is parked.
-    begin() if sys.argv[1] == "start" else touch_lease()
-    print(status(), flush=True)
+    begin() if action.startswith("start") else touch_lease()
+    print(status(usb=action.endswith("-usb")), flush=True)

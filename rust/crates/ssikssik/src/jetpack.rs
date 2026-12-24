@@ -9,14 +9,20 @@ pub const REQUEST_PATH: &str = "/dev/shm/ssikssik-jetpack-request";
 pub const RECORD: &str = "jetpack.json";
 pub const STATUS: &str = "start jetpack-status-1";
 pub const START: &str = "start jetpack-7.2.2-1";
+/// The same for a server that can download through the comma.
+pub const STATUS_USB: &str = "start jetpack-status-2";
+pub const START_USB: &str = "start jetpack-7.2.2-2";
 pub const TARGET: &str = "7.2.2";
 const TARGET_L4T: &str = "39.2.2";
 const REQUEST_NS: u64 = 600_000_000_000;
 /// Without news for this long the Jetson is no longer assumed to be busy.
 const STALE_S: u64 = 7200;
-const PHASES: [&str; 6] = ["check", "download", "ready", "install", "reboot", "finish"];
-const ERRORS: [&str; 9] = [
-    "board", "version", "space", "network", "plan", "packages", "server", "install", "internal",
+const PHASES: [&str; 7] = [
+    "check", "confirm", "download", "ready", "install", "reboot", "finish",
+];
+const ERRORS: [&str; 10] = [
+    "board", "version", "space", "network", "data", "plan", "packages", "server", "install",
+    "internal",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +31,10 @@ pub struct Report {
     pub phase: String,
     pub percent: u16,
     pub error: String,
+    /// The Jetson wants the comma's connection.
+    pub usb: bool,
+    /// Still to download, for the user's consent.
+    pub mb: u32,
 }
 
 fn release(l4t: &str) -> Option<&'static str> {
@@ -40,13 +50,20 @@ fn is_active(phase: &str) -> bool {
 }
 
 impl Report {
-    /// `jetpack <L4T> <phase> <permille> <reason>`.
+    /// `jetpack <L4T> <phase> <permille> <reason> [<usb|-> <MB>]`.
     pub fn parse(reply: &str) -> Option<Self> {
         let mut parts = reply.strip_prefix("jetpack ")?.split(' ');
         let (l4t, phase, permille, error) =
             (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
         let version =
             l4t == "-" || (l4t.len() <= 20 && l4t.bytes().all(|b| b.is_ascii_digit() || b == b'.'));
+        let (usb, mb) = match (parts.next(), parts.next()) {
+            (None, _) => (false, 0),
+            (Some(route), Some(mb)) if matches!(route, "usb" | "-") => {
+                (route == "usb", mb.parse().ok().filter(|v| *v <= 1_000_000)?)
+            }
+            _ => return None,
+        };
         if parts.next().is_some()
             || !version
             || !(is_active(phase) || matches!(phase, "idle" | "done" | "failed"))
@@ -58,6 +75,8 @@ impl Report {
             phase: phase.into(),
             percent: permille.parse::<u16>().ok().filter(|v| *v <= 1000)? / 10,
             error: if ERRORS.contains(&error) { error } else { "" }.into(),
+            usb,
+            mb,
         })
     }
 
@@ -67,6 +86,8 @@ impl Report {
             phase: "failed".into(),
             percent: 0,
             error: "internal".into(),
+            usb: false,
+            mb: 0,
         }
     }
 
@@ -75,7 +96,7 @@ impl Report {
     }
 
     pub fn record(&self, checked: u64) -> Value {
-        json!({"l4t": self.l4t, "phase": self.phase, "percent": self.percent, "error": self.error, "checked": checked})
+        json!({"l4t": self.l4t, "phase": self.phase, "percent": self.percent, "error": self.error, "mb": self.mb, "checked": checked})
     }
 }
 
@@ -125,10 +146,15 @@ pub fn clear_request(path: &Path) {
 /// The next packet after `report` answered `line`, or None to go on with the
 /// model. A press starts the work once: it never outlives another answer.
 pub fn next(line: &str, report: &Report, trt11: bool, requested: bool) -> Option<&'static str> {
-    if report.active() {
-        Some(STATUS)
+    let (status, start) = if matches!(line, STATUS_USB | START_USB) {
+        (STATUS_USB, START_USB)
     } else {
-        (line == STATUS && requested && !trt11).then_some(START)
+        (STATUS, START)
+    };
+    if report.active() {
+        Some(status)
+    } else {
+        (line == status && requested && !trt11).then_some(start)
     }
 }
 
@@ -164,7 +190,8 @@ pub fn view(record: &Value, server: &Value, requested: bool, now: u64) -> Option
         "target": TARGET,
         "percent": record["percent"],
         "error": record["error"],
-        "can_start": matches!(state, "available" | "failed" | "lost"),
+        "mb": record["mb"],
+        "can_start": matches!(state, "available" | "failed" | "lost") || (state == "confirm" && !requested),
     }))
 }
 
@@ -180,6 +207,9 @@ mod tests {
         let report = Report::parse("jetpack 39.2.1 failed 0 space").unwrap();
         assert!(!report.active() && report.error == "space");
         assert_eq!(Report::parse("jetpack - idle 0 other").unwrap().error, "");
+        let report = Report::parse("jetpack 39.2.1 confirm 0 - usb 2900").unwrap();
+        assert!(report.active() && report.usb && report.record(1)["mb"] == 2900);
+        assert!(!Report::parse("jetpack 39.2.1 check 0 - - 0").unwrap().usb);
         for bad in [
             "",
             "failed",
@@ -190,6 +220,10 @@ mod tests {
             "jetpack 39.2.1 idle x -",
             "jetpack 39.2.1 erase 0 -",
             "jetpack <b> idle 0 -",
+            "jetpack 39.2.1 confirm 0 - usb",
+            "jetpack 39.2.1 confirm 0 - lte 5",
+            "jetpack 39.2.1 confirm 0 - usb -5",
+            "jetpack 39.2.1 confirm 0 - usb 5 x",
         ] {
             assert_eq!(Report::parse(bad), None, "{bad}");
         }
@@ -208,6 +242,9 @@ mod tests {
         for line in [STATUS, START] {
             assert_eq!(next(line, &busy, false, true), Some(STATUS));
         }
+        assert_eq!(next(STATUS_USB, &idle, false, true), Some(START_USB));
+        assert_eq!(next(START_USB, &idle, false, true), None);
+        assert_eq!(next(START_USB, &busy, false, true), Some(STATUS_USB));
     }
 
     #[test]
@@ -231,6 +268,8 @@ mod tests {
                 phase: phase.into(),
                 percent: 7,
                 error: String::new(),
+                usb: false,
+                mb: 0,
             }
             .record(100)
         };
@@ -274,6 +313,10 @@ mod tests {
         for phase in PHASES {
             let running = record("39.2.1", phase);
             assert_eq!(state(&running, &server, true, 100), row(phase, false));
+            assert_eq!(
+                state(&running, &server, false, 100),
+                row(phase, phase == "confirm")
+            );
             assert_eq!(
                 state(&running, &server, false, 100 + STALE_S),
                 row("lost", true)
