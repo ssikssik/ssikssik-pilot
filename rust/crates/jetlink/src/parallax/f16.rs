@@ -44,27 +44,14 @@ pub fn f32_to_f16(x: f32) -> u16 {
 
 /// Convert IEEE 754 binary16 bits to binary32.
 #[must_use]
+#[inline]
 pub fn f16_to_f32(h: u16) -> f32 {
     let sign = u32::from(h & 0x8000) << 16;
-    let exp = u32::from((h >> 10) & 0x1f);
-    let mant = u32::from(h & 0x03ff);
-
-    if exp == 0 {
-        if mant == 0 {
-            return f32::from_bits(sign);
-        }
-        let shift = mant.leading_zeros() - 21;
-        let norm_mant = (mant << shift) & 0x03ff;
-        let f32_exp = (127 - 14 - shift) << 23;
-        return f32::from_bits(sign | f32_exp | (norm_mant << 13));
-    }
-    if exp == 31 {
-        if mant == 0 {
-            return f32::from_bits(sign | 0x7f80_0000);
-        }
-        return f32::from_bits(sign | 0x7fc0_0000 | (mant << 13));
-    }
-    f32::from_bits(sign | ((exp + 112) << 23) | (mant << 13))
+    let bits = u32::from(h & 0x7fff) << 13;
+    // Rebias by 2^112. This is exact and also normalizes subnormals.
+    let finite = (f32::from_bits(bits) * f32::from_bits(0x7780_0000)).to_bits();
+    let special = bits | 0x7f80_0000 | if bits > 0x0f80_0000 { 0x0040_0000 } else { 0 };
+    f32::from_bits(sign | if bits >= 0x0f80_0000 { special } else { finite })
 }
 
 /// Round a binary32 value through IEEE 754 binary16 and back to binary32.

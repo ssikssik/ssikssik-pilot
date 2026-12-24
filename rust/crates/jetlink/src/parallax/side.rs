@@ -1,6 +1,7 @@
 //! V4.2.14 side-strip encoder and geometry, matching heads/edge.py and heads/v4.py.
 use super::head::take_f32;
 use super::npz::NpyArray;
+use super::panel::add_scaled;
 use std::collections::HashMap;
 
 struct Layer {
@@ -91,33 +92,49 @@ fn conv_into<const IN: usize, const OUT: usize, const K: usize>(
                     if iy >= size {
                         continue;
                     }
-                    for kx in 0..K {
-                        let ix = (2 * x + kx).wrapping_sub(K / 2);
-                        if ix >= size {
-                            continue;
-                        }
-                        let start = ((side * size + iy) * size + ix) * IN;
-                        for c in 0..IN {
-                            let v = input[start + c];
-                            let w = ((ky * K + kx) * IN + c) * OUT;
-                            let weights = &layer.weights[w..w + OUT];
-                            for j in 0..OUT {
-                                acc[j] += v * weights[j];
-                            }
-                        }
-                    }
+                    // The taps inside the image are contiguous in both input and weights.
+                    let first = (K / 2).saturating_sub(2 * x);
+                    let end = K.min(size + K / 2 - 2 * x);
+                    let start = ((side * size + iy) * size + 2 * x + first - K / 2) * IN;
+                    acc = add_scaled(
+                        acc,
+                        &input[start..start + (end - first) * IN],
+                        &layer.weights[(ky * K + first) * IN * OUT..],
+                    );
                 }
-                for (v, b) in acc.into_iter().zip(&layer.bias) {
-                    let v = v + b;
-                    result.push(if activate {
-                        v * ((v * 0.5).tanh() + 1.) * 0.5
-                    } else {
-                        v
-                    });
+                for (v, b) in acc.iter_mut().zip(&layer.bias) {
+                    *v += b;
                 }
+                result.extend_from_slice(&acc);
             }
         }
     }
+    if activate {
+        for v in result.iter_mut() {
+            *v /= 1. + exp(-*v);
+        }
+    }
+}
+
+/// `e^x` without branches or calls, so whole feature maps are activated with SIMD.
+/// Within 2 ulp of the exact value for finite `x` in -87..=88. Beyond that the input is clamped.
+#[inline]
+fn exp(x: f32) -> f32 {
+    const ROUND: f32 = 12_582_912.; // 1.5 * 2^23 leaves the nearest integer in the low bits.
+    let x = x.clamp(-87., 88.);
+    let shifted = x * std::f32::consts::LOG2_E + ROUND;
+    let n = shifted - ROUND;
+    let r = x - n * 0.693_359_4 + n * 2.121_944_4e-4;
+    let p = 1. / 5040.;
+    let p = p * r + 1. / 720.;
+    let p = p * r + 1. / 120.;
+    let p = p * r + 1. / 24.;
+    let p = p * r + 1. / 6.;
+    let p = p * r + 0.5;
+    let p = p * r + 1.;
+    let p = p * r + 1.;
+    let exponent = shifted.to_bits().wrapping_sub(ROUND.to_bits());
+    p * f32::from_bits(exponent.wrapping_add(127) << 23)
 }
 
 pub(super) fn encode_into(
@@ -140,10 +157,19 @@ pub(super) fn encode_into(
                 .sum::<f64>() as f32
                 / 6399.;
             let scale = variance.sqrt() + 4.;
-            for (i, &v) in pixels.iter().enumerate() {
-                let col = if side == 0 { 79 - i % 80 } else { i % 80 };
-                scratch.input[2 * (side * 6400 + i / 80 * 80 + col) + t] =
-                    (f32::from(v) - mean) / scale;
+            let unit: [f32; 256] = std::array::from_fn(|v| (v as f32 - mean) / scale);
+            for (row, line) in pixels.chunks_exact(80).enumerate() {
+                let start = 2 * (side * 6400 + row * 80);
+                let target = scratch.input[start..start + 160].chunks_exact_mut(2);
+                if side == 0 {
+                    for (dst, &v) in target.rev().zip(line) {
+                        dst[t] = unit[usize::from(v)];
+                    }
+                } else {
+                    for (dst, &v) in target.zip(line) {
+                        dst[t] = unit[usize::from(v)];
+                    }
+                }
             }
         }
     }
@@ -205,6 +231,21 @@ pub fn cells(tokens: &[f32], slot: usize, delta: [f64; 4]) -> Result<Vec<[f32; 3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activation_matches_the_exact_curve() {
+        for i in -870_000..=880_000 {
+            let x = i as f32 * 1e-4;
+            let exact = f64::from(x).exp();
+            let relative = (f64::from(exp(x)) - exact).abs() / exact;
+            assert!(relative < 2.5e-7, "exp({x}) relative error {relative}");
+        }
+        for x in [-1e30_f32, -100., 100., 1e30] {
+            let y = x / (1. + exp(-x));
+            assert!((y - x.max(0.)).abs() <= x.abs() * 1e-30, "{x} -> {y}");
+        }
+    }
+
     #[test]
     fn side_tokens_and_cells_match_numpy_v4214() {
         let frames: Vec<u8> = (0..25600)

@@ -125,12 +125,17 @@ fn project(stats: &Stats, summary: &[f32; 512]) -> [f32; 64] {
         row[i] = ((f64::from(summary[i]) - stats.mean[i]) / stats.std[i]).clamp(-6.0, 6.0);
     }
     let mut out = [0.0_f32; 64];
-    for j in 0..64 {
-        let mut acc = 0.0_f64;
-        for i in 0..512 {
-            acc += row[i] * stats.proj[i * 64 + j];
+    // Same summation order per output, eight outputs side by side.
+    for (block, dst) in out.chunks_exact_mut(8).enumerate() {
+        let mut acc = [0.0_f64; 8];
+        for (&x, weights) in row.iter().zip(stats.proj.chunks_exact(64)) {
+            for (a, &w) in acc.iter_mut().zip(&weights[block * 8..block * 8 + 8]) {
+                *a += x * w;
+            }
         }
-        out[j] = acc.clamp(-6.0, 6.0) as f32;
+        for (d, a) in dst.iter_mut().zip(acc) {
+            *d = a.clamp(-6.0, 6.0) as f32;
+        }
     }
     out
 }

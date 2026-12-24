@@ -1,5 +1,8 @@
 //! Port of `openpilot/selfdrive/modeld/parallax/heads/v4.py` (V4.2.14).
-use super::npz::{NpyArray, NpyData};
+use super::{
+    npz::{NpyArray, NpyData},
+    panel::{add_scaled, Panels},
+};
 use std::collections::HashMap;
 
 const GEOMETRY_BYTES: &[u8] =
@@ -65,23 +68,21 @@ pub(super) const STRIDE: u64 = 8;
 const POSITIONS: usize = 32 * (1 + COUNT);
 
 pub(super) struct PastFrame {
-    tokens: Vec<[f32; 128]>,
-    spatial: Vec<[f32; 32]>,
+    /// 32 outputs over the 128 token components.
+    tokens: Panels,
+    /// `[32, 32]`, one row per token.
+    spatial: Vec<f32>,
 }
 
 /// Cache the two linear maps from the training store's half-precision PCA tokens.
 /// Each frame is projected once, regardless of how often it is recalled.
 struct PastTable {
     mean: [f32; 512],
-    proj: Vec<f32>,
-    q: Vec<f32>,
-    c: [f32; 512],
-    qs: Vec<[f32; 32]>,
+    proj: Panels,
+    /// 128 token queries followed by the constant offset.
+    query: Panels,
+    qs: Vec<f32>,
     cs: [f32; 32],
-}
-
-fn dot(x: &[f32], y: &[f32]) -> f32 {
-    x.iter().zip(y).map(|(a, b)| a * b).sum()
 }
 
 impl PastTable {
@@ -96,22 +97,26 @@ impl PastTable {
         {
             return Err("Unexpected Parallax memory layout".to_owned());
         }
-        let c = std::array::from_fn(|i| (mean[i] - grid_mean[i]) / grid_std[i]);
+        let c: [f32; 512] = std::array::from_fn(|i| (mean[i] - grid_mean[i]) / grid_std[i]);
         let mut cs = [0.; 32];
         spatial.apply_vec(&c, &mut cs);
         let mut q = vec![0.; 128 * 512];
-        let mut qs = vec![[0.; 32]; 128];
-        for (k, row) in q.chunks_exact_mut(512).enumerate() {
+        let mut qs = vec![0.; 128 * 32];
+        for (k, (row, qs)) in q
+            .chunks_exact_mut(512)
+            .zip(qs.chunks_exact_mut(32))
+            .enumerate()
+        {
             for i in 0..512 {
                 row[i] = proj[i * 128 + k] / grid_std[i];
             }
-            spatial.apply_vec(row, &mut qs[k]);
+            spatial.apply_vec(row, qs);
         }
+        q.extend_from_slice(&c);
         Ok(Self {
             mean,
-            proj,
-            q,
-            c,
+            proj: Panels::from_columns(128, 512, &proj),
+            query: Panels::from_rows(129, 512, &q),
             qs,
             cs,
         })
@@ -119,27 +124,23 @@ impl PastTable {
 
     fn frame(&self, grid: &[[f32; 512]; 32]) -> Result<PastFrame, String> {
         use super::f16::{f16_to_f32, f32_to_f16};
-        let mut tokens = vec![[0.; 128]; 32];
-        let mut spatial = vec![self.cs; 32];
-        for ((row, token), out) in grid.iter().zip(&mut tokens).zip(&mut spatial) {
-            for ((&v, &mean), basis) in row.iter().zip(&self.mean).zip(self.proj.chunks_exact(128))
-            {
-                let x = v - mean;
-                for (dst, &a) in token.iter_mut().zip(basis) {
-                    *dst += x * a;
-                }
-            }
-            for (t, basis) in token.iter_mut().zip(&self.qs) {
+        let mut tokens = vec![0.; 32 * 128];
+        let mut spatial = Vec::with_capacity(32 * 32);
+        for (row, token) in grid.iter().zip(tokens.chunks_exact_mut(128)) {
+            let x: [f32; 512] = std::array::from_fn(|i| row[i] - self.mean[i]);
+            self.proj.apply(&x, token);
+            for t in token.iter_mut() {
                 *t = f16_to_f32(f32_to_f16(*t));
                 if !t.is_finite() {
                     return Err("Invalid Parallax visual memory".to_owned());
                 }
-                for (dst, &a) in out.iter_mut().zip(basis) {
-                    *dst += *t * a;
-                }
             }
+            spatial.extend_from_slice(&add_scaled(self.cs, token, &self.qs));
         }
-        Ok(PastFrame { tokens, spatial })
+        Ok(PastFrame {
+            tokens: Panels::from_rows(32, 128, &tokens),
+            spatial,
+        })
     }
 }
 
@@ -150,8 +151,7 @@ pub(super) fn past_frame(grid: &[[f32; 512]; 32]) -> Result<PastFrame, String> {
 pub struct Linear {
     pub out_dim: usize,
     pub in_dim: usize,
-    /// Row-major `[out_dim, in_dim]`, matching PyTorch/NPZ layout without transpose.
-    pub weight: Vec<f32>,
+    weight: Panels,
     pub bias: Option<Vec<f32>>,
 }
 
@@ -159,16 +159,11 @@ impl Linear {
     pub(super) fn apply_vec(&self, input: &[f32], out: &mut [f32]) {
         debug_assert_eq!(input.len(), self.in_dim);
         debug_assert_eq!(out.len(), self.out_dim);
-        for (o, dst) in out.iter_mut().enumerate() {
-            let row = &self.weight[o * self.in_dim..(o + 1) * self.in_dim];
-            let mut acc = 0.0_f32;
-            for (&x, &w) in input.iter().zip(row) {
-                acc += x * w;
+        self.weight.apply(input, out);
+        if let Some(bias) = &self.bias {
+            for (dst, &b) in out.iter_mut().zip(bias) {
+                *dst += b;
             }
-            if let Some(bias) = &self.bias {
-                acc += bias[o];
-            }
-            *dst = acc;
         }
     }
 
@@ -224,10 +219,10 @@ pub struct OccWeights {
     pub std: [f32; 4],
     pub center: [f32; 512],
     pub scale: [f32; 512],
-    pub w1: Vec<f32>, // [512, 24]
+    pub(super) w1: Panels, // 512 -> 24
     pub b1: [f32; 24],
     pub position: Vec<f32>, // [32, 24]
-    pub w2: Vec<f32>,       // [24, 11]
+    pub(super) w2: Panels,  // 24 -> 11
     pub b2: [f32; 11],
     pub bias: Vec<f32>, // [32, 9]
     pub bins: [f32; 9],
@@ -271,7 +266,8 @@ pub struct Weights {
     lead: AuxHead,
     blink: AuxHead,
     reverse: AuxHead,
-    read_score: Linear,
+    read_score: Vec<f32>, // [4, 36]
+    read_bias: [f32; 4],
     read_where: Vec<f32>,
     read_norm: LayerNorm,
     read_out: Linear,
@@ -325,7 +321,7 @@ pub(super) fn take_linear(
     Ok(Linear {
         out_dim,
         in_dim,
-        weight,
+        weight: Panels::from_rows(out_dim, in_dim, &weight),
         bias,
     })
 }
@@ -392,7 +388,10 @@ pub(super) fn load_weights_from_map(map: &HashMap<String, NpyArray>) -> Result<W
         lead: AuxHead::load(map, "lead", 256, 75)?,
         blink: AuxHead::load(map, "blink", 128, 12)?,
         reverse: AuxHead::load(map, "reverse", 64, 6)?,
-        read_score: take_linear(map, "read_score", 4, 36, true)?,
+        read_score: take_f32(map, "read_score.weight", &[1, 4, 36])?,
+        read_bias: take_f32(map, "read_score.bias", &[1, 4])?
+            .try_into()
+            .map_err(|_| "invalid length for read_score.bias".to_owned())?,
         read_where: take_f32(map, "read_where", &[1, 4, 8, 178])?,
         read_norm: take_norm(map, "read_out.0", 252)?,
         read_out: take_linear(map, "read_out.2", MOTION_DIM, 252, false)?,
@@ -426,10 +425,10 @@ pub(super) fn load_weights_from_map(map: &HashMap<String, NpyArray>) -> Result<W
             std: take_fixed::<4>(&geometry, "occ.std")?,
             center: take_fixed::<512>(&geometry, "occ.center")?,
             scale: take_fixed::<512>(&geometry, "occ.scale")?,
-            w1: take_f32(&geometry, "occ.w1", &[512, 24])?,
+            w1: Panels::from_columns(24, 512, &take_f32(&geometry, "occ.w1", &[512, 24])?),
             b1: take_fixed::<24>(&geometry, "occ.b1")?,
             position: take_f32(&geometry, "occ.position", &[32, 24])?,
-            w2: take_f32(&geometry, "occ.w2", &[24, 11])?,
+            w2: Panels::from_columns(11, 24, &take_f32(&geometry, "occ.w2", &[24, 11])?),
             b2: take_fixed::<11>(&geometry, "occ.b2")?,
             bias: take_f32(&geometry, "occ.bias", &[32, 9])?,
             bins: take_fixed::<9>(&geometry, "occ.bins")?,
@@ -692,42 +691,38 @@ impl Head {
 
         let inv_sqrt_512 = 1.0_f32 / (512.0_f32).sqrt();
         let mut attended_grid = [0.0_f32; 8 * 512];
+        let grid = Panels::from_rows(32, 512, inputs.grid.as_flattened());
         for head in 0..8 {
             let c_row = &content[head * 512..(head + 1) * 512];
             let p_row = &pos_scores[head * POSITIONS..(head + 1) * POSITIONS];
             let mut scores = [f32::NEG_INFINITY; POSITIONS];
+            let mut dots = [0.0_f32; 32];
+            grid.apply(c_row, &mut dots);
             for g in 0..32 {
-                let mut dot = 0.0_f32;
-                for (&cv, &gv) in c_row.iter().zip(&inputs.grid[g]) {
-                    dot += cv * gv;
-                }
-                scores[g] = dot * inv_sqrt_512 + p_row[g];
+                scores[g] = dots[g] * inv_sqrt_512 + p_row[g];
             }
             if let Some(ctx) = context {
-                let table = &self.w.past;
-                let offset = dot(c_row, &table.c);
-                let query: [f32; 128] =
-                    std::array::from_fn(|i| dot(c_row, &table.q[i * 512..(i + 1) * 512]));
+                let mut query = [0.0_f32; 129];
+                self.w.past.query.apply(c_row, &mut query);
+                let offset = query[128];
                 for (slot, frame) in ctx.past.iter().enumerate() {
                     let Some(frame) = frame else { continue };
-                    for (g, token) in frame.tokens.iter().enumerate() {
+                    frame.tokens.apply(&query[..128], &mut dots);
+                    for (g, &dot) in dots.iter().enumerate() {
                         let i = (1 + slot) * 32 + g;
-                        scores[i] = (dot(&query, token) + offset) * inv_sqrt_512 + p_row[i];
+                        scores[i] = (dot + offset) * inv_sqrt_512 + p_row[i];
                     }
                 }
             }
             softmax_in_place(&mut scores);
             if let Some(ctx) = context {
-                let out = &mut recalled[head * 32..(head + 1) * 32];
+                let mut out = [0.0_f32; 32];
                 for (slot, frame) in ctx.past.iter().enumerate() {
                     let Some(frame) = frame else { continue };
-                    for (g, values) in frame.spatial.iter().enumerate() {
-                        let weight = scores[(1 + slot) * 32 + g];
-                        for (dst, &v) in out.iter_mut().zip(values) {
-                            *dst += weight * v;
-                        }
-                    }
+                    let first = (1 + slot) * 32;
+                    out = add_scaled(out, &scores[first..first + 32], &frame.spatial);
                 }
+                recalled[head * 32..(head + 1) * 32].copy_from_slice(&out);
             }
             let dst = &mut attended_grid[head * 512..(head + 1) * 512];
             for g in 0..32 {
@@ -800,7 +795,7 @@ impl Head {
         // precisely the available Big and side-view cells.
         // Keep original slot indices for read_where even when history has gaps.
         let mut spatial = Vec::with_capacity(8 * 178);
-        let mut saliency: [Vec<f32>; 4] = std::array::from_fn(|_| Vec::with_capacity(8 * 178));
+        let mut places = Vec::with_capacity(8 * 178);
         let mut read = [0f32; 252];
         read[144..].fill(f32::NEG_INFINITY);
         for (slot, extra) in edges.iter().enumerate() {
@@ -811,12 +806,8 @@ impl Head {
                 return Err("invalid Parallax side cell count".into());
             }
             for (pos, cell) in inputs.cells[slot].iter().chain(extra).enumerate() {
-                spatial.push(cell);
-                let mut logits = [0.; 4];
-                self.w.read_score.apply_vec(cell, &mut logits);
-                for (h, scores) in saliency.iter_mut().enumerate() {
-                    scores.push((logits[h] + self.w.read_where[(h * 8 + slot) * 178 + pos]) * 4.);
-                }
+                spatial.push(*cell);
+                places.push(slot * 178 + pos);
                 if slot < 2 {
                     let group = match pos {
                         0..=127 => 0,
@@ -834,13 +825,20 @@ impl Head {
                 *x = 0.;
             }
         }
-        for (h, scores) in saliency.iter_mut().enumerate() {
-            softmax_in_place(scores);
-            for (&a, &cell) in scores.iter().zip(&spatial) {
-                for (dst, x) in read[h * 36..].iter_mut().zip(cell) {
-                    *dst += a * x;
-                }
+        let cells = Panels::from_rows(spatial.len(), 36, spatial.as_flattened());
+        let mut scores = vec![0.0_f32; spatial.len()];
+        for (h, row) in self.w.read_score.chunks_exact(36).enumerate() {
+            cells.apply(row, &mut scores);
+            for (score, place) in scores.iter_mut().zip(&places) {
+                *score =
+                    (*score + self.w.read_bias[h] + self.w.read_where[h * 8 * 178 + place]) * 4.;
             }
+            softmax_in_place(&mut scores);
+            read[h * 36..(h + 1) * 36].copy_from_slice(&add_scaled(
+                [0.0_f32; 36],
+                &scores,
+                spatial.as_flattened(),
+            ));
         }
         let mut unit = [0.; 252];
         self.w.read_norm.apply_vec(&read, &mut unit);
@@ -850,7 +848,6 @@ impl Head {
             *value += term;
         }
         let (mut features, mut out) = self.decode(&root, &signal);
-        let mut scores = vec![0.0_f32; spatial.len()];
         for _ in 0..2 {
             let mut q_norm = [0.0_f32; FEATURES];
             self.w.query_0.apply_vec(&features, &mut q_norm);
@@ -868,16 +865,16 @@ impl Head {
             let mut view = [0.0_f32; 144];
             for r in 0..4 {
                 let ray = &rays[r * 36..(r + 1) * 36];
-                for (score, &cell) in scores.iter_mut().zip(&spatial) {
-                    *score = ray.iter().zip(cell).map(|(a, b)| a * b).sum::<f32>() / 6.;
+                cells.apply(ray, &mut scores);
+                for score in &mut scores {
+                    *score /= 6.;
                 }
                 softmax_in_place(&mut scores);
-                let dst = &mut view[r * 36..(r + 1) * 36];
-                for (&a, &cell) in scores.iter().zip(&spatial) {
-                    for (d, &cv) in dst.iter_mut().zip(cell) {
-                        *d += a * cv;
-                    }
-                }
+                view[r * 36..(r + 1) * 36].copy_from_slice(&add_scaled(
+                    [0.0_f32; 36],
+                    &scores,
+                    spatial.as_flattened(),
+                ));
             }
             let mut mix = [0.0_f32; MOTION_DIM];
             self.w.mix_1.apply_vec(&view, &mut mix);

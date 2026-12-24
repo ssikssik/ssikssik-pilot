@@ -8,6 +8,7 @@ pub mod f16;
 pub mod geometry;
 pub mod head;
 pub mod npz;
+mod panel;
 pub mod runner;
 mod side;
 

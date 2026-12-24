@@ -56,23 +56,14 @@ pub fn from_grid(raw_grid: &[[f32; 512]; 32]) -> Result<[[f32; 4]; 32], String> 
         for c in 0..512 {
             z[c] = ((raw_grid[r][c] - occ.center[c]) / occ.scale[c]).clamp(-5.0, 5.0);
         }
-        let mut y = [0.0_f32; 24];
-        for h in 0..24 {
-            let mut acc = occ.b1[h] + occ.position[r * 24 + h];
-            for c in 0..512 {
-                acc += z[c] * occ.w1[c * 24 + h];
-            }
+        let mut y: [f32; 24] = std::array::from_fn(|h| occ.b1[h] + occ.position[r * 24 + h]);
+        occ.w1.accumulate(&z, &mut y);
+        for acc in &mut y {
             let sig = 1.0 / (1.0 + (-acc.clamp(-80.0, 80.0)).exp());
-            y[h] = acc * sig;
+            *acc *= sig;
         }
-        let mut raw = [0.0_f32; 11];
-        for o in 0..11 {
-            let mut acc = occ.b2[o];
-            for h in 0..24 {
-                acc += y[h] * occ.w2[h * 11 + o];
-            }
-            raw[o] = acc;
-        }
+        let mut raw = occ.b2;
+        occ.w2.accumulate(&y, &mut raw);
         let mut scores = [0.0_f32; 9];
         let mut max_s = f32::NEG_INFINITY;
         for k in 0..9 {
