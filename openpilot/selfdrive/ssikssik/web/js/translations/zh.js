@@ -1865,6 +1865,7 @@ window.SsikssikTranslations.register("zh", {
     egpu_model_jetpack_lost_hint: "请检查 Jetson 的电源和 USB 连接。",
     egpu_model_jetpack_update: "更新到 {target}",
     egpu_model_jetpack_use_lte: "用 LTE 下载 {size}",
+    egpu_model_jetpack_cancel: "不下载",
     egpu_model_jetpack_title: "JetPack 更新",
     egpu_model_jetpack_confirm: "要将 Jetson 更新到 JetPack {target} 吗？\n\n• 这是实验功能。失败时可能需要用电脑重新安装 Jetson。\n• 无法从 comma 恢复到之前的版本。\n• 请保持 P 挡，不要断开 Jetson 的电源和 USB。\n• Jetson 无法联网时使用 comma 的网络。若为 LTE，会显示下载大小并再次询问。\n• 将下载约 3 GB，Jetson 会重启。至少需要 10GB 可用空间。\n• 完成后会重新生成模型引擎。",
     egpu_model_jetpack_error_board: "不支持此 Jetson 主板。",

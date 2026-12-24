@@ -367,7 +367,7 @@ The **JetPack** row in the model window updates the Jetson from JetPack 7.2.1 to
 From server 0.9.6, a Jetson that cannot reach the update servers **downloads through the comma's internet over USB**.
 
 - On Wi-Fi, the comma starts automatically.
-- On LTE, the size is shown and the update waits. Press **Download over LTE** to continue. It is cancelled after 10 minutes without a press. Package lists of a few tens of MB are downloaded first to calculate the size.
+- On LTE, the size is shown and the update waits. Press **Download over LTE** to continue. Press **Don't download** to stop without using LTE. You can press the update button again later. It is also cancelled after 10 minutes without a press. Package lists of a few tens of MB are downloaded first to calculate the size.
 - Stay in Park while the comma's internet is used. Driving off pauses the download until the next stop. After more than 10 minutes away it is cancelled. Pressing the button again continues with the files already received.
 - Only the GitHub, NVIDIA and Ubuntu update servers can be reached. Other Jetson traffic never uses this connection.
 

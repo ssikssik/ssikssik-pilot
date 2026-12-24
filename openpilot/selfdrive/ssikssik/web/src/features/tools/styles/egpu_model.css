@@ -223,6 +223,10 @@
 #jetpackVersion:is([data-state="failed"], [data-state="lost"]) #jetpackVersionState { color: var(--md-danger); }
 #jetpackVersionDetail:empty { display: none; }
 #btnJetpackUpdate:not([hidden]) { margin-top: 10px; }
+/* The question about mobile data: two wide buttons, one above the other. */
+#pageTools #jetpackVersion:has(#btnJetpackCancel:not([hidden])) .smallBtn { display: block; width: 100%; min-height: 44px; }
+#pageTools #jetpackVersion:has(#btnJetpackCancel:not([hidden])) #btnJetpackUpdate { background: var(--tl-accent); color: var(--md-on-primary); }
+#pageTools #btnJetpackCancel:not([hidden]) { margin-top: 8px; }
 #jetlinkStats:not([hidden]) {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(68px, 1fr));

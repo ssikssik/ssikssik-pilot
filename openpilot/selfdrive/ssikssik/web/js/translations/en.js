@@ -313,6 +313,7 @@ window.SsikssikTranslations.register("en", {
     egpu_model_jetpack_lost_hint: "Check the Jetson's power and USB connection.",
     egpu_model_jetpack_update: "Update to {target}",
     egpu_model_jetpack_use_lte: "Download {size} over LTE",
+    egpu_model_jetpack_cancel: "Don't download",
     egpu_model_jetpack_title: "JetPack update",
     egpu_model_jetpack_confirm: "Update the Jetson to JetPack {target}?\n\n• This is experimental. If it fails, you may need a PC to reinstall the Jetson.\n• The comma cannot go back to the previous version.\n• Stay in Park. Keep the Jetson powered and its USB connected.\n• If the Jetson is offline, the comma's internet is used. On LTE you see the size and are asked again.\n• About 3 GB is downloaded and the Jetson restarts. At least 10 GB must be free.\n• Model engines are built again afterwards.",
     egpu_model_jetpack_error_board: "This Jetson board is not supported.",

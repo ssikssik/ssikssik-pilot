@@ -193,13 +193,15 @@ fn jetpack_view(server: &Path) -> Option<serde_json::Value> {
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_secs();
+    let record = read_record(&server.with_file_name(jetpack::RECORD));
     jetpack::view(
-        &read_record(&server.with_file_name(jetpack::RECORD)),
+        &record,
         &read_record(server),
         jetpack::requested(
             Path::new(jetpack::REQUEST_PATH),
             openpilot_jetlink::now_ns(),
         ),
+        jetpack::declined(server, &record),
         now,
     )
 }
@@ -209,8 +211,10 @@ fn request_jetpack(
     p: &openpilot_params::Params,
     parked: bool,
     view: Option<serde_json::Value>,
+    server: &Path,
     path: &Path,
 ) -> Result<(), String> {
+    use openpilot_ssikssik::jetpack;
     let enabled = p
         .get_bool(openpilot_ssikssik::USB)
         .map_err(|e| e.to_string())?;
@@ -219,11 +223,20 @@ fn request_jetpack(
     if !enabled || !(offroad || parked) {
         return Err("park before upgrading JetPack".into());
     }
-    if view.is_none_or(|view| view["can_start"] != true) {
+    let Some(view) = view.filter(|view| view["can_start"] == true) else {
         return Err("JetPack upgrade is not available".into());
+    };
+    jetpack::decline(server, false).map_err(|e| e.to_string())?;
+    let cellular = view["state"] == "confirm";
+    jetpack::request(path, openpilot_jetlink::now_ns(), cellular).map_err(|e| e.to_string())
+}
+
+/// Allowed while driving too: it only stops something.
+fn cancel_jetpack(view: Option<serde_json::Value>, server: &Path) -> Result<(), String> {
+    if view.is_none_or(|view| view["can_cancel"] != true) {
+        return Err("JetPack upgrade cannot be cancelled now".into());
     }
-    openpilot_ssikssik::jetpack::request(path, openpilot_jetlink::now_ns())
-        .map_err(|e| e.to_string())
+    openpilot_ssikssik::jetpack::decline(server, true).map_err(|e| e.to_string())
 }
 
 fn add_server_version(value: &mut serde_json::Value, path: Option<&Path>) {
@@ -431,18 +444,20 @@ fn handle_action_with(
     }
     let key = body["model"].as_str().unwrap_or_default();
     let params_opt = params.ok();
-    if body["action"] == "jetpack" {
+    if body["action"] == "jetpack" || body["action"] == "jetpack_cancel" {
         if key != openpilot_ssikssik::jetpack::TARGET {
             return Err("unknown JetPack version".into());
         }
         let p = params.map_err(str::to_owned)?;
-        request_jetpack(
-            p,
-            parked,
-            server_version_path().as_deref().and_then(jetpack_view),
-            Path::new(openpilot_ssikssik::jetpack::REQUEST_PATH),
-        )?;
-        request_park_service(parked, park_request_path);
+        let server = server_version_path().ok_or("Jetson has not connected")?;
+        let view = jetpack_view(&server);
+        if body["action"] == "jetpack_cancel" {
+            cancel_jetpack(view, &server)?;
+        } else {
+            let request = Path::new(openpilot_ssikssik::jetpack::REQUEST_PATH);
+            request_jetpack(p, parked, view, &server, request)?;
+            request_park_service(parked, park_request_path);
+        }
         return Ok(serde_json::json!({
             "ok": true,
             "library": status_with_parked(library, repository, Some(p), parked),
@@ -765,23 +780,34 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let params = openpilot_params::Params::open(temp.path(), "d").unwrap();
         let path = temp.path().join("request");
-        let ready = || Some(serde_json::json!({"can_start": true}));
+        let server = temp.path().join("server-version.json");
+        let ready = || Some(serde_json::json!({"state": "available", "can_start": true}));
         params.put_bool("IsOffroad", false).unwrap();
         params.put_bool("IsOnroad", true).unwrap();
         params.put_bool(openpilot_ssikssik::USB, false).unwrap();
-        assert!(request_jetpack(&params, true, ready(), &path).is_err());
+        assert!(request_jetpack(&params, true, ready(), &server, &path).is_err());
         params.put_bool(openpilot_ssikssik::USB, true).unwrap();
-        assert!(request_jetpack(&params, false, ready(), &path).is_err());
-        assert!(request_jetpack(&params, true, None, &path).is_err());
+        assert!(request_jetpack(&params, false, ready(), &server, &path).is_err());
+        assert!(request_jetpack(&params, true, None, &server, &path).is_err());
         let busy = Some(serde_json::json!({"can_start": false}));
-        assert!(request_jetpack(&params, true, busy, &path).is_err());
+        assert!(request_jetpack(&params, true, busy, &server, &path).is_err());
         assert!(!path.exists());
-        request_jetpack(&params, true, ready(), &path).unwrap();
+        request_jetpack(&params, true, ready(), &server, &path).unwrap();
         let now = openpilot_jetlink::now_ns();
-        assert!(openpilot_ssikssik::jetpack::requested(&path, now));
+        use openpilot_ssikssik::jetpack;
+        assert!(jetpack::requested(&path, now) && !jetpack::accepted_cellular(&path, now));
+        let record = serde_json::json!({"phase": "confirm"});
+        let ask = || Some(serde_json::json!({"state": "confirm", "can_start": true, "can_cancel": true}));
+        assert!(cancel_jetpack(ready(), &server).is_err());
+        assert!(!jetpack::declined(&server, &record));
+        cancel_jetpack(ask(), &server).unwrap();
+        assert!(jetpack::declined(&server, &record));
+        request_jetpack(&params, true, ask(), &server, &path).unwrap();
+        assert!(jetpack::accepted_cellular(&path, openpilot_jetlink::now_ns()));
+        assert!(!jetpack::declined(&server, &record));
         params.put_bool("IsOffroad", true).unwrap();
         params.put_bool("IsOnroad", false).unwrap();
-        request_jetpack(&params, false, ready(), &path).unwrap();
+        request_jetpack(&params, false, ready(), &server, &path).unwrap();
     }
 
     #[test]

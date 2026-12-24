@@ -75,7 +75,7 @@ impl<T: Transport> Client<T> {
             server["version"]
                 .as_str()
                 .is_some_and(jetson_version::jetpack)
-                && (jetpack::active(&record)
+                && ((jetpack::active(&record) && !jetpack::declined(&path, &record))
                     || jetpack::requested(Path::new(jetpack::REQUEST_PATH), now))
         });
         let wait = if due { RECONNECT_NS } else { CHECK_NS };
@@ -126,7 +126,12 @@ impl<T: Transport> Client<T> {
                 line = start;
                 continue;
             }
-            // A press during "confirm" is the consent. The relay takes it.
+            if !requested && jetpack::declined(&path, &record) {
+                // Drive on: the Jetson only waits, and gives up by itself.
+                ACTIVE_AT.store(0, Ordering::Release);
+                return Ok(());
+            }
+            // A press during "confirm" can be the consent. The relay takes it.
             if report.phase != "confirm" {
                 jetpack::clear_request(request);
             }
@@ -184,13 +189,16 @@ impl<T: Transport> Client<T> {
             if !report.usb {
                 return Ok(());
             }
+            if jetpack::declined(path, record) {
+                return Ok(());
+            }
             let cellular = relay::cellular();
             if report.phase == "confirm" {
-                let pressed = jetpack::requested(request, crate::now_ns());
-                if pressed {
-                    jetpack::clear_request(request);
+                if jetpack::accepted_cellular(request, crate::now_ns()) {
                     CELLULAR_OK.store(true, Ordering::Release);
                 }
+                // A plain start only opens the question again.
+                jetpack::clear_request(request);
                 if !cellular || CELLULAR_OK.load(Ordering::Acquire) {
                     self.update_packet("approve")?;
                 }

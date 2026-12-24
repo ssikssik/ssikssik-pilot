@@ -127,6 +127,7 @@ const FALLBACK_STRINGS = {
   jetpack_lost_hint: "Check the Jetson's power and USB connection.",
   jetpack_update: "Update to {target}",
   jetpack_use_lte: "Download {size} over LTE",
+  jetpack_cancel: "Don't download",
   jetpack_title: "JetPack update",
   jetpack_confirm: "Update the Jetson to JetPack {target}?\n\n\u2022 This is experimental. If it fails, you may need a PC to reinstall the Jetson.\n\u2022 The comma cannot go back to the previous version.\n\u2022 Stay in Park. Keep the Jetson powered and its USB connected.\n\u2022 If the Jetson is offline, the comma's internet is used. On LTE you see the size and are asked again.\n\u2022 About 3 GB is downloaded and the Jetson restarts. At least 10 GB must be free.\n\u2022 Model engines are built again afterwards.",
   jetpack_error_board: "This Jetson board is not supported.",
@@ -324,6 +325,25 @@ function renderJetpack(jetpack) {
   button.hidden = !jetpack.can_start;
   button.disabled = jetpackPending;
   button.textContent = state === "confirm" ? t("jetpack_use_lte").replace("{size}", size) : t("jetpack_update").replace("{target}", target);
+  const cancel = document.getElementById("btnJetpackCancel");
+  cancel.hidden = !jetpack.can_cancel;
+  cancel.disabled = jetpackPending;
+  cancel.textContent = t("jetpack_cancel");
+}
+
+async function cancelJetpack() {
+  const jetpack = lastStatus?.library?.orin_jetpack;
+  if (jetpackPending || !jetpack?.can_cancel) return;
+  jetpackPending = true;
+  render();
+  try {
+    await postJson("/api/egpu/model/library", { action: "jetpack_cancel", model: jetpack.target });
+  } catch (error) {
+    if (typeof showAppToast === "function") showAppToast(`${t("error")}: ${error?.message || error}`, { tone: "error" });
+  } finally {
+    jetpackPending = false;
+    await refresh();
+  }
 }
 
 async function requestJetpack() {
@@ -568,6 +588,7 @@ function init() {
   if (jetpack && jetpack.dataset.bound !== "1") {
     jetpack.dataset.bound = "1";
     jetpack.addEventListener("click", requestJetpack);
+    document.getElementById("btnJetpackCancel").addEventListener("click", cancelJetpack);
   }
   if (!pollTimer) refresh();
 }

@@ -406,8 +406,13 @@ test("JetPack row offers the upgrade once and explains every step in each langua
   render({ state: "confirm", mb: 127, can_start: true });
   assert.equal(text("btnJetpackUpdate"), "Download 127MB over LTE");
   assert.equal(elements.get("jetpackVersion").dataset.state, "pending");
+  assert.equal(elements.get("btnJetpackCancel").hidden, true);
+  render({ state: "confirm", mb: 127, can_start: true, can_cancel: true });
+  assert.equal(elements.get("btnJetpackCancel").hidden, false);
+  assert.equal(text("btnJetpackCancel"), "Don't download");
   render({ state: "confirm", mb: 127 });
   assert.equal(elements.get("btnJetpackUpdate").hidden, true);
+  assert.equal(elements.get("btnJetpackCancel").hidden, true);
   render({ state: "reboot", percent: 100 });
   assert.equal(elements.get("jetpackVersionProgress").hidden, true);
   render({ state: "failed", error: "<unknown>", can_start: true });

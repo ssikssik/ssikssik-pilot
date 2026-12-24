@@ -7,6 +7,9 @@ use std::{fs, path::Path};
 pub const REQUEST_PATH: &str = "/dev/shm/ssikssik-jetpack-request";
 /// Next to server-version.json.
 pub const RECORD: &str = "jetpack.json";
+/// Next to the record: the user declined the cellular download. The Jetson
+/// gives up by itself after ten minutes without the consent.
+const DECLINED: &str = "jetpack-declined";
 pub const STATUS: &str = "start jetpack-status-1";
 pub const START: &str = "start jetpack-7.2.2-1";
 /// The same for a server that can download through the comma.
@@ -124,17 +127,44 @@ fn fresh(record: &Value, now: u64) -> bool {
         .is_some_and(|at| now.abs_diff(at) < STALE_S)
 }
 
-/// `now_ns` is the monotonic clock both processes share.
-pub fn request(path: &Path, now_ns: u64) -> std::io::Result<()> {
+/// The open question was answered with no. Only a new press asks again.
+pub fn declined(path: &Path, record: &Value) -> bool {
+    (record["phase"] == "confirm" || (record["phase"] == "failed" && record["error"] == "data"))
+        && path.with_file_name(DECLINED).exists()
+}
+
+/// `path` is the record or a file next to it.
+pub fn decline(path: &Path, declined: bool) -> std::io::Result<()> {
+    let path = path.with_file_name(DECLINED);
+    if declined {
+        return fs::write(path, "");
+    }
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// `now_ns` is the monotonic clock both processes share. Only `cellular`
+/// agrees to the download over the comma's mobile data.
+pub fn request(path: &Path, now_ns: u64, cellular: bool) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
-    fs::write(&tmp, now_ns.to_string())?;
+    fs::write(
+        &tmp,
+        format!("{now_ns}{}", if cellular { " cellular" } else { "" }),
+    )?;
     fs::rename(tmp, path)
+}
+
+pub fn accepted_cellular(path: &Path, now_ns: u64) -> bool {
+    requested(path, now_ns)
+        && fs::read_to_string(path).is_ok_and(|text| text.ends_with(" cellular"))
 }
 
 pub fn requested(path: &Path, now_ns: u64) -> bool {
     fs::read_to_string(path)
         .ok()
-        .and_then(|text| text.trim().parse::<u64>().ok())
+        .and_then(|text| text.split(' ').next()?.trim().parse::<u64>().ok())
         .and_then(|at| now_ns.checked_sub(at))
         .is_some_and(|age| age < REQUEST_NS)
 }
@@ -159,13 +189,19 @@ pub fn next(line: &str, report: &Report, trt11: bool, requested: bool) -> Option
 }
 
 /// What the web shows below the server version. `server` is server-version.json.
-pub fn view(record: &Value, server: &Value, requested: bool, now: u64) -> Option<Value> {
+pub fn view(
+    record: &Value,
+    server: &Value,
+    requested: bool,
+    declined: bool,
+    now: u64,
+) -> Option<Value> {
     let trt11 = server["trt11"] == true;
     if !jetson_version::jetpack(server["version"].as_str()?) {
         return None;
     }
     let version = release(record["l4t"].as_str().unwrap_or_default());
-    let running = active(record);
+    let running = active(record) && !declined;
     let state = if running && fresh(record, now) {
         record["phase"].as_str()?
     } else if trt11 {
@@ -176,7 +212,7 @@ pub fn view(record: &Value, server: &Value, requested: bool, now: u64) -> Option
         "requested"
     } else if running {
         "lost"
-    } else if record["phase"] == "failed" {
+    } else if record["phase"] == "failed" && !declined {
         "failed"
     } else if version.is_some() {
         "available"
@@ -192,6 +228,7 @@ pub fn view(record: &Value, server: &Value, requested: bool, now: u64) -> Option
         "error": record["error"],
         "mb": record["mb"],
         "can_start": matches!(state, "available" | "failed" | "lost") || (state == "confirm" && !requested),
+        "can_cancel": state == "confirm" && !requested,
     }))
 }
 
@@ -252,11 +289,52 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("request");
         assert!(!requested(&path, 5));
-        request(&path, 1000).unwrap();
+        request(&path, 1000, false).unwrap();
+        assert!(!accepted_cellular(&path, 1000));
         assert!(requested(&path, 1000) && requested(&path, 999 + REQUEST_NS));
         assert!(!requested(&path, 1000 + REQUEST_NS) && !requested(&path, 999));
+        request(&path, 1000, true).unwrap();
+        assert!(requested(&path, 1000) && accepted_cellular(&path, 1000));
+        assert!(!accepted_cellular(&path, 1000 + REQUEST_NS));
         clear_request(&path);
-        assert!(!requested(&path, 1000));
+        assert!(!requested(&path, 1000) && !accepted_cellular(&path, 1000));
+    }
+
+    #[test]
+    fn declining_mobile_data_offers_the_start_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(RECORD);
+        let server = json!({"version": SERVER});
+        let record = |reply: &str, checked| Report::parse(reply).unwrap().record(checked);
+        let confirm = record("jetpack 39.2.1 confirm 0 - usb 4300", 100);
+        let shown = |record: &Value, asked, now| {
+            let v = view(record, &server, asked, declined(&path, record), now).unwrap();
+            (
+                v["state"].as_str().unwrap().to_owned(),
+                v["can_start"] == true,
+                v["can_cancel"] == true,
+            )
+        };
+        assert_eq!(shown(&confirm, false, 100), ("confirm".into(), true, true));
+        assert_eq!(shown(&confirm, true, 100), ("confirm".into(), false, false));
+        decline(&path, true).unwrap();
+        let expired = record("jetpack 39.2.1 failed 0 data - 0", 100);
+        for record in [&confirm, &expired] {
+            for now in [100, 100 + STALE_S] {
+                assert_eq!(shown(record, false, now), ("available".into(), true, false));
+            }
+        }
+        assert_eq!(shown(&confirm, true, 100).0, "requested");
+        // It answers only that question.
+        for (reply, state) in [
+            ("jetpack 39.2.1 download 10 -", "download"),
+            ("jetpack 39.2.1 failed 0 space", "failed"),
+        ] {
+            assert_eq!(shown(&record(reply, 100), false, 100).0, state);
+        }
+        decline(&path, false).unwrap();
+        decline(&path, false).unwrap();
+        assert_eq!(shown(&confirm, false, 100).0, "confirm");
     }
 
     #[test]
@@ -274,7 +352,7 @@ mod tests {
             .record(100)
         };
         let state = |record: &Value, server: &Value, asked, now| {
-            view(record, server, asked, now).map(|v| {
+            view(record, server, asked, false, now).map(|v| {
                 (
                     v["state"].as_str().unwrap().to_owned(),
                     v["can_start"] == true,
@@ -284,7 +362,7 @@ mod tests {
         let row = |name: &str, start| Some((name.to_owned(), start));
         let idle = record("39.2.1", "idle");
         assert_eq!(
-            view(&idle, &server, false, 100).unwrap()["version"],
+            view(&idle, &server, false, false, 100).unwrap()["version"],
             "7.2.1"
         );
         assert_eq!(state(&idle, &server, false, 100), row("available", true));

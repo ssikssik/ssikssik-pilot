@@ -327,6 +327,7 @@ window.SsikssikTranslations.register("ko", {
     egpu_model_jetpack_lost_hint: "젯슨 전원과 USB 연결을 확인하세요.",
     egpu_model_jetpack_update: "{target}로 업데이트",
     egpu_model_jetpack_use_lte: "LTE로 {size} 받기",
+    egpu_model_jetpack_cancel: "받지 않기",
     egpu_model_jetpack_title: "JetPack 업데이트",
     egpu_model_jetpack_confirm: "젯슨을 JetPack {target}로 업데이트합니다.\n\n• 시험 기능입니다. 실패하면 PC로 젯슨을 다시 설치해야 할 수 있습니다.\n• 콤마에서 이전 버전으로 되돌릴 수 없습니다.\n• P단을 유지하고 젯슨 전원과 USB를 분리하지 마세요.\n• 젯슨 인터넷이 안 되면 콤마 인터넷으로 받습니다. LTE면 용량을 보여주고 다시 묻습니다.\n• 약 3GB를 내려받고 젯슨이 재부팅합니다. 여유 공간 10GB 이상이 필요합니다.\n• 끝나면 모델 엔진을 다시 생성합니다.",
     egpu_model_jetpack_error_board: "지원하지 않는 젯슨 보드입니다.",

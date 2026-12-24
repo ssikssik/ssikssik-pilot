@@ -1194,7 +1194,7 @@ mod tests {
         c.serve_jetpack_with(LETTER_BRIDGE, false, &request)
             .unwrap();
         assert!(c.transport.jetpack_sent.is_empty());
-        jetpack::request(&request, crate::now_ns()).unwrap();
+        jetpack::request(&request, crate::now_ns(), false).unwrap();
         c.transport.jetpack = [
             "jetpack 39.2.1 idle 0 -",
             "jetpack 39.2.1 check 0 -",
@@ -1213,7 +1213,7 @@ mod tests {
         assert!(!request.exists());
         // An older server only knows the first pair, and cannot share.
         c.transport.jetpack_sent.clear();
-        jetpack::request(&request, crate::now_ns()).unwrap();
+        jetpack::request(&request, crate::now_ns(), false).unwrap();
         c.serve_jetpack_with("0.11.2-ssikssik-0.9.5", false, &request)
             .unwrap();
         assert_eq!(c.transport.jetpack_sent, [jetpack::STATUS, jetpack::START]);
@@ -1235,6 +1235,14 @@ mod tests {
             ]
         );
         assert_eq!(record()["error"], "data");
+        // Declined mobile data: asked once, then the model goes on.
+        c.transport.jetpack_sent.clear();
+        c.transport.jetpack = ["jetpack 39.2.1 confirm 0 - usb 4300"].into();
+        jetpack::decline(&dir.path().join(jetpack::RECORD), true).unwrap();
+        c.serve_jetpack_with(TARGET, false, &request).unwrap();
+        assert_eq!(c.transport.jetpack_sent, [jetpack::STATUS_USB]);
+        assert_eq!(record()["phase"], "confirm");
+        jetpack::decline(&dir.path().join(jetpack::RECORD), false).unwrap();
         // While driving, only a Jetson in the middle of the change is refused.
         let hello = json!({"protocol":3,"backend":"trt","device":"Orin-sm87"});
         c.update_gate = Some(|| Err(Error::Closed));
