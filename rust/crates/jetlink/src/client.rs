@@ -1642,8 +1642,14 @@ impl<T: Transport> Client<T> {
                 }
             }
         }
-        let response = self.expect(9, seq, deadline)?;
         let is_v3_parallax = self.session_contract().spec.is_parallax() && !self.parallax_v2;
+        if is_v3_parallax {
+            // The request is on the wire: use the Jetson's inference time.
+            if let Some(host) = &mut self.parallax_host {
+                host.prepare(&packed[12..crate::noo_v8::SPEED]);
+            }
+        }
+        let response = self.expect(9, seq, deadline)?;
         let wire_output_count = if orin_noo {
             crate::parallax::FULL_OUTPUTS + crate::noo_v8::V3_LATERAL
         } else if self.parallax_v2 {
@@ -4092,6 +4098,7 @@ mod tests {
         let mut raw_row = vec![0.02_f32; crate::parallax::FULL_OUTPUTS];
         raw_row[66] = -1.8;
         raw_row[132] = 1.8;
+        let mut independent = crate::parallax::HostPolicy::new().unwrap();
         for i in 0..31_u32 {
             let seq = client.sequence + 1;
             client
@@ -4103,6 +4110,10 @@ mod tests {
             let mut packed = [0.0_f32; 8487];
             packed[8] = 1.0; // LHD
             packed[12..].copy_from_slice(&motion);
+            packed[12 + 10] = 1.0; // side strips
+            for (j, v) in packed[12 + 11..12 + 6411].iter_mut().enumerate() {
+                *v = ((j as u32 * 131 + i * 977) % 65536) as f32;
+            }
             let out = client
                 .infer_inner(
                     i,
@@ -4112,6 +4123,8 @@ mod tests {
                     i == 0,
                 )
                 .unwrap();
+            let expected = independent.reply(&raw_row, &packed[12..], &packed[8..10]);
+            assert_eq!(&out[..], &expected[..]);
             assert_eq!(out.len(), crate::parallax::REPLY_FLOATS);
             assert_eq!(
                 &out[..crate::parallax::PREFIX_FLOATS],
@@ -4139,6 +4152,33 @@ mod tests {
                 .last_frame_id,
             Some(30)
         );
+
+        // The side view is encoded before the answer is read: here none comes.
+        let mut packed = [0.0_f32; 8487];
+        packed[8] = 1.0;
+        packed[12..].copy_from_slice(&crate::parallax::encode_motion(
+            2,
+            13.0,
+            0.0,
+            false,
+            false,
+            31,
+            21_550_000_000,
+        ));
+        packed[12 + 10] = 1.0;
+        assert!(client.transport.replies.is_empty());
+        assert!(client
+            .infer_inner(
+                31,
+                &warped,
+                &packed,
+                Deadline::after(Duration::from_secs(2)).unwrap(),
+                false,
+            )
+            .is_err());
+        let context = &client.parallax_host.as_ref().unwrap().runner.context;
+        assert_eq!(context.prepared.as_ref().map(|(id, _)| *id), Some(30));
+        assert_eq!(context.last_frame_id, Some(30));
 
         // session_start() resets parallax_host.
         client.session_start().unwrap();

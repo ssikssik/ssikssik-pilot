@@ -1042,4 +1042,65 @@ mod tests {
         );
         assert!(host.runner.context.last_frame_id.is_none());
     }
+
+    #[test]
+    fn preparing_before_the_answer_changes_no_reply_bit() {
+        let mut plain = HostPolicy::new().unwrap();
+        let mut early = HostPolicy::new().unwrap();
+        let mut rng = Mt19937::new(23);
+        let mut row = vec![0.0; FULL_OUTPUTS];
+        let (mut active, mut reused) = (0, 0);
+        let mut id = 0_u32;
+        for i in 0..260_u32 {
+            // A bridged frame, a gap that resets, and a repeated frame.
+            id += match i {
+                50 => 2,
+                90 => 9,
+                130 => 0,
+                _ => 1,
+            };
+            for v in &mut row {
+                *v = rng.next_unit() * 0.1;
+            }
+            let ts = 20_000_000_000 + u64::from(id) * 50_000_000;
+            let mut sample = encode_motion(2, 13.0, 0.001, false, false, id, ts);
+            if i % 47 != 46 {
+                sample[10] = 1.0;
+                for (j, v) in sample[11..6411].iter_mut().enumerate() {
+                    *v = ((j as u32 * 131 + i * 977) % 65536) as f32;
+                }
+            }
+            match i {
+                170 => sample[20] = 0.5,       // invalid pixel
+                171 => sample[4] = f32::NAN,   // invalid frame number
+                210 => sample.fill(0.0),       // no camera sample
+                _ => {}
+            }
+            let before = early.runner.context.last_frame_id;
+            // Some answers arrive without a prepared frame.
+            if i % 13 != 12 {
+                early.prepare(&sample);
+                assert_eq!(early.runner.context.last_frame_id, before);
+                reused += usize::from(early.runner.context.prepared.is_some());
+            }
+            // The Jetson failed: the client resets instead of asking for a reply.
+            if i == 215 {
+                plain.reset();
+                early.reset();
+                assert!(early.runner.context.prepared.is_none());
+                continue;
+            }
+            let expected = plain.reply(&row, &sample, &[1.0, 0.0]);
+            let actual = early.reply(&row, &sample, &[1.0, 0.0]);
+            active += usize::from(expected[PREFIX_FLOATS] != 0.0);
+            assert!(
+                expected
+                    .iter()
+                    .zip(&actual)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "frame {i}"
+            );
+        }
+        assert!(active > 60 && reused > 200, "{active} {reused}");
+    }
 }

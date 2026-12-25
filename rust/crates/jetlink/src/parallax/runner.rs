@@ -282,6 +282,10 @@ impl ParallaxRunner {
     }
 }
 
+fn frame_id(sample: &[f32]) -> u64 {
+    ((sample[4] as u64) << 16) | (sample[5] as u64)
+}
+
 /// Pure-Rust port of `jetlink/parallax_wire.py:HostPolicy` for V3 Swift Jetson sessions.
 pub struct HostPolicy {
     pub runner: ParallaxRunner,
@@ -300,6 +304,15 @@ impl HostPolicy {
 
     pub fn reset(&mut self) {
         self.runner.reset();
+    }
+
+    /// Do the part of `reply` that does not need the Jetson's answer, so it
+    /// runs while the Jetson works (`runner.py:prepare_side`). `reply` gives
+    /// the same result without this call, only later.
+    pub fn prepare(&mut self, sample: &[f32]) {
+        if sample.len() == MOTION_FLOATS && sample[10] == 1. {
+            self.runner.context.prepare_strips(frame_id(sample));
+        }
     }
 
     pub fn reply(&mut self, row: &[f32], sample: &[f32], traffic: &[f32]) -> [f32; REPLY_FLOATS] {
@@ -337,7 +350,7 @@ impl HostPolicy {
                 return Err("Invalid traffic convention".to_owned());
             }
             self.runner.context.rhd = traffic[1] != 0.0;
-            let frame_id = ((sample[4] as u64) << 16) | (sample[5] as u64);
+            let frame_id = frame_id(sample);
             let eof = ((sample[6] as u64) << 48)
                 | ((sample[7] as u64) << 32)
                 | ((sample[8] as u64) << 16)

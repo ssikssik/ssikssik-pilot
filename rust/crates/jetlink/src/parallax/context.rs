@@ -350,6 +350,8 @@ pub struct Context {
     strips: HashMap<u64, Vec<u8>>,
     edge_tokens: std::collections::BTreeMap<u64, Vec<f32>>,
     side_scratch: super::side::Scratch,
+    /// Source frame and its tokens, encoded by `prepare_strips` ahead of `add_strips`.
+    pub(crate) prepared: Option<(u64, Vec<f32>)>,
     tick_frame: HashMap<i64, u64>,
     views: VecDeque<View>,
     past: std::collections::BTreeMap<u64, Arc<super::head::PastFrame>>,
@@ -382,6 +384,7 @@ impl Context {
             strips: HashMap::new(),
             edge_tokens: Default::default(),
             side_scratch: super::side::Scratch::default(),
+            prepared: None,
             tick_frame: HashMap::new(),
             views: VecDeque::with_capacity(3),
             past: Default::default(),
@@ -409,6 +412,7 @@ impl Context {
         self.strips.clear();
         self.edge_tokens.clear();
         self.side_scratch = super::side::Scratch::default();
+        self.prepared = None;
         self.tick_frame.clear();
         self.views.clear();
         self.past.clear();
@@ -526,24 +530,45 @@ impl Context {
         self.tokens.push_back(token);
     }
 
+    /// Tokens of the source frame that `frame` adds. They only read strips of
+    /// earlier frames. `None` without that source frame.
+    fn encode_source(&mut self, frame: u64) -> Result<Option<(u64, Vec<f32>)>, String> {
+        let Some(source) = frame.checked_sub(1) else {
+            return Ok(None);
+        };
+        let Some(now) = self.strips.get(&source) else {
+            return Ok(None);
+        };
+        let previous = source
+            .checked_sub(10)
+            .and_then(|id| self.strips.get(&id))
+            .unwrap_or(now);
+        let tokens = super::side::encode_into(now, previous, &mut self.side_scratch)?;
+        Ok(Some((source, tokens)))
+    }
+
+    /// Encode what `add_strips(frame)` will need while the Jetson runs Big.
+    /// No history changes here, and an error is left for `add_strips` to report.
+    pub(super) fn prepare_strips(&mut self, frame: u64) {
+        self.prepared = self.encode_source(frame).ok().flatten();
+    }
+
     pub(super) fn add_strips(&mut self, frame: u64, pixels: &[f32]) -> Result<(), String> {
+        let prepared = self.prepared.take();
+        let encoded = match prepared {
+            Some((source, tokens)) if source.checked_add(1) == Some(frame) => {
+                Some((source, tokens))
+            }
+            _ => self.encode_source(frame)?,
+        };
         let data = pixels
             .iter()
             .flat_map(|&v| (v as u16).to_le_bytes())
             .collect();
         self.strips.insert(frame, data);
         self.strips.retain(|&id, _| id >= frame.saturating_sub(24));
-        if let Some(source) = frame.checked_sub(1) {
-            if let Some(now) = self.strips.get(&source) {
-                let previous = source
-                    .checked_sub(10)
-                    .and_then(|id| self.strips.get(&id))
-                    .unwrap_or(now);
-                self.edge_tokens.insert(
-                    source,
-                    super::side::encode_into(now, previous, &mut self.side_scratch)?,
-                );
-            }
+        if let Some((source, tokens)) = encoded {
+            self.edge_tokens.insert(source, tokens);
         }
         Ok(())
     }
