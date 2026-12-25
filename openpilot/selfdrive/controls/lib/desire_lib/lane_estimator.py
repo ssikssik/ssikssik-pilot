@@ -144,7 +144,8 @@ class LanePreparation:
   wait: bool
 
 
-def atc_prep_plan(cs, nav, *, freeway: bool, max_distance: float, stock_now_ns=0, delay=0.) -> LanePreparation | None:
+def atc_prep_plan(cs, nav, *, freeway: bool, max_distance: float, stock_now_ns=0, delay=0.,
+                  sensor_lane=0, sensor_count=0, confidence_percent=0) -> LanePreparation | None:
   """Delay preparation only. A valid plan never authorizes a change."""
   turn = getattr(nav, 'xTurnInfo', 0)
   if turn not in _PREP_TYPES or nav.atcType != _PREP_TYPES[turn]:
@@ -173,8 +174,10 @@ def atc_prep_plan(cs, nav, *, freeway: bool, max_distance: float, stock_now_ns=0
     else:
       return None
   else:
-    # Sensor-only positions can veto, but cannot establish how many moves to schedule.
-    match = _external_lane_target(cs, nav)
+    # High-confidence hybrid lane estimates (matching atcLaneCount) can also
+    # schedule preparation timing when stock camera lane numbers are absent.
+    match = _external_lane_target(cs, nav, sensor_lane=sensor_lane, sensor_count=sensor_count,
+                                  confidence_percent=confidence_percent)
     if match is None or match[1] is None:
       return None
     lane, target = match

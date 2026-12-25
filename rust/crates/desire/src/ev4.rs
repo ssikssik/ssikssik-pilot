@@ -377,6 +377,7 @@ pub struct Policy {
     pub(crate) city_pre_lane_start: i16,
     approach: [rear::Approach; 2],
     position: lane::Position,
+    position_synced: bool,
     keep_right: keep_right::KeepRight,
     merge: merge::Merge,
     pub prepare_direction: u8,
@@ -682,6 +683,23 @@ impl Policy {
             self.position.confidence,
         )
     }
+    pub(crate) fn sensor_lane_position(&self) -> (u8, u8, u8) {
+        if self.position.sensor {
+            (
+                self.position.lane,
+                self.position.count,
+                self.position.confidence,
+            )
+        } else {
+            (self.position.lane, self.position.count, 0)
+        }
+    }
+    pub(crate) fn sync_position(&mut self, i: &Input, sides: [&SideState; 2], ev4: bool) {
+        if let Some(r) = &i.ev4 {
+            self.position.update_for(i, r, sides, ev4);
+            self.position_synced = true;
+        }
+    }
     pub(crate) fn pass_direction(&self) -> u8 {
         self.pass
     }
@@ -885,7 +903,9 @@ impl Policy {
                 self.approach[s] = rear::Approach::default();
             }
         }
-        self.position.update(i, r, sides);
+        if !std::mem::take(&mut self.position_synced) {
+            self.position.update(i, r, sides);
+        }
         let restricted = bus_lane::status(r);
         if lines[0] / 10 == 3 && restricted != Some(false) {
             self.blue_until = now + 10.;
@@ -904,7 +924,7 @@ impl Policy {
             };
         let pre_dist = pre_lane_distance_m(cfg, pre);
         let route_prep_limit = pre_dist.max(2000.);
-        let hold_route = self.hold_route_lane(i, state, true, self.lane_position());
+        let hold_route = self.hold_route_lane(i, state, true, self.sensor_lane_position());
         for s in 0..2 {
             let active = fork == s as u8 + 1
                 && (if kind.ends_with(" prepare") {
@@ -956,7 +976,10 @@ impl Policy {
         let known = i.car.can_valid && r.known();
         let (lane, count) = if known {
             (r.lane, r.count)
-        } else if self.position.confidence >= 65 && self.position.count >= 2 {
+        } else if self.position.confidence >= 65
+            && self.position.count >= 2
+            && (1..=self.position.count).contains(&self.position.lane)
+        {
             (self.position.lane, self.position.count)
         } else {
             (0, 0)
@@ -966,7 +989,8 @@ impl Policy {
         } else {
             count.saturating_sub(lane)
         };
-        let lanes_needed = if known { remaining } else { remaining.max(1) };
+        let has_position = count > 0;
+        let lanes_needed = if has_position { remaining } else { 1 };
         // Only suppress a move into the exit lane. Interior preparation can proceed.
         let outer = !known
             || match fork {
@@ -1319,7 +1343,9 @@ impl Policy {
             kind,
             "" | "none" | "straight" | "none prepare" | "straight prepare"
         ) || kind.ends_with(" prepare") && d > route_prep_limit);
-        self.position.update_for(i, r, sides, false);
+        if !std::mem::take(&mut self.position_synced) {
+            self.position.update_for(i, r, sides, false);
+        }
         if cfg.pass {
             self.approach[0].update(now, r.rear[0]);
             self.approach[1].update(now, r.rear[1]);
@@ -3302,5 +3328,32 @@ mod tests {
                 "lane={lane}/{count} controlled={controlled} opening={opening} raw={raw}"
             );
         }
+    }
+
+    #[test]
+    fn sensor_edge_lane_suppresses_ev4_freeway_preparation() {
+        let (mut i, cfg, mut sides) = scene();
+        i.navigation.atc_type = "fork right prepare".into();
+        i.navigation.x_turn_info = 4;
+        i.navigation.x_dist_to_turn = 800.;
+        i.model.road_edges[0] = vec![-8.8; 33];
+        i.model.road_edges[1] = vec![1.8; 33];
+        i.car.left_lane_line = 10;
+        i.car.right_lane_line = 11;
+        sides[0].lane_available = true;
+        sides[1].lane_available = false;
+        // Even if geometry briefly flags right open, confident sensor 3/3 must block preparation.
+        sides[1].lane_change_available_geom = true;
+        let r = i.ev4.as_mut().unwrap();
+        r.lane = 0;
+        r.count = 0;
+        r.guidance.mapped = 3;
+        let mut policy = Policy::default();
+        let req = policy.update(&i, &cfg, [&sides[0], &sides[1]], State::Off, false, false);
+        assert_eq!(policy.lane_position().0, 3);
+        assert_eq!(policy.lane_position().1, 3);
+        assert!(policy.lane_position().2 >= 65);
+        assert_eq!(req.side, 0);
+        assert_eq!(policy.prepare_direction, 0);
     }
 }

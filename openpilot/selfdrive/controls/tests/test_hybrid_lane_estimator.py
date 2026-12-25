@@ -274,3 +274,121 @@ def test_six_lane_cap_keeps_the_lane_confirmed_on_the_right():
       right_blindspot=True,
   )
   assert (pos.current_lane, pos.total_lanes, pos.lanes_right) == (5, 6, 1)
+
+
+def test_atc_prep_plan_uses_confident_sensor_position_when_stock_camera_absent():
+  from types import SimpleNamespace as NS
+  from openpilot.selfdrive.controls.lib.desire_lib.lane_estimator import atc_prep_plan
+
+  cs = NS(
+      canValid=True, vEgo=25.0,
+      vehicleNaviCurrentLane=0, vehicleNaviLaneCount=0, vehicleNaviMappedLaneCount=4,
+      vehicleNaviJunctionType=0, vehicleNaviJunctionSide=0, vehicleNaviJunctionDistance=0,
+  )
+  nav = NS(
+      vehicleNaviAtcActive=False, externalRouteActive=True,
+      atcType='fork right prepare', xTurnInfo=4, xDistToTurn=900.0,
+      atcLaneCount=4, atcRecommendedLaneMask=0b1100, nRoadLimitSpeed=100,
+  )
+  plan = atc_prep_plan(cs, nav, freeway=True, max_distance=2000.0,
+                       sensor_lane=2, sensor_count=4, confidence_percent=75)
+  assert plan is not None
+  assert (plan.target, plan.changes, plan.start_distance, plan.wait) == (3, 1, 600.0, True)
+
+  nav.xDistToTurn = 600.0
+  plan_ready = atc_prep_plan(cs, nav, freeway=True, max_distance=2000.0,
+                             sensor_lane=2, sensor_count=4, confidence_percent=75)
+  assert plan_ready is not None and not plan_ready.wait
+
+  # Low confidence or count mismatch must fall back to None.
+  assert atc_prep_plan(cs, nav, freeway=True, max_distance=2000.0,
+                       sensor_lane=2, sensor_count=4, confidence_percent=64) is None
+  assert atc_prep_plan(cs, nav, freeway=True, max_distance=2000.0,
+                       sensor_lane=2, sensor_count=3, confidence_percent=80) is None
+  # Partial stock camera lane data (lane=0, count=4) must not substitute sensor data.
+  cs.vehicleNaviLaneCount = 4
+  assert atc_prep_plan(cs, nav, freeway=True, max_distance=2000.0,
+                       sensor_lane=2, sensor_count=4, confidence_percent=85) is None
+
+
+def test_city_pre_lane_and_last_lane_arming_use_hybrid_sensor_position(monkeypatch):
+  from types import SimpleNamespace as NS
+  from openpilot.cereal import car, log
+  from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+
+  monkeypatch.setattr('openpilot.selfdrive.controls.lib.desire_helper.Params', lambda: NS())
+  monkeypatch.setattr('openpilot.selfdrive.controls.lib.desire_helper.CommandReader', lambda *a, **kw: NS(read=lambda **kw: None))
+  monkeypatch.setattr('openpilot.selfdrive.controls.lib.desire_helper.read_json', lambda *a: {})
+
+  now = [10.0]
+  monkeypatch.setattr('openpilot.selfdrive.controls.lib.desire_helper.time.monotonic', lambda: now[0])
+
+  def make_helper():
+    h = DesireHelper(has_rear_bsm=True)
+    h._update_params_periodic = lambda: None
+    h._check_desire_state = lambda *args: None
+    h.atcPreLaneChange = True
+    h.atcCityPreLaneChangeDistance = 500
+    h.atcPreLaneChangeDistance = 2000
+    return h
+
+  def run_city(mapped_count, left_edge, right_edge, left_line, right_line):
+    h = make_helper()
+    cs = car.CarState.new_message(
+        canValid=True, gearShifter='drive', vEgo=15.0,
+        tbtRearInputsAvailable=True, tbtRightRearBlocked=False,
+        vehicleNaviMappedLaneCount=mapped_count,
+        leftLaneLine=left_line, rightLaneLine=right_line,
+    )
+    md = log.ModelDataV2.new_message()
+    md.laneLines = [{'x': list(range(33)), 'y': [y] * 33} for y in (-5.4, -1.8, 1.8, 5.4)]
+    md.roadEdges = [{'x': list(range(33)), 'y': [y] * 33} for y in (left_edge, right_edge)]
+    md.laneLineProbs = [1.0] * 4
+    md.meta.desireState = [0.0] * 8
+    radar = log.RadarState.new_message()
+    nav = NS(atcType='turn right prepare', xTurnInfo=2, xDistToTurn=250.0,
+             carrotCmdIndex=0, carrotCmd='', carrotArg='')
+    for _ in range(35):
+      now[0] += 0.05
+      cs.laneLineInfoMonoTime = int((now[0] - 0.01) * 1e9)
+      h.update(cs, md, True, 0.5, nav, radar, atc_valid=True, indicator_valid=True)
+      if h.lane_change_state == log.LaneChangeState.laneChangeStarting:
+        return True, h
+    return False, h
+
+  # Anchored by mapped_lane_count=3 (conf >= 0.75) at lane 1/3 -> starts city pre-lane and records start lane.
+  started, h_ok = run_city(3, -1.8, 8.8, 21, 15)
+  assert started and h_ok.city_pre_lane_start == 1
+  assert h_ok.lane_position.source == 'sensor' and h_ok.lane_position.confidence >= 0.75
+
+  # Unanchored vision roadEdges only (mapped=0, dashed both sides, conf=0.65 < 0.75) -> stays off on city streets.
+  started_unanchored, h_un = run_city(0, -5.2, 5.2, 10, 15)
+  assert not started_unanchored and h_un.lane_position.confidence == 0.65
+
+  # Already in rightmost lane (3/3) -> stays off.
+  started_edge, _ = run_city(3, -8.8, 1.8, 10, 15)
+  assert not started_edge
+
+  # Interior sensor estimate (2/4, conf >= 0.65) prevents false last-lane arming when vision briefly loses right lane.
+  h_int = make_helper()
+  cs = car.CarState.new_message(
+      canValid=True, gearShifter='drive', vEgo=25.0,
+      tbtRearInputsAvailable=True, tbtRightRearBlocked=False,
+      vehicleNaviControlledAccessRoad=True, vehicleNaviMappedLaneCount=4,
+      leftLaneLine=10, rightLaneLine=11, rightBlindspot=True,
+  )
+  md = log.ModelDataV2.new_message()
+  md.laneLines = [{'x': list(range(33)), 'y': [y] * 33} for y in (-5.4, -1.8, 1.8, 2.8)]
+  md.roadEdges = [{'x': list(range(33)), 'y': [y] * 33} for y in (-5.2, 5.2)]
+  md.laneLineProbs = [1.0, 1.0, 1.0, 0.0]
+  md.meta.desireState = [0.0] * 8
+  radar = log.RadarState.new_message()
+  nav = NS(atcType='fork right', xTurnInfo=4, xDistToTurn=300.0,
+           carrotCmdIndex=0, carrotCmd='', carrotArg='')
+  for _ in range(30):
+    now[0] += 0.05
+    cs.laneLineInfoMonoTime = int((now[0] - 0.01) * 1e9)
+    h_int.update(cs, md, True, 0.0, nav, radar, atc_valid=True, indicator_valid=True)
+  assert h_int.lane_position.current_lane < h_int.lane_position.total_lanes
+  assert h_int.lane_position.confidence >= 0.65
+  assert not h_int.auto_lane_change_enable

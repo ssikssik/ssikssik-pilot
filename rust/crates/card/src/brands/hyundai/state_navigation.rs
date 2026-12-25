@@ -904,6 +904,19 @@ pub fn update(
             {
                 ret.set_vehicle_navi_mapped_lane_count(gv80_match.mapped_lanes);
             }
+            if !alt_navi_arch
+                && !state.navigation.gv80_navi
+                && ret.reborrow_as_reader().get_vehicle_navi_mapped_lane_count() == 0
+                && position_recent
+            {
+                if let Some(pos) = input.position {
+                    let offset = pos.get("POS_OFFSET").copied().unwrap_or(8191.) as u16;
+                    let lanes = pos.get("MAP_LANE_COUNT").copied().unwrap_or_default() as u8;
+                    if offset < 8191 && (1..=6).contains(&lanes) {
+                        ret.set_vehicle_navi_mapped_lane_count(lanes);
+                    }
+                }
+            }
             if let Some((turn_info, turn_dist, source_override)) = gv80_match.turn {
                 ret.set_vehicle_navi_turn_info(turn_info);
                 ret.set_vehicle_navi_turn_distance(float32(turn_dist)?);
@@ -1863,6 +1876,88 @@ mod tests {
             assert!(
                 (f64::from(r2.get_vehicle_navi_turn_distance()) - 140.0).abs() < 1e-3,
                 "{candidate}"
+            );
+        }
+    }
+
+    #[test]
+    fn standard_4b4_and_363_position_populate_mapped_lane_count_for_non_ev4_non_gv80() {
+        for (candidate, wrapped, addr, pos_name, payload, expected) in [
+            ("HYUNDAI_IONIQ_5", false, 0x4b4u32, "NEW_MSG_4B4", "0c000140005a0890", 2u8),
+            ("HYUNDAI_IONIQ_5", false, 0x4b4u32, "NEW_MSG_4B4", "0a000940306c0c00", 3u8),
+            (
+                "KIA_PV5",
+                true,
+                0x363u32,
+                "CANFD_NAVI_POSITION_363",
+                "04dcd1000000000003000540506a4803",
+                2u8,
+            ),
+            ("HYUNDAI_IONIQ_5", false, 0x4b4u32, "NEW_MSG_4B4", "ff1f0140005a0c00", 0u8),
+            ("HYUNDAI_IONIQ_5", false, 0x4b4u32, "NEW_MSG_4B4", "0c000140005a1c00", 0u8),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let params = Params::open(dir.path(), "d").unwrap();
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc");
+            let cfg = CarConfig {
+                candidate: candidate.into(),
+                flags: f::CANFD,
+                ext_flags: 0,
+                bsm: true,
+                longitudinal: true,
+                pcm: false,
+                wheel_speed_factor: 1.,
+                wheelbase: 2.9,
+                steer_ratio: 15.,
+                bus: CanBus {
+                    ecan: 0,
+                    acan: 1,
+                    cam: 2,
+                },
+                kick: false,
+                kick_no_lever: false,
+                kick_alt_stalk: false,
+                kick_no_stock: false,
+                classic_cgw: false,
+            };
+            let mut state = State::new(
+                cfg,
+                params,
+                CanSetup {
+                    path: &path,
+                    fingerprints: &[],
+                    now_ns: 0,
+                },
+            )
+            .unwrap();
+            state.navigation.wrapped = wrapped;
+            state
+                .inputs
+                .captures
+                .insert("navi_position_4b4", (Channel::Pt, pos_name));
+            let data: Vec<u8> = (0..payload.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&payload[i..i + 2], 16).unwrap())
+                .collect();
+            state
+                .inputs
+                .update(&[Packet {
+                    mono_time: 1_000_000_000,
+                    frames: vec![Frame {
+                        address: addr,
+                        bus: 0,
+                        data,
+                    }],
+                }])
+                .unwrap();
+            let mut msg = Builder::new_default();
+            let mut ret = msg.init_root::<car_state::Builder>();
+            update(&mut state, ret.reborrow(), false, true, false).unwrap();
+            assert_eq!(
+                ret.into_reader().get_vehicle_navi_mapped_lane_count(),
+                expected,
+                "{candidate} {payload}"
             );
         }
     }

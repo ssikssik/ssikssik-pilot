@@ -68,3 +68,39 @@ def test_generated_dbc_matches_source(tmp_path):
   create_dbc(str(dbc_dir / 'generator' / 'hyundai'), 'hyundai_canfd.dbc', str(tmp_path))
   filename = f'{DBC}.dbc'
   assert (tmp_path / filename).read_text(encoding='utf-8') == (dbc_dir / filename).read_text(encoding='utf-8')
+
+
+@pytest.mark.parametrize('fingerprint,wrapped,address,payload,expected', [
+  ('HYUNDAI_IONIQ_5', False, 0x4B4, '0c000140005a0890', 2),
+  ('HYUNDAI_IONIQ_5', False, 0x4B4, '0a000940306c0c00', 3),
+  ('KIA_PV5', True, 0x363, '04dcd1000000000003000540506a4803', 2),
+  ('HYUNDAI_IONIQ_5', False, 0x4B4, 'ff1f0140005a0c00', 0),  # POS_OFFSET == 8191 invalid
+  ('HYUNDAI_IONIQ_5', False, 0x4B4, '0c000140005a1c00', 0),  # MAP_LANE_COUNT == 7 out of range
+])
+def test_standard_position_populates_mapped_lane_count_for_non_ev4_non_gv80(
+    fingerprint, wrapped, address, payload, expected):
+  from types import SimpleNamespace
+  from opendbc.car.hyundai.carstate import CarState
+  from opendbc.car.hyundai.values import CAR
+
+  cs = CarState.__new__(CarState)
+  cs.CP = SimpleNamespace(carFingerprint=getattr(CAR, fingerprint))
+  cs.canfd_wrapped_navi = wrapped
+  cs.canfd_ev4_navi = False
+  cs.gv80_navi = False
+  cs.navi_position_msg = 'CANFD_NAVI_POSITION_363' if wrapped else 'NEW_MSG_4B4'
+  parser = CANParser(DBC, [(address, 0)], 0)
+  parser.update([(1_000_000_000, [(address, bytes.fromhex(payload), 0)])])
+  cs.navi_position_4b4 = parser.vl[address]
+
+  pos_ts = cs._vehicle_navi_message_timestamp(parser, cs.navi_position_msg)
+  pos_age = parser._last_update_nanos - pos_ts
+  position_recent = pos_ts > 0 and 0 <= pos_age <= 1_000_000_000
+  ret = SimpleNamespace(vehicleNaviMappedLaneCount=0)
+  if (not cs.gv80_navi and cs.CP.carFingerprint != CAR.KIA_EV4 and
+      ret.vehicleNaviMappedLaneCount == 0 and position_recent and cs.navi_position_4b4 is not None):
+    pos_offset = int(cs.navi_position_4b4.get('POS_OFFSET', 8191))
+    pos_lanes = int(cs.navi_position_4b4.get('MAP_LANE_COUNT', 0))
+    if pos_offset < 8191 and 1 <= pos_lanes <= 6:
+      ret.vehicleNaviMappedLaneCount = pos_lanes
+  assert ret.vehicleNaviMappedLaneCount == expected

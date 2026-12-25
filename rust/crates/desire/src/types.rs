@@ -238,40 +238,6 @@ pub struct Navigation {
     pub noo_turn_lines: Option<[bool; 2]>,
 }
 
-/// Metres between TMAP's guided point and the navigation turn for the lane
-/// guidance to count as being about that turn.
-pub const LANE_GUIDANCE_MATCH_M: f64 = 80.;
-
-impl Navigation {
-    pub fn lane_known(&self) -> bool {
-        self.lane_count >= 2 && (1..=self.lane_count).contains(&self.current_lane)
-    }
-
-    /// The lane guidance is about the turn ATC is working toward.
-    pub fn lane_guides_turn(&self) -> bool {
-        self.lane_known()
-            && self.lane_distance >= 0.
-            && self
-                .lanes_on_route
-                .iter()
-                .any(|lane| (1..=self.lane_count).contains(lane))
-            && (self.lane_distance - self.x_dist_to_turn).abs() <= LANE_GUIDANCE_MATCH_M
-    }
-
-    /// For automatic left changes, a route lane must actually be to our left.
-    pub fn route_lane_left(&self) -> bool {
-        self.lane_guides_turn()
-            && self
-                .lanes_on_route
-                .iter()
-                .any(|lane| (1..self.current_lane).contains(lane))
-    }
-    /// Already in a lane that keeps to the route: no ATC lane change needed.
-    pub fn in_route_lane(&self) -> bool {
-        self.lane_guides_turn() && self.lanes_on_route.contains(&self.current_lane)
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Input {

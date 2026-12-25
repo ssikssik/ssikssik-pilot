@@ -853,6 +853,53 @@ impl DesireHelper {
         if left { 1 } else { 2 }
     }
 
+    fn effective_lane_position(&self, input: &Input) -> (u8, u8) {
+        if input.car.can_valid {
+            if let Some(r) = input.ev4.as_ref().filter(|r| r.known()) {
+                return (r.lane, r.count);
+            }
+        }
+        let check = |lane: u8, count: u8, confidence: u8| {
+            (confidence >= 65 && count >= 2 && (1..=count).contains(&lane)).then_some((lane, count))
+        };
+        if !self.ev4_enabled {
+            let p = &self.display_position;
+            if p.sensor {
+                if let Some(pos) = check(p.lane, p.count, p.confidence) {
+                    return pos;
+                }
+            }
+        }
+        let (lane, count, conf) = self.ev4.sensor_lane_position();
+        check(lane, count, conf).unwrap_or((0, 0))
+    }
+
+    fn effective_city_lane_position(&self, input: &Input) -> (u8, u8) {
+        if input.car.can_valid {
+            if let Some(r) = input.ev4.as_ref() {
+                if r.known() {
+                    return (r.lane, r.count);
+                }
+                if r.lane != 0 || r.count != 0 {
+                    return (0, 0);
+                }
+            }
+        }
+        let check = |lane: u8, count: u8, confidence: u8| {
+            (confidence >= 75 && count >= 2 && (1..=count).contains(&lane)).then_some((lane, count))
+        };
+        if !self.ev4_enabled {
+            let p = &self.display_position;
+            if p.sensor {
+                if let Some(pos) = check(p.lane, p.count, p.confidence) {
+                    return pos;
+                }
+            }
+        }
+        let (lane, count, conf) = self.ev4.sensor_lane_position();
+        check(lane, count, conf).unwrap_or((0, 0))
+    }
+
     fn city_pre_lane_direction(&mut self, input: &Input, enabled: bool, max_distance: f64) -> u8 {
         const CITY_PRE_LANE_MIN_DIST_M: f64 = 40.0;
         let turn = input.navigation.atc_type.as_str();
@@ -871,22 +918,23 @@ impl DesireHelper {
             return 0;
         };
         let c = &input.car;
-        let known = c.can_valid && r.known();
+        let stock_known = c.can_valid && r.known();
+        let (eff_lane, eff_count) = self.effective_city_lane_position(input);
         let dist = input.navigation.x_dist_to_turn;
         let min_dist = if prepare { 0.0 } else { CITY_PRE_LANE_MIN_DIST_M };
         if !(enabled
             && max_distance > 0.0
-            && known
+            && eff_count > 0
             && !r.controlled
             && input.navigation.x_turn_info == i32::from(direction)
             && dist.is_finite()
             && dist > min_dist
             && dist <= max_distance
-            && r.lane != if left { 1 } else { r.count })
+            && eff_lane != if left { 1 } else { eff_count })
         {
             return 0;
         }
-        let lane = i16::from(r.lane);
+        let lane = i16::from(eff_lane);
         if (left && self.ev4.city_pre_lane_start < 0 && lane >= -self.ev4.city_pre_lane_start)
             || (!left && self.ev4.city_pre_lane_start > 0 && lane <= self.ev4.city_pre_lane_start)
         {
@@ -898,7 +946,7 @@ impl DesireHelper {
         } else {
             c.right_blindspot || r.rear_block[1]
         };
-        let line_ok = if self.ev4_enabled && !left && r.lane < r.count {
+        let line_ok = if self.ev4_enabled && !left && stock_known && r.lane < r.count {
             matches!(side.lane_line_info_raw, 10 | 15 | 20 | 25)
         } else {
             matches!(side.lane_line_info_raw, 10 | 15)
@@ -1143,6 +1191,8 @@ impl DesireHelper {
         self.sides(input, yellow);
         self.display_position
             .estimate(input, [&self.left, &self.right], input.lane_observation);
+        self.ev4
+            .sync_position(input, [&self.left, &self.right], self.ev4_enabled);
         if trailer {
             self.left.lane_change_available = false;
             self.right.lane_change_available = false;
@@ -1235,9 +1285,11 @@ impl DesireHelper {
         );
         let (disp_lane, disp_count, disp_sensor, disp_conf) = self.display_lane_position();
         let sensor_pos = if self.ev4_enabled {
-            self.ev4.lane_position()
+            self.ev4.sensor_lane_position()
+        } else if disp_sensor && disp_conf >= 65 {
+            (disp_lane, disp_count, disp_conf)
         } else {
-            (disp_lane, disp_count, if disp_sensor { disp_conf } else { 0 })
+            self.ev4.sensor_lane_position()
         };
         let ev4_late = self.ev4_enabled
             && input.indicator.navigation_valid
@@ -1260,6 +1312,7 @@ impl DesireHelper {
                 self.ev4_enabled,
                 prep_limit,
                 self.config.delay_tenths * 0.1,
+                sensor_pos,
             )
             .filter(|plan| plan.wait)
         } else {
@@ -1659,24 +1712,19 @@ impl DesireHelper {
             2 => Some(&self.right),
             _ => None,
         };
-        let stock_last_lane = car.can_valid
-            && input.ev4.as_ref().is_some_and(|r| {
-                r.known()
-                    && match blinker {
-                        1 => r.lane == 1,
-                        2 => r.lane == r.count,
-                        _ => false,
-                    }
-            });
-        let stock_interior_lane = car.can_valid
-            && input.ev4.as_ref().is_some_and(|r| {
-                r.known()
-                    && match blinker {
-                        1 => r.lane > 1,
-                        2 => r.lane < r.count,
-                        _ => false,
-                    }
-            });
+        let (eff_lane, eff_count) = self.effective_lane_position(input);
+        let stock_last_lane = eff_count > 0
+            && match blinker {
+                1 => eff_lane == 1,
+                2 => eff_lane == eff_count,
+                _ => false,
+            };
+        let stock_interior_lane = eff_count > 0
+            && match blinker {
+                1 => eff_lane > 1,
+                2 => eff_lane < eff_count,
+                _ => false,
+            };
         // Preparation stays active during execution even after the one-shot request is consumed.
         let freeway_pre = self.ev4_enabled
             && atc_enabled
@@ -1730,9 +1778,12 @@ impl DesireHelper {
         let hold_route_lane = !driver_enabled
             && self.carrot_lane_change_count == 0
             && if self.ev4_enabled {
-                self.ev4
-                    .hold_route_lane(input, previous_state, true, self.ev4.lane_position())
-                    || ev4_late
+                self.ev4.hold_route_lane(
+                    input,
+                    previous_state,
+                    true,
+                    self.ev4.sensor_lane_position(),
+                ) || ev4_late
                     || prep_hold.is_some()
             } else {
                 lane_satisfied
@@ -2405,10 +2456,10 @@ impl DesireHelper {
                                 }
                                 if can_start {
                                     if city_direction != 0 && city_pre_lane_move {
-                                        if let Some(r) =
-                                            input.ev4.as_ref().filter(|r| car.can_valid && r.known())
-                                        {
-                                            let lane = i16::from(r.lane);
+                                        let (city_start, city_count) =
+                                            self.effective_city_lane_position(input);
+                                        if city_count > 0 {
+                                            let lane = i16::from(city_start);
                                             self.ev4.city_pre_lane_start = if city_direction == 1 {
                                                 -lane
                                             } else {
@@ -5887,5 +5938,138 @@ mod domain3_parity_tests {
                 "lane={lane}/{count}"
             );
         }
+    }
+
+    #[test]
+    fn ev4_route_hold_uses_current_frame_position_without_one_frame_lag() {
+        let mut helper = DesireHelper::new(false, None)
+            .with_oem_bsm(true, false)
+            .with_ev4(true);
+        helper.frame = 99;
+        let cfg = prep_config;
+        let mut now = 10.0;
+
+        // Frame 1: EV4 stock camera lane 3/4 is in recommended mask 0b1100 -> held.
+        now += DT;
+        let mut f1 = recommended_fork(now, 750.0, 0b1100);
+        f1.navigation.atc_type = "fork right".into();
+        f1.navigation.x_dist_to_turn = 180.0;
+        f1.lane_observation.lane = 3;
+        f1.lane_observation.count = 4;
+        f1.lane_observation.controlled = true;
+        f1.lane_observation.ev4_controlled = true;
+        helper.update(&f1, cfg, |_| None).unwrap();
+        assert_eq!(helper.ev4_lane_position(), (3, 4, 100));
+
+        // Frame 2: stock camera drops to 0/0 and road edges disappear (conf <= 60 < 65).
+        // Must NOT hold using frame 1's stale confidence=100; allow_tbt_lane and prep must see current frame.
+        now += DT;
+        let mut f2 = recommended_fork(now, 180.0, 0b1100);
+        f2.navigation.atc_type = "fork right".into();
+        f2.model.road_edges = [vec![0.0; 33], vec![0.0; 33]];
+        f2.lane_observation.lane = 0;
+        f2.lane_observation.count = 0;
+        f2.lane_observation.controlled = true;
+        f2.lane_observation.ev4_controlled = true;
+        if let Some(r) = f2.ev4.as_mut() {
+            r.lane = 0;
+            r.count = 0;
+            r.guidance.mapped = 0;
+        }
+        helper.update(&f2, cfg, |_| None).unwrap();
+        assert!(helper.ev4_lane_position().2 < 65);
+        assert!(!helper.ev4.hold_route_lane(
+            &f2,
+            State::PreLaneChange,
+            true,
+            helper.ev4.sensor_lane_position()
+        ));
+    }
+
+    #[test]
+    fn city_pre_lane_and_last_lane_arming_use_anchored_sensor_position() {
+        let cfg = || Config {
+            ev4: Settings {
+                pre_lane: true,
+                city_pre_lane_distance: 500,
+                pre_lane_distance: 2000,
+                ..Settings::default()
+            },
+            ..Config::default()
+        };
+        let run_city = |mapped: u8, left_edge: f64, right_edge: f64, left_line: i32, right_line: i32| {
+            let mut helper = DesireHelper::new(false, None).with_oem_bsm(true, false);
+            let mut now = 10.0;
+            let mut started = false;
+            for _ in 0..35 {
+                now += DT;
+                let mut input = open_road_input(now);
+                input.navigation.atc_type = "turn right prepare".into();
+                input.navigation.x_turn_info = 2;
+                input.navigation.x_dist_to_turn = 250.0;
+                input.car.v_ego = 15.0;
+                input.car.left_lane_line = left_line;
+                input.car.right_lane_line = right_line;
+                input.model.road_edges[0] = vec![left_edge; 33];
+                input.model.road_edges[1] = vec![right_edge; 33];
+                input.lane_observation.mapped = mapped;
+                input.lane_observation.controlled = false;
+                if let Some(r) = input.ev4.as_mut() {
+                    r.controlled = false;
+                    r.lane = 0;
+                    r.count = 0;
+                    r.guidance.mapped = mapped;
+                }
+                helper.update(&input, cfg, |_| None).unwrap();
+                if helper.lane_change_state == State::Starting {
+                    started = true;
+                    break;
+                }
+            }
+            (started, helper)
+        };
+
+        // Anchored sensor (yellow left + mapped=3, conf >= 75) at lane 1/3 starts city pre-lane.
+        let (started, h_ok) = run_city(3, -1.8, 8.8, 21, 15);
+        assert!(started);
+        assert_eq!(h_ok.ev4.city_pre_lane_start, 1);
+
+        // Unanchored vision edges only (mapped=0, dashed both sides, conf=65 < 75) stays off.
+        let (started_un, h_un) = run_city(0, -5.2, 5.2, 10, 15);
+        assert!(!started_un);
+        assert_eq!(h_un.display_lane_position().3, 65);
+
+        // Already rightmost lane (3/3) stays off.
+        let (started_edge, _) = run_city(3, -8.8, 1.8, 10, 15);
+        assert!(!started_edge);
+
+        // Interior sensor estimate (2/4, conf >= 65) blocks false last-lane arming.
+        let mut helper = DesireHelper::new(false, None).with_oem_bsm(true, false);
+        let mut now = 10.0;
+        for _ in 0..30 {
+            now += DT;
+            let mut input = open_road_input(now);
+            input.navigation.atc_type = "fork right".into();
+            input.navigation.x_turn_info = 4;
+            input.navigation.x_dist_to_turn = 300.0;
+            input.car.left_lane_line = 10;
+            input.car.right_lane_line = 11;
+            input.car.right_blindspot = true;
+            input.model.lane_line_probs[3] = 0.0;
+            input.model.lane_lines[3] = vec![2.8; 33];
+            input.model.road_edges[0] = vec![-5.2; 33];
+            input.model.road_edges[1] = vec![5.2; 33];
+            input.lane_observation.mapped = 4;
+            input.lane_observation.controlled = true;
+            if let Some(r) = input.ev4.as_mut() {
+                r.controlled = true;
+                r.lane = 0;
+                r.count = 0;
+                r.guidance.mapped = 4;
+            }
+            helper.update(&input, Config::default, |_| None).unwrap();
+        }
+        assert_eq!(helper.lane_change_state, State::PreLaneChange);
+        assert!(!helper.auto_lane_change_enable);
     }
 }

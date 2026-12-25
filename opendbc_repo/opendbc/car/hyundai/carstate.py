@@ -3747,6 +3747,14 @@ class CarState(CarStateBase):
     self._consume_vehicle_navi_ramp_and_stub(cp)
     tbt_pending = self._update_vehicle_navi_tbt(cp, ret, link_class)
     self._update_gv80_navi_match_output(ret, link_class, hda_fresh)
+    if (not alt_navi_arch and not getattr(self, "gv80_navi", False) and
+        self.CP.carFingerprint != CAR.KIA_EV4 and
+        getattr(ret, "vehicleNaviMappedLaneCount", 0) == 0 and
+        position_recent and self.navi_position_4b4 is not None):
+      pos_offset = int(self.navi_position_4b4.get("POS_OFFSET", VEHICLE_NAVI_POSITION_INVALID_OFFSET))
+      pos_lanes = int(self.navi_position_4b4.get("MAP_LANE_COUNT", 0))
+      if pos_offset < VEHICLE_NAVI_POSITION_INVALID_OFFSET and 1 <= pos_lanes <= 6:
+        ret.vehicleNaviMappedLaneCount = pos_lanes
     self._update_vehicle_navi_curve_output(ret, link_class, frw_info, hda_fresh, now_ns=now_ns, tbt_pending=tbt_pending)
     self._update_vehicle_navi_junction_output(ret, link_class, frw_info, hda_fresh)
     ret.vehicleNaviIsolatedRightFork = self._isolated_right_fork(ret, link_class, hda_fresh and not tbt_pending)

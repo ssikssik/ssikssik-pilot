@@ -217,6 +217,7 @@ pub(crate) fn atc_prep_plan(
     ev4_enabled: bool,
     max_distance: f64,
     delay: f64,
+    sensor: (u8, u8, u8),
 ) -> Option<LanePreparation> {
     let r = i.ev4.as_ref()?;
     let g = &r.guidance;
@@ -276,8 +277,9 @@ pub(crate) fn atc_prep_plan(
             return None;
         }
     } else {
-        // Camera-only lane estimates can veto, but cannot schedule changes.
-        let (lane, target) = g.external_target(r, i, (0, 0, 0))?;
+        // High-confidence hybrid lane estimates (matching atcLaneCount) can also
+        // schedule preparation timing when stock camera lane numbers are absent.
+        let (lane, target) = g.external_target(r, i, sensor)?;
         (target, target?.abs_diff(lane))
     };
     let start_distance = if changes == 0 {
@@ -343,7 +345,7 @@ mod tests {
     fn preparation_uses_first_recommendation_speed_delay_and_limit() {
         let mut i = prep_input(false);
         i.car.v_ego = 25.0;
-        let plan = atc_prep_plan(&i, false, 2000.0, 2.0).unwrap();
+        let plan = atc_prep_plan(&i, false, 2000.0, 2.0, (0, 0, 0)).unwrap();
         assert_eq!(
             plan,
             LanePreparation {
@@ -354,7 +356,7 @@ mod tests {
             }
         );
         i.navigation.x_dist_to_turn = 400.0;
-        let capped = atc_prep_plan(&i, false, 400.0, 2.0).unwrap();
+        let capped = atc_prep_plan(&i, false, 400.0, 2.0, (0, 0, 0)).unwrap();
         assert_eq!((capped.start_distance, capped.wait), (400.0, false));
         i.navigation.atc_type = "turn right prepare".into();
         i.navigation.x_turn_info = 2;
@@ -364,21 +366,23 @@ mod tests {
             r.controlled = false;
             r.road_limit_speed = limit;
             assert_eq!(
-                atc_prep_plan(&i, true, 500., 0.).unwrap().start_distance,
+                atc_prep_plan(&i, true, 500., 0., (0, 0, 0))
+                    .unwrap()
+                    .start_distance,
                 start
             );
         }
         i.ev4.as_mut().unwrap().guidance.suggested = 1;
-        assert!(atc_prep_plan(&i, false, 500., 0.).is_none());
+        assert!(atc_prep_plan(&i, false, 500., 0., (0, 0, 0)).is_none());
         i.ev4.as_mut().unwrap().guidance.suggested = 4;
         i.ev4.as_mut().unwrap().lane = 0;
-        assert!(atc_prep_plan(&i, false, 500., 0.).is_none());
+        assert!(atc_prep_plan(&i, false, 500., 0., (0, 0, 0)).is_none());
     }
 
     #[test]
     fn native_preparation_budgets_a_late_forecast_without_targeting_an_exit() {
         let mut i = prep_input(true);
-        let plan = |i: &Input| atc_prep_plan(i, true, 2000., 0.);
+        let plan = |i: &Input| atc_prep_plan(i, true, 2000., 0., (0, 0, 0));
         for (turn, lane, target, start) in [
             (4, 3, 0, 700.),
             (4, 2, 0, 1050.),
@@ -415,8 +419,8 @@ mod tests {
     fn native_preparation_requires_a_matching_fresh_route_and_mainline_target() {
         let mut i = prep_input(true);
         i.ev4.as_mut().unwrap().guidance.fork_prep_lane = 4;
-        assert!(atc_prep_plan(&i, true, 2000., 0.).is_some());
-        assert!(atc_prep_plan(&i, false, 2000., 0.).is_none());
+        assert!(atc_prep_plan(&i, true, 2000., 0., (0, 0, 0)).is_some());
+        assert!(atc_prep_plan(&i, false, 2000., 0., (0, 0, 0)).is_none());
         let faults: [fn(&mut Road); 7] = [
             |r| r.guidance.stamp = 49_449_999_999,
             |r| r.guidance.external = true,
@@ -429,7 +433,7 @@ mod tests {
         for fault in faults {
             let mut bad = i.clone();
             fault(bad.ev4.as_mut().unwrap());
-            assert!(atc_prep_plan(&bad, true, 2000., 0.).is_none());
+            assert!(atc_prep_plan(&bad, true, 2000., 0., (0, 0, 0)).is_none());
         }
     }
 
@@ -610,5 +614,32 @@ mod tests {
         r.junction_side = 2;
         r.junction_distance = 75.0;
         assert!(!ev4_late_atc_move(&r, &input, false));
+    }
+
+    #[test]
+    fn preparation_uses_confident_sensor_position_when_stock_lane_is_absent() {
+        let mut i = prep_input(false);
+        i.car.v_ego = 25.0;
+        i.navigation.x_dist_to_turn = 900.0;
+        let r = i.ev4.as_mut().unwrap();
+        r.lane = 0;
+        r.count = 0;
+        r.guidance.mapped = 4;
+        let plan = atc_prep_plan(&i, false, 2000.0, 0.0, (2, 4, 75)).unwrap();
+        assert_eq!(
+            plan,
+            LanePreparation {
+                target: Some(3),
+                changes: 1,
+                start_distance: 600.0,
+                wait: true,
+            }
+        );
+        // Low confidence or count mismatch must fall back to None.
+        assert!(atc_prep_plan(&i, false, 2000.0, 0.0, (2, 4, 64)).is_none());
+        assert!(atc_prep_plan(&i, false, 2000.0, 0.0, (2, 3, 85)).is_none());
+        // Partial stock camera data (lane=0, count=4) must not substitute sensor data.
+        i.ev4.as_mut().unwrap().count = 4;
+        assert!(atc_prep_plan(&i, false, 2000.0, 0.0, (2, 4, 85)).is_none());
     }
 }

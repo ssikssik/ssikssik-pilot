@@ -1973,6 +1973,18 @@ class DesireHelper:
       return est.current_lane, est.total_lanes
     return 0, 0
 
+  def _effective_city_lane_position(self, cs) -> tuple[int, int]:
+    """Return stock navi (lane, count) first, else anchored sensor fallback (>= 0.75) when stock camera lane data is absent."""
+    lane, count = self._navi_lane_position(cs)
+    if count > 0:
+      return lane, count
+    if getattr(cs, "vehicleNaviCurrentLane", 0) or getattr(cs, "vehicleNaviLaneCount", 0):
+      return 0, 0
+    est = self.lane_position
+    if est.source == "sensor" and est.confidence >= 0.75 and est.total_lanes >= 2 and 1 <= est.current_lane <= est.total_lanes:
+      return est.current_lane, est.total_lanes
+    return 0, 0
+
   _atc_pre_lane_distance = staticmethod(freeway_prep_distance)
 
   def _right_exit_blocks_left_overtake(self, cs, nav):
@@ -2050,7 +2062,8 @@ class DesireHelper:
       return BLINKER_NONE
     left = turn.startswith("turn left")
     direction = BLINKER_LEFT if left else BLINKER_RIGHT
-    lane, count = self._navi_lane_position(cs)
+    stock_lane, stock_count = self._navi_lane_position(cs)
+    lane, count = self._effective_city_lane_position(cs)
     dist = float(getattr(nav, "xDistToTurn", 0) or 0)
     min_dist = 0.0 if turn.endswith(" prepare") else CITY_PRE_LANE_MIN_DIST_M
     if not (enabled and max_distance > 0 and count > 0 and not self._controlled_access_road(cs) and
@@ -2067,7 +2080,7 @@ class DesireHelper:
     blindspot = cs.leftBlindspot if left else (cs.rightBlindspot or cs.tbtRightRearBlocked)
     # On EV4 city right turns where navi confirms another same-direction lane on the right (lane < count),
     # dusk/night dashed dividers (20/25) cannot be oncoming yellow centerlines.
-    allowed_city_lines = (10, 15, 20, 25) if (self.ev4_lane_checks and not left and lane < count) else (10, 15)
+    allowed_city_lines = (10, 15, 20, 25) if (self.ev4_lane_checks and not left and stock_count > 0 and stock_lane < stock_count) else (10, 15)
     if (not cs.tbtRearInputsAvailable or blindspot or side.bsd_hold_counter or side.side_object_detected or
         not side.lane_available or not side.lane_change_available or side.lane_line_info_raw not in allowed_city_lines or
         line_time <= 0 or not 0 <= time.monotonic() - line_time < .35 or not target_front_clear(radar, left=left) or
@@ -2421,14 +2434,17 @@ class DesireHelper:
     lane_satisfied = False
     keep_pending_prep = False
     if atc_valid and prev_lane_change_state in (LaneChangeState.off, LaneChangeState.preLaneChange):
+      sensor_conf = position.confidence * 100 if position.source == 'sensor' else 0
       lane_satisfied = atc_lane_change_unneeded(carstate, carrotMan, sensor_lane=position.current_lane,
                                                 sensor_count=position.total_lanes, stock_now_ns=stock_now_ns,
-                                                confidence_percent=position.confidence * 100 if position.source == 'sensor' else 0)
+                                                confidence_percent=sensor_conf)
       if self.ev4_lane_checks:
         lane_satisfied |= ev4_late_atc_move(carstate, carrotMan, repeat=self.next_lane_change)
       if pre_lane_enabled and not lane_satisfied:
         plan = atc_prep_plan(carstate, carrotMan, freeway=freeway, max_distance=prep_limit,
-                             stock_now_ns=stock_now_ns, delay=self.laneChangeDelay)
+                             stock_now_ns=stock_now_ns, delay=self.laneChangeDelay,
+                             sensor_lane=position.current_lane, sensor_count=position.total_lanes,
+                             confidence_percent=sensor_conf)
         lane_satisfied = plan is not None and plan.wait
         # A timing hold must not turn a pending request into a new first attempt.
         # Keep its crossing and cancellation history, but block admission below.
@@ -3020,13 +3036,15 @@ class DesireHelper:
             self.lane_change_delay = self.laneChangeDelay
 
             # 맨 끝 차선이 아니면, ATC 자동 차선변경 비활성
-            # (순정 차로번호가 내부 차로가 아닌 경우의 비전 끝차로 또는 순정 끝차로 확인 시 진출차로 대기 무장)
-            navi_confirms_interior = atc_nav_count > 0 and (
-              atc_nav_lane > 1 if blinker_state == BLINKER_LEFT else atc_nav_lane < atc_nav_count
+            # (순정·고신뢰 추정 차로가 내부 차로가 아닌 경우의 비전 끝차로 또는 끝차로 확인 시 진출차로 대기 무장)
+            eff_lane, eff_count = self._effective_highway_lane_position(carstate)
+            navi_confirms_interior = eff_count > 0 and (
+              eff_lane > 1 if blinker_state == BLINKER_LEFT else eff_lane < eff_count
             )
+            eff_confirms_last = eff_count > 0 and eff_lane == (1 if side is self.left else eff_count)
             self.auto_lane_change_enable = (
               (self._is_last_lane(side) and not navi_confirms_interior) or
-              self._navi_confirms_last_lane(carstate, side)
+              eff_confirms_last
             )
             self.next_lane_change = False
 
@@ -3074,12 +3092,14 @@ class DesireHelper:
 
             # Arm automatic ATC only after this side has actually become the last lane.
             # Keep it latched so a newly appearing lane can start the maneuver later.
-            navi_confirms_interior = atc_nav_count > 0 and (
-              atc_nav_lane > 1 if blinker_state == BLINKER_LEFT else atc_nav_lane < atc_nav_count
+            eff_lane, eff_count = self._effective_highway_lane_position(carstate)
+            navi_confirms_interior = eff_count > 0 and (
+              eff_lane > 1 if blinker_state == BLINKER_LEFT else eff_lane < eff_count
             )
+            eff_confirms_last = eff_count > 0 and eff_lane == (1 if side is self.left else eff_count)
             if atc_lane_change_only and (
               (self._is_last_lane(side) and not navi_confirms_interior) or
-              (self._navi_confirms_last_lane(carstate, side) and
+              (eff_confirms_last and
                not (self.next_lane_change and (side.lane_available_trigger or side.lane_appeared)))
             ):
               self.auto_lane_change_enable = True
@@ -3241,7 +3261,8 @@ class DesireHelper:
                   self.freeway_pre_lane_crossing = LaneCrossing()
                   self.freeway_pre_lane_remaining = self.freeway_pre_lane_closest = carrotMan.xDistToTurn
                 if city_direction and self.atc_pre_lane_move:
-                  self.city_pre_lane_start = -atc_nav_lane if city_direction == BLINKER_LEFT else atc_nav_lane
+                  city_start_lane, _ = self._effective_city_lane_position(carstate)
+                  self.city_pre_lane_start = -city_start_lane if city_direction == BLINKER_LEFT else city_start_lane
                 if (self.auto_overtake_in_progress or self.auto_overtake_return_in_progress or
                     self.merge_lane_change_in_progress or self.keep_right_in_progress):
                   self.ssikssik_lane_change_count = 0
