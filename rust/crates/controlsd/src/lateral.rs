@@ -55,6 +55,7 @@ pub struct Lateral {
     pub pid: Option<Pid>,
     pub torque: Option<Torque>,
     pub defaults: Option<Torque>,
+    pub live_offset: f32,
     pub custom: i32,
     pub frame: u64,
     pub neural: Option<Neural>,
@@ -94,6 +95,7 @@ impl Lateral {
             pid: None,
             torque: None,
             defaults: None,
+            live_offset: 0.,
             custom: 0,
             frame: 0,
             neural: None,
@@ -106,6 +108,7 @@ impl Lateral {
                     out.pid = Some(Pid::new(torque.gains.clone(), [-1., 1.]));
                     out.torque = Some(torque.clone());
                     out.defaults = Some(torque.clone());
+                    out.live_offset = torque.offset;
                     out.custom = params.integer("LateralTorqueCustom")?;
                     out.neural = Some(Neural::new(config, interface, params)?);
                 }
@@ -173,10 +176,16 @@ impl Lateral {
         self.saturated
     }
     pub fn live(&mut self, input: &Inputs) {
-        if self.custom <= 0 && input.torque_checks && input.torque.use_params {
+        if input.torque_checks && input.torque.use_params {
             if let Some(torque) = &mut self.torque {
                 let live = &input.torque;
-                set_scale(torque, live.factor, live.offset, live.friction);
+                if live.offset.is_finite() {
+                    self.live_offset = live.offset;
+                    torque.offset = live.offset;
+                }
+                if self.custom <= 0 {
+                    set_scale(torque, live.factor, live.offset, live.friction);
+                }
             }
         }
         if input.delay_estimated {
@@ -221,7 +230,7 @@ impl Lateral {
             if ![p, i, f, d].into_iter().all(f64::is_finite) {
                 return Ok(());
             }
-            if !set_scale(torque, factor, defaults.offset, friction) {
+            if !set_scale(torque, factor, self.live_offset, friction) {
                 return Ok(());
             }
             set_constant(&mut pid.gains.p, p);
@@ -234,7 +243,7 @@ impl Lateral {
             // the custom values stayed until restart.
             torque.factor = defaults.factor;
             torque.friction = defaults.friction;
-            torque.offset = defaults.offset;
+            torque.offset = self.live_offset;
             if let Some(pid) = self.pid.as_mut() {
                 pid.gains = defaults.gains.clone();
             }

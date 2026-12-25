@@ -362,6 +362,7 @@ pub struct Controls {
     /// (`controlsState.desiredCurvatureTarget`, lagd's input).
     pub target: f64,
     pub safety_limited: bool,
+    pub last_published_torque: Option<f32>,
     pub lateral_startup: openpilot_control_policy::lateral_readiness::Gate,
     ev4_recovery: crate::ev4_recovery::Recovery,
     pub lateral_started: bool,
@@ -435,6 +436,7 @@ impl Controls {
             desired: 0.,
             target: 0.,
             safety_limited: false,
+            last_published_torque: None,
             lateral_startup: Default::default(),
             ev4_recovery: Default::default(),
             lateral_started: false,

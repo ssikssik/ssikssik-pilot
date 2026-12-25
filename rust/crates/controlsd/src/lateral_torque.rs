@@ -69,9 +69,20 @@ impl Lateral {
             .ok_or(Error::Contract("torque response"))?
             .response(interface, torque, input, acceleration)?;
         let mut step = Step::new(error, cs.speed, feedforward);
-        step.freeze = limited || cs.steering_pressed || cs.speed < 5.;
         let pid = self.pid.as_mut().ok_or(Error::Contract("torque PID"))?;
-        let output = pid.update(step)?;
+        let low_speed_windup = cs.speed < 5. && (pid.i == 0. || pid.i * error >= 0.);
+        step.freeze = limited || cs.steering_pressed || low_speed_windup;
+        step.driver_override = cs.steering_pressed;
+        let prev_i = pid.i;
+        let mut output = pid.update(step)?;
+        if cs.speed < 5. && !step.freeze && prev_i * pid.i < 0. {
+            pid.i = 0.;
+            output = openpilot_control_policy::math::clip(
+                pid.p + pid.i + pid.d + pid.f,
+                pid.low,
+                pid.high,
+            );
+        }
         let mut log = Log {
             active: true,
             error,

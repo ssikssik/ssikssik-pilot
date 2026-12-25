@@ -122,7 +122,14 @@ impl Pid {
                         self.i = 0.;
                     }
                 }
-                None => self.i -= (0.3 / self.rate) * sign(self.i),
+                None => {
+                    let unwind = 0.3 / self.rate;
+                    if self.i.abs() <= unwind {
+                        self.i = 0.;
+                    } else {
+                        self.i -= unwind * sign(self.i);
+                    }
+                }
             }
         } else if !input.freeze {
             self.i += input.error * self.gains.i.at(input.speed)? * (1. / self.rate);
@@ -206,6 +213,22 @@ mod tests {
         assert!(!unwind.previous_override);
         assert_eq!(unwind.factor, 1.);
         assert_eq!(pid.update(good)?, controller().update(good)?);
+        Ok(())
+    }
+
+    #[test]
+    fn linear_override_unwind_clamps_cleanly_to_zero() -> Result<(), Error> {
+        let mut pid = controller();
+        pid.i = 0.010;
+        for _ in 0..10 {
+            let step = Step {
+                driver_override: true,
+                freeze: true,
+                ..Step::new(0.2, 10., 0.)
+            };
+            pid.update(step)?;
+        }
+        assert_eq!(pid.i, 0.);
         Ok(())
     }
 }

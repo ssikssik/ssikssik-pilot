@@ -175,7 +175,7 @@ impl Neural {
                 interface.use_nnff_lite,
                 false,
             )?;
-            let error = accel.desired - accel.actual;
+            let error = accel.setpoint - accel.measurement;
             let friction = if interface.use_nnff_lite {
                 self.accel_friction * error + 0.4 * lookahead_jerk
             } else {

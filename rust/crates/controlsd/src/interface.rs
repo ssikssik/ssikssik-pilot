@@ -138,7 +138,8 @@ impl ControlInterface {
             };
             sigmoid * b + inputs[0] * c
         } else {
-            divide(inputs[0], f64::from(tuning.factor))?
+            let offset = if gravity { f64::from(tuning.offset) } else { 0. };
+            divide(inputs[0] - offset, f64::from(tuning.factor))?
         };
         Ok(output + friction)
     }

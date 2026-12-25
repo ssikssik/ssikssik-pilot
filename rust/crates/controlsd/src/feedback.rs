@@ -4,7 +4,12 @@ use crate::{
     inputs::{Inputs, Pose},
 };
 
-pub(crate) fn compute_safety_limited(config: &Config, input: &Inputs, command: &Command) -> bool {
+pub(crate) fn compute_safety_limited(
+    config: &Config,
+    input: &Inputs,
+    command: &Command,
+    previous_torque: Option<f32>,
+) -> bool {
     if !command.lateral {
         return false;
     }
@@ -14,7 +19,8 @@ pub(crate) fn compute_safety_limited(config: &Config, input: &Inputs, command: &
     } else if config.angle {
         (f64::from(command.angle) - input.output_angle).abs() > 3.
     } else {
-        (f64::from(command.torque) - input.output_torque).abs() > 1e-2
+        let ref_torque = previous_torque.unwrap_or(command.torque);
+        (f64::from(ref_torque) - input.output_torque).abs() > 1e-2
     }
 }
 
@@ -39,7 +45,9 @@ impl Controls {
         }
     }
     pub fn feedback(&mut self, input: &Inputs, command: &Command) {
-        self.safety_limited = compute_safety_limited(&self.config, input, command);
+        self.safety_limited =
+            compute_safety_limited(&self.config, input, command, self.last_published_torque);
+        self.last_published_torque = command.lateral.then_some(command.torque);
     }
 }
 
@@ -103,7 +111,7 @@ mod tests {
             input.selfdrive.active = false;
             input.output_torque = out_torque;
             let cmd = base_command(true, cmd_torque, 0., 0.);
-            assert_eq!(compute_safety_limited(&config, &input, &cmd), expected);
+            assert_eq!(compute_safety_limited(&config, &input, &cmd, None), expected);
         }
     }
 
@@ -115,10 +123,10 @@ mod tests {
             input.selfdrive.active = sd_active;
             input.output_torque = 0.20;
             let active_cmd = base_command(true, 0.80, 0., 0.);
-            assert!(compute_safety_limited(&config, &input, &active_cmd));
+            assert!(compute_safety_limited(&config, &input, &active_cmd, None));
 
             let inactive_cmd = base_command(false, 0.80, 0., 0.);
-            assert!(!compute_safety_limited(&config, &input, &inactive_cmd));
+            assert!(!compute_safety_limited(&config, &input, &inactive_cmd, None));
         }
     }
 
@@ -131,12 +139,14 @@ mod tests {
         assert!(compute_safety_limited(
             &angle_config,
             &input,
-            &base_command(true, 0., 5.0, 0.)
+            &base_command(true, 0., 5.0, 0.),
+            None
         ));
         assert!(!compute_safety_limited(
             &angle_config,
             &input,
-            &base_command(false, 0., 5.0, 0.)
+            &base_command(false, 0., 5.0, 0.),
+            None
         ));
 
         let meb_config = make_config("volkswagen", true);
@@ -147,12 +157,36 @@ mod tests {
         assert!(compute_safety_limited(
             &meb_config,
             &meb_input,
-            &base_command(true, 0., 0., 0.002)
+            &base_command(true, 0., 0., 0.002),
+            None
         ));
         assert!(!compute_safety_limited(
             &meb_config,
             &meb_input,
-            &base_command(false, 0., 0., 0.002)
+            &base_command(false, 0., 0., 0.002),
+            None
+        ));
+    }
+
+    #[test]
+    fn safety_limited_compares_against_previous_published_torque() {
+        let config = make_config("hyundai", false);
+        let mut input = Inputs::default();
+        input.output_torque = 0.20;
+        // Current command jumped to 0.217, but carOutput reflects previous 0.20 command.
+        assert!(!compute_safety_limited(
+            &config,
+            &input,
+            &base_command(true, 0.217, 0., 0.),
+            Some(0.20),
+        ));
+        // Previous 0.217 command limited to 0.18 in carOutput must be detected.
+        input.output_torque = 0.18;
+        assert!(compute_safety_limited(
+            &config,
+            &input,
+            &base_command(true, 0.230, 0., 0.),
+            Some(0.217),
         ));
     }
 }
