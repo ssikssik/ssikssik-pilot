@@ -12,6 +12,7 @@ from jetlink import parallax_wire as px
 from jetlink.noo_host import Policy
 from jetlink.spec import ModelSpec
 import test_output_projection as harness
+from test_output_projection import host_with_this_head  # noqa: F401  (autouse)
 
 
 @pytest.fixture
