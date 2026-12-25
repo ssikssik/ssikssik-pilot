@@ -8,7 +8,7 @@ from .noo_navigation import NavigationBase
 
 
 def warm_parallax(client):
-  """Exercise V4.2.14 before serving IPC. Discard every synthetic prediction."""
+  """Exercise the Parallax policy before serving IPC. Discard every synthetic prediction."""
   spec = client.spec
   px.validate(spec)
   packed = np.zeros(spec.wire_packed_nelem, np.float32)

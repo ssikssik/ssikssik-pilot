@@ -735,7 +735,7 @@ def main(demo=False):
           if horn is not None:
             from openpilot.selfdrive.modeld.parallax.scene import publish_horn
             publish_horn(modelv2_send.modelV2, horn)
-          modelv2_send.modelV2.parallaxHead = 'V4.2.14'
+          modelv2_send.modelV2.parallaxHead = parallax.HEAD if link is not None else parallax.SIGNED_HEAD
           if scene is not None:
             from openpilot.selfdrive.modeld.parallax.scene import publish_scene
             publish_scene(modelv2_send.modelV2, scene)

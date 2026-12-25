@@ -1,13 +1,19 @@
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 
-static inline double block(const uint8_t *src, size_t stride, int w, int h, int x, int y, const uint8_t *lut) {
-  if (x < 0 || x >= w || y < 0 || y >= h) return 0.;
-  const uint8_t *p = src + (2U * (size_t)y) * stride + 2U * (size_t)x;
-  return lut[p[0] + p[1] + p[stride] + p[stride + 1]];
+// One pixel of the halved image: each luma value goes to full range, then the 2x2 mean is rounded.
+static inline int mean(const uint8_t *top, const uint8_t *bottom, const uint8_t *lut) {
+  return (lut[top[0]] + lut[top[1]] + lut[bottom[0]] + lut[bottom[1]] + 2) >> 2;
 }
 
-// Match SideStrips' NumPy corner order, double precision and final rounding.
+static inline int block(const uint8_t *src, size_t stride, int w, int h, int x, int y, const uint8_t *lut) {
+  if (x < 0 || x >= w || y < 0 || y >= h) return 0;
+  const uint8_t *p = src + (2U * (size_t)y) * stride + 2U * (size_t)x;
+  return mean(p, p + stride, lut);
+}
+
+// The pictures of training bit for bit, as SideStrips' NumPy path: bilinear at 1/32 pixel with integer weights.
 // Read only the 2x2 blocks touched by the calibration grid.
 #ifdef _WIN32
 __declspec(dllexport)
@@ -15,30 +21,29 @@ __declspec(dllexport)
 void sample_strips(const uint8_t *src, size_t stride, int w, int h, const double *grid,
                    const uint8_t *lut, uint8_t *out, size_t count) {
   for (size_t i = 0; i < count; i++) {
-    const double u = grid[2*i], v = grid[2*i + 1];
-    if (!(u > -1. && u < w && v > -1. && v < h)) {
+    const double u = rint(grid[2*i] * 32.), v = rint(grid[2*i + 1] * 32.);
+    if (!(u > -32. && u < 32. * w && v > -32. && v < 32. * h)) {
       out[i] = 0;
       continue;
     }
-    const int x = u < 0. ? -1 : (int)u, y = v < 0. ? -1 : (int)v;
-    const double fx = u - x, fy = v - y;
-    double value = .5;
-    // Almost all samples read a single 4x4 patch. Check it once, retaining
-    // the original corner order and independent black padding on the edge.
+    // Both are above -32, so the shifted values are not negative.
+    const int64_t a = (int64_t)u + 32, b = (int64_t)v + 32;
+    const int x = (int)(a >> 5) - 1, y = (int)(b >> 5) - 1;
+    const int fx = (int)(a & 31), fy = (int)(b & 31);
+    int p00, p01, p10, p11;
     if (x >= 0 && x + 1 < w && y >= 0 && y + 1 < h) {
-      const uint8_t *a = src + 2U * (size_t)y * stride + 2U * (size_t)x;
-      const uint8_t *b = a + stride, *c = b + stride, *d = c + stride;
-      value += lut[a[0] + a[1] + b[0] + b[1]] * ((1. - fx) * (1. - fy));
-      value += lut[a[2] + a[3] + b[2] + b[3]] * (fx * (1. - fy));
-      value += lut[c[0] + c[1] + d[0] + d[1]] * ((1. - fx) * fy);
-      value += lut[c[2] + c[3] + d[2] + d[3]] * (fx * fy);
-      out[i] = (uint8_t)value;
-      continue;
+      const uint8_t *r = src + 2U * (size_t)y * stride + 2U * (size_t)x;
+      p00 = mean(r, r + stride, lut);
+      p01 = mean(r + 2, r + stride + 2, lut);
+      r += 2U * stride;
+      p10 = mean(r, r + stride, lut);
+      p11 = mean(r + 2, r + stride + 2, lut);
+    } else {
+      p00 = block(src, stride, w, h, x,     y,     lut);
+      p01 = block(src, stride, w, h, x + 1, y,     lut);
+      p10 = block(src, stride, w, h, x,     y + 1, lut);
+      p11 = block(src, stride, w, h, x + 1, y + 1, lut);
     }
-    value += block(src, stride, w, h, x,     y,     lut) * ((1. - fx) * (1. - fy));
-    value += block(src, stride, w, h, x + 1, y,     lut) * (fx * (1. - fy));
-    value += block(src, stride, w, h, x,     y + 1, lut) * ((1. - fx) * fy);
-    value += block(src, stride, w, h, x + 1, y + 1, lut) * (fx * fy);
-    out[i] = (uint8_t)value;
+    out[i] = (uint8_t)(((p00 * (32 - fx) + p01 * fx) * (32 - fy) + (p10 * (32 - fx) + p11 * fx) * fy + 512) >> 10);
   }
 }

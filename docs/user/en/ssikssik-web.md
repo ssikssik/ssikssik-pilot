@@ -309,7 +309,7 @@ In **Tools → Change model**, choose Scarab (1.0), CD210, Cheddar, DTR6 or K-mo
 
 K-model Nav uses route maps on comma and accepts turn instructions when `NavModelCommand` is enabled. The external JetLink choice stays unchanged. If the selected internal model fails to load, comma uses CD210 for that boot. Your choice is kept and tried again on the next boot.
 
-When either Springbok option is selected or in use, the model dialog displays [Parallax](cruise-gap.md) cautions. Expand the version line to review V4.2.14 camera processing and highway lane centering. The model can drift on highways and may fail to stop for pedestrians. The version shown comes from the software installed on comma.
+When either Springbok option is selected or in use, the model dialog displays [Parallax](cruise-gap.md) cautions. Expand the version line to review V4.2.20 camera processing and highway lane centering. The model can drift on highways and may fail to stop for pedestrians. The version shown comes from the software installed on comma.
 
 DTR6 is bundled and needs no separate download. The CD210 traffic light comparison stays off with DTR6. The internal driving model runs when no external model is active and serves as a fallback after an external model failure.
 

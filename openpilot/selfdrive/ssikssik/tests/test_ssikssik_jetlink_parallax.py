@@ -1,4 +1,4 @@
-"""Tests for Jetson Parallax V4.2.14 on ssikssik JetLink V3."""
+"""Tests for Jetson Parallax V4.2.20 on ssikssik JetLink V3."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -23,8 +23,24 @@ from openpilot.cereal import car, log
 from openpilot.selfdrive.modeld.parallax import policy
 from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
+from openpilot.selfdrive.modeld.parallax.heads import v4
 from openpilot.selfdrive.modeld.parallax.heads.v4 import V4Head
+from openpilot.selfdrive.modeld.parallax.vision import sidenet
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
+
+
+@pytest.fixture(autouse=True)
+def side_net_in_this_thread(monkeypatch):
+  """These tests run frames faster than a camera, so the side net answers at once instead of from its own process."""
+  made = []
+
+  def make():
+    made.append(sidenet.SideNet(sidenet.side_weights(v4.weights())))
+    made[-1].close = Mock()
+    return made[-1]
+  monkeypatch.setattr(sidenet, "SideProcess", make)
+  return made
+
 
 REPO = Path(__file__).resolve().parents[4]
 PARALLAX_SPEC_DICT = json.loads((REPO / "openpilot/selfdrive/modeld/model_catalog/parallax.json").read_text(encoding="utf-8"))
@@ -171,12 +187,12 @@ def test_driving_models_fetches_parallax_by_usb():
   selected = dm.selected_model()
   assert selected == {
     "oid": PARALLAX_SHA,
-    "name": "Springbok + Parallax V4.2.14",
+    "name": "Springbok + Parallax V4.2.20",
     "size": PARALLAX_BYTES,
     "ref": None,
     "server_fetch": False,
   }
-  assert dm.name_for(PARALLAX_SHA) == "Springbok + Parallax V4.2.14"
+  assert dm.name_for(PARALLAX_SHA) == "Springbok + Parallax V4.2.20"
   release = json.loads((REPO / "openpilot/selfdrive/modeld/model_catalog/parallax-release.json").read_text())
   assert release["model"] == {"sha256": PARALLAX_SHA, "size": PARALLAX_BYTES, "url": models.PARALLAX_URL}
   assert models.PARALLAX_URL.endswith("/carrot-parallax-v35-74830595ed4276e9/big_driving_supercombo.onnx")
@@ -327,6 +343,17 @@ def test_model_state_parallax_v3_end_to_end(monkeypatch, mode, rhd):
         assert state._parallax_runner.context.rhd is rhd
     else:
       assert action.parallaxMode == 0
+
+
+def test_side_net_process_ends_with_its_model(side_net_in_this_thread):
+  state, _, _, _ = _make_model_state(make_parallax_spec())
+  row = np.zeros(PARALLAX_OUTPUTS, np.float32)
+  for i in range(2):
+    state._step_parallax(row, (0, 13., 0., False, False, i, 10**10 + i * 50_000_000, False))
+  assert len(side_net_in_this_thread) == 1
+  state.close()
+  side_net_in_this_thread[0].close.assert_called_once_with()
+  assert state._parallax_runner is None
 
 
 def test_parallax_v3_side_and_masked_audio_match_v4_local_runner():
@@ -572,7 +599,7 @@ def test_egpu_model_jetson_library_and_catalog_parallax_compat(monkeypatch, tmp_
   lib = feature.jetson_library()
   shas = [row[0] for row in lib["orin_models"]]
   assert shas[shas.index(models.SPRINGBOCK) + 1] == PARALLAX_SHA
-  assert [PARALLAX_SHA, "Springbok + Parallax V4.2.14", PARALLAX_SHA] in lib["orin_models"]
+  assert [PARALLAX_SHA, "Springbok + Parallax V4.2.20", PARALLAX_SHA] in lib["orin_models"]
   assert lib["orin_model"] == PARALLAX_SHA and lib["orin_next_model"] is None
 
   # 3. Active == SPRINGBOCK, requested is None, Mode 1 (toggled mid-drive) -> next_model is PARALLAX_SHA.
@@ -593,12 +620,12 @@ def test_egpu_model_jetson_library_and_catalog_parallax_compat(monkeypatch, tmp_
   # 5. Remote catalog compatibility: baseline without Parallax passes; matching Parallax row is ignored without duplication.
   base = [{"sha": sha, "size": row[1]} for sha, row in models.MODELS.items()]
   assert catalog.parse(json.dumps(base).encode()) == {}
-  with_px = base + [{"sha": PARALLAX_SHA, "size": PARALLAX_BYTES, "name": "Springbok + Parallax V4.2.14", "jetlink": "standard-v1"}]
+  with_px = base + [{"sha": PARALLAX_SHA, "size": PARALLAX_BYTES, "name": "Springbok + Parallax V4.2.20", "jetlink": "standard-v1"}]
   assert catalog.parse(json.dumps(with_px).encode()) == {}
   for bad_row in (
     {"sha": PARALLAX_SHA, "size": PARALLAX_BYTES - 1},
     {"sha": PARALLAX_SHA[:16] + "0" * 48, "size": 123, "name": "Collide", "jetlink": "standard-v1"},
-    {"sha": "f" * 64, "size": 123, "name": "Springbok + Parallax V4.2.14", "jetlink": "standard-v1"},
+    {"sha": "f" * 64, "size": 123, "name": "Springbok + Parallax V4.2.20", "jetlink": "standard-v1"},
   ):
     with pytest.raises(ValueError):
       catalog.parse(json.dumps(base + [bad_row]).encode())

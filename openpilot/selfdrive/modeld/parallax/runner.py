@@ -8,6 +8,7 @@ from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from .context.runtime import SOURCE_LAG, Context
 from .heads.head import Head
 from .plan_view import PlanView, head_views
+from .vision.sidenet import SideNet, side_weights
 from .vision.taps import WIDTH, unpack
 
 MIN_SPEED = 1.0
@@ -98,11 +99,15 @@ def decode_plan(row):
 
 
 class ParallaxRunner:
-  """A single replay stream. Use measured speed, right-positive curvature and current switch states."""
+  """A single replay stream. Use measured speed (negative in reverse), right-positive curvature and current switch states."""
 
-  def __init__(self, context=None, heads=None):
+  def __init__(self, context=None, heads=None, side_net=None):
     self.context = Context() if context is None else context
     self.heads = Head() if heads is None else heads
+    # The newest slot's own net: in this thread by default, in a process of its own in modeld (sidenet.SideProcess).
+    self.side_net = None
+    if getattr(self.heads, 'has_side_net', False):
+      self.side_net = SideNet(side_weights(self.heads.params)) if side_net is None else side_net
     self.last_action = None  # the last forecast's controls, modeld holds them through short skips
     self.last_plan = None  # the last forecast's Forecast.ui_plan, held with the controls
     self.last_distance_plan = None  # the last forecast's Forecast.ui_distance_plan, held with the controls
@@ -114,6 +119,8 @@ class ParallaxRunner:
 
   def reset(self):
     self.context.reset()
+    if self.side_net is not None:
+      self.side_net.discard()
     self.nav = None
     self.last_action = None
     self.last_plan = None
@@ -122,6 +129,10 @@ class ParallaxRunner:
     self.last_reverse = None
     self.last_scene = None
     self.held = 0
+
+  def close(self):
+    if self.side_net is not None:
+      self.side_net.close()
 
   def plan_views(self) -> set[PlanView]:
     """The UI plan views this head fills"""
@@ -176,12 +187,13 @@ class ParallaxRunner:
       raise
 
   def _check(self, speed, curvature, left, right, prefix):
-    if not np.isfinite([speed, curvature]).all() or speed < 0:
+    if not np.isfinite([speed, curvature]).all():
       raise ValueError('Invalid measured speed or curvature')
     if left not in (0, 1) or right not in (0, 1) or not isinstance(prefix, (bool, np.bool_)):
       raise ValueError('Invalid blinker or history prefix')
 
   def _forecast(self, inputs, speed, audio):
+    speed = max(0., speed)
     # extra inputs go only to a head that reads them; V4 and heads without audio / side weights run as before
     kw = {}
     if audio is not None and getattr(self.heads, 'has_audio', False):
@@ -195,6 +207,8 @@ class ParallaxRunner:
     if getattr(self.heads, 'side', None) is not None:
       # side view: the tokens prepare_side made for each slot frame (black strips where a slot frame has none)
       kw['side_tokens'], kw['delta'] = self.context.side_inputs
+      if self.side_net is not None:
+        kw['side_answer'] = self.context.side_answer
       if getattr(self.heads, 'dcam', None) is not None:
         kw['dcam_tokens'] = self.context.dcam_inputs
     prediction = self.heads.predict(*inputs, **kw)
@@ -219,12 +233,23 @@ class ParallaxRunner:
 
   def prepare_side(self, frame_id, strips, encode=True):
     """Store this frame's side strips and encode the pair of the source frame the next step will use (frame_id - SOURCE_LAG),
-    so the encoder runs while the GPU runs Big. Each source frame is encoded once; its tokens stay for as long
+    so the encoder runs while the GPU runs Big (weights with a side net: in its process). Each source frame is encoded once; its tokens stay for as long
     as it can be a history slot. With encode off or after an error, that frame has no tokens (its slot reads black strips).
     Heads without a side view ignore this."""
     if getattr(self.heads, 'side', None) is None:
       return
     self.context.add_strips(frame_id, strips)
+    if self.side_net is not None:
+      answer = self.side_net.collect()   # of the frame before: the source frame of this frame's forecast
+      if answer is not None:
+        source, look, tokens = answer
+        self.context.add_side_answer(source, look)
+        if tokens is not None:
+          self.context.add_side_tokens(source, tokens)
+      if self.side_net.free():
+        self.side_net.enqueue(self.context.side_pictures(frame_id), frame_id)
+      if self.side_net.encodes:   # its process makes the tokens too
+        return
     source = int(frame_id) - SOURCE_LAG
     pair = self.context.side_pair(source)
     if encode and pair is not None:
