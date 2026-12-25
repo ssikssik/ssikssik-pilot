@@ -1368,6 +1368,22 @@ def roundabout_tbt(ev4):
   return state, tbt
 
 
+def test_ev4_carplay_ambiguous_left_requires_roundabout_link(roundabout_tbt):
+  _, tbt = roundabout_tbt
+  for time_s, icon, distance, link, expected in (
+    (1.0, 0x47, 0, 0, 1),
+    (1.2, 0x45, 570, 0, -1),
+    (1.4, 0x45, 5, 5, -1),
+    (1.6, 0x45, 0, 0, -1),
+    (1.8, 0x46, 169, 0, 1),
+    (2.0, 0x45, 30, 6, 10),
+    (2.2, 0x45, 20, 0, -1),
+    (2.4, 0x66, 373, 0, 10),
+    (2.6, 0x44, 94, 0, 10),
+  ):
+    assert tbt(time_s, icon, distance, link, 0xFFFF) == expected
+
+
 @pytest.mark.parametrize("approach,remaining,link,distance,expected", [
   (0x61, 5, 0, 0, 10),  # 000003b9/35
   (0x61, 0, 6, 20, 10),  # 000003b9/36
