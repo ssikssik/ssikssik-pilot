@@ -27,6 +27,17 @@ impl Controls {
     }
 }
 
+/// N16 Nav on the C3X camera, as carrot's `n16_runtime.enabled`.
+const N16_SHA256: &str = "52205044e136efb64a6a841c9b016cf35b1db81186dd0f941b62eee5ebdcde24";
+fn drops_late_output(model: &Path, camera: [u32; 2]) -> bool {
+    camera == [1928, 1208]
+        && model
+            .parent()
+            .and_then(|root| std::fs::read(root.join("installed.json")).ok())
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|value| value["pickle"]["sha256"] == N16_SHA256)
+}
+
 pub struct UsbModel {
     pub client: Client,
     pub controls: Controls,
@@ -34,38 +45,47 @@ pub struct UsbModel {
     last_map_render: Option<u64>,
     inputs: PolicyInputs,
     artifact: Option<PathBuf>,
+    drops_late_output: bool,
     slices: BTreeMap<String, [usize; 2]>,
 }
 impl UsbModel {
     pub fn load(worker: &Path, model: &Path, camera: [u32; 2]) -> Result<Self, Error> {
         let client = Client::load(worker, model, camera)?;
-        let mut result = Self::from_client(client)?;
-        result.artifact = Some(model.to_owned());
-        Ok(result)
+        Ok(Self::from_client(client)?.with_artifact(model.to_owned(), camera))
     }
     pub fn launch(launch: Launch<'_>) -> Result<Self, Error> {
         let artifact = launch.model.to_owned();
-        let mut result = Self::from_client(Client::launch(launch)?)?;
-        result.artifact = Some(artifact);
-        Ok(result)
+        let camera = launch.camera;
+        Ok(Self::from_client(Client::launch(launch)?)?.with_artifact(artifact, camera))
     }
     pub fn launch_with_assets(
         launch: Launch<'_>,
         binding: &openpilot_usbgpu::worker_artifact::Binding,
     ) -> Result<Self, Error> {
         let artifact = launch.model.to_owned();
-        let mut result = Self::from_client(Client::launch_with_assets(launch, binding)?)?;
-        result.artifact = Some(artifact);
-        Ok(result)
+        let camera = launch.camera;
+        let client = Client::launch_with_assets(launch, binding)?;
+        Ok(Self::from_client(client)?.with_artifact(artifact, camera))
     }
     pub fn launch_recovery_with_assets(
         launch: Launch<'_>,
         binding: &openpilot_usbgpu::worker_artifact::Binding,
     ) -> Result<Self, Error> {
         let artifact = launch.model.to_owned();
-        let mut result = Self::from_client(Client::launch_recovery_with_assets(launch, binding)?)?;
-        result.artifact = Some(artifact);
-        Ok(result)
+        let camera = launch.camera;
+        let client = Client::launch_recovery_with_assets(launch, binding)?;
+        Ok(Self::from_client(client)?.with_artifact(artifact, camera))
+    }
+    fn with_artifact(mut self, artifact: PathBuf, camera: [u32; 2]) -> Self {
+        self.drops_late_output = drops_late_output(&artifact, camera);
+        self.artifact = Some(artifact);
+        self
+    }
+    /// Live camera frames only; probes and warmup never set this.
+    pub fn set_live_frame(&mut self, end_of_frame: f64) {
+        if self.drops_late_output {
+            self.client.set_live_frame(end_of_frame);
+        }
     }
     pub fn reset_after_probe(&mut self) -> Result<(), Error> {
         self.client.reset()?;
@@ -97,6 +117,7 @@ impl UsbModel {
             previous_controls: Controls::default(),
             last_map_render: None,
             artifact: None,
+            drops_late_output: false,
             inputs: PolicyInputs::new(
                 slices
                     .get("hidden_state")
@@ -182,5 +203,22 @@ impl UsbModel {
             values,
             &self.slices,
         )?)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_n16_on_the_c3x_camera_drops_late_outputs() {
+        use super::{drops_late_output, N16_SHA256};
+        let root = tempfile::tempdir().unwrap();
+        let model = root.path().join("model.pkl");
+        assert!(!drops_late_output(&model, [1928, 1208]));
+        for (digest, expected) in [(N16_SHA256, true), ("165e00a3", false)] {
+            let value = serde_json::json!({"pickle":{"sha256":digest}});
+            std::fs::write(root.path().join("installed.json"), value.to_string()).unwrap();
+            assert_eq!(drops_late_output(&model, [1928, 1208]), expected);
+            assert!(!drops_late_output(&model, [1344, 760]));
+        }
     }
 }

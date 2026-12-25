@@ -608,6 +608,7 @@ pub fn run(
                 internal_stale = false;
             }
             runtime.update_camera_inputs(model_controls, live_delay, nav_source);
+            runtime.set_usb_live_frame(frame.metadata.timestamp_eof as f64 * 1e-9);
             runtime.infer(
                 &frame.buffer,
                 &extra_frame.buffer,

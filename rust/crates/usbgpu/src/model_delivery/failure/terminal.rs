@@ -62,6 +62,55 @@ pub fn gpu_mapping_timeout(detail: &str, phase: &str) -> bool {
     )
 }
 
+fn smu_message_timeout(operation: &str) -> bool {
+    operation
+        .strip_prefix("SMU msg 0x")
+        .and_then(|tail| tail.strip_suffix(" timeout"))
+        .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|v| v.is_ascii_hexdigit()))
+}
+
+/// The GPU did not finish its reset or stopped answering its power controller
+/// while starting. The next attempt resets it again; the model is not at fault.
+#[must_use]
+pub fn gpu_reset_timeout(detail: &str, phase: &str) -> bool {
+    if !matches!(phase, "load" | "boot_validation") {
+        return false;
+    }
+    let detail = device_open_failure(detail);
+    let line = terminal(detail);
+    // tinygrad's Python worker words the same timeouts differently.
+    if let Some((operation, _)) = line
+        .strip_prefix("TimeoutError: ")
+        .and_then(|line| line.split_once(". Timed out after "))
+    {
+        return (smu_message_timeout(operation)
+            || operation == "HQD dequeue timeout"
+            || operation
+                .strip_prefix("am ")
+                .and_then(|tail| {
+                    tail.strip_suffix(": gpu did not return from mode1 reset, reboot required")
+                })
+                .is_some_and(|device| !device.is_empty()))
+            && timeout_condition(
+                detail,
+                phase,
+                &format!("TimeoutError: {operation}. Timed out after "),
+            );
+    }
+    let Some((operation, tail)) = line.split_once(": timed out after ") else {
+        return false;
+    };
+    // Builds before 2026-12-25 stopped at the HQD timeout instead of resetting.
+    let known = matches!(
+        operation,
+        "HQD dequeue timeout" | "GPU did not return from mode-1 reset"
+    ) || smu_message_timeout(operation);
+    known
+        && tail
+            .split_once(" ms (")
+            .is_some_and(|(ms, condition)| decimal(ms) && condition.ends_with(')'))
+}
+
 /// The GPU stopped answering PCIe requests through the USB bridge: tinygrad
 /// reports Unsupported Request as "target might not be reachable". On the
 /// IONIQ 9 (comma four) VRAM and MMIO reads both failed right after 640 MiB

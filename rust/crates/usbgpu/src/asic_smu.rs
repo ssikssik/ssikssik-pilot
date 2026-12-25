@@ -151,8 +151,36 @@ impl<B: Bus> Asic<B> {
         }
         if self.hw.gmc()?.xgmi_segment_size == 0 {
             self.hw.bus.sleep(Duration::from_millis(500));
+            self.wait_after_reset()?;
         }
         Ok(())
+    }
+    /// Config space answers quickly even while registers would still hang.
+    fn wait_after_reset(&mut self) -> Result<(), Error> {
+        const AMD: u32 = 0x1002;
+        const TIMEOUT: Duration = Duration::from_secs(2);
+        let start = self.hw.bus.now();
+        let mut vendor = None;
+        while self.hw.bus.now().saturating_sub(start) < TIMEOUT {
+            vendor = match self.hw.bus.read_config(0, 2) {
+                Ok(AMD) => return Ok(()),
+                Ok(vendor) => Some(u64::from(vendor)),
+                // The bridge reports a device that is still absent as a TLP error.
+                Err(Error::Protocol(detail)) if detail.starts_with("TLP ") => None,
+                Err(error) => return Err(error),
+            };
+            let remaining = TIMEOUT.saturating_sub(self.hw.bus.now().saturating_sub(start));
+            if remaining.is_zero() {
+                break;
+            }
+            self.hw.bus.sleep(remaining.min(Duration::from_millis(5)));
+        }
+        Err(Error::Timeout {
+            operation: "GPU did not return from mode-1 reset".into(),
+            milliseconds: 2000,
+            last: vendor,
+            expected: u64::from(AMD),
+        })
     }
     pub(crate) fn set_clocks(&mut self, level: Option<isize>) -> Result<(), Error> {
         let mut clocks = vec![

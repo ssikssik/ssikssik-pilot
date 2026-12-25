@@ -143,6 +143,9 @@ impl<B: Bus> Asic<B> {
             self.hw.bus.sleep(Duration::from_millis(10));
             self.hw.write("regGRBM_SOFT_RESET", 0, 0, &[])?;
         }
+        if let Some(state) = &mut self.sdma {
+            state.rings.clear();
+        }
         Ok(())
     }
     pub fn setup_copy_ring(&mut self, ring: CopyRing) -> Result<u32, Error> {

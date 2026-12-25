@@ -294,6 +294,7 @@ pub fn retryable_preparation(detail: &str, runtime: &str) -> bool {
         || failure::gpu_worker_busy(detail)
         || failure::gpu_bootloader_timeout(detail, "load")
         || failure::gpu_mapping_timeout(detail, "load")
+        || failure::gpu_reset_timeout(detail, "load")
         || failure::gpu_pcie_link_down(detail)
         || failure::gpu_upload_check_failure(detail)
 }
@@ -411,6 +412,10 @@ mod warm_join_tests {
             ("eGPU ready wait expired", Failure::Retryable),
             ("internal model publication delayed", Failure::Delayed),
             ("F0 IN failed: -7", Failure::Retryable),
+            (
+                "GPU did not return from mode-1 reset: timed out after 2000 ms (None != 4098)",
+                Failure::Retryable,
+            ),
             (super::CANCELLED, Failure::Permanent),
             ("precompiled PKL checksum mismatch", Failure::Permanent),
         ] {

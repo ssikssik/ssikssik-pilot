@@ -1,7 +1,7 @@
 //! A previous boot's recoverable failure permits revalidation, never a receipt.
 use super::{
-    gpu_bootloader_timeout, gpu_mapping_timeout, gpu_pcie_link_down, gpu_restart_failure,
-    gpu_transport_failure, gpu_unreachable, gpu_usb_link_failure,
+    gpu_bootloader_timeout, gpu_mapping_timeout, gpu_pcie_link_down, gpu_reset_timeout,
+    gpu_restart_failure, gpu_transport_failure, gpu_unreachable, gpu_usb_link_failure,
 };
 use serde_json::Value;
 use std::{fs, path::Path};
@@ -34,6 +34,7 @@ pub fn retry_rejection(root: &Path, digest: &str, current_boot: &str) -> bool {
         || gpu_transport_failure(detail)
         || gpu_bootloader_timeout(detail, phase)
         || gpu_mapping_timeout(detail, phase)
+        || gpu_reset_timeout(detail, phase)
         || gpu_unreachable(detail)
     {
         return true;
@@ -127,6 +128,10 @@ mod tests {
             ("F0 OUT failed: -4", false),
             (
                 "flush_tlb timeout: timed out after 10000 ms (Some(0) != 1)",
+                true,
+            ),
+            (
+                "HQD dequeue timeout: timed out after 10000 ms (Some(1) != 0)",
                 true,
             ),
             (

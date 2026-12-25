@@ -1,6 +1,6 @@
 use super::source::{fingerprint, suffix};
 use crate::{
-    model_delivery::failure::{transient, Kind},
+    model_delivery::failure::{device_failure, transient, Kind},
     Error,
 };
 use std::{fs, io::Write, path::Path};
@@ -48,7 +48,7 @@ pub fn record(
         Err(error) => return Err(error.into()),
     }
     let (_, digest) = fingerprint(model)?;
-    let rejected = !transient(detail, kind);
+    let rejected = !(transient(detail, kind) || device_failure(detail, phase));
     let start = detail
         .char_indices()
         .rev()
@@ -64,4 +64,41 @@ pub fn record(
         fs::write(suffix(model, ".native_rejected"), digest)?;
     }
     Ok(rejected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_model_is_not_rejected_on_startup_gpu_device_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = dir.path().join("big_driving_test_tinygrad.pkl");
+        fs::write(&model, b"local-model-bytes").unwrap();
+        let rejected_file = suffix(&model, ".native_rejected");
+        for detail in [
+            "SMU msg 0x2 timeout: timed out after 10000 ms (None != 1)",
+            "HQD dequeue timeout: timed out after 10000 ms (Some(1) != 0)",
+            "GPU did not return from mode-1 reset: timed out after 2000 ms (None != 4098)",
+            "TimeoutError: SMU msg 0x2 timeout. Timed out after 10000 ms, condition not met: 0 != 1",
+            "TimeoutError: am usb:0000:00:00.0: gpu did not return from mode1 reset, reboot required. Timed out after 2000 ms, condition not met: 65535 != 4098",
+        ] {
+            for phase in ["load", "boot_validation"] {
+                assert!(
+                    !record(&model, detail, Kind::Detail, phase, 1.0).unwrap(),
+                    "{phase}: {detail}"
+                );
+                assert!(!rejected_file.exists(), "{phase}: {detail}");
+            }
+        }
+        assert!(record(
+            &model,
+            "SMU msg 0x2 timeout: timed out after 10000 ms (None != 1)",
+            Kind::Detail,
+            "inference",
+            2.0
+        )
+        .unwrap());
+        assert!(rejected_file.exists());
+    }
 }

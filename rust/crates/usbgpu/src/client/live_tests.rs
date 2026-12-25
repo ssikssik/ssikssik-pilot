@@ -102,3 +102,26 @@ fn successful_validation_closes_input_and_waits_for_worker_cleanup() {
     shared.read_exact_at(&mut marker, 0).unwrap();
     assert_eq!(&marker, b"finished");
 }
+
+#[test]
+fn a_late_live_output_is_dropped_once_without_replaying_its_desire() {
+    let now = super::frame::boottime;
+    let mut client = mock("1111");
+    let image = vec![0; client.info.frame_size];
+    let run = |client: &mut Client, age: Option<f64>| {
+        if let Some(age) = age {
+            client.set_live_frame(now() - age);
+        }
+        client
+            .run_with_prepare(frame(&image), false)
+            .map(|output| output.is_some())
+    };
+    // Other models and probes never set a frame time and keep the old rule.
+    assert!(run(&mut client, None).unwrap());
+    assert!(!run(&mut client, Some(0.2)).unwrap());
+    assert!(!client.held_output());
+    assert!(run(&mut client, Some(0.)).unwrap());
+    let error = run(&mut client, Some(0.2)).unwrap_err().to_string();
+    assert_eq!(error, "precompiled eGPU worker timed out");
+    assert!(!client.alive());
+}

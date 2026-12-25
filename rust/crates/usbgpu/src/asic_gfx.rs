@@ -145,7 +145,10 @@ impl<B: Bus> Asic<B> {
         self.hw.bus.sleep(Duration::from_millis(50));
         Ok(())
     }
-    pub(crate) fn dequeue_compute(&mut self) -> Result<(), Error> {
+    /// Returns false if a queue stayed active. Like the Linux driver, callers
+    /// continue: a stuck wave can survive this and needs the following reset.
+    pub(crate) fn dequeue_compute(&mut self) -> Result<bool, Error> {
+        let mut drained = true;
         for queue in 0..2 {
             for instance in 0..self.gfx_instances()? {
                 self.grbm(1, 0, queue, 0, instance)?;
@@ -155,18 +158,25 @@ impl<B: Bus> Asic<B> {
                     self.hw
                         .write("regSPI_COMPUTE_QUEUE_RESET", instance, 1, &[])?;
                     if !self.error_state {
-                        self.hw.wait_register(
+                        match self.hw.wait_register(
                             "regCP_HQD_ACTIVE",
                             instance,
                             1,
                             0,
                             "HQD dequeue timeout",
-                        )?;
+                        ) {
+                            Err(error @ Error::Timeout { .. }) => {
+                                eprintln!("usbgpu: {error} (queue {queue}); continuing");
+                                drained = false;
+                            }
+                            result => result?,
+                        }
                     }
                 }
             }
         }
-        self.grbm(0, 0, 0, 0, 0)
+        self.grbm(0, 0, 0, 0, 0)?;
+        Ok(drained)
     }
     pub(crate) fn reset_mec(&mut self) -> Result<(), Error> {
         self.dequeue_compute()?;

@@ -59,6 +59,10 @@ pub struct Client {
     first: bool,
     last_good: Option<Instant>,
     held: bool,
+    /// C3X N16: boottime end-of-frame time of the next live camera frame.
+    live_frame: Option<f64>,
+    late: bool,
+    last_late: Option<Instant>,
     failed: bool,
     cancelled: Arc<AtomicBool>,
     /// carrot's own precompiled_worker.py (pinned tinygrad USB+AMD runtime)
@@ -339,6 +343,8 @@ impl Client {
             }
             self.last_good = None;
             self.held = false;
+            self.late = false;
+            self.live_frame = None;
             self.input_prefix.fill(0);
             self.output.fill(0);
             self.values.fill(0.0);
@@ -425,6 +431,9 @@ impl Client {
             first: true,
             last_good: None,
             held: false,
+            live_frame: None,
+            late: false,
+            last_late: None,
             // A failed or timed-out handshake also needs fast cleanup.
             failed: true,
             cancelled,
@@ -476,8 +485,14 @@ impl Client {
             }
         }
     }
+    /// The worker restored its history, so the frame's desire must be replayed.
+    /// A late output has already advanced that history and is not replayed.
     pub fn held_output(&self) -> bool {
-        self.held
+        self.held && !self.late
+    }
+    /// Discard the next output if it finishes too late for this camera frame.
+    pub fn set_live_frame(&mut self, end_of_frame: f64) {
+        self.live_frame = Some(end_of_frame);
     }
     pub fn alive(&mut self) -> bool {
         self.child

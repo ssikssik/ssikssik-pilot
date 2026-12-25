@@ -544,6 +544,11 @@ impl<'a> DrivingRuntime<'a> {
     pub fn enable_usb(&mut self, model: UsbModel) {
         self.usb = Some(model);
     }
+    pub fn set_usb_live_frame(&mut self, end_of_frame: f64) {
+        if let Some(usb) = &mut self.usb {
+            usb.set_live_frame(end_of_frame);
+        }
+    }
     pub fn uses_usb(&self) -> bool {
         self.usb.is_some()
     }

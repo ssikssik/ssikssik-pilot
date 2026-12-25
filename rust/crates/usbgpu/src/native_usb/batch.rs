@@ -76,7 +76,20 @@ fn drain_loop(
 struct Batch<'a> {
     usb: &'a Usb,
     pending: Vec<Pending>,
+    requests: &'a mut [Transfer],
     drain_aborted: bool,
+}
+/// Leaks what libusb may still write after an aborted drain: the transfer, its
+/// completion Cell and its data. The worker exits right after this failure.
+fn abandon<T>(pending: &mut Vec<T>, requests: &mut [Transfer], is_active: impl Fn(&T) -> bool) {
+    for (index, item) in pending.drain(..).enumerate() {
+        if is_active(&item) {
+            if let Some(request) = requests.get_mut(index) {
+                std::mem::forget(std::mem::take(&mut request.data));
+            }
+            std::mem::forget(item);
+        }
+    }
 }
 impl Batch<'_> {
     fn drain(&mut self, failure: Option<(i32, &'static str)>) -> Option<(i32, &'static str)> {
@@ -121,6 +134,7 @@ impl Drop for Batch<'_> {
                 eprintln!("usbgpu: {operation}: {}", self.usb.api.text(code));
             }
         }
+        abandon(&mut self.pending, self.requests, Pending::active);
     }
 }
 
@@ -129,18 +143,20 @@ impl Usb {
         if requests.len() > 124 {
             return Err(Error::Contract("USB batch exceeds 31 four-transfer slots"));
         }
+        let usb = &*self;
         let mut batch = Batch {
-            usb: self,
+            usb,
             pending: Vec::with_capacity(requests.len()),
+            requests,
             drain_aborted: false,
         };
-        for request in requests.iter_mut() {
+        for request in batch.requests.iter_mut() {
             let length = i32::try_from(request.data.len())
                 .map_err(|_| Error::Contract("USB stream buffer size"))?;
-            let mut item = Pending::new(&self.api)?;
+            let mut item = Pending::new(&usb.api)?;
             // SAFETY: this aligned transfer has not been submitted; its exclusive fields match checked SDK layout.
             let transfer = unsafe { item.pointer.as_mut() };
-            transfer.handle = self.handle;
+            transfer.handle = usb.handle;
             transfer.flags = 0;
             transfer.endpoint = request.endpoint;
             transfer.kind = if request.stream.is_some() { 4 } else { 2 };
@@ -152,14 +168,14 @@ impl Usb {
             transfer.iso_packets = 0;
             if let Some(stream) = request.stream {
                 // SAFETY: only the library accesses its hidden stream-id allocation; the transfer is live and not yet submitted.
-                unsafe { (self.api.stream_id)(item.pointer.as_ptr(), stream) };
+                unsafe { (usb.api.stream_id)(item.pointer.as_ptr(), stream) };
             }
             batch.pending.push(item);
         }
         let mut failure = None;
         for item in &mut batch.pending {
             // SAFETY: transfer, boxed Cell, request buffer, handle, context and API remain alive until drain completes.
-            let code = unsafe { (self.api.submit)(item.pointer.as_ptr()) };
+            let code = unsafe { (usb.api.submit)(item.pointer.as_ptr()) };
             if code < 0 {
                 failure = Some((code, "libusb_submit_transfer"));
                 break;
@@ -167,9 +183,9 @@ impl Usb {
             item.submitted = true;
         }
         if let Some((code, operation)) = batch.drain(failure) {
-            self.api.checked(code, operation)?;
+            usb.api.checked(code, operation)?;
         }
-        for (request, item) in requests.iter_mut().zip(&batch.pending) {
+        for (request, item) in batch.requests.iter_mut().zip(&batch.pending) {
             // SAFETY: terminal callbacks have run; libusb no longer mutates these fields and Pending retains storage.
             let transfer = unsafe { item.pointer.as_ref() };
             let actual = u32::try_from(transfer.actual)
@@ -276,5 +292,52 @@ mod tests {
         assert_eq!(failure, Some((-1, "libusb_handle_events")));
         assert!(!aborted);
         assert_eq!(cancels, 1);
+    }
+
+    #[test]
+    fn abandon_leaks_only_active_transfers_and_their_data_buffers() {
+        struct Item<'a> {
+            active: bool,
+            dropped: &'a Cell<usize>,
+        }
+        impl Drop for Item<'_> {
+            fn drop(&mut self) {
+                self.dropped.set(self.dropped.get() + 1);
+            }
+        }
+        let dropped = Cell::new(0);
+        let mut pending = vec![
+            Item {
+                active: false,
+                dropped: &dropped,
+            },
+            Item {
+                active: true,
+                dropped: &dropped,
+            },
+        ];
+        let mut requests = vec![
+            Transfer {
+                endpoint: 0x02,
+                stream: None,
+                timeout_ms: 1000,
+                data: vec![1, 2, 3, 4],
+                status: 0,
+                actual: 0,
+            },
+            Transfer {
+                endpoint: 0x82,
+                stream: None,
+                timeout_ms: 1000,
+                data: vec![5, 6, 7, 8],
+                status: 0,
+                actual: 0,
+            },
+        ];
+        abandon(&mut pending, &mut requests, |item| item.active);
+        assert!(pending.is_empty());
+        assert_eq!(dropped.get(), 1);
+        assert_eq!(requests[0].data, vec![1, 2, 3, 4]);
+        assert!(requests[1].data.is_empty());
     }
 }

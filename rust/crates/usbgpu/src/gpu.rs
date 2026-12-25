@@ -105,6 +105,7 @@ struct QueueBinding {
     write: Buffer,
     doorbell: u32,
     compute: Option<ComputeRing>,
+    copy: Option<CopyRing>,
 }
 impl QueueBinding {
     fn create<B: RuntimeBus>(
@@ -157,17 +158,15 @@ impl QueueBinding {
             heap.write(gart, &bytes)?;
             aql_descriptor = Some(bytes);
         }
-        let (doorbell, compute) = if copy {
-            (
-                heap.asic.setup_copy_ring(CopyRing {
-                    address: buffer.address(),
-                    size: buffer.size(),
-                    read_pointer: read.address(),
-                    write_pointer: write.address(),
-                    index: 0,
-                })?,
-                None,
-            )
+        let (doorbell, compute, copy) = if copy {
+            let config = CopyRing {
+                address: buffer.address(),
+                size: buffer.size(),
+                read_pointer: read.address(),
+                write_pointer: write.address(),
+                index: 0,
+            };
+            (heap.asic.setup_copy_ring(config)?, None, Some(config))
         } else {
             let eop = heap.allocate(4096, BufferOptions::default(), pool)?;
             let config = ComputeRing {
@@ -183,7 +182,7 @@ impl QueueBinding {
             if !aql {
                 heap.cache(buffer)?;
             }
-            (heap.asic.setup_compute_ring(config)?, Some(config))
+            (heap.asic.setup_compute_ring(config)?, Some(config), None)
         };
         Ok(Self {
             ring: Ring {
@@ -198,6 +197,7 @@ impl QueueBinding {
             write,
             doorbell,
             compute,
+            copy,
         })
     }
     fn compute<B: RuntimeBus>(
@@ -516,6 +516,15 @@ impl<B: RuntimeBus> Gpu<B> {
                         .compute
                         .ok_or(Error::Contract("compute recovery configuration missing"))?,
                 )?;
+                if let Some(copy) = &mut self.copy {
+                    copy.ring.put = 0;
+                    self.heap.write_scalar(copy.read, 8, 0)?;
+                    self.heap.write_scalar(copy.write, 8, 0)?;
+                    self.heap.asic.setup_copy_ring(
+                        copy.copy
+                            .ok_or(Error::Contract("copy recovery configuration missing"))?,
+                    )?;
+                }
                 self.heap
                     .write_scalar(self.timeline, 8, u64::from(self.next_timeline - 1))?;
                 self.error = None;

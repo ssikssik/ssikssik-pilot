@@ -4,6 +4,7 @@ use std::{
     fs::File,
     io::{self, Write},
     os::unix::fs::FileExt,
+    time::{Duration, Instant},
 };
 
 // Both validated layouts end with contiguous img and big_img bytes. Write
@@ -15,6 +16,37 @@ fn write_input(file: &File, prefix: &[u8], frame: &Frame<'_>) -> io::Result<()> 
         offset += part.len() as u64;
     }
     Ok(())
+}
+
+const INFERENCE_TIMEOUT: Duration = Duration::from_millis(150);
+
+/// Camera `timestamp_eof` uses `CLOCK_BOOTTIME` on Linux (`SOF_BOOT_TS`).
+pub(super) fn boottime() -> f64 {
+    #[cfg(target_os = "linux")]
+    let clock = rustix::time::ClockId::Boottime;
+    #[cfg(not(target_os = "linux"))]
+    let clock = rustix::time::ClockId::Monotonic;
+    let time = rustix::time::clock_gettime(clock);
+    time.tv_sec as f64 + time.tv_nsec as f64 * 1e-9
+}
+
+#[derive(Debug, PartialEq)]
+enum Late {
+    No,
+    Skip,
+    Failed,
+}
+fn late_output(age: f64, elapsed: Duration, first: bool, recent: bool) -> Late {
+    if !first && elapsed >= INFERENCE_TIMEOUT {
+        return Late::Failed;
+    }
+    if (0. ..INFERENCE_TIMEOUT.as_secs_f64()).contains(&age) && elapsed < crate::worker::MAX_HOLD {
+        Late::No
+    } else if recent {
+        Late::Failed
+    } else {
+        Late::Skip
+    }
 }
 
 impl Client {
@@ -59,6 +91,8 @@ impl Client {
         frame: Frame<'_>,
         prepare_only: bool,
     ) -> Result<bool, Error> {
+        let started = Instant::now();
+        let live_frame = self.live_frame.take();
         if frame.inputs.len() < 12
             || frame.main.len() != self.info.frame_size
             || frame.extra.len() != self.info.frame_size
@@ -107,7 +141,7 @@ impl Client {
         let limit = if self.first {
             FIRST_RUN_TIMEOUT
         } else {
-            std::time::Duration::from_millis(150)
+            INFERENCE_TIMEOUT
         };
         let progress = self
             .progress
@@ -115,7 +149,8 @@ impl Client {
             .filter(|_| self.first)
             .map(|p| p.path());
         let response = receive_bounded(stdout, limit, &self.cancelled, progress)?;
-        self.held = false;
+        let previously_held = std::mem::take(&mut self.held);
+        self.late = false;
         if response == b"0\n" && !self.python && prepare_only {
             return Ok(false);
         }
@@ -133,7 +168,7 @@ impl Client {
         if response != b"1\n" {
             return Err(Error::Contract("invalid model worker response"));
         }
-        self.first = false;
+        let first = std::mem::take(&mut self.first);
         self.shared.as_file().read_exact_at(
             &mut self.output,
             u64::try_from(self.info.input_bytes)
@@ -145,7 +180,37 @@ impl Client {
         if !self.values.iter().all(|value| value.is_finite()) {
             return Err(Error::Contract("non-finite model output"));
         }
-        self.last_good = Some(std::time::Instant::now());
+        if let Some(end_of_frame) = live_frame {
+            // The worker already advanced its history. Keep the last published
+            // result for one late frame; a second one within a second fails.
+            let (age, elapsed) = (boottime() - end_of_frame, started.elapsed());
+            let recent = previously_held
+                || self
+                    .last_late
+                    .is_some_and(|time| time.elapsed() < Duration::from_secs(1));
+            let late = late_output(age, elapsed, first, recent);
+            if late != Late::No {
+                eprintln!(
+                    "eGPU late output: frame_age_ms={:.2} elapsed_ms={:.2} repeated={recent} cold={first}",
+                    age * 1000.,
+                    elapsed.as_secs_f64() * 1000.
+                );
+            }
+            match late {
+                Late::No => {}
+                Late::Skip => {
+                    self.last_late = Some(Instant::now());
+                    self.last_good = None;
+                    self.held = true;
+                    self.late = true;
+                    return Ok(false);
+                }
+                Late::Failed => {
+                    return Err(Error::Contract("precompiled eGPU worker timed out"));
+                }
+            }
+        }
+        self.last_good = Some(Instant::now());
         Ok(true)
     }
 }
@@ -153,6 +218,19 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_outputs_skip_once_and_then_fail() {
+        let ms = Duration::from_millis;
+        assert_eq!(late_output(0.149, ms(99), false, true), Late::No);
+        assert_eq!(late_output(0.150, ms(50), false, false), Late::Skip);
+        assert_eq!(late_output(0.100, ms(100), false, false), Late::Skip);
+        assert_eq!(late_output(-0.001, ms(50), false, false), Late::Skip);
+        assert_eq!(late_output(0.150, ms(50), false, true), Late::Failed);
+        assert_eq!(late_output(0.100, ms(150), false, false), Late::Failed);
+        // The first run may take seconds; only its stale result is dropped.
+        assert_eq!(late_output(5., ms(5000), true, false), Late::Skip);
+    }
 
     #[test]
     fn both_worker_layouts_end_with_two_complete_camera_planes() -> Result<(), Error> {

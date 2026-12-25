@@ -65,10 +65,11 @@ impl<B: Bus> Asic<B> {
     // Rust-specific layout. Older workers did not save SCRATCH_REG5.
     pub const VERSION: u32 = 0x52530009;
     fn software(
-        bus: B,
+        mut bus: B,
         source: &mut impl FirmwareSource,
         options: BootOptions,
     ) -> Result<Self, Error> {
+        disable_link_l1(&mut bus)?;
         let catalog = Arc::new(Catalog::bundled()?);
         let mut hw = Hardware::discover(bus, catalog)?;
         let gfx = hw.gfx()?;
@@ -136,59 +137,69 @@ impl<B: Bus> Asic<B> {
         options: BootOptions,
     ) -> Result<Self, Error> {
         let mut result = Self::software(bus, source, options)?;
-        result.partial_boot =
-            result.hw.read("regSCRATCH_REG7", 0)? == Self::VERSION && !options.reset;
-        if result.partial_boot
-            && (result.hw.read("regSCRATCH_REG6", 0)? != 0
-                || result.hw.read(&result.fault_register("GC")?, 0)? != 0
-                || !result.restore_tmr()?)
+        result.start(options)?;
+        Ok(result)
+    }
+    pub(crate) fn start(&mut self, options: BootOptions) -> Result<(), Error> {
+        self.partial_boot = self.hw.read("regSCRATCH_REG7", 0)? == Self::VERSION && !options.reset;
+        if self.partial_boot
+            && (self.hw.read("regSCRATCH_REG6", 0)? != 0
+                || self.hw.read(&self.fault_register("GC")?, 0)? != 0
+                || !self.restore_tmr()?)
         {
-            result.partial_boot = false;
+            self.partial_boot = false;
         }
-        if !result.partial_boot {
-            if result.psp_alive()? && result.smu_alive()? {
-                let command = result.hw.bus.read_config(4, 2)? & !4;
-                result.hw.bus.write_config(4, 2, command)?;
-                result.hw.bus.read_config(4, 2)?;
-                if result.hw.gmc()?.xgmi_segment_size != 0 {
+        if self.partial_boot {
+            // If this start fails, the next worker must reset the GPU.
+            self.hw.write("regSCRATCH_REG6", 0, 1, &[])?;
+        } else {
+            if self.psp_alive()? && self.smu_alive()? {
+                let command = self.hw.bus.read_config(4, 2)? & !4;
+                self.hw.bus.write_config(4, 2, command)?;
+                self.hw.bus.read_config(4, 2)?;
+                if self.hw.gmc()?.xgmi_segment_size != 0 {
                     return Err(Error::Contract(
                         "malformed hive state requires coordinated reset",
                     ));
                 }
-                result.reset_live_gpu()?;
+                self.reset_live_gpu()?;
             }
-            let command = result.hw.bus.read_config(4, 2)? | 4;
-            result.hw.bus.write_config(4, 2, command)?;
-            result.hw.bus.read_config(4, 2)?;
-            result.init_soc()?;
-            let hubs = result.hw.gmc()?.vmhubs;
-            result.init_hub("MM", hubs)?;
-            result.init_ih()?;
-            result.init_psp()?;
-            result.init_smu()?;
+            // Mode-1 reset restores the power-on default, which enables L1.
+            disable_link_l1(&mut self.hw.bus)?;
+            let command = self.hw.bus.read_config(4, 2)? | 4;
+            self.hw.bus.write_config(4, 2, command)?;
+            self.hw.bus.read_config(4, 2)?;
+            self.init_soc()?;
+            let hubs = self.hw.gmc()?.vmhubs;
+            self.init_hub("MM", hubs)?;
+            self.init_ih()?;
+            self.init_psp()?;
+            self.init_smu()?;
         }
-        result.memory.is_booting = false;
-        result.init_gfx()?;
-        result.init_sdma()?;
+        self.memory.is_booting = false;
+        self.init_gfx()?;
+        self.init_sdma()?;
         if let Some(power) = options.power_limit.filter(|v| *v > 0.) {
-            result.set_power_limit(power)?;
-            result.set_clocks(None)?;
+            self.set_power_limit(power)?;
+            self.set_clocks(None)?;
         } else {
-            result.set_clocks(Some(-1))?;
+            self.set_clocks(Some(-1))?;
         }
-        result.soc_clockgating()?;
-        result.gfx_clockgating()?;
-        result.save_tmr()?;
-        result.hw.write("regSCRATCH_REG7", 0, Self::VERSION, &[])?;
-        result.hw.write("regSCRATCH_REG6", 0, 1, &[])?;
-        result.booted = true;
-        Ok(result)
+        self.soc_clockgating()?;
+        self.gfx_clockgating()?;
+        self.save_tmr()?;
+        self.hw.write("regSCRATCH_REG7", 0, Self::VERSION, &[])?;
+        self.hw.write("regSCRATCH_REG6", 0, 1, &[])?;
+        self.booted = true;
+        Ok(())
     }
     fn reset_live_gpu(&mut self) -> Result<(), Error> {
         // Match AMDev's mode-1 reset sequence. Resetting live engines at high
         // clocks can leave the GPU unresponsive until power is removed.
+        // A wedged queue or a silent SMU mailbox is why this reset is needed,
+        // so neither timeout may prevent it.
         self.dequeue_compute()?;
-        self.set_clocks(Some(0))?;
+        tolerate_timeout(self.set_clocks(Some(0)))?;
         self.halt_compute()?;
         self.halt_sdma()?;
         self.hw.bus.sleep(std::time::Duration::from_millis(100));
@@ -199,11 +210,12 @@ impl<B: Bus> Asic<B> {
             return Ok(());
         }
         self.stop_sdma()?;
-        self.dequeue_compute()?;
-        self.set_clocks(Some(0))?;
+        let drained = self.dequeue_compute()?;
+        let settled = tolerate_timeout(self.set_clocks(Some(0)))?;
         self.handle_interrupts()?;
-        self.hw
-            .write("regSCRATCH_REG6", 0, u32::from(self.error_state), &[])?;
+        // Nonzero makes the next worker reset the GPU instead of reusing it.
+        let dirty = self.error_state || !drained || !settled;
+        self.hw.write("regSCRATCH_REG6", 0, u32::from(dirty), &[])?;
         self.booted = false;
         Ok(())
     }
@@ -213,10 +225,48 @@ impl<B: Bus> Asic<B> {
         }
         self.handle_interrupts()?;
         self.reset_mec()?;
+        // The caller sets up both rings again.
+        self.stop_sdma()?;
+        self.init_sdma()?;
         self.error_state = false;
         Ok(true)
     }
 }
+/// Reports whether the operation finished in time; other errors still fail.
+fn tolerate_timeout(result: Result<(), Error>) -> Result<bool, Error> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(error @ Error::Timeout { .. }) => {
+            eprintln!("usbgpu: {error}; continuing");
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+/// PCIe L1 across a retimer can make reads return 0xffffffff. The link enters
+/// L1 only when both ends allow it, so clearing the GPU side is enough.
+fn disable_link_l1(bus: &mut impl Bus) -> Result<(), Error> {
+    const PCI_EXPRESS: u32 = 0x10;
+    let mut capability = bus.read_config(0x34, 1)? as u16 & 0xfc;
+    // A dead link returns 0xff pointers; at most 48 capabilities fit below 256.
+    for _ in 0..48 {
+        if capability == 0 {
+            return Ok(());
+        }
+        if bus.read_config(capability, 1)? == PCI_EXPRESS {
+            let control = capability + 0x10;
+            let value = bus.read_config(control, 2)?;
+            bus.write_config(control, 2, value & !3)?;
+            bus.read_config(control, 2)?;
+            return Ok(());
+        }
+        capability = bus.read_config(capability + 1, 1)? as u16 & 0xfc;
+    }
+    Ok(())
+}
+#[cfg(test)]
+#[path = "asic_reset_tests.rs"]
+mod reset_tests;
 impl<B: Bus> Drop for Asic<B> {
     fn drop(&mut self) {
         if self.booted {

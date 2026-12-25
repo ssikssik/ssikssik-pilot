@@ -3,9 +3,9 @@ mod retry;
 mod terminal;
 pub use retry::retry_rejection;
 pub use terminal::{
-    gpu_bootloader_timeout, gpu_mapping_timeout, gpu_pcie_link_down, gpu_restart_failure,
-    gpu_transport_failure, gpu_unreachable, gpu_upload_check_failure, gpu_usb_link_failure,
-    gpu_worker_busy, VERIFIED_USB_RUNTIMES,
+    gpu_bootloader_timeout, gpu_mapping_timeout, gpu_pcie_link_down, gpu_reset_timeout,
+    gpu_restart_failure, gpu_transport_failure, gpu_unreachable, gpu_upload_check_failure,
+    gpu_usb_link_failure, gpu_worker_busy, VERIFIED_USB_RUNTIMES,
 };
 
 use crate::Error;
@@ -62,6 +62,18 @@ pub fn transient(detail: &str, kind: Kind) -> bool {
         || pcie_not_ready(detail)
         || detail.contains("precompiled eGPU worker timed out")
         || detail.contains("precompiled eGPU worker exited")
+}
+
+/// The GPU or its USB link failed, so the model file is not at fault.
+#[must_use]
+pub fn device_failure(detail: &str, phase: &str) -> bool {
+    gpu_bootloader_timeout(detail, phase)
+        || gpu_mapping_timeout(detail, phase)
+        || gpu_reset_timeout(detail, phase)
+        || gpu_worker_busy(detail)
+        || gpu_upload_check_failure(detail)
+        || gpu_transport_failure(detail)
+        || gpu_unreachable(detail)
 }
 
 fn remove(path: &Path) -> Result<(), Error> {
@@ -129,12 +141,7 @@ pub fn record_with_worker(
         .unwrap_or("");
     let rejected = !(missing_python_worker(detail, phase)
         || transient(detail, kind)
-        || gpu_bootloader_timeout(detail, phase)
-        || gpu_mapping_timeout(detail, phase)
-        || gpu_worker_busy(detail)
-        || gpu_upload_check_failure(detail)
-        || gpu_transport_failure(detail)
-        || gpu_unreachable(detail)
+        || device_failure(detail, phase)
         || gpu_usb_link_failure(detail, runtime_sha));
     let classification = if !rejected {
         "transient_device"
@@ -301,6 +308,53 @@ mod tests {
                 assert!(!receipt.exists());
                 assert!(!dir.path().join("rejected").exists());
             }
+        }
+    }
+
+    #[test]
+    fn gpu_reset_timeouts_never_block_the_model_at_startup() {
+        let timeout = |operation: &str| Error::Timeout {
+            operation: operation.into(),
+            milliseconds: 10000,
+            last: None,
+            expected: 1,
+        };
+        let cause = "\n\nThe above exception was the direct cause of the following exception:\n\n\
+            Traceback (most recent call last):\n\
+            RuntimeError: no target for AMD: set its arch in DEV, or open it";
+        for detail in [
+            timeout("HQD dequeue timeout").to_string(),
+            timeout("SMU msg 0x2 timeout").to_string(),
+            timeout("GPU did not return from mode-1 reset").to_string(),
+            "TimeoutError: SMU msg 0x2 timeout. Timed out after 10000 ms, condition not met: 0 != 1"
+                .into(),
+            "TimeoutError: HQD dequeue timeout. Timed out after 10000 ms, condition not met: 1 != 0"
+                .into(),
+            "TimeoutError: am usb:0000:00:00.0: gpu did not return from mode1 reset, reboot required. Timed out after 2000 ms, condition not met: 65535 != 4098"
+                .into(),
+            format!(
+                "TimeoutError: SMU msg 0x2 timeout. Timed out after 10000 ms, condition not met: 0 != 1{cause}"
+            ),
+        ] {
+            for phase in ["load", "boot_validation"] {
+                assert!(gpu_reset_timeout(&detail, phase), "{detail}");
+                assert!(!gpu_reset_timeout(
+                    &format!("{detail}\nchecksum mismatch"),
+                    phase
+                ));
+            }
+            assert!(!gpu_reset_timeout(&detail, "inference"));
+        }
+        for rejected in [
+            timeout("RLC autoload timeout").to_string(),
+            "TimeoutError: SMU msg 0xZZ timeout. Timed out after 10000 ms, condition not met: 0 != 1"
+                .into(),
+            "TimeoutError: am : gpu did not return from mode1 reset, reboot required. Timed out after 2000 ms, condition not met: 65535 != 4098"
+                .into(),
+            "TimeoutError: SMU msg 0x2 timeout. Timed out after 10000 ms, condition not met: 0 != 1 extra"
+                .into(),
+        ] {
+            assert!(!gpu_reset_timeout(&rejected, "load"), "{rejected}");
         }
     }
 
