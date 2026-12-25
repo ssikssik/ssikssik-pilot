@@ -99,6 +99,9 @@ nav_type_mapping = {
 import collections
 
 COUNTDOWN_NEW_TARGET_MIN_JUMP_M = 20.0
+# Long-range SEGMENT offsets can place the node tens of metres beyond the split.
+# Restrict inferred guidance to the approach, including when long control resumes.
+INFERRED_FORK_END_M = 80.
 # Adaptive ATC speed on freeways and their IC/JC ramps (used when no fixed highway ATC speed is set).
 # A fork used to take the posted limit as its target, i.e. the ramp's 40 km/h sign: 00000380/0000039c/000003a2
 # dropped 68-79 km/h to 40-50 km/h at forks whose road afterwards was nearly straight (max lateral accel
@@ -396,6 +399,7 @@ class SsikssikServ:
     self.vehicleNaviCurveControlEnd = max(0.0, float(self._get_int_param("VehicleNaviCurveCtrlEnd", 3)))
     self.vehicleNaviJunctionAssist = self._get_bool_param("VehicleNaviJunctionAssist", False)
     self.vehicleNaviRouteDrive = self._get_bool_param("VehicleNaviRouteDrive", False)
+    self.vehicleNaviForkAtc = self._get_bool_param("VehicleNaviForkAtc", False)
     self.vehicleSpeedCameraControlMode = min(3, max(0, self.params.get_int("VehicleSpeedCameraControlMode")))
     self.autoNaviSpeedSafetyFactor = float(self.params.get_int("AutoNaviSpeedSafetyFactor")) * 0.01
     # GpsSpeedCalib on: camera/section targets mean true speed (k learned by speed_calib); 0 = unchanged
@@ -2072,7 +2076,28 @@ class SsikssikServ:
     self.ramp_connector = prev
     return prev["speed"]
 
-  def _apply_vehicle_navi_tbt(self, CS, delta_dist=0.0):
+  def _selected_fork(self, sm, cs):
+    # Inferred geometry is only an ATC input. Never promote it to an explicit
+    # turn icon, a target lane, a speed limit or a request to operate a lamp.
+    side = getattr(cs, "vehicleNaviAdasisForkSide", 0)
+    if (side not in (1, 2) or sm is None or not getattr(self, "vehicleNaviForkAtc", False) or
+        self.autoTurnControl not in (1, 2, 3) or not cs.canValid or cs.canTimeout or cs.gearShifter != "drive" or
+        not math.isfinite(cs.vEgo) or cs.vEgo < 15 / 3.6 or not cs.vehicleNaviCurveRoadAllowed or not cs.vehicleNaviCurveRouteActive or
+        cs.vehicleNaviCurveRouteState != 1 or cs.vehicleNaviTurnDistanceUnconfirmed or cs.vehicleNaviTurnDisplayType):
+      return None
+    now = time.monotonic()
+    for service in ("carState", "selfdriveState", "carControl"):
+      received = sm.recv_time.get(service, 0.)
+      if not (sm.valid.get(service) and sm.alive.get(service) and received > 0 and 0 <= now - received < .35):
+        return None
+    if not sm["selfdriveState"].enabled or not sm["carControl"].longActive:
+      return None
+    distance = cs.vehicleNaviAdasisForkDistance
+    if INFERRED_FORK_END_M < distance <= 2000:
+      return (3 if side == 1 else 4), distance
+    return None
+
+  def _apply_vehicle_navi_tbt(self, CS, delta_dist=0.0, *, sm=None):
     self.vehicle_navi_tbt_distance_unconfirmed = False
     self.vehicle_navi_guidance = None
     if (not getattr(self, "vehicleNaviRouteDrive", False) or self.external_navigation_active
@@ -2093,6 +2118,10 @@ class SsikssikServ:
       # ADASIS owns its bounded intersection hold and route-reset lifecycle.
       # Never extend an old explicit TBT across this source transition.
       self.vehicle_navi_tbt_hold = None
+      if turn_info == -1:
+        fork = self._selected_fork(sm, CS)
+        if fork is not None:
+          turn_info, turn_dist = fork
     now = time.monotonic()
 
     # Hyundai/Kia 0x2A3 often switches to the next far maneuver (or straight/waypoint) at 0..20 m before the
@@ -2288,7 +2317,7 @@ class SsikssikServ:
       self.roadcate = 8
       self.nGoPosDist = 0
     self.update_nav_instruction(sm)
-    self._apply_vehicle_navi_tbt(CS, delta_dist)
+    self._apply_vehicle_navi_tbt(CS, delta_dist, sm=sm)
 
     rear_camera_speed, rear_camera_remaining = self._rear_camera_speed(CS, delta_dist)
     rear_camera_speed = self._camera_target_kph(rear_camera_speed, CS)

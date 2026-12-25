@@ -373,6 +373,10 @@ struct CarState {
   # 2 ECAN corner, 3 OEM BSD, 4 tracking/occupancy, 5 waiting for alignment only, 6 aligned clear.
   ev4RearDiagnostic @179 :UInt8;
 
+  # Paired route geometry, separate from explicit TBT, lane and camera inputs.
+  vehicleNaviAdasisForkSide @180 :UInt8; # 0 unavailable, 1 left, 2 right
+  vehicleNaviAdasisForkDistance @181 :Float32; # metres to the mapped split
+
   struct StockHudLanes {
     receivedMonoTime @0 :UInt64;
     leftCode @1 :UInt8; # OEM 0x161 display state, not a lane paint classification

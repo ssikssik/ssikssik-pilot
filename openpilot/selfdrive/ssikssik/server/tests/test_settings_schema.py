@@ -940,8 +940,8 @@ def test_atc_has_one_shared_control_group_and_stock_route_switches(settings):
   }
   assert by_name["AutoTurnControlRightLaneChange"]["detail_parent"] == "AutoTurnControl"
   assert nav_model["items"] == ["MapCarHeading", "NavModelCommand"]
-  assert general["count"] == 18
-  assert tbt["items"] == ["VehicleNaviRouteDrive", "UseHiPass"]
+  assert general["count"] == 19
+  assert tbt["items"] == ["VehicleNaviRouteDrive", "VehicleNaviForkAtc", "UseHiPass"]
   assert "UseHiPass" not in lane_change["items"]
   assert by_name["UseHiPass"]["default"] == 0
   assert by_name["UseHiPass"]["control"] == "toggle"
@@ -1177,17 +1177,18 @@ def test_vehicle_navi_curve_control_settings_present(settings):
     assert params_keys.count('{"' + name + '",') == 1
 
 
-def test_vehicle_navi_route_drive_setting_defaults_off(settings, params):
+@pytest.mark.parametrize("name", ["VehicleNaviRouteDrive", "VehicleNaviForkAtc"])
+def test_vehicle_navi_route_drive_setting_defaults_off(settings, params, name):
   by_name = {p["name"]: p for p in params}
-  atc = by_name["VehicleNaviRouteDrive"]
+  atc = by_name[name]
   assert (atc["control"], atc["min"], atc["max"], atc["default"]) == ("toggle", 0, 1, 0)
   category = next(category for category in settings["menu"] if category["id"] == "DRIVING")
   vnavi = next(group for group in category["groups"] if group["id"] == "ATC_GENERAL")
   tbt = next(group for group in vnavi["groups"] if group["id"] == "VNAVI_TBT")
-  assert "VehicleNaviRouteDrive" in tbt["params"]
+  assert name in tbt["params"]
   params_keys = PARAMS_KEYS_PATH.read_text(encoding="utf-8")
-  assert '{"VehicleNaviRouteDrive", {PERSISTENT, BOOL, "0"}}' in params_keys
-  assert params_keys.count('{"VehicleNaviRouteDrive",') == 1
+  assert '{"' + name + '", {PERSISTENT, BOOL, "0"}}' in params_keys
+  assert params_keys.count('{"' + name + '",') == 1
 
 
 def test_tpms_position_setting_matches_device_support(params):

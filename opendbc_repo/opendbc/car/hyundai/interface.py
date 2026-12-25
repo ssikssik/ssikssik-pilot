@@ -33,7 +33,11 @@ class CarInterface(CarInterfaceBase):
   def update(self, can_packets):
     if self.CP.carFingerprint == CAR.KIA_EV4:
       self.CS.ev4_rear_objects.update(can_packets)
-    return super().update(can_packets)
+    ret = super().update(can_packets)
+    # Wait for the base interface to finalize CAN validity and vehicle state.
+    if self.CS.fork_receiver is not None:
+      self.CS.fork_receiver.update(self.can_parsers[Bus.pt], self.CS, ret)
+    return ret
 
   @staticmethod
   def _get_params(ret: structs.CarParams, candidate, fingerprint, car_fw, alpha_long, is_release, docs) -> structs.CarParams:
