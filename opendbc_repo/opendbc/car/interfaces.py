@@ -411,9 +411,10 @@ class CarInterfaceBase(ABC):
 
   def torque_from_lateral_accel_linear(self, latcontrol_inputs: LatControlInputs, torque_params: structs.CarParams.LateralTorqueTuning,
                                        lateral_accel_error: float, lateral_accel_deadzone: float, friction_compensation: bool, gravity_adjusted: bool) -> float:
-    # The default is a linear relationship between torque and lateral acceleration (accounting for road roll and steering friction)
+    # 선형 토크 피드포워드 계산 시 중력(노면 경사·거치대 롤 오프셋) 보정 분기에서는 학습된 latAccelOffset을 차감한다.
     friction = get_friction(lateral_accel_error, lateral_accel_deadzone, FRICTION_THRESHOLD, torque_params, friction_compensation)
-    return (latcontrol_inputs.lateral_acceleration / float(torque_params.latAccelFactor)) + friction
+    lat_accel_offset = float(torque_params.latAccelOffset) if gravity_adjusted else 0.0
+    return ((latcontrol_inputs.lateral_acceleration - lat_accel_offset) / float(torque_params.latAccelFactor)) + friction
 
   def torque_from_lateral_accel(self) -> TorqueFromLateralAccelCallbackType:
     return self.torque_from_lateral_accel_linear

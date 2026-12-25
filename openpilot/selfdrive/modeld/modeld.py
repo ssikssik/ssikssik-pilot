@@ -27,7 +27,10 @@ from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.selfdrive.ssikssik.lane_type import marking as lane_marking
 from openpilot.selfdrive.controls.lib.desire_lib.boundary_observer import BoundaryObserver
 from openpilot.selfdrive.controls.lib.desire_lib.tesla_turn import turn_signal_context
-from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, smooth_value, get_curvature_from_plan
+from openpilot.selfdrive.controls.lib.drive_helpers import (
+  LANELESS_CURVATURE_SMOOTH_TAU, get_accel_from_plan, get_curvature_from_plan,
+  is_volkswagen_meb, laneless_curvature_smooth_tau, smooth_value,
+)
 from openpilot.selfdrive.modeld.parse_model_outputs import DTR6Parser, Parser
 from openpilot.selfdrive.modeld.compile_modeld import make_input_queues, WARP_INPUTS, POLICY_INPUTS
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
@@ -501,11 +504,15 @@ def main(demo=False):
   nav_input = MapInput()
 
   frame = 0
-  custom_lat_delay = 0.0
-  lat_smooth_seconds = LAT_SMOOTH_SECONDS
+  is_vw_meb = is_volkswagen_meb(CP)
+  custom_lat_delay = params.get_float("SteerActuatorDelay") * 0.01
+  lat_smooth_seconds = params.get_float("LatSmoothSec") * 0.01
+  long_delay = params.get_float("LongActuatorDelay") * 0.01
   vEgoStopping = get_stopping_speed(params)
   camera_yaw_trim_deg = params.get_float("CameraYawTrimDeg") * 0.01
-  lat_delay_dynamic = lat_smooth_seconds
+  base_model_smooth = lat_smooth_seconds if is_vw_meb else max(0.0, lat_smooth_seconds - LANELESS_CURVATURE_SMOOTH_TAU)
+  ctrl_smooth_delay = 0.0 if is_vw_meb else LANELESS_CURVATURE_SMOOTH_TAU
+  lat_delay_dynamic = (custom_lat_delay if custom_lat_delay > 0.0 else (CP.steerActuatorDelay + .2)) + base_model_smooth + ctrl_smooth_delay
   diagnostics = RuntimeDiagnostics('modeld', cloudlog.event)
   camera_gap = CameraGapTrace(cloudlog.event)
   while True:
@@ -711,14 +718,22 @@ def main(demo=False):
       drivingdata_send = messaging.new_message('drivingModelData')
       posenet_send = messaging.new_message('cameraOdometry')
 
+      # controlsd 레인리스 경로는 기본 0.10초(저속 직진 최대 0.26초) 스무딩을 이미 수행하므로,
+      # modeld 중복 스무딩을 제거하고 실제 controlsd 필터 지연을 action_t(lat_delay_dynamic)에 반영한다.
+      base_model_smooth = lat_smooth_seconds if is_vw_meb else max(0.0, lat_smooth_seconds - LANELESS_CURVATURE_SMOOTH_TAU)
       lat_smooth_seconds_dynamic, y_std_1s, lat_smooth_extra = get_lat_smooth_seconds_dynamic(
           model_output,
-          lat_smooth_seconds,
+          base_model_smooth,
         )
+      ctrl_smooth_delay = (0.0 if (is_vw_meb or sm["liveDelay"].fromControlsTarget)
+                           else laneless_curvature_smooth_tau(v_ego, prev_action.desiredCurvature, prev_action.desiredCurvature))
       if custom_lat_delay > 0.0:
-        lat_delay_dynamic = custom_lat_delay + lat_smooth_seconds_dynamic
+        lat_delay_dynamic = custom_lat_delay + lat_smooth_seconds_dynamic + ctrl_smooth_delay
       else:
-        lat_delay_dynamic = sm["liveDelay"].lateralDelay + lat_smooth_seconds_dynamic
+        actuator_delay = (sm["liveDelay"].lateralDelay
+                          if sm.seen["liveDelay"] and sm["liveDelay"].lateralDelay > 0.0
+                          else (CP.steerActuatorDelay + .2))
+        lat_delay_dynamic = actuator_delay + lat_smooth_seconds_dynamic + ctrl_smooth_delay
 
       action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, lat_smooth_seconds_dynamic, vEgoStopping)
       if (link is not None and model.chestnut) or parallax_enabled:

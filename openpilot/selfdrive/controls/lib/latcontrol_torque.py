@@ -16,6 +16,30 @@ from openpilot.common.pid import PIDController
 
 from openpilot.common.params import Params
 
+
+def get_custom_steer_scale(CP, params) -> float:
+  """현대·기아·제네시스 CustomSteerMax 사용 시 순정 STEER_MAX 대비 정규화 토크 배율을 계산한다."""
+  if getattr(CP, 'brand', '') != 'hyundai' or params is None:
+    return 1.0
+  try:
+    custom_steer_max = int(params.get_int("CustomSteerMax"))
+  except Exception:
+    return 1.0
+  if custom_steer_max <= 0:
+    return 1.0
+  try:
+    from opendbc.car.hyundai.carcontroller import HYUNDAI_CUSTOM_STEER_MAX
+    from opendbc.car.hyundai.values import CarControllerParams, HyundaiFlags
+    stock_max = CarControllerParams(CP).STEER_MAX
+    if stock_max <= 0:
+      return 1.0
+    effective_max = min(custom_steer_max, HYUNDAI_CUSTOM_STEER_MAX)
+    if not (CP.flags & HyundaiFlags.CANFD) and (CP.flags & HyundaiFlags.ALT_LIMITS_2):
+      effective_max = min(effective_max, 170)
+    return float(effective_max) / float(stock_max)
+  except Exception:
+    return 1.0
+
 # At higher speeds (25+mph) we can assume:
 # Lateral acceleration achieved by a specific car correlates to
 # torque applied to the steering rack. It does not correlate to
@@ -77,11 +101,17 @@ class LatControlTorque(LatControl):
     self.steering_angle_deadzone_deg = self.torque_params.steeringAngleDeadzoneDeg
 
     # carrot
+    self.CP = CP
     self.frame = 0
     self.params = Params()
     self.lateralTorqueCustom = self.params.get_int("LateralTorqueCustom")
-    self.latAccelFactor_default = self.torque_params.latAccelFactor
+    self.steer_max_scale = get_custom_steer_scale(CP, self.params)
+    self.latAccelFactor_raw_default = self.torque_params.latAccelFactor
+    self.latAccelFactor_default = self.latAccelFactor_raw_default * self.steer_max_scale
+    if self.lateralTorqueCustom == 0:
+      self.torque_params.latAccelFactor = self.latAccelFactor_default
     self.latAccelOffset_default = self.torque_params.latAccelOffset
+    self.live_lat_accel_offset = self.latAccelOffset_default
     self.friction_default = self.torque_params.friction
     self.kp_default = copy.deepcopy(self.pid._k_p)
     self.ki_default = copy.deepcopy(self.pid._k_i)
@@ -152,11 +182,13 @@ class LatControlTorque(LatControl):
       self._update_desired_lat_jerk_time()
 
   def update_live_torque_params(self, latAccelFactor, latAccelOffset, friction):
+    # 수동 토크 게인(LateralTorqueCustom > 0) 사용 시에도 노면 경사·거치대 롤 편향을 상쇄하는 latAccelOffset은 실시간 반영한다.
+    self.live_lat_accel_offset = latAccelOffset
+    self.torque_params.latAccelOffset = latAccelOffset
     if self.lateralTorqueCustom > 0:
       return
 
     self.torque_params.latAccelFactor = latAccelFactor
-    self.torque_params.latAccelOffset = latAccelOffset
     self.torque_params.friction = friction
 
   def update(self, active, CS, VM, params, steer_limited_by_controls, desired_curvature, CC, curvature_limited, model_data=None):
@@ -177,11 +209,13 @@ class LatControlTorque(LatControl):
         self.pid._k_i = [[0], [lateralTorqueKi]]
         self.pid.k_f = lateralTorqueKf
         self.pid._k_d = [[0], [lateralTorqueKd]]
-        self.torque_params.latAccelOffset = self.latAccelOffset_default
+        self.torque_params.latAccelOffset = self.live_lat_accel_offset
       elif self.lateralTorqueCustom > 0:  # 1 -> 0, reset to default
+        self.steer_max_scale = get_custom_steer_scale(self.CP, self.params)
+        self.latAccelFactor_default = self.latAccelFactor_raw_default * self.steer_max_scale
         self.torque_params.latAccelFactor = self.latAccelFactor_default
         self.torque_params.friction = self.friction_default
-        self.torque_params.latAccelOffset = self.latAccelOffset_default
+        self.torque_params.latAccelOffset = self.live_lat_accel_offset
         self.pid._k_p = copy.deepcopy(self.kp_default)
         self.pid._k_i = copy.deepcopy(self.ki_default)
         self.pid.k_f = self.kf_default
@@ -306,7 +340,8 @@ class LatControlTorque(LatControl):
         torque_from_measurement = self.torque_from_lateral_accel(LatControlInputs(measurement, roll_compensation, CS.vEgo, CS.aEgo), self.torque_params,
                                                                  lateral_jerk_measurement, lateral_accel_deadzone, friction_compensation=self.use_nnff_lite, gravity_adjusted=False)
         pid_log.error = float(torque_from_setpoint - torque_from_measurement)
-        error = desired_lateral_accel - actual_lateral_accel
+        # 저속에서도 정지마찰 데드존이 넓어지지 않도록 PID·NNFF와 동일하게 low_speed_factor가 포함된 오차를 마찰 입력으로 사용한다.
+        error = setpoint - measurement
         if self.use_nnff_lite:
           friction_input = self.lat_accel_friction_factor * error + self.lat_jerk_friction_factor * lookahead_lateral_jerk
         else:
@@ -315,11 +350,18 @@ class LatControlTorque(LatControl):
                                             friction_input, lateral_accel_deadzone, friction_compensation=True,
                                             gravity_adjusted=True)
 
-      freeze_integrator = steer_limited_by_controls or CS.steeringPressed or CS.vEgo < 5
+      # 저속(<5 m/s)에서는 적분항이 같은 방향으로 더 쌓이는 와인드업만 막고, 반대 방향으로 핸들을 밀고 있는 잔류 적분항은 0까지 해소되게 허용한다.
+      low_speed_windup = CS.vEgo < 5 and (self.pid.i == 0.0 or (self.pid.i * pid_log.error) >= 0.0)
+      freeze_integrator = steer_limited_by_controls or CS.steeringPressed or low_speed_windup
+      prev_i = self.pid.i
       output_torque = self.pid.update(pid_log.error,
+                                      override=CS.steeringPressed,
                                       feedforward=ff,
                                       speed=CS.vEgo,
                                       freeze_integrator=freeze_integrator)
+      if CS.vEgo < 5 and not freeze_integrator and (prev_i * self.pid.i) < 0.0:
+        self.pid.i = 0.0
+        output_torque = float(np.clip(self.pid.p + self.pid.i + self.pid.d + self.pid.f, self.pid.neg_limit, self.pid.pos_limit))
 
       pid_log.active = True
       pid_log.p = float(self.pid.p)

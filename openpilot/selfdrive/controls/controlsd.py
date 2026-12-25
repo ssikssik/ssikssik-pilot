@@ -102,6 +102,7 @@ class Controls:
     self.lat_err_frames = 0
 
     self.steer_limited_by_safety = False
+    self.last_published_torque: float | None = None
     self.curvature = 0.0
     self.desired_curvature = 0.0
     self.desired_curvature_target = 0.0
@@ -576,9 +577,13 @@ class Controls:
         self.steer_limited_by_safety = abs(CC.actuators.steeringAngleDeg - CO.actuatorsOutput.steeringAngleDeg) > \
                                               STEER_ANGLE_SATURATION_THRESHOLD
       else:
-        self.steer_limited_by_safety = abs(CC.actuators.torque - CO.actuatorsOutput.torque) > 1e-2
+        # carOutput은 직전 주기에 발행한 carControl에 대한 card 적용 결과이므로, 직전 발행 토크와 비교해 1프레임 시차 오판을 막는다.
+        prev_cmd_torque = getattr(self, 'last_published_torque', None)
+        ref_torque = CC.actuators.torque if prev_cmd_torque is None else prev_cmd_torque
+        self.steer_limited_by_safety = abs(ref_torque - CO.actuatorsOutput.torque) > 1e-2
     else:
       self.steer_limited_by_safety = False
+    self.last_published_torque = float(CC.actuators.torque) if CC.latActive else None
 
     # TODO: both controlsState and carControl valids should be set by
     #       sm.all_checks(), but this creates a circular dependency

@@ -54,7 +54,10 @@ class PIDController:
     self.d = error_rate * self.k_d
 
     if override:
-      self.i -= self.i_unwind_rate * float(np.sign(self.i))
+      if abs(self.i) <= self.i_unwind_rate:
+        self.i = 0.0
+      else:
+        self.i -= self.i_unwind_rate * float(np.sign(self.i))
     else:
       if not freeze_integrator:
         self.i = self.i + error * self.k_i * self.i_rate
