@@ -5,10 +5,14 @@ No coasting after loss: a box exists only while the source scene contains it.
 """
 from __future__ import annotations
 
+import ctypes as ct
 from dataclasses import dataclass, replace
+from functools import lru_cache
 import math
+import struct
 
-from cluster_scene import ClusterScene, VehicleBox, render_scene_forward_m
+from cluster_config import EGO_FORWARD_M
+from cluster_scene import ClusterScene, VehicleBox, longitudinal_render_distance_scale, render_scene_forward_m
 from cluster_vehicle_models import SURROUND_OBJECT_SIZES
 
 _KIND_HOLD = 0.60
@@ -95,20 +99,115 @@ def _move(track, box, state, now, dt):
                    forward_x=fx, forward_y=fy, right_x=fy, right_y=-fx)
 
 
+# Mirrors native/screen9_motion.rs. Each renderer owns two reusable, aligned
+# row buffers. One FFI call per frame, no retained Python pointers in Rust.
+_MAX_ROWS = 128
+_ROW = struct.Struct("=4d2i5d4i")
+_POSE = struct.Struct("=4d2i")
+_KEYED, _LEAD, _MOVED = 1, 2, 4
+_RADAR = {"cornerRadar": 1, "liveTracks": 2}
+_KINDS = ("", "car", "truck", *(k for k in SURROUND_OBJECT_SIZES if k not in _MOTOR_VEHICLES))
+_SPECS = {k: (i, SURROUND_OBJECT_SIZES.get(k, (0., 0.))[1]) for i, k in enumerate(_KINDS)}
+
+
+@lru_cache(maxsize=1)
+def _motion_fn():
+    from cluster_screen9 import native_screen9
+    function = getattr(native_screen9(), "cluster9_motion_v1", None)
+    if function is not None:
+        function.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_size_t,
+                             ct.c_double, ct.c_double, ct.c_double, ct.c_double, ct.c_int]
+        function.restype = ct.c_int
+    return function
+
+
+class _NativeMotion:
+    def __init__(self, function):
+        self.function = function
+        storage = ct.c_double * (_MAX_ROWS * _ROW.size // 8)
+        self.previous = storage()
+        self.current = storage()
+        self.indices = {}
+        self.boxes = []
+
+    def as_tracks(self):
+        """Keep the previous state if a future sensor type needs the reference path."""
+        tracks = {}
+        for key, i in self.indices.items():
+            row = _ROW.unpack_from(self.previous, i * _ROW.size)
+            tracks[key] = _Track(self.boxes[i], _KINDS[row[13]], row[10], bool(row[14]))
+        return tracks
+
+    def update(self, boxes, state, now, dt):
+        if not boxes:
+            self.indices.clear()
+            self.boxes = []
+            return {}
+        if len(boxes) > _MAX_ROWS:
+            return None
+
+        indices = {}
+        for i, v in enumerate(boxes):
+            key = _key(v)
+            spec = _SPECS.get(v.object_kind)
+            if key in indices or spec is None:
+                return None
+            indices[key] = i
+            kind, nominal = spec
+            flags = (_KEYED if v.model_key >= 0 else 0) | (_LEAD if v.primary or v.cut_in else 0)
+            _ROW.pack_into(self.current, i * _ROW.size, v.center.x, v.center.y, v.forward_x, v.forward_y,
+                           kind, flags, v.longitudinal_m, math.nan if v.relative_speed_mps is None else v.relative_speed_mps,
+                           v.length_m, nominal, 0., self.indices.get(key, -1), _RADAR.get(v.source, 0), 0, 0)
+        if not self.function(self.previous, len(self.indices), self.current, len(indices), now, dt,
+                             EGO_FORWARD_M, longitudinal_render_distance_scale(state), state.surround_view_active):
+            return None
+
+        output = {}
+        for i, v in enumerate(boxes):
+            x, y, fx, fy, kind, flags = _POSE.unpack_from(self.current, i * _ROW.size)
+            if flags & _MOVED:
+                boxes[i] = output[id(v)] = replace(v, object_kind=_KINDS[kind], center=replace(v.center, x=x, y=y),
+                                                   forward_x=fx, forward_y=fy, right_x=fy, right_y=-fx)
+        self.previous, self.current = self.current, self.previous
+        self.indices, self.boxes = indices, boxes
+        return output
+
+
 class SurroundMotion:
     def __init__(self):
         self.previous = {}
         self.time = None
+        function = _motion_fn()
+        self._native = _NativeMotion(function) if function is not None else None
+        self._retry_native = False
 
     def update(self, scene: ClusterScene, state, now: float) -> ClusterScene:
         dt = now - self.time if self.time is not None else 0.0
         self.time = now
-        previous = self.previous if 0.0 < dt <= _GAP else {}
-        self.previous = {}
         boxes = [v for v in scene.vehicles if v.source and v.longitudinal_m is not None
                  and (v.label or v.model_key >= 0) and math.isfinite(v.longitudinal_m)]
+        output = None
+        # A duplicate sensor ID in one scene need not disable the fast path
+        # for the entire drive. Resume only when all old tracks have expired.
+        if self._retry_native and (not self.previous or not 0.0 < dt <= _GAP):
+            self._native = _NativeMotion(_motion_fn())
+            self._retry_native = False
+            self.previous = {}
+        if self._native is not None:
+            output = self._native.update(boxes, state, now, dt)
+            if output is None:
+                self.previous = self._native.as_tracks()
+                self._native = None
+                self._retry_native = True
+        if output is None:
+            output = self._reference(boxes, state, now, dt)
+        return replace(scene, vehicles=tuple(output.get(id(v), v) for v in scene.vehicles)) if output else scene
+
+    def _reference(self, boxes, state, now, dt):
+        previous = self.previous if 0.0 < dt <= _GAP else {}
+        self.previous = {}
         if not boxes:
-            return scene
+            return {}
 
         # Reserve every still-visible ID before looking for one-to-one replacements.
         active = {_key(v) for v in boxes}
@@ -141,4 +240,4 @@ class SurroundMotion:
                 track.box = _move(track, box, state, now, dt)
                 output[id(box)] = track.box
             self.previous[key] = track
-        return replace(scene, vehicles=tuple(output.get(id(v), v) for v in scene.vehicles)) if output else scene
+        return output

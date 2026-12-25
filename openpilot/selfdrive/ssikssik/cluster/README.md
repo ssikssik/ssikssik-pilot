@@ -878,6 +878,19 @@ on the host branch. No alternate driving runtime is installed.
 
 ### Screen 9
 
+The ARM64 build uses one allocation-free Rust library for screen 9 vehicle
+tracking, floor effects, warning cues, asphalt and lane geometry. Python
+supplies scene snapshots, text, the graphics context and a fallback when
+native functions are unavailable. The library keeps no pointers between calls.
+The same callbacks run on the rendering thread. Other screen modes keep their
+own render paths. Rebuild with the road library toolchain above from `native/` (Rust 1.100.1).
+
+```sh
+rustc --target aarch64-unknown-linux-gnu --edition=2021 --crate-type=cdylib \
+  -C panic=abort -C opt-level=3 -C linker-flavor=ld.lld -C linker="$linker" \
+  -C lto=fat -C codegen-units=1 -C strip=symbols screen9.rs -o libcluster_screen9_aarch64.so
+```
+
 Screen 9 keeps screen 8's layout and frame rate. Its renderer applies
 `cluster_surround_motion.SurroundMotion` only to the current scene's vehicle
 boxes after the road cache. The snapshot, HUD metrics and control inputs
@@ -886,8 +899,8 @@ ideas in WIP-FR's Layout2Smoother (leehyuk1108/carrotpilot at 4aa28f74a).
 Tracks must still be visible. Only a unique, nearby radar match with a
 similar relative speed may inherit a road user's shape during an ID change.
 
-In drive, screen 9 also draws two night-theme beam footprints using the existing
-Rust quad batch or its desktop fallback. These are decorative and do not report
+In drive, screen 9 also draws two night-theme beam footprints using the screen 9
+Rust batch or its desktop fallback. These are decorative and do not report
 the physical headlamp switch. An occupied blind spot on the indicated side
 pulses red. Hazards keep the normal two-sided animation. The centre-zero bar
 under the assist indicators shows fresh longitudinal output from

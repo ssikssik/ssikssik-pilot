@@ -32,7 +32,16 @@ class _SideCue:
     urgency: float = 0.0
     center_y: float | None = None
 
-    def update(self, active: bool, signaling: bool, target_y: float, elapsed: float) -> float:
+    def update(self, active: bool, signaling: bool, target_y: float, elapsed: float, *, enhanced: bool = False) -> float:
+        if enhanced:
+            from cluster_surround_drive import _native, _scratch
+            lib = _native()
+            if lib is not None:
+                fade = _scratch.fade
+                fade[:] = self.visibility, self.urgency, math.nan if self.center_y is None else self.center_y
+                opacity = lib.cluster9_cue_v1(active, signaling, target_y, elapsed, fade)
+                self.visibility, self.urgency, self.center_y = fade
+                return opacity
         was_visible = self.visibility > 0.0
         visibility_delta = elapsed / .47 if active else -elapsed / .70
         urgency_delta = elapsed / .30 if active and signaling else -elapsed / .40
@@ -59,18 +68,35 @@ def _cue_center(vehicles: tuple[VehicleBox, ...], ego_x: float, ego_y: float, la
 
 
 def _draw_wash(state: ClusterUiState, lane_width: float, direction: int, center_y: float,
-               opacity: float, ground_z: float, *, color: tuple[int, int, int] = (231, 152, 66)) -> None:
+               opacity: float, ground_z: float, *, color: tuple[int, int, int] = (231, 152, 66),
+               enhanced: bool = False) -> None:
     offset = clamp(state.ego_lane_offset, -1.25, 1.25) + direction * .5
     lane = min((mark for mark in state.lanes if mark.visible and abs(mark.offset - offset) < .45),
                key=lambda mark: abs(mark.offset - offset), default=None)
     scale = longitudinal_render_distance_scale(state)
     start, end = center_y - 2.35, center_y + 3.15
 
-    def row(y: float) -> tuple[float, float, float]:
+    def lateral(y: float) -> float:
         distance = max(0.0, render_relative_forward_m_from_scene(y, scale))
         x = model_line_lateral_at_forward(lane.model_points, distance, lane.model_lateral_shift_m) if lane else None
+        return x if x is not None else road_world_x(offset, y, state.steering, lane_width)
+
+    if enhanced:
+        # Share lane sampling with the scene while Rust emits all 576 vertices at once.
+        from cluster_surround_drive import _callbacks, _native, _scratch
+        lib = _native()
+        callbacks = _callbacks(rl) if lib is not None else None
+        if callbacks:
+            pairs = _scratch.rows
+            for i in range(17):
+                y = start + (end - start) * i / 16.
+                pairs[2*i], pairs[2*i+1] = lateral(y), y
+            if lib.cluster9_wash_v1(pairs, direction, opacity, ground_z, color == (255, 49, 43), *callbacks) == 0:
+                return
+
+    def row(y: float) -> tuple[float, float, float]:
         fade = smoothstep((y - start) / .94) * smoothstep((end - y) / 1.1)
-        return x if x is not None else road_world_x(offset, y, state.steering, lane_width), y, fade
+        return lateral(y), y, fade
 
     def vertex(sample: tuple[float, float, float], section: tuple[float, float]) -> None:
         x, y, fade = sample
@@ -125,7 +151,7 @@ class SurroundBlindSpotCue:
             if not active and cue.visibility == 0.0:
                 continue
             center = _cue_center(scene.vehicles, ego_x, ego_y, lane_width, direction) if active else ego_y + .75
-            opacity = cue.update(active, signal, center, elapsed)
+            opacity = cue.update(active, signal, center, elapsed, enhanced=enhanced)
             if opacity >= 1.0 and cue.center_y is not None:
                 zones.append((direction, cue.center_y, opacity))
         if not zones:
@@ -143,7 +169,9 @@ class SurroundBlindSpotCue:
                 for direction, center, opacity in zones:
                     if direction == warning:
                         _draw_wash(state, lane_width, direction, center, min(255., opacity * 1.35) * warning_pulse(now),
-                                   ground_z, color=(255, 49, 43))
+                                   ground_z, color=(255, 49, 43), enhanced=True)
+                    elif enhanced:
+                        _draw_wash(state, lane_width, direction, center, opacity, ground_z, enhanced=True)
                     else:
                         _draw_wash(state, lane_width, direction, center, opacity, ground_z)
             finally:

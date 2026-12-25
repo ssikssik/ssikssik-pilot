@@ -361,7 +361,8 @@ class LaneStrip:
             self.total = f"총 {lanes.total}차로" if korean else f"of {lanes.total}"
 
 
-def _draw_stock_lanes(renderer: ClusterUiRenderer, lanes: StockLanes, dark: bool, text, muted, hint: int = 0) -> None:
+def _draw_stock_lanes(renderer: ClusterUiRenderer, lanes: StockLanes, dark: bool, text, muted, hint: int = 0,
+                      *, labels_only=False) -> None:
     """The highlighted slot is the ego lane, never a turn instruction."""
     if not 1 <= lanes.total < 15:
         return
@@ -379,6 +380,9 @@ def _draw_stock_lanes(renderer: ClusterUiRenderer, lanes: StockLanes, dark: bool
     renderer._draw_text(strip.position, split - 11, y - 28, size, ink, anchor="right")
     renderer._draw_text(strip.total, split + 11, y - 28, size, text)
     rl.draw_rectangle(int(split), int(y - 37), 2, 18, strip.divider)
+
+    if labels_only:
+        return
 
     # Reuse the right edge of one lane as the left edge of the next.
     pitch = min(59., 216. / count)
@@ -450,6 +454,7 @@ def draw_surround_hud(
     lanes = surround_lanes(state, enhanced=enhanced)
     warning = 0
     if enhanced:
+        from cluster_screen9 import draw_status, draw_warning
         from cluster_surround_drive import draw_command, warning_pulse, warning_side
         warning = warning_side(state)
     _draw_side_shading(dark, enhanced and not cluster_camera_view_is_road_camera(state.camera_view_mode))
@@ -463,9 +468,10 @@ def draw_surround_hud(
             age, level = renderer._surround_signals.update(renderer._surround_cue_frame_time, lights)
         if warning:
             pulse = warning_pulse(renderer._surround_cue_frame_time)
-            _draw_turn_edge(warning > 0, pulse, dark, warning=True)
-            rl.draw_rectangle(0 if warning < 0 else DESIGN_WIDTH - 6, 0, 6, DESIGN_HEIGHT,
-                              rl.Color(255, 81, 71, round(245 * pulse)))
+            if not draw_warning(rl, renderer, warning > 0, pulse):
+                _draw_turn_edge(warning > 0, pulse, dark, warning=True)
+                rl.draw_rectangle(0 if warning < 0 else DESIGN_WIDTH - 6, 0, 6, DESIGN_HEIGHT,
+                                  rl.Color(255, 81, 71, round(245 * pulse)))
         elif not renderer._window_open or not renderer._surround_signals.draw(renderer.width, renderer.height, dark, age, level):
             left, right = renderer._turn_edge_pulse.update(renderer._surround_cue_frame_time, lights)
             _draw_turn_edge(False, left, dark)
@@ -514,20 +520,24 @@ def draw_surround_hud(
     if show_turn:
         _draw_stock_turn(renderer, state.stock_turn, dark, text)
     hint = frame.hint if frame is not None else renderer._lane_hint.update(state, lanes, renderer._surround_cue_frame_time)
+    native_hint = draw_status(rl, renderer, state, lanes, hint, dark, korean, _RIGHT, muted) if enhanced else None
     if lanes is not None and 1 <= lanes.total < 15:
-        if enhanced:
+        if native_hint is not None:
+            hint = native_hint
+        elif enhanced:
             # Do not let a moving road edge look like a marking on the lane diagram.
             from cluster_surround_surface import DARK_BACKGROUND, LIGHT_BACKGROUND
             panel = DARK_BACKGROUND if dark else LIGHT_BACKGROUND
             rl.draw_rectangle_rounded(rl.Rectangle(382, 295, 246, 115), .27, 8, rl.Color(*panel, 218))
             if lanes.estimated and not hint:
                 hint = lanes.current
-        _draw_stock_lanes(renderer, lanes, dark, text, muted, hint)
+        _draw_stock_lanes(renderer, lanes, dark, text, muted, hint, labels_only=native_hint is not None)
     elif enhanced:
         # Keep the position visible, but never invent a road width or reuse a stale lane.
         draw("차로   ---" if korean else "Lane   ---", 505., 317., 23, muted, anchor="center")
-    idle = (108, 125, 143) if dark else (119, 133, 147)
-    _draw_assist(renderer, state, assist, muted, idle=idle if enhanced else None)
+    if native_hint is None:
+        idle = (108, 125, 143) if dark else (119, 133, 147)
+        _draw_assist(renderer, state, assist, muted, idle=idle if enhanced else None)
     if enhanced:
         draw_command(renderer, state, _RIGHT, dark, korean)
     _draw_follow(renderer, state, text, muted, assist, track)
