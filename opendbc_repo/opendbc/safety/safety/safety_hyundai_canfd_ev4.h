@@ -4,6 +4,11 @@
 #define HYUNDAI_PARAM_CANFD_EV4_ALT2 8192U
 #define HYUNDAI_PARAM_CANFD_EV4_ALWAYS_LATERAL 16384U
 #define HYUNDAI_EV4_RX_TIMEOUT_US 120000U  // three ALT2 periods
+#define HYUNDAI_EV4_1BB_ARM_MIN_US 30000U
+#define HYUNDAI_EV4_1BB_ARM_MAX_US 70000U
+#define HYUNDAI_EV4_1BB_MIN_US 20000U
+#define HYUNDAI_EV4_1BB_TIMEOUT_US 150000U
+#define HYUNDAI_EV4_1BB_ARM_COUNT 3U
 #define HYUNDAI_EV4_MAIN 8U
 #define HYUNDAI_EV4_WAIT_NEUTRAL 0xffU
 
@@ -18,13 +23,11 @@ static RxCheck hyundai_ev4_rx_checks[] = {
 
 typedef struct {
   uint32_t vehicle_us;
-  uint32_t camera_us;
-  uint8_t pairs;
-  bool pending;
-} HyundaiEv4Pair;
+  uint8_t seen;
+} HyundaiEv4Source;
 
 typedef struct {
-  HyundaiEv4Pair pair_1bb;
+  HyundaiEv4Source src_1bb;
   bool enabled;
   bool always_lateral;
   bool drive;
@@ -58,35 +61,43 @@ static bool hyundai_ev4_1bb_match(const CANPacket_t *pkt) {
   return match;
 }
 
-// Called only for EV4 0x1BB physical RX on buses 0 and 2. Require three
-// consecutive 20 Hz pairs. Never predict a future frame on the vehicle bus.
+// Called only for EV4 0x1BB physical RX on buses 0 and 2. Vehicle (bus 0) and
+// camera (bus 2) emit independent 20 Hz streams that drift in phase across a
+// full 50 ms period. Latch once bus 0 shows three consecutive 20 Hz matching
+// frames, then suppress matching bus 2 copies regardless of arrival order
+// until bus 0 goes silent (>150 ms) or either bus sends a different frame.
 static bool hyundai_ev4_1bb_duplicate(const CANPacket_t *pkt, uint32_t now) {
-  HyundaiEv4Pair *pair = &hyundai_ev4.pair_1bb;
+  HyundaiEv4Source *src = &hyundai_ev4.src_1bb;
   bool duplicate = false;
   if (!hyundai_ev4_1bb_match(pkt)) {
-    *pair = (HyundaiEv4Pair){0};
+    *src = (HyundaiEv4Source){0};
   } else if (GET_BUS(pkt) == 0U) {
-    const uint32_t period = now - pair->vehicle_us;
-    if (pair->pending || (period < 40000U) || (period > 60000U)) {
-      pair->pairs = 0U;
-    }
-    pair->vehicle_us = now;
-    pair->pending = true;
-  } else {
-    const uint32_t period = now - pair->camera_us;
-    if (!pair->pending || ((now - pair->vehicle_us) > 5000U)) {
-      pair->pairs = 0U;
+    if (src->seen == 0U) {
+      src->seen = 1U;
+      src->vehicle_us = now;
     } else {
-      if ((period < 40000U) || (period > 60000U)) {
-        pair->pairs = 0U;
+      const uint32_t elapsed = get_ts_elapsed(now, src->vehicle_us);
+      if (src->seen < HYUNDAI_EV4_1BB_ARM_COUNT) {
+        if ((elapsed >= HYUNDAI_EV4_1BB_ARM_MIN_US) && (elapsed <= HYUNDAI_EV4_1BB_ARM_MAX_US)) {
+          src->seen++;
+        } else {
+          src->seen = 1U;
+        }
+      } else if ((elapsed < HYUNDAI_EV4_1BB_MIN_US) || (elapsed > HYUNDAI_EV4_1BB_TIMEOUT_US)) {
+        src->seen = 1U;
+      } else {
+        // Stay latched while bus 0 remains within [20 ms, 150 ms].
       }
-      if (pair->pairs < 3U) {
-        pair->pairs++;
-      }
-      duplicate = pair->pairs == 3U;
+      src->vehicle_us = now;
     }
-    pair->camera_us = now;
-    pair->pending = false;
+  } else if (src->seen == HYUNDAI_EV4_1BB_ARM_COUNT) {
+    if (get_ts_elapsed(now, src->vehicle_us) <= HYUNDAI_EV4_1BB_TIMEOUT_US) {
+      duplicate = true;
+    } else {
+      *src = (HyundaiEv4Source){0};
+    }
+  } else {
+    // Bus 2 frame before bus 0 is latched: forward normally.
   }
   return duplicate;
 }
