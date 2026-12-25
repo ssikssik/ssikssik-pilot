@@ -8,6 +8,12 @@ const HWY_RIGHT_SHOULDER_M: f64 = 1.8;
 const HWY_LEFT_SOLID_EDGE_MAX_M: f64 = 3.8;
 const HWY_RIGHT_SOLID_EDGE_MAX_M: f64 = 5.5;
 
+// Temporal stabilization for sensor fallback (20 Hz model ticks):
+// hold committed estimate while stopped/crawling and require sustained frames
+// before accepting a non-safety-critical lane/count change.
+const STOP_HOLD_SPEED_MPS: f64 = 1.5;
+const SENSOR_DWELL_FRAMES: u8 = 12;
+
 pub(crate) fn is_solid_lane_line(raw: i32) -> bool {
     if raw <= 0 {
         return false;
@@ -20,6 +26,12 @@ pub(crate) fn is_solid_lane_line(raw: i32) -> bool {
 #[derive(Default)]
 pub(crate) struct Position {
     edges: [Option<f64>; 2],
+    committed_lane: u8,
+    committed_count: u8,
+    committed_confidence: u8,
+    pending: Option<(u8, u8)>,
+    pending_frames: u8,
+    force_commit: bool,
     pub lane: u8,
     pub count: u8,
     pub sensor: bool,
@@ -76,11 +88,17 @@ impl Position {
         };
         self.sensor = !(obs.lane > 0 && obs.lane <= obs.count && obs.count < 15);
         if !self.sensor {
+            self.pending = None;
+            self.pending_frames = 0;
+            self.force_commit = false;
             // Camera and map disagree. Only retain a lane that fits both.
             if obs.mapped != 0 && obs.mapped != obs.count {
                 self.lane = if obs.lane <= obs.mapped { obs.lane } else { 0 };
                 self.count = 0;
                 self.confidence = 0;
+                self.committed_lane = 0;
+                self.committed_count = 0;
+                self.committed_confidence = 0;
                 self.edges = [
                     (self.lane != 0).then(|| (f64::from(self.lane) - 0.5) * width),
                     None,
@@ -90,10 +108,14 @@ impl Position {
             self.lane = obs.lane;
             self.count = obs.count;
             self.confidence = 100;
+            self.committed_lane = obs.lane;
+            self.committed_count = obs.count;
+            self.committed_confidence = 100;
             self.edges =
                 [self.lane - 1, self.count - self.lane].map(|n| Some((f64::from(n) + 0.5) * width));
             return;
         }
+        let prev_edges = self.edges;
         let left = sides[0].lane_line_info_raw;
         let solid = sides.map(|s| is_solid_lane_line(s.lane_line_info_raw));
         // Yellow dashed (20/25) is never a highway median; tunnel/dusk white solid lines can also
@@ -113,6 +135,7 @@ impl Position {
         let mut minimum = [0u8; 2];
         let mut closed = [false; 2];
         let mut valid = [false; 2];
+        let mut solid_anchored_side = [false; 2];
         for s in 0..2 {
             let yellow = s == 0 && yellow;
             let blue = s == 0 && blue;
@@ -143,6 +166,7 @@ impl Position {
                 && radar_lanes == 0
                 && valid[s]
                 && edge <= solid_edge_max;
+            solid_anchored_side[s] = solid_anchored;
             let shoulder = if obs.controlled {
                 if s == 0 {
                     HWY_LEFT_SHOULDER_M
@@ -211,30 +235,32 @@ impl Position {
             map_raw = ext_raw;
             map = true;
         }
-        if map {
-            self.count = map_raw.max(minimum[0] + 1 + minimum[1]).min(6);
-            self.lane = match closed {
+        let (raw_lane, raw_count) = if map {
+            let count = map_raw.max(minimum[0] + 1 + minimum[1]).min(6);
+            let lane = match closed {
                 [true, _] => 1,
-                [_, true] => self.count,
+                [_, true] => count,
                 _ => {
                     // Count from the nearer road edge.
                     let low = 1 + minimum[0];
-                    let high = low.max(self.count.saturating_sub(minimum[1]));
+                    let high = low.max(count.saturating_sub(minimum[1]));
                     let from_left =
                         blue || valid[0] && (!valid[1] || self.edges[0] <= self.edges[1]);
                     let lane = if from_left {
                         counts[0] + 1
                     } else {
-                        self.count.saturating_sub(counts[1])
+                        count.saturating_sub(counts[1])
                     };
                     lane.clamp(low, high)
                 }
             };
+            (lane, count)
         } else {
-            self.count = sensor;
+            let count = sensor;
             // The six-lane cap keeps the lanes confirmed on the right.
-            self.lane = (counts[0] + 1).min(sensor - minimum[1]).max(1);
-        }
+            let lane = (counts[0] + 1).min(sensor - minimum[1]).max(1);
+            (lane, count)
+        };
         let mut confidence = 35;
         if valid == [true, true] {
             confidence += 30;
@@ -249,11 +275,74 @@ impl Position {
             confidence += 10;
         }
         // Without a road edge the lane number is a default, so keep it below the 65 % control gate.
-        self.confidence = confidence.min(match (valid.contains(&true), map) {
+        let raw_confidence = confidence.min(match (valid.contains(&true), map) {
             (false, _) => 60,
             (true, true) => 90,
             (true, false) => 85,
         });
+
+        // Temporal stabilization for sensor fallback:
+        // - Commit immediately on first estimate, right after a completed lane change,
+        //   or when a hard outer boundary anchor pulls the lane to an edge (safety-conservative veto).
+        // - While stopped/crawling (<1.5 m/s), freeze EMA and hold the committed lane/count.
+        // - While moving, require SENSOR_DWELL_FRAMES consecutive frames before switching.
+        let committed_valid = self.committed_count > 0;
+        let hard_edge_veto = committed_valid
+            && (((yellow || solid_anchored_side[0]) && raw_lane == 1 && self.committed_lane > 1)
+                || (solid_anchored_side[1]
+                    && raw_lane == raw_count
+                    && self.committed_lane < self.committed_count));
+        let stopped = input.car.v_ego.is_finite() && input.car.v_ego < STOP_HOLD_SPEED_MPS;
+        if !committed_valid || self.force_commit || hard_edge_veto {
+            self.committed_lane = raw_lane;
+            self.committed_count = raw_count;
+            self.committed_confidence = raw_confidence;
+            self.pending = None;
+            self.pending_frames = 0;
+            self.force_commit = false;
+            self.lane = raw_lane;
+            self.count = raw_count;
+            self.confidence = raw_confidence;
+        } else if stopped {
+            self.edges = prev_edges;
+            self.pending = None;
+            self.pending_frames = 0;
+            self.lane = self.committed_lane;
+            self.count = self.committed_count;
+            self.confidence = self.committed_confidence.min(raw_confidence);
+        } else if (raw_lane, raw_count) == (self.committed_lane, self.committed_count) {
+            self.committed_confidence = raw_confidence;
+            self.pending = None;
+            self.pending_frames = 0;
+            self.lane = raw_lane;
+            self.count = raw_count;
+            self.confidence = raw_confidence;
+        } else {
+            let raw_pos = (raw_lane, raw_count);
+            if self.pending == Some(raw_pos) {
+                self.pending_frames = self
+                    .pending_frames
+                    .saturating_add(1)
+                    .min(SENSOR_DWELL_FRAMES);
+            } else {
+                self.pending = Some(raw_pos);
+                self.pending_frames = 1;
+            }
+            if self.pending_frames >= SENSOR_DWELL_FRAMES {
+                self.committed_lane = raw_lane;
+                self.committed_count = raw_count;
+                self.committed_confidence = raw_confidence;
+                self.pending = None;
+                self.pending_frames = 0;
+                self.lane = raw_lane;
+                self.count = raw_count;
+                self.confidence = raw_confidence;
+            } else {
+                self.lane = self.committed_lane;
+                self.count = self.committed_count;
+                self.confidence = self.committed_confidence.min(raw_confidence);
+            }
+        }
     }
     pub fn completed(&mut self, direction: u8) {
         if direction != 1 && direction != 2 {
@@ -268,6 +357,9 @@ impl Position {
                 };
             }
         }
+        self.pending = None;
+        self.pending_frames = 0;
+        self.force_commit = true;
     }
 }
 
@@ -596,5 +688,90 @@ mod tests {
             ..Case::default()
         });
         assert_eq!(raw2.confidence, 65);
+    }
+
+    #[test]
+    fn sensor_temporal_stabilization_dwell_stop_hold_veto_and_completion() {
+        let step = |pos: &mut Position,
+                    v_ego: f64,
+                    edges: [f64; 2],
+                    avail: [bool; 2],
+                    lines: [i32; 2],
+                    mapped: u8,
+                    controlled: bool| {
+            let mut input = Input::default();
+            input.car.v_ego = v_ego;
+            for s in 0..2 {
+                input.model.road_edges[s] = vec![edges[s]; 33];
+            }
+            input.model.lane_line_probs = [0.; 4];
+            let mut sides = [SideState::new("left"), SideState::new("right")];
+            for s in 0..2 {
+                sides[s].lane_available = avail[s];
+                sides[s].update_line(lines[s]);
+            }
+            pos.estimate(
+                &input,
+                [&sides[0], &sides[1]],
+                crate::types::LaneObservation {
+                    mapped,
+                    controlled,
+                    ..Default::default()
+                },
+            );
+        };
+
+        // 1. First sensor frame commits immediately (2/3).
+        let mut pos = Position::default();
+        step(&mut pos, 12.0, [5.2, 5.2], [true, true], [10, 10], 3, false);
+        assert_eq!((pos.lane, pos.count, pos.confidence), (2, 3, 75));
+
+        // 2. Short excursion (SENSOR_DWELL_FRAMES - 1 frames) does not switch; returning to raw 2/3 resets dwell.
+        for _ in 0..(SENSOR_DWELL_FRAMES - 1) {
+            step(&mut pos, 12.0, [5.2, 8.8], [true, true], [10, 10], 4, false);
+            assert_eq!((pos.lane, pos.count), (2, 3));
+        }
+        step(&mut pos, 12.0, [5.2, 5.2], [true, true], [10, 10], 3, false);
+        assert_eq!((pos.lane, pos.count), (2, 3));
+
+        // 3. Sustained moving transition commits on exact frame SENSOR_DWELL_FRAMES.
+        for _ in 0..(SENSOR_DWELL_FRAMES - 1) {
+            step(&mut pos, 12.0, [5.2, 8.8], [true, true], [10, 10], 4, false);
+            assert_eq!((pos.lane, pos.count), (2, 3));
+        }
+        step(&mut pos, 12.0, [5.2, 8.8], [true, true], [10, 10], 4, false);
+        assert_eq!((pos.lane, pos.count), (2, 4));
+
+        // 4. Stopped/crawl hold (<1.5 m/s) preserves committed lane/count and freezes EMA.
+        let saved_edges = pos.edges;
+        for _ in 0..30 {
+            step(&mut pos, 0.5, [1.8, 1.8], [false, false], [0, 0], 0, false);
+            assert_eq!((pos.lane, pos.count), (2, 4));
+        }
+        assert_eq!(pos.edges, saved_edges);
+
+        // 5. Missing road edges immediately reduce confidence fail-closed (<= 60).
+        step(&mut pos, 12.0, [0.0, 0.0], [false, false], [0, 0], 0, false);
+        assert_eq!((pos.lane, pos.count), (2, 4));
+        assert!(pos.confidence <= 60);
+
+        // 6. Yellow solid centerline (21) snaps immediately to lane 1 (0-frame safety veto).
+        step(&mut pos, 0.5, [1.8, 8.8], [false, true], [21, 10], 0, false);
+        assert_eq!(pos.lane, 1);
+
+        // 7. Highway right solid outer edge snaps immediately to last lane (safety veto).
+        let mut hwy = Position::default();
+        step(&mut hwy, 25.0, [6.4, 8.0], [true, true], [10, 10], 3, true);
+        assert_eq!((hwy.lane, hwy.count), (2, 3));
+        step(&mut hwy, 25.0, [9.5, 4.6], [true, true], [10, 11], 3, true);
+        assert_eq!((hwy.lane, hwy.count), (3, 3));
+
+        // 8. Lane change completion resets dwell lock for immediate next-frame commit.
+        let mut lc = Position::default();
+        step(&mut lc, 15.0, [5.2, 8.8], [true, true], [10, 10], 4, false);
+        assert_eq!((lc.lane, lc.count), (2, 4));
+        lc.completed(2);
+        step(&mut lc, 15.0, [8.7, 5.3], [true, true], [10, 10], 4, false);
+        assert_eq!((lc.lane, lc.count), (3, 4));
     }
 }
