@@ -2331,7 +2331,7 @@ class CarState(CarStateBase):
       ret.vehicleNaviCurveIsRamp = bool(is_ramp)
 
   @staticmethod
-  def _decode_vehicle_navi_tbt(values, link_class=0):
+  def _decode_vehicle_navi_tbt(values, link_class=0, *, ev4=False):
     """Decode Hyundai/Kia CAN-FD 0x2A3 (HU_CLU_PE_02) TBT into ssikssik xTurnInfo (1..8) and meters."""
     display_type = int(values.get("TBT_DISPLAY_TYPE", 0))
     side_street = int(values.get("TBT_SIDE_STREET", 0))
@@ -2380,8 +2380,10 @@ class CarState(CarStateBase):
     elif not is_carplay_tbt and display_type in VEHICLE_NAVI_STOCK_ROUNDABOUT_TYPES:
       turn_info = 10
     elif is_carplay_tbt and display_type in (0x44, 0x45, 0x66):
-      # TMap roundabout guidance: right bypass, left exit, or traverse. Publish
-      # the maneuver for navigation without arming ordinary turn/fork control.
+      # EV4 CarPlay also sends 0x45 at ordinary intersections. Keep explicit TBT
+      # ownership without requesting a turn until the road class confirms a roundabout.
+      if ev4 and display_type == 0x45 and link_class != VEHICLE_NAVI_ROUNDABOUT_LINK_CLASS:
+        return None
       turn_info = 10
     elif display_type in (0x43, 0x63):  # city turn right (0x63: compound right-then-left, verified 000003a8 seg7)
       turn_info = 2
@@ -2502,7 +2504,7 @@ class CarState(CarStateBase):
       return False
     pending = self._vehicle_navi_carplay_tbt_pending(navi_tbt, ts)
     ret.vehicleNaviTurnSource = 1  # Explicit TBT owns even unknown/cancel/pending icons.
-    decoded = self._decode_vehicle_navi_tbt(navi_tbt, link_class)
+    decoded = self._decode_vehicle_navi_tbt(navi_tbt, link_class, ev4=self.canfd_ev4_navi)
     if decoded is not None and decoded["display_type"] in VEHICLE_NAVI_STOCK_ROUNDABOUT_TYPES and not self.canfd_ev4_navi:
       decoded = None
     if pending or decoded is None:
