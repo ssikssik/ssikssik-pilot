@@ -582,4 +582,4 @@ def test_manual_reconnect_one_shot_after_exhaustion(feature, monkeypatch, tmp_pa
   else:
     task.ready_at = now
     assert manager.tick(sm, True) is model
-  assert json.loads(budget.read_text()) == {'attempts': 3, 'stopped': True}
+  assert json.loads(budget.read_text()) == {'attempts': 3, 'waits': 0, 'stopped': True}

@@ -75,17 +75,69 @@ def test_absent_device_or_unhealthy_internal_model_never_starts(manager, present
 
 @pytest.mark.parametrize('missing,work,dropped,gap', [(True, .02, 0, .05), (False, .051, 0, .05),
                                                   (False, .02, 1, .05), (False, .02, 0, .11)])
-def test_internal_degradation_cancels_and_stops_retries(manager, missing, work, dropped, gap):
+def test_internal_degradation_cancels_the_load_and_retries_later(manager, missing, work, dropped, gap):
   value, clock = manager
   value.failed(USB_ERROR)
   advance(manager, 11)
   task = value.task
   clock.now += gap
   value.observe(not missing, work, dropped)
-  assert task.cancel.is_set() and value.state == 'stopped'
+  assert task.cancel.is_set() and value.state == 'recovering'
+  advance(manager, 5)
+  assert value.task is task  # one owner until cleanup has finished
+  task.error = InterruptedError('eGPU recovery cancelled')
   task.done.set()
+  value.tick(Messages(clock.now), True)
+  assert value.state == 'waiting' and (value.attempts, value.waits) == (0, 1)
+  advance(manager, 29.)
+  assert value.task is None
+  advance(manager, 2.)
+  assert value.task is not None and value.task is not task
+
+
+def interrupt(manager, error=None):
+  value, clock = manager
+  value.observe(True, .02, 1)
+  value.task.error = error or InterruptedError('eGPU recovery cancelled')
+  value.task.done.set()
+  value.tick(Messages(clock.now), True)
+
+
+def test_repeated_internal_degradation_still_gives_up(manager):
+  value, _ = manager
+  value.failed(USB_ERROR)
+  for count in range(1, recovery.MAX_DELAYED + 1):
+    advance(manager, 61)
+    assert value.task is not None
+    interrupt(manager)
+    assert value.delayed == count
+  assert value.state == 'stopped' and value.reason == 'internal_delayed'
   advance(manager, 200)
-  assert value.attempts == 1 and value.task is None
+  assert value.task is None and json.loads(value.budget_path.read_text())['stopped']
+
+
+def test_manual_reconnect_still_ends_on_internal_degradation(manager):
+  value, _ = manager
+  value.failed(USB_ERROR)
+  advance(manager, 11)
+  value.manual = True
+  value.observe(True, .02, 1)
+  assert value.task.cancel.is_set() and value.state == 'stopped' and value.reason == 'internal_delayed'
+
+
+@pytest.mark.parametrize('first', ['failure', 'frame'])
+def test_interruption_does_not_hide_a_permanent_failure(manager, first):
+  value, clock = manager
+  value.failed(USB_ERROR)
+  advance(manager, 11)
+  error = ValueError('precompiled PKL checksum mismatch')
+  if first == 'failure':
+    value.task.error = error
+  value.observe(True, .02, 1)
+  value.task.error = error
+  value.task.done.set()
+  value.tick(Messages(clock.now), True)
+  assert value.state == 'stopped' and value.reason == 'probe_failed'
 
 
 @pytest.mark.parametrize('moving,override,expected', [(True, False, False), (True, True, True), (False, False, True)])
@@ -226,12 +278,62 @@ def test_temporary_initialization_failure_can_use_the_next_attempt(manager, mess
   value.tick(Messages(clock.now), True)
   assert value.state == 'waiting'
   advance(manager, 31)
-  assert value.attempts == 2
+  assert value.attempts + value.waits == 2
 
 
-@pytest.mark.parametrize('message', ['PCIe link not up (LTSSM=0x48), custom firmware not ready',
-                                  'RuntimeError: PCIe link not up (LTSSM=0x48), custom firmware not ready' + NO_TARGET,
-                                  'bulk OUT 0x02 failed: Input/Output Error'])
+LINK_DOWN = 'PCIe link not up (LTSSM=0x48), custom firmware not ready'
+
+
+@pytest.mark.parametrize('message', [LINK_DOWN, 'RuntimeError: ' + LINK_DOWN + NO_TARGET])
+def test_link_down_is_retried_for_about_ten_minutes_then_stops(manager, message, capsys):
+  value, clock = manager
+  value.startup_failed(RuntimeError(message))
+  started = clock.now
+  for attempt in range(1, 11):
+    advance(manager, recovery.DELAYS[min(attempt - 1, 2)] + 1)
+    assert value.task is not None
+    saved = json.loads(value.budget_path.read_text())
+    assert saved['attempts'] + saved['waits'] == attempt  # consumed before launch
+    value.task.error = RuntimeError(message)
+    value.task.done.set()
+    value.tick(Messages(clock.now), True)
+  assert 500 < clock.now - started < 660
+  assert value.state == 'stopped' and value.reason == 'attempts_exhausted'
+  events = [json.loads(line.removeprefix('[eGPU] ')) for line in capsys.readouterr().err.splitlines()]
+  assert [e['attempt'] for e in events if e['event'] == 'retry_started'] == list(range(1, 11))
+  assert events[-1]['attempt'] == events[-1]['limit'] == 10
+  restarted = recovery.EgpuRecovery(value.path, 1344, 760, clock=clock, task_factory=Task,
+                                    status_path=value.status_path, budget_path=value.budget_path)
+  restarted.startup_failed(RuntimeError(message))
+  advance((restarted, clock), 100)
+  assert restarted.state == 'stopped' and restarted.task is None
+
+
+def test_link_down_does_not_refill_other_failures(manager):
+  value, clock = manager
+  value.startup_failed(RuntimeError(LINK_DOWN))
+  for index, message in enumerate([str(USB_ERROR), LINK_DOWN, str(USB_ERROR), LINK_DOWN, str(USB_ERROR)]):
+    advance(manager, 61)
+    assert value.task is not None, index
+    value.task.error = RuntimeError(message)
+    value.task.done.set()
+    value.tick(Messages(clock.now), True)
+  assert value.state == 'stopped' and (value.attempts, value.waits) == (3, 2)
+
+
+@pytest.mark.parametrize('saved,waits,stopped', [({'attempts': 1, 'stopped': False}, 0, False),
+                                               ({'attempts': 0, 'waits': 7, 'stopped': False}, 7, False),
+                                               ({'attempts': 0, 'waits': 8, 'stopped': False}, 8, True),
+                                               ({'attempts': 0, 'waits': -1, 'stopped': False}, -1, True)])
+def test_saved_waits_are_bounded(manager, saved, waits, stopped):
+  value, clock = manager
+  value.budget_path.write_text(json.dumps(saved))
+  restarted = recovery.EgpuRecovery(value.path, 1344, 760, clock=clock,
+                                    status_path=value.status_path, budget_path=value.budget_path)
+  assert restarted.waits == waits and restarted.exhausted == stopped
+
+
+@pytest.mark.parametrize('message', ['bulk OUT 0x02 failed: Input/Output Error'])
 def test_temporary_startup_failure_retries_three_times_then_stops(manager, message):
   value, clock = manager
   value.startup_failed(RuntimeError(message))
@@ -346,6 +448,17 @@ def test_task_cancels_when_frame_thread_stalls_and_never_hands_over(monkeypatch)
   healthy[0] = False
   assert task.done.wait(2)
   assert task.cancel.is_set() and task.take() is None
+  assert isinstance(task.error, recovery.InternalDelayed)  # not the cancellation it caused
+
+
+def test_task_reports_a_permanent_failure_found_while_cancelling(monkeypatch):
+  monkeypatch.setattr(recovery, 'background_scheduling', lambda: None)
+  def prepare(cancel):
+    assert cancel.wait(2)
+    raise ValueError('checksum mismatch')
+  task = recovery.RecoveryTask(prepare, lambda: False)
+  assert task.done.wait(2)
+  assert isinstance(task.error, ValueError)
 
 
 def test_task_transfers_only_prepared_worker_and_does_not_close_new_owner(monkeypatch):

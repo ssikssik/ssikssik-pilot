@@ -187,9 +187,27 @@ pub fn gpu_restart_failure(detail: &str, runtime_sha256: &str) -> bool {
     code == "-7" && (device == "AMD" || device.strip_prefix("AMD:").is_some_and(decimal))
 }
 
+/// Newer Python runtimes re-raise every device-open failure as "no target for
+/// AMD". Drop only that final wrapper; any other terminal error stays terminal.
+fn device_open_failure(detail: &str) -> &str {
+    let detail = detail.trim_end();
+    detail
+        .rsplit_once("The above exception was the direct cause of the following exception:")
+        .filter(|(_, wrapper)| {
+            !wrapper.contains("During handling of the above exception, another exception occurred:")
+                && terminal(wrapper)
+                    .strip_prefix("RuntimeError: no target for AMD")
+                    .and_then(|tail| tail.strip_suffix(": set its arch in DEV, or open it"))
+                    .is_some_and(|index| {
+                        index.is_empty() || index.strip_prefix(':').is_some_and(decimal)
+                    })
+        })
+        .map_or(detail, |(cause, _)| cause.trim_end())
+}
+
 #[must_use]
 pub fn gpu_pcie_link_down(detail: &str) -> bool {
-    let line = runtime_terminal(detail);
+    let line = runtime_terminal(device_open_failure(detail));
     line.strip_suffix(", custom firmware not ready")
         .unwrap_or(line)
         .strip_prefix("PCIe link not up (LTSSM=0x")
@@ -218,6 +236,28 @@ mod tests {
         assert!(!gpu_unreachable(
             "TLP completion status: Unsupported Request: 0x1\nnon-finite model output"
         ));
+    }
+
+    #[test]
+    fn a_wrapped_device_open_failure_is_still_a_link_failure() {
+        let link = "RuntimeError: PCIe link not up (LTSSM=0x48), custom firmware not ready";
+        let cause = "\n\nThe above exception was the direct cause of the following exception:\n\n\
+            Traceback (most recent call last):\n";
+        let target = "RuntimeError: no target for AMD: set its arch in DEV, or open it";
+        let other = "\n\nDuring handling of the above exception, another exception occurred:\n\n";
+        assert!(gpu_pcie_link_down(&format!("{link}{cause}{target}\n")));
+        assert!(gpu_pcie_link_down(&format!(
+            "{link}{cause}{}",
+            target.replace("AMD", "AMD:0")
+        )));
+        for detail in [
+            format!("ValueError: checksum mismatch{cause}{target}"),
+            format!("{link}{cause}ValueError: checksum mismatch"),
+            format!("{link}{cause}ValueError: bad{other}{target}"),
+            target.to_owned(),
+        ] {
+            assert!(!gpu_pcie_link_down(&detail), "{detail}");
+        }
     }
 
     #[test]

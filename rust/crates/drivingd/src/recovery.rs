@@ -1,8 +1,8 @@
 //! Bounded source recovery orchestration. Only the prepared worker is handed over.
 use crate::{
-    recovery_policy::{Budget, Policy, State, MAX_INTERNAL_WORK, TASK_SECONDS},
+    recovery_policy::{Budget, Failure, Policy, State, MAX_INTERNAL_WORK, TASK_SECONDS},
     recovery_prepare::Preparation,
-    recovery_task::{Health, Task},
+    recovery_task::{Health, Task, CANCELLED, INTERNAL_DELAYED},
     usb_model::UsbModel,
     Error,
 };
@@ -24,6 +24,8 @@ pub struct Recovery {
     manual: bool,
     task: Option<Task<UsbModel>>,
     task_started: f64,
+    /// The running load was cancelled for a late internal model.
+    interrupted: bool,
     health: Arc<Health>,
     status: PathBuf,
     budget: PathBuf,
@@ -39,10 +41,7 @@ impl Recovery {
         let saved = match fs::read(budget) {
             Ok(bytes) => Budget::parse(&bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Budget::default(),
-            Err(_) => Budget {
-                attempts: 3,
-                stopped: true,
-            },
+            Err(_) => Budget::exhausted(),
         };
         let identity = &preparation.identity;
         let runtime_sha256 = identity["runtime"]["sha256"]
@@ -61,6 +60,7 @@ impl Recovery {
             manual: false,
             task: None,
             task_started: 0.,
+            interrupted: false,
             health: Arc::new(Health::default()),
             status: status.to_owned(),
             budget: budget.to_owned(),
@@ -74,7 +74,7 @@ impl Recovery {
     }
     pub(crate) fn initial_load_failed(&mut self, now: f64, detail: &str) -> Result<(), Error> {
         self.policy
-            .completed(now, retryable_preparation(detail, &self.runtime_sha256));
+            .completed(now, preparation_failure(detail, &self.runtime_sha256));
         self.save()?;
         self.event("startup_failed", detail);
         self.publish(now, true)
@@ -123,12 +123,20 @@ impl Recovery {
             .as_ref()
             .is_some_and(|task| !(task.hold && task.ready()));
         if self.policy.observe(now, published, work, dropped, loading) {
-            if let Some(task) = &self.task {
-                task.cancelled.store(true, Ordering::Release);
-            }
-            if !was_stopped {
-                self.save()?;
-                self.event("retry_stopped", "internal_delayed");
+            // The load yields at once. Only a manual request ends here.
+            let already = self
+                .task
+                .as_ref()
+                .is_some_and(|task| task.cancelled.swap(true, Ordering::AcqRel));
+            if self.manual {
+                self.policy.stop("internal_delayed");
+                if !was_stopped {
+                    self.save()?;
+                    self.event("retry_stopped", "internal_delayed");
+                }
+            } else if !already {
+                self.interrupted = true;
+                self.event("retry_cancelled", INTERNAL_DELAYED);
             }
         }
         Ok(())
@@ -163,10 +171,13 @@ impl Recovery {
             if !present {
                 task.cancelled.store(true, Ordering::Release);
             }
-            if task.finished() {
-                let detail = task
-                    .error()
-                    .unwrap_or_else(|| "worker ended without handover".into());
+            if let Some(error) = task.outcome() {
+                let interrupted = std::mem::take(&mut self.interrupted);
+                let detail = match error {
+                    Some(error) if !(interrupted && error == CANCELLED) => error,
+                    None if !interrupted => "worker ended without handover".into(),
+                    _ => INTERNAL_DELAYED.into(),
+                };
                 self.task = None;
                 self.event("retry_failed", &detail);
                 if self.manual {
@@ -174,7 +185,7 @@ impl Recovery {
                     self.policy.stop("manual_failed");
                 } else {
                     self.policy
-                        .completed(now, retryable_preparation(&detail, &self.runtime_sha256));
+                        .completed(now, preparation_failure(&detail, &self.runtime_sha256));
                 }
                 self.save()?;
             } else if task.cancelled.load(Ordering::Acquire) {
@@ -245,8 +256,8 @@ impl Recovery {
         if force || now >= self.next_status {
             write(
                 &self.status,
-                &serde_json::json!({"state":self.policy.state,"reason":self.policy.reason,"attempts":self.policy.budget.attempts,
-                "limit":3,"updated":now,"retry_in_seconds":(self.policy.next_attempt-now).max(0.).round()}),
+                &serde_json::json!({"state":self.policy.state,"reason":self.policy.reason,"attempts":self.policy.budget.used(),
+                "limit":self.policy.budget.limit(),"updated":now,"retry_in_seconds":(self.policy.next_attempt-now).max(0.).round()}),
             )?;
             self.next_status = now + 1.;
         }
@@ -256,7 +267,7 @@ impl Recovery {
         eprintln!(
             "eGPU {}",
             serde_json::json!({"event":event,"model":self.preparation.model.parent().and_then(Path::file_name).and_then(|name|name.to_str()),
-              "attempt":self.policy.budget.attempts,"limit":3,"detail":detail,
+              "attempt":self.policy.budget.used(),"limit":self.policy.budget.limit(),"detail":detail,
               "retryable":retryable(detail,&self.runtime_sha256),"active_model":if event=="retry_selected" {"eGPU"} else {"internal"}})
         );
     }
@@ -285,6 +296,18 @@ pub fn retryable_preparation(detail: &str, runtime: &str) -> bool {
         || failure::gpu_mapping_timeout(detail, "load")
         || failure::gpu_pcie_link_down(detail)
         || failure::gpu_upload_check_failure(detail)
+}
+#[must_use]
+pub fn preparation_failure(detail: &str, runtime: &str) -> Failure {
+    if detail == INTERNAL_DELAYED {
+        Failure::Delayed
+    } else if failure::gpu_pcie_link_down(detail) {
+        Failure::Patient
+    } else if retryable_preparation(detail, runtime) {
+        Failure::Retryable
+    } else {
+        Failure::Permanent
+    }
 }
 /// JetlinkJoinDriving: the peer may also join while driving straight and
 /// steady: fresh controls, moving, the wheel within WARM_JOIN_STEER_DEG, no
@@ -375,6 +398,28 @@ mod warm_join_tests {
         assert_eq!(recovery.policy.state, State::Stopped);
         assert_eq!(recovery.policy.budget.attempts, 3);
         assert_eq!(recovery.policy.reason, "manual_failed");
+    }
+
+    #[test]
+    fn only_link_down_is_patient() {
+        use super::{preparation_failure, Failure};
+        for (detail, expected) in [
+            (
+                "PCIe link not up (LTSSM=0x52), custom firmware not ready",
+                Failure::Patient,
+            ),
+            ("eGPU ready wait expired", Failure::Retryable),
+            ("internal model publication delayed", Failure::Delayed),
+            ("F0 IN failed: -7", Failure::Retryable),
+            (super::CANCELLED, Failure::Permanent),
+            ("precompiled PKL checksum mismatch", Failure::Permanent),
+        ] {
+            assert_eq!(preparation_failure(detail, ""), expected, "{detail}");
+        }
+        assert_eq!(
+            openpilot_usbgpu::Error::Cancelled.to_string(),
+            super::CANCELLED
+        );
     }
 
     #[test]

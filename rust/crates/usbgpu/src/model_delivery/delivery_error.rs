@@ -57,6 +57,15 @@ pub fn io(error: &io::Error) -> Classification {
     ) {
         return class("network", true);
     }
+    // std reports a failed getaddrinfo without a dedicated kind or errno. As in
+    // Python's socket.gaierror, the name server may simply not be reachable yet.
+    if error.raw_os_error().is_none()
+        && error
+            .to_string()
+            .starts_with("failed to lookup address information")
+    {
+        return class("dns", true);
+    }
     class("install", false)
 }
 pub fn http(error: &ureq::Error) -> Classification {
@@ -76,5 +85,43 @@ pub fn classify(error: &Error) -> Classification {
         Error::HttpStatus { code, .. } => http_status(*code),
         Error::Native(crate::Error::Io(error)) => io(error),
         _ => class("install", false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::ToSocketAddrs;
+
+    #[test]
+    fn unresolved_names_wait_for_the_network() {
+        // The device log's exact text, and whatever this platform's std reports.
+        let logged = io::Error::other(
+            "failed to lookup address information: Temporary failure in name resolution",
+        );
+        let real = ("model.invalid", 443).to_socket_addrs().unwrap_err();
+        for error in [logged, real] {
+            let text = error.to_string();
+            assert_eq!(io(&error), class("dns", true), "{text}");
+            assert_eq!(http(&ureq::Error::Io(error)), class("dns", true), "{text}");
+        }
+    }
+
+    #[test]
+    fn other_failures_keep_their_class() {
+        for (error, expected) in [
+            (
+                io::Error::other("checksum mismatch"),
+                class("install", false),
+            ),
+            (
+                io::ErrorKind::PermissionDenied.into(),
+                class("install", false),
+            ),
+            (io::ErrorKind::StorageFull.into(), class("storage", false)),
+            (io::ErrorKind::TimedOut.into(), class("network", true)),
+        ] {
+            assert_eq!(io(&error), expected, "{error}");
+        }
     }
 }

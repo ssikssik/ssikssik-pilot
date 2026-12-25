@@ -3,11 +3,15 @@ use crate::recovery_policy::{MAX_PUBLICATION_GAP, READY_SECONDS, TASK_SECONDS};
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, TryLockError,
     },
     thread,
     time::{Duration, Instant},
 };
+
+pub const INTERNAL_DELAYED: &str = "internal model publication delayed";
+/// `openpilot_usbgpu::Error::Cancelled` as text.
+pub const CANCELLED: &str = "GPU check cancelled";
 
 pub struct Health {
     origin: Instant,
@@ -122,7 +126,7 @@ impl<T: Candidate> Task<T> {
                                 // competes with the internal model or times out.
                                 let held = hold && state.ready_at.is_some();
                                 let error = if !watch_health.healthy() && !held {
-                                    Some("internal model publication delayed")
+                                    Some(INTERNAL_DELAYED)
                                 } else if started.elapsed().as_secs_f64() >= TASK_SECONDS
                                     && state.ready_at.is_none()
                                 {
@@ -137,7 +141,8 @@ impl<T: Candidate> Task<T> {
                                     None
                                 };
                                 if let Some(error) = error {
-                                    state.error = Some(error.into());
+                                    // Keep an earlier failure of the worker itself.
+                                    state.error.get_or_insert_with(|| error.into());
                                     watch_cancel.store(true, Ordering::Release);
                                     return;
                                 }
@@ -167,7 +172,12 @@ impl<T: Candidate> Task<T> {
                     }
                     Err(error) => {
                         let mut state = worker_shared.lock().unwrap();
-                        if state.error.is_none() {
+                        // A cancellation only echoes the late internal model.
+                        // Any other failure wins.
+                        if state.error.is_none()
+                            || (state.error.as_deref() == Some(INTERNAL_DELAYED)
+                                && error != CANCELLED)
+                        {
                             state.error = Some(error);
                         }
                         worker_cancel.store(true, Ordering::Release);
@@ -242,8 +252,17 @@ impl<T: Candidate> Task<T> {
     pub fn finished(&self) -> bool {
         self.done.load(Ordering::Acquire)
     }
-    pub fn error(&self) -> Option<String> {
-        self.shared.try_lock().ok()?.error.clone()
+    /// The error of a finished task, or `None` while it runs or its watcher
+    /// still holds the lock. The frame thread asks again instead of waiting.
+    pub fn outcome(&self) -> Option<Option<String>> {
+        if !self.finished() {
+            return None;
+        }
+        match self.shared.try_lock() {
+            Ok(state) => Some(state.error.clone()),
+            Err(TryLockError::Poisoned(state)) => Some(state.into_inner().error.clone()),
+            Err(TryLockError::WouldBlock) => None,
+        }
     }
 }
 impl<T: Candidate> Drop for Task<T> {
@@ -288,6 +307,26 @@ mod tests {
         }
     }
 
+    fn error_of(task: &Task<Worker>) -> Option<String> {
+        wait_until(|| task.outcome().is_some());
+        task.outcome().unwrap()
+    }
+
+    #[test]
+    fn a_contended_outcome_is_read_later_instead_of_blocking() {
+        let task = Task::<Worker>::start_with_schedule(
+            Arc::new(Health::default()),
+            |_| Err("link down".into()),
+            || Ok(()),
+            false,
+        );
+        wait_until(|| task.finished());
+        let held = task.shared.lock().unwrap();
+        assert_eq!(task.outcome(), None);
+        drop(held);
+        assert!(error_of(&task).is_some());
+    }
+
     #[test]
     fn health_loss_before_loading_still_cancels_a_held_worker() {
         let task = Task::start_with_schedule(
@@ -301,11 +340,33 @@ mod tests {
         );
         wait_until(|| task.finished());
         assert_eq!(
-            task.error().as_deref(),
+            error_of(&task).as_deref(),
             Some("internal model publication delayed")
         );
         assert!(!task.ready());
         assert!(task.claim().is_none());
+    }
+
+    #[test]
+    fn a_permanent_failure_outranks_the_cancellation() {
+        for error in ["checksum mismatch", super::CANCELLED] {
+            let task = Task::<Worker>::start_with_schedule(
+                Arc::new(Health::default()),
+                move |cancelled| {
+                    wait_until(|| cancelled.load(std::sync::atomic::Ordering::Acquire));
+                    Err(error.into())
+                },
+                || Ok(()),
+                false,
+            );
+            wait_until(|| task.finished());
+            let expected = if error == super::CANCELLED {
+                super::INTERNAL_DELAYED
+            } else {
+                error
+            };
+            assert_eq!(error_of(&task).as_deref(), Some(expected));
+        }
     }
 
     #[test]

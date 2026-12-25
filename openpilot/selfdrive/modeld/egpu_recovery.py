@@ -19,6 +19,11 @@ from openpilot.selfdrive.modeld.precompiled_model import (device_open_failure_de
                                                         gpu_worker_busy)
 
 DELAYS = (10., 30., 60.)
+# A cold GPU can need minutes before its PCIe link trains, and a load that yields
+# to the internal model says nothing about the eGPU. These retries do not use the
+# three failure attempts above: ten attempts in all, about ten minutes.
+PATIENT_ATTEMPTS = 7
+MAX_DELAYED = 3  # loads that may yield to the internal model before giving up
 HEALTH_SECONDS = 3.
 MAX_PUBLICATION_GAP = .1
 MAX_INTERNAL_WORK = .05
@@ -31,6 +36,10 @@ class RecoveryMemoryLow(RuntimeError):
 
 
 class ReadyExpired(RuntimeError):
+  pass
+
+
+class InternalDelayed(RuntimeError):
   pass
 
 
@@ -50,9 +59,13 @@ def retryable(error, manifest):
 
 def retryable_preparation(error, manifest):
   detail = device_open_failure_detail(str(error))
-  return (retryable(error, manifest) or isinstance(error, (ReadyExpired, RecoveryMemoryLow)) or
+  return (retryable(error, manifest) or isinstance(error, (ReadyExpired, RecoveryMemoryLow, InternalDelayed)) or
           gpu_transport_failure(detail) or gpu_usb_link_failure(detail, manifest) or gpu_worker_busy(detail) or
           gpu_bootloader_timeout(detail, 'load') or gpu_mapping_timeout(detail, 'load') or gpu_pcie_link_down(detail))
+
+
+def patient(error):
+  return isinstance(error, InternalDelayed) or gpu_pcie_link_down(device_open_failure_detail(str(error)))
 
 
 # Loaders read from their pinned source: weights reach the eGPU in bounded pieces
@@ -122,7 +135,9 @@ class RecoveryTask:
       if self.claimed:
         return
       if not self.healthy():
-        self.error = RuntimeError('internal model publication delayed')
+        with self.lock:
+          if self.error is None:  # keep an earlier failure of the worker itself
+            self.error = InternalDelayed('internal model publication delayed')
         self.cancel.set()
         return
 
@@ -148,7 +163,10 @@ class RecoveryTask:
           self.error = RuntimeError('eGPU prepared worker exited')
           break
     except Exception as exc:
-      self.error = exc
+      # A cancellation only echoes the late internal model. Any other failure wins.
+      with self.lock:
+        if not (isinstance(self.error, InternalDelayed) and isinstance(exc, InterruptedError)):
+          self.error = exc
     finally:
       with self.lock:
         self.model = None
@@ -188,13 +206,18 @@ class EgpuRecovery:
     self.healthy_since = self.last_publication = None
     self.next_attempt = 0.
     self.next_status = 0.
-    self.attempts = 0
+    self.attempts = 0  # failures, at most len(DELAYS)
+    self.waits = 0  # patient retries, at most PATIENT_ATTEMPTS
+    self.delayed = 0
+    self.interrupted = False
     self.exhausted = False
     self.last_wait_reason, self.next_wait_log = None, 0.
     try:
       value = json.loads(budget_path.read_text())
       self.attempts, self.exhausted = int(value['attempts']), bool(value['stopped'])
-      if not 0 <= self.attempts <= len(DELAYS) or not isinstance(value['stopped'], bool):
+      self.waits = int(value.get('waits', 0))
+      if (not 0 <= self.attempts <= len(DELAYS) or not 0 <= self.waits <= PATIENT_ATTEMPTS or
+          not isinstance(value['stopped'], bool)):
         self.exhausted = True
     except FileNotFoundError:
       pass
@@ -202,14 +225,21 @@ class EgpuRecovery:
       self.exhausted = True  # Never reset a damaged boot budget permissively.
 
   def _save_budget(self):
-    write_status({'attempts': self.attempts, 'stopped': self.exhausted}, self.budget_path)
+    write_status({'attempts': self.attempts, 'waits': self.waits, 'stopped': self.exhausted}, self.budget_path)
+
+  @property
+  def limit(self):
+    return len(DELAYS) + (PATIENT_ATTEMPTS if self.waits else 0)
+
+  def _delay(self):
+    return DELAYS[min(self.attempts + self.waits, len(DELAYS) - 1)]
 
   def _event(self, event, **fields):
-    log_event(event, model=self.path.parent.name, **{'attempt': self.attempts, 'limit': len(DELAYS), **fields})
+    log_event(event, model=self.path.parent.name, **{'attempt': self.attempts + self.waits, 'limit': self.limit, **fields})
 
   def _scheduled(self):
-    self._event('retry_scheduled', attempt=self.attempts + 1,
-                delay_s=DELAYS[self.attempts], requires='USB present and healthy internal output for 3s',
+    self._event('retry_scheduled', attempt=self.attempts + self.waits + 1,
+                delay_s=self._delay(), requires='USB present and healthy internal output for 3s',
                 active_model='internal')
 
   def failed(self, error):
@@ -223,7 +253,7 @@ class EgpuRecovery:
       self.stop('not_retryable')
     else:
       self.state, self.reason = 'waiting', ''
-      self.next_attempt = self.clock() + DELAYS[self.attempts]
+      self.next_attempt = self.clock() + self._delay()
       self._scheduled()
 
   def startup_failed(self, error):
@@ -242,7 +272,7 @@ class EgpuRecovery:
       self.stop('attempts_exhausted')
       return
     self.state, self.reason = 'waiting', ''
-    self.next_attempt = self.clock() + DELAYS[self.attempts]
+    self.next_attempt = self.clock() + self._delay()
     self._scheduled()
 
   def stop(self, reason):
@@ -265,7 +295,13 @@ class EgpuRecovery:
     if not good:
       self.healthy_since = None
       if self.task is not None:
-        self.stop('internal_delayed')
+        # The load yields at once. Only a manual request ends here.
+        if self.manual:
+          self.stop('internal_delayed')
+        elif not self.task.cancel.is_set():
+          self.task.cancel.set()
+          self.interrupted = True
+          self._event('retry_cancelled', reason='internal_delayed', active_model='internal')
     elif self.healthy_since is None:
       self.healthy_since = now
 
@@ -315,17 +351,27 @@ class EgpuRecovery:
         self.task.cancel.set()
       if self.task.done.is_set():
         error, self.task = self.task.error, None
+        if self.interrupted and (error is None or isinstance(error, InterruptedError)):
+          error = InternalDelayed('internal model publication delayed')
+        self.interrupted = False
         self._event('retry_failed', error=error_summary(error) if error is not None else 'worker ended without handover',
                     active_model='internal')
         if self.manual:
           self.manual = False
           self.stop('manual_failed')
         elif self.state != 'stopped':
-          if self.attempts >= len(DELAYS) or (error is not None and not retryable_preparation(error, self.manifest)):
+          if isinstance(error, InternalDelayed):
+            self.delayed += 1
+          if patient(error) and self.waits < PATIENT_ATTEMPTS:
+            self.attempts, self.waits = self.attempts - 1, self.waits + 1
+            self._save_budget()
+          if self.delayed >= MAX_DELAYED:
+            self.stop('internal_delayed')
+          elif self.attempts >= len(DELAYS) or (error is not None and not retryable_preparation(error, self.manifest)):
             self.stop('attempts_exhausted' if self.attempts >= len(DELAYS) else 'probe_failed')
           else:
             self.state = 'waiting'
-            self.next_attempt = now + DELAYS[self.attempts]
+            self.next_attempt = now + self._delay()
             self._scheduled()
       elif self.task.cancel.is_set():
         self.state = 'stopped' if self.exhausted else 'recovering'
@@ -369,7 +415,7 @@ class EgpuRecovery:
   def publish(self, force=False):
     now = self.clock()
     if force or now >= self.next_status:
-      write_status({'state': self.state, 'reason': self.reason, 'attempts': self.attempts,
-                    'limit': len(DELAYS), 'updated': now,
+      write_status({'state': self.state, 'reason': self.reason, 'attempts': self.attempts + self.waits,
+                    'limit': self.limit, 'updated': now,
                     'retry_in_seconds': max(0, round(self.next_attempt - now))}, self.status_path)
       self.next_status = now + 1
