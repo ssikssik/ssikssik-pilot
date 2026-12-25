@@ -36,6 +36,9 @@ SOURCE_L4T = "39.2.1"
 TARGET_L4T = "39.2.2"
 TENSORRT = "11.4.1.31"
 TRT_PACKAGES = ("libnvinfer11", "libnvinfer-plugin11", "libnvonnxparsers11")
+# JetPack 7.2.1's TensorRT. The upgrade installs 11 beside it and removes nothing.
+OLD_TRT_PACKAGES = ("libnvinfer10", "libnvinfer-plugin10", "libnvinfer-vc-plugin10", "libnvinfer-dispatch10",
+                    "libnvinfer-lean10", "libnvonnxparsers10")
 # Named only when installed. Otherwise apt may drop them instead of upgrading.
 JETPACK_PACKAGES = ("nvidia-jetpack", "nvidia-jetpack-runtime", "nvidia-jetpack-dev")
 INSTALLER = "https://raw.githubusercontent.com/ssikssik/ssikssik-jetson/main/install-n16.sh"
@@ -735,8 +738,55 @@ def run():
     close("failed", error="install" if load().get("phase") == "install" else "internal")
 
 
+def engine_ready(cache):
+  """The engine loaded last was built by TensorRT 11, so nothing needs 10 any more."""
+  try:
+    sha = json.loads((cache / "last-loaded.json").read_text())["sha256"]
+  except (OSError, ValueError, KeyError, TypeError):
+    return False
+  if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+    return False
+  major = TENSORRT.split(".")[0]
+  return any(plan.with_name(plan.name.removesuffix(".plan") + ".json").is_file()
+             for plan in (cache / "engines").glob(f"{sha[:16]}.trt{major}.*.plan"))
+
+
+def clean(cache):
+  """Remove TensorRT 10 when the server starts, once TensorRT 11 has proven itself."""
+  if load().get("phase") in ACTIVE or not package_version("nvidia-l4t-core").startswith(TARGET_L4T + "-") or \
+     not all(package_version(name).startswith(TENSORRT + "-") for name in TRT_PACKAGES):
+    return
+  # A power loss can leave a package half removed. Finish that too.
+  states = dict(line.split() for line in capture("dpkg-query", "-W", "-f=${Package} ${db:Status-Status}\n", *OLD_TRT_PACKAGES).stdout.splitlines())
+  old = [name for name in OLD_TRT_PACKAGES if states.get(name, "not-installed") not in ("not-installed", "config-files")]
+  if not old:
+    return
+  if not engine_ready(cache):
+    log("keeping TensorRT 10 until a TensorRT 11 engine has been loaded")
+    return
+  remove = ("apt-get", "-y", "-o", "DPkg::Lock::Timeout=600", "-o", "APT::Get::AutomaticRemove=false", "remove", *old)
+  plan = capture(*remove[:1], "-s", *remove[1:])
+  removed = set(re.findall(r"^(?:Remv|Purg) (\S+)", plan.stdout, re.M))
+  if plan.returncode or removed != set(old) or re.search(r"^Inst ", plan.stdout, re.M):
+    log("keeping TensorRT 10, other packages would change: " + " ".join(sorted(removed - set(old))))
+    return
+  # Shutting down waits for dpkg instead of killing it. Children inherit this.
+  signal.signal(signal.SIGTERM, signal.SIG_IGN)
+  before = shutil.disk_usage("/").free
+  with awake():
+    result = capture(*remove, timeout=None)
+  if result.returncode:
+    log("TensorRT 10 was not removed: " + result.stderr.strip())
+    return
+  log(f"removed TensorRT 10, {(shutil.disk_usage('/').free - before) // 10**6} MB freed")
+
+
 if __name__ == "__main__":
   os.umask(0o022)
+  if os.geteuid() == 0 and len(sys.argv) == 3 and sys.argv[1] == "clean":
+    # Only the server itself runs this, never the comma.
+    clean(Path(sys.argv[2]))
+    sys.exit()
   action = sys.argv[1] if len(sys.argv) == 2 else ""
   if os.geteuid() != 0 or action not in ("run", "status", "start", "status-usb", "start-usb", "net"):
     sys.exit("usage: ssikssik_jetpack.py run|status|start|status-usb|start-usb|net (as root)")

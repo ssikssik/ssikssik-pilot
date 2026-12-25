@@ -120,3 +120,44 @@ python3 -B /tmp/drive.py "$here" "$1"
 dpkg --audit
 dpkg -l | awk '/nvidia-l4t|nvinfer|nvonnx|cuda|tensorrt/ {print $1, $2, $3}'
 df -h /
+
+# The runner's own updates would change the package list below.
+systemctl stop unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service packagekit.service || true
+# The server's start hook: TensorRT 10 goes only after a TensorRT 11 engine was loaded.
+old='libnvinfer10 libnvinfer-plugin10 libnvonnxparsers10'
+if [[ $1 == full ]]; then old+=' libnvinfer-vc-plugin10 libnvinfer-dispatch10 libnvinfer-lean10'; fi
+installed() { dpkg-query -W -f='${db:Status-Status} ${Package} ${Version}\n' | awk '$1 == "installed"' | sort; }
+clean() {
+  systemd-run --quiet --collect --wait --pipe --unit=ssikssik-trt-clean --property=Type=exec --property=Nice=19 \
+    --property=IOSchedulingClass=idle --property=KillMode=mixed --property=TimeoutStopSec=10min --property=UMask=0022 \
+    /usr/bin/python3 -I -B -u "$here/ssikssik_jetpack.py" clean /tmp/cache
+}
+rm -rf /var/lib/ssikssik-jetpack/state.json /tmp/cache
+mkdir -p /tmp/cache/engines
+installed > /tmp/before
+clean
+installed | cmp /tmp/before -
+sha=$(printf model | sha256sum | cut -d' ' -f1)
+printf '{"sha256":"%s","frame_skip":4,"backend":"trt"}' "$sha" > /tmp/cache/last-loaded.json
+touch "/tmp/cache/engines/${sha:0:16}.trt11.4.1.31.Orin-sm87".{plan,json}
+# Somebody's own package still needs it: keep everything.
+mkdir -p /tmp/user/DEBIAN
+printf 'Package: trt10-user\nVersion: 1\nArchitecture: arm64\nMaintainer: ci\nDepends: libnvinfer10\nDescription: ci\n' > /tmp/user/DEBIAN/control
+dpkg-deb -b /tmp/user /tmp/user.deb > /dev/null
+apt-get -y -o DPkg::Lock::Timeout=300 install /tmp/user.deb > /dev/null
+installed > /tmp/with-user
+clean
+installed | cmp /tmp/with-user -
+apt-get -y -o DPkg::Lock::Timeout=300 purge trt10-user > /dev/null
+time clean
+installed > /tmp/after
+[[ $(comm -23 /tmp/before /tmp/after | awk '{print $2}') == "$(printf '%s\n' $old | sort)" ]]
+[[ -z $(comm -13 /tmp/before /tmp/after) ]]
+[[ -z $(dpkg --audit) ]]
+ldconfig -p | grep -F libnvinfer.so.11
+! ldconfig -p | grep -F libnvinfer.so.10
+clean
+installed | cmp /tmp/after -
+apt-get check
+df -h /
+echo 'CLEAN OK'

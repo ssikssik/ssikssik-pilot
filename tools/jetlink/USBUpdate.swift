@@ -41,4 +41,20 @@ final class USBUpdate {
     throw HostError.failed("USB update helper stopped")
   }
 }
+
+/// JetPack 7.2.2 only: the upgrade leaves JetPack 7.2.1's TensorRT installed.
+public enum OldTensorRT {
+  /// The helper decides. Its own unit outlives a server restart and stays out of the way.
+  public static func clean(cache: URL) {
+    let bin = "/opt/jetlink/current/bin/"
+    guard FileManager.default.fileExists(atPath: bin + "jetpack-7.2.2") else { return }
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/systemd-run")
+    process.arguments = ["--quiet", "--collect", "--unit=ssikssik-trt-clean", "--property=Type=exec",
+                         "--property=Nice=19", "--property=IOSchedulingClass=idle", "--property=KillMode=mixed",
+                         "--property=TimeoutStopSec=10min", "--property=UMask=0022",
+                         "/usr/bin/python3", "-I", "-B", "-u", bin + "ssikssik_jetpack.py", "clean", cache.path]
+    try? process.run()
+  }
+}
 #endif

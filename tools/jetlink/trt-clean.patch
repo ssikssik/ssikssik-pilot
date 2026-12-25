@@ -1,0 +1,12 @@
+--- a/JetlinkKit/Sources/jetlink-server/Serve.swift
++++ b/JetlinkKit/Sources/jetlink-server/Serve.swift
+@@ -135,6 +135,9 @@
+         // doing: a comma on the bus that nothing on it serves yet gets no
+         // line of its own that says the server is up.
+         log.info(Serve.servingLine)
++        #if os(Linux)
++          OldTensorRT.clean(cache: root)
++        #endif
+       } catch {
+         log.error("cannot serve: \(error)")
+         throw ExitCode.failure

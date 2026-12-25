@@ -381,3 +381,63 @@ def test_apt_gets_a_proxy_only_for_the_fixed_servers(monkeypatch):
   assert [part for part in ran[0] if "Proxy" in part] == [
     f"Acquire::{scheme}::Proxy::{host}=http://127.0.0.1:99" for scheme in ("http", "https") for host in jetpack.APT_HOSTS]
   assert ran[0][0] == "apt-get" and ran[0][-1] == "update"
+
+
+@pytest.fixture
+def cleaner(tmp_path, monkeypatch):
+  for name in ("STATE_DIR", "RUN_DIR", "AWAKE_LOCK"):
+    monkeypatch.setattr(jetpack, name, tmp_path / name)
+  monkeypatch.setattr(jetpack.signal, "signal", lambda *_: None)
+  versions = {"nvidia-l4t-core": "39.2.2-1", **dict.fromkeys(jetpack.TRT_PACKAGES, "11.4.1.31-1")}
+  monkeypatch.setattr(jetpack, "package_version", lambda name: versions.get(name, ""))
+  case = SimpleNamespace(cache=tmp_path / "cache", versions=versions, extra="", removed=[],
+                         states={"libnvinfer10": "installed", "libnvinfer-plugin10": "half-installed", "libnvinfer-lean10": "config-files"})
+
+  def capture(*args, **_):
+    if args[0] == "dpkg-query":
+      return SimpleNamespace(returncode=1, stdout="".join(f"{name} {state}\n" for name, state in case.states.items()), stderr="")
+    names = args[args.index("remove") + 1:]
+    if "-s" not in args:
+      case.removed.append(names)
+    return SimpleNamespace(returncode=0, stdout="".join(f"Remv {name} [10]\n" for name in names) + case.extra, stderr="")
+  monkeypatch.setattr(jetpack, "capture", capture)
+  (case.cache / "engines").mkdir(parents=True)
+  sha = "ab" * 32
+  (case.cache / "last-loaded.json").write_text(f'{{"sha256": "{sha}", "frame_skip": 4}}')
+  case.plan = case.cache / "engines" / f"{sha[:16]}.trt11.4.1.31.Orin-sm87.plan"
+  case.plan.touch()
+  case.plan.with_name(case.plan.name.removesuffix(".plan") + ".json").touch()
+  return case
+
+
+def test_old_tensorrt_goes_once_the_new_engine_was_loaded(cleaner):
+  jetpack.clean(cleaner.cache)
+  assert cleaner.removed == [("libnvinfer10", "libnvinfer-plugin10")]
+  cleaner.states = {"libnvinfer10": "config-files"}
+  jetpack.clean(cleaner.cache)
+  assert len(cleaner.removed) == 1
+
+
+@pytest.mark.parametrize("reason", ["old engine", "no sidecar", "no record", "bad record", "jetpack 7.2.1", "no tensorrt 11",
+                                    "upgrade running", "another package", "an installation"])
+def test_old_tensorrt_stays_when_anything_may_need_it(cleaner, reason):
+  if reason == "old engine":
+    cleaner.plan.rename(cleaner.plan.with_name(cleaner.plan.name.replace("trt11.4.1.31", "trt10.16.2.10")))
+  elif reason == "no sidecar":
+    cleaner.plan.with_name(cleaner.plan.name.removesuffix(".plan") + ".json").unlink()
+  elif reason == "no record":
+    (cleaner.cache / "last-loaded.json").unlink()
+  elif reason == "bad record":
+    (cleaner.cache / "last-loaded.json").write_text('{"sha256": "*"}')
+  elif reason == "jetpack 7.2.1":
+    cleaner.versions["nvidia-l4t-core"] = "39.2.1-1"
+  elif reason == "no tensorrt 11":
+    del cleaner.versions["libnvinfer-plugin11"]
+  elif reason == "upgrade running":
+    jetpack.save("finish")
+  elif reason == "another package":
+    cleaner.extra = "Remv deepstream [8]\n"
+  else:
+    cleaner.extra = "Inst something (1 repo [arm64])\n"
+  jetpack.clean(cleaner.cache)
+  assert not cleaner.removed

@@ -4,8 +4,8 @@
 pub const PATCH_BRIDGE: &str = "0.10.4-ssikssik-0.9";
 pub const LETTER_BRIDGE: &str = "0.10.4-ssikssik-0.9.2";
 pub const PREFIX_BRIDGE: &str = "0.10.4-ssikssik-0.9.4";
-pub const TARGET: &str = "0.11.2-ssikssik-0.9.6";
-const TRT11_TARGET: &str = "0.11.2-ssikssik-0.9.6a";
+pub const TARGET: &str = "0.11.2-ssikssik-0.9.7";
+const TRT11_TARGET: &str = "0.11.2-ssikssik-0.9.7a";
 
 pub fn target(trt11: bool) -> &'static str {
     if trt11 {
@@ -160,9 +160,9 @@ mod tests {
         assert_eq!(next_for(TARGET, TARGET), None);
         assert_eq!(next_for("0.11.2-ssikssik-0.9.4a", TARGET), Some(TARGET));
         assert_eq!(next_for("0.11.2-ssikssik-0.9.4b", TARGET), Some(TARGET));
-        assert_eq!(next_for("0.11.2-ssikssik-0.9.6b", TARGET), None);
+        assert_eq!(next_for("0.11.2-ssikssik-0.9.7b", TARGET), None);
         assert!(known(TARGET) && integrated_noo(TARGET));
-        assert!(!newer(TARGET) && newer("0.11.2-ssikssik-0.9.6b") && next(TARGET).is_none());
+        assert!(!newer(TARGET) && newer("0.11.2-ssikssik-0.9.7b") && next(TARGET).is_none());
     }
 
     #[test]
@@ -216,7 +216,7 @@ mod tests {
         assert_eq!(next_for(PATCH_BRIDGE, FIX), Some(FIX));
         assert_eq!(next_for("0.10.4-ssikssik-0.9.2", FIX), Some(FIX));
         assert_eq!(next_for("0.10.4-ssikssik-0.9.11", FIX), None);
-        for target in [TARGET, "0.11.2-ssikssik-0.9.6b"] {
+        for target in [TARGET, "0.11.2-ssikssik-0.9.7b"] {
             for old in [PATCH_BRIDGE, "0.10.4-ssikssik-0.9.1", LETTER_BRIDGE] {
                 assert_eq!(next_for(old, target), Some(PREFIX_BRIDGE));
             }
