@@ -10,6 +10,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process, DT_MDL
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.controls.lib.latcontrol_torque import get_custom_steer_scale
 from openpilot.selfdrive.locationd.helpers import PointBuckets, ParameterEstimator, PoseCalibrator, Pose
 
 HISTORY = 5  # secs
@@ -96,6 +97,13 @@ class TorqueEstimator(ParameterEstimator):
 
     # try to restore cached params
     params = Params()
+    self.steer_max_scale = get_custom_steer_scale(CP, params)
+    if CP.lateralTuning.which() == 'torque':
+      self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor * self.steer_max_scale
+      initial_params['latAccelFactor'] = self.offline_latAccelFactor
+      self.min_lataccel_factor = (1.0 - self.factor_sanity) * self.offline_latAccelFactor
+      self.max_lataccel_factor = (1.0 + self.factor_sanity) * self.offline_latAccelFactor
+
     params_cache = params.get("CarParamsPrevRoute")
     torque_cache = params.get("LiveTorqueParameters")
     if params_cache is not None and torque_cache is not None:
@@ -105,6 +113,10 @@ class TorqueEstimator(ParameterEstimator):
         with car.CarParams.from_bytes(params_cache) as msg:
           cache_CP = msg
         if self.get_restore_key(cache_CP, cache_ltp.version) == self.get_restore_key(CP, VERSION):
+          factor_in_bounds = (not cache_ltp.liveValid or
+                              (self.min_lataccel_factor <= cache_ltp.latAccelFactorFiltered <= self.max_lataccel_factor))
+          if not factor_in_bounds:
+            raise ValueError("Cached latAccelFactor out of bounds for current steer max scale")
           if cache_ltp.liveValid:
             initial_params = {
               'latAccelFactor': cache_ltp.latAccelFactorFiltered,
