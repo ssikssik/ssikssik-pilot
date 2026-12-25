@@ -94,7 +94,8 @@ def test_cluster_wide_camera_zoom_increases_smoothly_with_speed():
   assert factors[-1] == 1.55
 
 
-def test_cluster_screen_mode_eight_selects_surround_and_accepts_previous_setting():
+def test_cluster_surround_modes_keep_distinct_selections():
   assert CLUSTER_SCREEN_MODE_SURROUND == 8
-  for value in (8, 9, "surround"):
+  assert normalize_cluster_screen_mode("9") == normalize_cluster_screen_mode(9) == 9
+  for value in (8, "surround"):
     assert normalize_cluster_screen_mode(value) == CLUSTER_SCREEN_MODE_SURROUND

@@ -5933,15 +5933,15 @@
       "group": "외부 HUD",
       "name": "ClusterHudScreenMode",
       "title": "외부 HUD 화면 모드",
-      "descr": "-1: 3D 전체화면\n0: 기본(내비/주행 리포트)\n1: 디버그\n2: 디버그(시스템)\n3: 디버그(그래프1)\n4: 디버그(그래프2)\n5: 주행 리포트\n6: 외부 내비 전체화면\n7: 주행화면 + 오른쪽 Nav 지도\n8: 서라운드(주간·야간)\nP·R에서는 주차·후진 화면이 우선함.",
+      "descr": "-1: 3D 전체화면\n0: 기본(내비/주행 리포트)\n1: 디버그\n2: 디버그(시스템)\n3: 디버그(그래프1)\n4: 디버그(그래프2)\n5: 주행 리포트\n6: 외부 내비 전체화면\n7: 주행화면 + 오른쪽 Nav 지도\n8: 서라운드(주간·야간)\n9: 8번 배치에서 주변 차의 움직임과 차종 표시가 더 안정적임. 앞차는 파란색으로 강조하고 야간에는 차 앞을 밝게 표시함. 깜빡이를 켠 쪽 사각지대에 차가 있으면 빨간색으로 알림. 조향·가감속 아이콘은 작동 중에만 청록색으로 켜지고, 콤마가 속도를 조절할 때 가감속 막대가 나타남.\nP·R에서는 주차·후진 화면이 우선함.",
       "egroup": "CLUSTER HUD",
       "etitle": "External HUD screen mode",
-      "edescr": "-1: 3D fullscreen\n0: Default (navigation/driving report)\n1: Debug\n2: Debug (system)\n3: Debug (graph1)\n4: Debug (graph2)\n5: Driving Report\n6: External navigation fullscreen\n7: Driving view + Nav map on right\n8: Surround (day/night)\nThe Surround view follows the external HUD theme setting.\nOnroad P prioritizes the parking screen; R shows the vehicle and estimated reversing path. Other gears and offroad restore the existing screen mode.",
+      "edescr": "-1: 3D fullscreen\n0: Default (navigation/driving report)\n1: Debug\n2: Debug (system)\n3: Debug (graph1)\n4: Debug (graph2)\n5: Driving Report\n6: External navigation fullscreen\n7: Driving view + Nav map on right\n8: Surround (day/night)\n9: Screen 8 with smoother traffic, steadier vehicle types, a blue lead vehicle and a night lighting effect. The edge flashes red when signalling towards an occupied blind spot. Teal icons indicate active assistance. The acceleration bar appears during longitudinal control.\nThe Surround view follows the external HUD theme setting.\nOnroad P prioritizes the parking screen; R shows the vehicle and estimated reversing path. Other gears and offroad restore the existing screen mode.",
       "cgroup": "外部 HUD",
       "ctitle": "外部 HUD 画面模式",
-      "cdescr": "-1: 3D全屏\n0: 默认(导航/驾驶报告)\n1: 调试\n2: 调试(系统)\n3: 调试(图表1)\n4: 调试(图表2)\n5: 驾驶报告\n6: 外部导航全屏\n7: 驾驶画面 + 右侧Nav地图\n8: 环绕视图(日间/夜间)\n环绕视图随外部 HUD 主题切换。\nOnroad 状态下，P 挡优先显示驻车画面，R 挡显示车辆与预计倒车轨迹。其他挡位或 offroad 恢复原画面模式。",
+      "cdescr": "-1: 3D全屏\n0: 默认(导航/驾驶报告)\n1: 调试\n2: 调试(系统)\n3: 调试(图表1)\n4: 调试(图表2)\n5: 驾驶报告\n6: 外部导航全屏\n7: 驾驶画面 + 右侧Nav地图\n8: 环绕视图(日间/夜间)\n9: 沿用画面8的布局，减少周围车辆的抖动和车型切换。前车以蓝色突出显示，夜间照亮车前路面。打转向灯时，同侧盲区有车会亮红色警示。青色图标表示辅助功能正在工作，系统控制车速时显示加减速条。\n环绕视图随外部 HUD 主题切换。\nOnroad 状态下，P 挡优先显示驻车画面，R 挡显示车辆与预计倒车轨迹。其他挡位或 offroad 恢复原画面模式。",
       "min": -1,
-      "max": 8,
+      "max": 9,
       "default": 0,
       "unit": 1,
       "control": "select",
@@ -5956,7 +5956,8 @@
           "주행 리포트",
           "외부 내비 전체화면",
           "주행화면 + 오른쪽 Nav 지도",
-          "서라운드(주간·야간)"
+          "서라운드(주간·야간)",
+          "서라운드(주변 차량 안정화)"
         ],
         "en": [
           "3D fullscreen",
@@ -5968,7 +5969,8 @@
           "Driving Report",
           "External navigation fullscreen",
           "Driving view + Nav map on right",
-          "Surround (day/night)"
+          "Surround (day/night)",
+          "Surround (steadier traffic)"
         ],
         "zh": [
           "3D全屏",
@@ -5980,21 +5982,22 @@
           "驾驶报告",
           "外部导航全屏",
           "驾驶画面 + 右侧Nav地图",
-          "环绕视图(日间/夜间)"
+          "环绕视图(日间/夜间)",
+          "环绕视图(周围车辆稳定显示)"
         ]
       }
     },
     {
       "group": "외부 HUD",
       "name": "ClusterHudSurroundFps",
-      "title": "8번 서라운드 FPS",
-      "descr": "콤마 USB에 연결한 8번 서라운드 화면의 목표 프레임 수. 기본 30 FPS이며 5~60 FPS 사이에서 조절 가능. H.264 출력은 값 변경 시 HUD 인코더를 다시 엶.",
+      "title": "8·9번 서라운드 FPS",
+      "descr": "콤마 USB에 연결한 8·9번 서라운드 화면의 목표 프레임 수. 기본 30 FPS이며 5~60 FPS 사이에서 조절 가능. H.264 출력은 값 변경 시 HUD 인코더를 다시 엶.",
       "egroup": "CLUSTER HUD",
-      "etitle": "Surround mode 8 frame rate",
+      "etitle": "Surround frame rate (8 and 9)",
       "edescr": "Target rate for 3D Surround on the device USB HUD. Default 30 FPS, adjustable from 5 to 60 in steps of 1. Changing the rate reopens the HUD encoder for H.264 output.",
       "cgroup": "外部 HUD",
-      "ctitle": "8号环绕视图帧率",
-      "cdescr": "本机 USB HUD 的 8 号 3D 环绕视图目标帧率。默认 30 FPS，可在 5 至 60 之间以 1 FPS 为单位调节。更改 H.264 输出帧率会重启 HUD 编码器。",
+      "ctitle": "8、9号环绕视图帧率",
+      "cdescr": "本机 USB HUD 的 8、9 号 3D 环绕视图目标帧率。默认 30 FPS，可在 5 至 60 之间以 1 FPS 为单位调节。更改 H.264 输出帧率会重启 HUD 编码器。",
       "min": 5,
       "max": 60,
       "default": 30,

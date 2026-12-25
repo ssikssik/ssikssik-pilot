@@ -10,6 +10,7 @@ import pyray as rl
 
 from cluster_config import (
     AMBER, DESIGN_HEIGHT, DESIGN_WIDTH, MAX_SPEED_KPH, RED, WHITE, ClusterTheme,
+    cluster_camera_view_is_road_camera,
 )
 from cluster_display import CLUSTER_LANGUAGE_KO, display_speed, format_navi_distance, format_radar_distance, speed_unit
 from cluster_models import ClusterUiState
@@ -79,24 +80,29 @@ def _edge_gradients(right: bool) -> tuple:
     return tuple(quads)
 
 
-@lru_cache(maxsize=2)
-def _edge_colors(dark: bool) -> tuple:
-    rgb = (255, 208, 57) if dark else (255, 190, 0)
+@lru_cache(maxsize=4)
+def _edge_colors(dark: bool, warning: bool = False) -> tuple:
+    rgb = (255, 49, 43) if warning else (255, 208, 57) if dark else (255, 190, 0)
     return tuple(rl.Color(*rgb, alpha) for alpha in range(256))
 
 
-def _draw_turn_edge(right: bool, level: float, dark: bool) -> None:
+def _draw_turn_edge(right: bool, level: float, dark: bool, *, warning: bool = False) -> None:
     if level <= 0.:
         return
-    colors = _edge_colors(dark)
+    colors = _edge_colors(dark, warning)
     for rect, tl, bl, br, tr in _edge_gradients(right):
         rl.draw_rectangle_gradient_ex(rect, colors[round(tl * level)], colors[round(bl * level)],
                                       colors[round(br * level)], colors[round(tr * level)])
 
 
-def _draw_side_shading(dark: bool) -> None:
+def _draw_side_shading(dark: bool, enhanced: bool = False) -> None:
     # Mirror the same fade around the car even when the left guidance changes.
     rgb = (12, 20, 30) if dark else (244, 248, 251)
+    if enhanced:
+        from cluster_surround_surface import DARK_BACKGROUND, LIGHT_BACKGROUND
+        rgb = DARK_BACKGROUND if dark else LIGHT_BACKGROUND
+        # Fade the distant ends of the lines, leaving nearby traffic and HUD text clear.
+        rl.draw_rectangle_gradient_v(0, 58, DESIGN_WIDTH, 62, rl.Color(*rgb, 255), rl.Color(*rgb, 0))
     edge = rl.Color(*rgb, 220)
     inner = rl.Color(*rgb, 160)
     clear = rl.Color(*rgb, 0)
@@ -122,23 +128,28 @@ def _assist_icon(x: float, y: float, steering: bool, color: tuple[int, int, int]
         rl.draw_circle_v(center, 4, ink)
 
 
-def _draw_assist(renderer: ClusterUiRenderer, state: ClusterUiState, accent, muted) -> None:
+def _draw_assist(renderer: ClusterUiRenderer, state: ClusterUiState, accent, muted, *, idle=None) -> None:
     # Cruise set speed alone is not evidence that openpilot is controlling speed.
-    if state.assist_activity is None:
+    fixed = idle is not None
+    if not fixed and state.assist_activity is None:
         return
-    steering, longitudinal = state.assist_activity
+    steering, longitudinal = state.assist_activity or (None, None)
     korean = renderer.language == CLUSTER_LANGUAGE_KO
-    if not (steering or longitudinal):
+    if not fixed and not (steering or longitudinal):
         if state.cruise_display_state == "paused":
             renderer._draw_text("보조 대기" if korean else "Assist standby", _RIGHT, 58, 26, muted, anchor="right")
         return
     x = _RIGHT
     for active, wheel, label in ((longitudinal, False, "가감속" if korean else "Speed"),
                                  (steering, True, "조향" if korean else "Steering")):
-        if active:
-            renderer._draw_text(label, x, 58, 27, accent, anchor="right")
+        if fixed or active:
+            # Keep both labels in place. Never latch an active indication on signal loss.
+            renderer._draw_text(label, x, 58, 27, muted if fixed else accent, anchor="right")
             x -= renderer._measure_text(label, 27)[0] + 29
-            _assist_icon(x, 58, wheel, accent)
+            if active is None:
+                renderer._rounded_rect(x - 10, 56, 20, 4, 4, muted)
+            else:
+                _assist_icon(x, 58, wheel, accent if active else idle)
             x -= 52
 
 
@@ -412,8 +423,10 @@ def surround_lights(renderer, state, signal_lights):
     return renderer._turn_signal_lights(state) if signal_lights is None else signal_lights
 
 
-def surround_lanes(state):
-    return state.stock_lanes if not state.external_nav_active and state.gear_text not in ("P", "R", "N") else None
+def surround_lanes(state, *, enhanced=False):
+    if state.gear_text in ("P", "R", "N") or (state.external_nav_active and not enhanced):
+        return None
+    return state.stock_lanes
 
 
 def draw_surround_hud(
@@ -432,9 +445,14 @@ def draw_surround_hud(
     draw = renderer._draw_text
     measure = renderer._measure_text
     show_turn = state.stock_turn is not None and not state.external_nav_active
-    lanes = surround_lanes(state)
     frame = renderer._road_frame
-    _draw_side_shading(dark)
+    enhanced = getattr(renderer, "_surround_motion", None) is not None and renderer._surround_cue_frame_time is not None
+    lanes = surround_lanes(state, enhanced=enhanced)
+    warning = 0
+    if enhanced:
+        from cluster_surround_drive import draw_command, warning_pulse, warning_side
+        warning = warning_side(state)
+    _draw_side_shading(dark, enhanced and not cluster_camera_view_is_road_camera(state.camera_view_mode))
     # Draw behind the readouts so the text, limits and blind-spot warnings stay clear.
     if renderer._surround_cue_frame_time is not None:
         lights = surround_lights(renderer, state, signal_lights)
@@ -443,7 +461,12 @@ def draw_surround_hud(
             age, level = frame.age, frame.level
         else:
             age, level = renderer._surround_signals.update(renderer._surround_cue_frame_time, lights)
-        if not renderer._window_open or not renderer._surround_signals.draw(renderer.width, renderer.height, dark, age, level):
+        if warning:
+            pulse = warning_pulse(renderer._surround_cue_frame_time)
+            _draw_turn_edge(warning > 0, pulse, dark, warning=True)
+            rl.draw_rectangle(0 if warning < 0 else DESIGN_WIDTH - 6, 0, 6, DESIGN_HEIGHT,
+                              rl.Color(255, 81, 71, round(245 * pulse)))
+        elif not renderer._window_open or not renderer._surround_signals.draw(renderer.width, renderer.height, dark, age, level):
             left, right = renderer._turn_edge_pulse.update(renderer._surround_cue_frame_time, lights)
             _draw_turn_edge(False, left, dark)
             _draw_turn_edge(True, right, dark)
@@ -491,9 +514,22 @@ def draw_surround_hud(
     if show_turn:
         _draw_stock_turn(renderer, state.stock_turn, dark, text)
     hint = frame.hint if frame is not None else renderer._lane_hint.update(state, lanes, renderer._surround_cue_frame_time)
-    if lanes is not None:
+    if lanes is not None and 1 <= lanes.total < 15:
+        if enhanced:
+            # Do not let a moving road edge look like a marking on the lane diagram.
+            from cluster_surround_surface import DARK_BACKGROUND, LIGHT_BACKGROUND
+            panel = DARK_BACKGROUND if dark else LIGHT_BACKGROUND
+            rl.draw_rectangle_rounded(rl.Rectangle(382, 295, 246, 115), .27, 8, rl.Color(*panel, 218))
+            if lanes.estimated and not hint:
+                hint = lanes.current
         _draw_stock_lanes(renderer, lanes, dark, text, muted, hint)
-    _draw_assist(renderer, state, assist, muted)
+    elif enhanced:
+        # Keep the position visible, but never invent a road width or reuse a stale lane.
+        draw("차로   ---" if korean else "Lane   ---", 505., 317., 23, muted, anchor="center")
+    idle = (108, 125, 143) if dark else (119, 133, 147)
+    _draw_assist(renderer, state, assist, muted, idle=idle if enhanced else None)
+    if enhanced:
+        draw_command(renderer, state, _RIGHT, dark, korean)
     _draw_follow(renderer, state, text, muted, assist, track)
 
     if state.blindspot_data_valid and (state.left_blindspot or state.right_blindspot):
@@ -503,7 +539,8 @@ def draw_surround_hud(
             label = "좌측 사각지대" if korean else "Left blind spot"
         else:
             label = "우측 사각지대" if korean else "Right blind spot"
-        draw(label, _RIGHT, 429, 29, AMBER if dark else (119, 64, 0), anchor="right")
+        ink = (255, 126, 114) if dark else (161, 21, 20)
+        draw(label, _RIGHT, 429, 29, ink if warning else AMBER if dark else (119, 64, 0), anchor="right")
 
     # Keep existing slowdown and speed-camera cues in the lower left strip.
     rl.rl_push_matrix()

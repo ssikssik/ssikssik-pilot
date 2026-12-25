@@ -537,6 +537,7 @@ class ClusterUiState:
     assist_activity: tuple[bool, bool] | None = None  # fresh carControl (latActive, longActive)
     stock_turn: StockTurn | None = None
     stock_lanes: StockLanes | None = None
+    sent_accel_mps2: float | None = None  # Fresh longitudinal actuator request, not measured acceleration.
 
     @property
     def stock_route_can_follow_path(self) -> bool:

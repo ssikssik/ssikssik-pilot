@@ -91,8 +91,10 @@ def test_assistance_tracks_valid_controls_in_timestamp_order():
 def readouts(monkeypatch):
   monkeypatch.setattr(hud, "rl", MagicMock())
 
-  def render(state, theme=DARK_CLUSTER_THEME, metric=True, drive_time=None, signals=(False, False)):
-    renderer = ClusterUiRenderer(language="ko", screen_mode=8, is_metric=metric)
+  def render(state, theme=DARK_CLUSTER_THEME, metric=True, drive_time=None, signals=(False, False), mode=8):
+    renderer = ClusterUiRenderer(language="ko", screen_mode=mode, is_metric=metric)
+    if mode == 9:
+      renderer._surround_motion = object()
     renderer._surround_cue_frame_time = drive_time
     labels = {}
     bars = []
@@ -141,6 +143,51 @@ def test_cruise_setting_does_not_imply_activity(readouts, activity):
   assert "D6" in labels and "EV" not in labels and "95" in labels
   assert ("조향" in labels) == bool(activity and activity[0])
   assert ("가감속" in labels) == bool(activity and activity[1])
+
+
+def test_fixed_assist_text_never_follows_icon_changes(monkeypatch):
+  renderer = ClusterUiRenderer(language="ko", screen_mode=9)
+  renderer._draw_text = MagicMock()
+  renderer._measure_text = lambda *_: (75., 27.)
+  renderer._rounded_rect = MagicMock()
+  icons = MagicMock()
+  monkeypatch.setattr(hud, "_assist_icon", icons)
+  accent, muted, idle = (91, 222, 222), (189, 198, 205), (102, 117, 133)
+  previous = None
+  for activity in ((True, True), (True, False), (False, True), (False, False), None, (True, True)):
+    renderer._draw_text.reset_mock()
+    renderer._rounded_rect.reset_mock()
+    icons.reset_mock()
+    state = replace(standby_state(), assist_activity=activity, cruise_display_state="paused")
+    hud._draw_assist(renderer, state, accent, muted, idle=idle)
+    labels = renderer._draw_text.call_args_list
+    assert [c.args[0] for c in labels] == ["가감속", "조향"]
+    assert all(c.args[4] == muted for c in labels)
+    if previous is not None:
+      assert previous == labels
+    previous = list(labels)
+    if activity is None:
+      icons.assert_not_called()
+      assert renderer._rounded_rect.call_count == 2
+    else:
+      assert {c.args[2]: c.args[3] for c in icons.call_args_list} == {True: accent if activity[0] else idle,
+                                                                    False: accent if activity[1] else idle}
+
+
+def test_screen_9_road_position_does_not_require_a_turn_or_route(readouts, monkeypatch):
+  monkeypatch.setattr(hud, "_draw_stock_arrow", MagicMock())
+  state = replace(standby_state(), gear_text="D", external_nav_active=True,
+                  stock_turn=StockTurn(2, 120.), stock_lanes=StockLanes(3, 2))
+  labels, _ = readouts(state, drive_time=1., mode=9)
+  assert "우회전" not in labels and {"2차로", "총 3차로"} <= labels.keys()
+  labels, _ = readouts(replace(state, stock_lanes=StockLanes(3, 2, True)), drive_time=1., mode=9)
+  assert "~2차로" in labels
+  labels, _ = readouts(replace(state, stock_lanes=None), drive_time=1., mode=9)
+  assert labels["차로   ---"] == (505., 317.)
+  assert "총 3차로" not in labels
+  assert hud.surround_lanes(state) is None
+  for gear in ("P", "R", "N"):
+    assert hud.surround_lanes(replace(state, gear_text=gear), enhanced=True) is None
 
 
 @pytest.mark.parametrize("metric", (True, False))

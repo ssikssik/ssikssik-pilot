@@ -2416,7 +2416,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--screen-mode",
         default=None,
-        help=f"HUD screen override: 3d-fullscreen, default, debug-system, trip-report, navi, or surround; default reads {CLUSTER_SCREEN_MODE_PARAM}.",
+        help=f"HUD screen override: 3d-fullscreen, default, debug-system, trip-report, navi, surround (8), or 9 for steadier traffic; default reads {CLUSTER_SCREEN_MODE_PARAM}.",
     )
     parser.add_argument(
         "--cluster-hud-mode",

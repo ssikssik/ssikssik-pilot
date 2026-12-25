@@ -2547,6 +2547,9 @@ SEDAN_HOOD_DROP_FRAC = 0.08 / 1.35   # 후드 앞쪽이 벨트라인보다 낮�
 SEDAN_WHEEL_CIRCLE = tuple((math.cos(i * math.tau / 12), math.sin(i * math.tau / 12)) for i in range(12))
 
 
+LEAD_BLUE = (64, 158, 247)
+
+
 def glass_dome_sedan_geometry(
     vehicle: VehicleBox,
 ) -> tuple[tuple[tuple[Vec3, Vec3, Vec3, Vec3, Color], ...], tuple[tuple[Vec3, Vec3], ...]]:
@@ -2570,8 +2573,16 @@ def glass_dome_sedan_geometry(
     glass_hw = half_w * SEDAN_GLASS_HALF_WIDTH_FRAC
     roof_hw = glass_hw * SEDAN_ROOF_WIDTH_FRAC
     alpha = vehicle.body_color[3] if len(vehicle.body_color) > 3 else 255
+    blue_lead = not vehicle.cut_in and vehicle.body_color[:3] == LEAD_BLUE
     matte = not vehicle.cut_in and (vehicle.primary or vehicle.body_color[:3] == GLASS_DOME_BODY)
-    if matte:
+    if blue_lead:
+        body, side, rear = vehicle.body_color, vehicle.side_color, vehicle.rear_color
+        bumper = rgba((32, 65, 100), alpha)
+        glass = rgba((39, 68, 98), alpha)
+        side_glass = rgba((26, 49, 79), alpha)
+        roof_glass = rgba((91, 172, 245), alpha)
+        frame = body
+    elif matte:
         offset = 8 if vehicle.primary else 0
         body = rgba((173 + offset, 172 + offset, 165 + offset), alpha)
         side = rgba((128 + offset, 130 + offset, 128 + offset), alpha)
@@ -2698,7 +2709,7 @@ def glass_dome_sedan_geometry(
 
     edges = [
         (a[i], b[i]) for a, b in zip(sections, sections[1:]) for i in (5, 6)
-    ] if not matte else []
+    ] if not matte and not blue_lead else []
     return tuple(quads), tuple(edges)
 
 

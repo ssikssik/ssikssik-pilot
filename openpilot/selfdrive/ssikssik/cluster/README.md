@@ -875,3 +875,39 @@ on the host branch. No alternate driving runtime is installed.
 - The bundled libraries are ARM64 Linux builds. From native/ use the commands
   above to rebuild. Run rustc --edition=2021 --test platform.rs and the resulting
   test executable for the sensor and simulated attach/detach tests.
+
+### Screen 9
+
+Screen 9 keeps screen 8's layout and frame rate. Its renderer applies
+`cluster_surround_motion.SurroundMotion` only to the current scene's vehicle
+boxes after the road cache. The snapshot, HUD metrics and control inputs
+remain unchanged. The time constants and candidate transition follow the
+ideas in WIP-FR's Layout2Smoother (leehyuk1108/carrotpilot at 4aa28f74a).
+Tracks must still be visible. Only a unique, nearby radar match with a
+similar relative speed may inherit a road user's shape during an ID change.
+
+In drive, screen 9 also draws two night-theme beam footprints using the existing
+Rust quad batch or its desktop fallback. These are decorative and do not report
+the physical headlamp switch. An occupied blind spot on the indicated side
+pulses red. Hazards keep the normal two-sided animation. The centre-zero bar
+under the assist indicators shows fresh longitudinal output from
+`carOutput.actuatorsOutput.accel` when `longActive` and selfdrive are active.
+The dead band is ±0.05 m/s² and the bar saturates at ±2 m/s². Deceleration
+colour follows reported brake lamps. It cannot identify regenerative braking.
+
+Screen 9 draws asphalt between the same two road edges used for lane display,
+including held lines when stopped. Missing edges use a visual fallback only.
+The area outside the road fades into the HUD background. Nearby tracks and
+blind-spot cues stay visible even if a road edge moves across them. In the
+default colour mode only the positive-distance L1 vehicle is tinted blue.
+The floor pass draws contact shadows using the displayed vehicle poses and
+sizes, sharing the headlight batch and leaving screen 8 unchanged.
+
+In screen 9 the steering and speed labels keep fixed positions. Cyan icons
+mean active and grey icons mean inactive. A dash replaces the icon when the
+control sample is unavailable. There is no hold time on an active indication.
+Fresh lane data remains visible below the turn panel even with an external
+navigator. Only turn instructions depend on the selected route. If the lane
+count is missing, the panel shows a dash instead of drawing an invented lane.
+An approximate position is prefixed with ~.
+These visual cues follow the Layout 2 and 3 ideas from the same WIP-FR revision.

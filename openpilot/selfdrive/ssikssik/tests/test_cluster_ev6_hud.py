@@ -195,6 +195,7 @@ def test_surround_amber_cue_replaces_only_its_own_default_blindspot_lane_tint():
 @pytest.mark.parametrize("screen_mode", (8, 9, "9"))
 def test_surround_preserves_an_explicit_road_camera_selection(screen_mode):
   renderer = ClusterUiRenderer(screen_mode=screen_mode)
+  assert renderer.screen_mode == int(screen_mode)
   state = replace(standby_state(), onroad=True, gear_text="D")
   assert renderer._effective_screen_mode(state) == 8
   assert renderer._effective_screen_mode(replace(state, camera_view_mode=CLUSTER_CAMERA_VIEW_MODE_ROAD_CAMERA)) != CLUSTER_SCREEN_MODE_SURROUND
