@@ -32,6 +32,12 @@ HWY_RIGHT_SHOULDER_M = 1.8
 HWY_LEFT_SOLID_EDGE_MAX_M = 3.8
 HWY_RIGHT_SOLID_EDGE_MAX_M = 5.5
 
+# Temporal stabilization for sensor fallback (20 Hz model ticks):
+# hold committed estimate while stopped/crawling and require sustained frames
+# before accepting a non-safety-critical lane/count change.
+STOP_HOLD_SPEED_MPS = 1.5
+SENSOR_DWELL_FRAMES = 12
+
 
 def is_solid_lane_line(raw: int) -> bool:
   """True only for confirmed solid/edge/barrier markings (excludes undecided raw=0/2/6 and dashed 0/5)."""
@@ -217,6 +223,12 @@ class HybridLaneEstimator:
   def __init__(self) -> None:
     self._ema_left_m: Optional[float] = None
     self._ema_right_m: Optional[float] = None
+    self._committed_lane: int = 0
+    self._committed_total: int = 0
+    self._committed_conf: float = 0.0
+    self._pending_pos: Optional[tuple[int, int]] = None
+    self._pending_frames: int = 0
+    self._force_commit: bool = False
     self._last_est = LanePositionEstimate()
 
   @property
@@ -231,11 +243,17 @@ class HybridLaneEstimator:
         self._ema_left_m = max(0.5 * w, self._ema_left_m - w)
       if self._ema_right_m is not None:
         self._ema_right_m += w
+      self._pending_pos = None
+      self._pending_frames = 0
+      self._force_commit = True
     elif direction == "right":
       if self._ema_right_m is not None:
         self._ema_right_m = max(0.5 * w, self._ema_right_m - w)
       if self._ema_left_m is not None:
         self._ema_left_m += w
+      self._pending_pos = None
+      self._pending_frames = 0
+      self._force_commit = True
 
   @staticmethod
   def _radar_min_lanes_on_side(leads: Iterable, is_left: bool, lane_w: float) -> int:
@@ -285,15 +303,22 @@ class HybridLaneEstimator:
       right_blindspot: bool = False,
       left_radar_leads: Iterable = (),
       right_radar_leads: Iterable = (),
+      v_ego: Optional[float] = None,
   ) -> LanePositionEstimate:
     w = float(lane_width_m) if (math.isfinite(lane_width_m) and 2.7 <= lane_width_m <= 4.5) else self.DEFAULT_LANE_W
 
     # Keep a camera lane number when it fits both sources. A disagreement is not an exact road width.
     if 1 <= navi_current_lane <= navi_lane_count < 15:
+      self._pending_pos = None
+      self._pending_frames = 0
+      self._force_commit = False
       if mapped_lane_count and mapped_lane_count != navi_lane_count:
         lane = navi_current_lane if navi_current_lane <= mapped_lane_count else 0
         self._ema_left_m = (lane - 0.5) * w if lane else None
         self._ema_right_m = None
+        self._committed_lane = 0
+        self._committed_total = 0
+        self._committed_conf = 0.0
         self._last_est = LanePositionEstimate(current_lane=lane, lanes_left=max(0, lane - 1),
                                               source="camera/map", label=f"{lane}/?" if lane else "?/?")
         return self._last_est
@@ -302,6 +327,9 @@ class HybridLaneEstimator:
       # Anchor background EMA to stock navi so any subsequent dropout continues seamlessly.
       self._ema_left_m = (n_left + 0.5) * w
       self._ema_right_m = (n_right + 0.5) * w
+      self._committed_lane = navi_current_lane
+      self._committed_total = navi_lane_count
+      self._committed_conf = 1.0
       self._last_est = LanePositionEstimate(
           current_lane=navi_current_lane,
           total_lanes=navi_lane_count,
@@ -315,6 +343,8 @@ class HybridLaneEstimator:
 
     # 2. Priority 2: 다중 센서 + 순정네비 전체 차로 수(0x4B4) 융합 추정
     # (콤마 비전 roadEdges + 순정 카메라 색상/실선/점선 + 레이더 옆차로 + BSD + 0x4B4 도로 차로 수)
+    prev_ema_left = self._ema_left_m
+    prev_ema_right = self._ema_right_m
     left_edge_valid = math.isfinite(left_road_edge_m) and 1.0 <= left_road_edge_m <= 22.0
     right_edge_valid = math.isfinite(right_road_edge_m) and 1.0 <= right_road_edge_m <= 22.0
 
@@ -444,13 +474,64 @@ class HybridLaneEstimator:
       conf = min(conf, 0.60)
     conf = round(min(0.90 if map_valid else 0.85, conf), 2)
 
+    # Temporal stabilization for sensor fallback:
+    # - Commit immediately on first estimate, right after a completed lane change,
+    #   or when a hard outer boundary anchor pulls the lane to an edge (safety-conservative veto).
+    # - While stopped/crawling (<1.5 m/s), freeze EMA and hold the committed lane/count.
+    # - While moving, require SENSOR_DWELL_FRAMES consecutive frames before switching.
+    committed_valid = self._committed_total > 0
+    hard_edge_veto = committed_valid and (
+      ((left_line_yellow or left_solid_anchored) and cur_lane == 1 and self._committed_lane > 1) or
+      (right_solid_anchored and cur_lane == total and self._committed_lane < self._committed_total)
+    )
+    stopped = v_ego is not None and math.isfinite(v_ego) and v_ego < STOP_HOLD_SPEED_MPS
+    if not committed_valid or self._force_commit or hard_edge_veto:
+      self._committed_lane = cur_lane
+      self._committed_total = total
+      self._committed_conf = conf
+      self._pending_pos = None
+      self._pending_frames = 0
+      self._force_commit = False
+      out_lane, out_total, out_conf = cur_lane, total, conf
+    elif stopped:
+      self._ema_left_m = prev_ema_left
+      self._ema_right_m = prev_ema_right
+      self._pending_pos = None
+      self._pending_frames = 0
+      out_lane = self._committed_lane
+      out_total = self._committed_total
+      out_conf = min(self._committed_conf, conf)
+    elif (cur_lane, total) == (self._committed_lane, self._committed_total):
+      self._committed_conf = conf
+      self._pending_pos = None
+      self._pending_frames = 0
+      out_lane, out_total, out_conf = cur_lane, total, conf
+    else:
+      raw_pos = (cur_lane, total)
+      if self._pending_pos == raw_pos:
+        self._pending_frames = min(self._pending_frames + 1, SENSOR_DWELL_FRAMES)
+      else:
+        self._pending_pos = raw_pos
+        self._pending_frames = 1
+      if self._pending_frames >= SENSOR_DWELL_FRAMES:
+        self._committed_lane = cur_lane
+        self._committed_total = total
+        self._committed_conf = conf
+        self._pending_pos = None
+        self._pending_frames = 0
+        out_lane, out_total, out_conf = cur_lane, total, conf
+      else:
+        out_lane = self._committed_lane
+        out_total = self._committed_total
+        out_conf = min(self._committed_conf, conf)
+
     self._last_est = LanePositionEstimate(
-        current_lane=cur_lane,
-        total_lanes=total,
-        lanes_left=cur_lane - 1,
-        lanes_right=n_right,
-        confidence=conf,
+        current_lane=out_lane,
+        total_lanes=out_total,
+        lanes_left=max(0, out_lane - 1),
+        lanes_right=max(0, out_total - out_lane),
+        confidence=out_conf,
         source="sensor",
-        label=f"{cur_lane}/{total}",
+        label=f"{out_lane}/{out_total}",
     )
     return self._last_est

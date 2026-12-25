@@ -637,3 +637,101 @@ def test_undecided_raw2_is_not_solid_and_non_ev4_highway_dusk_20_is_not_blocked(
     h_city_side._process_sides(_make_full_cs(False), _make_full_md(), full_radar)
   assert not h_city_side.lane_change_available_left
   assert not h_city_side.lane_change_available_right
+
+
+def test_sensor_temporal_stabilization_dwell_stop_hold_veto_and_completion():
+  from openpilot.selfdrive.controls.lib.desire_lib.lane_estimator import SENSOR_DWELL_FRAMES
+
+  est = HybridLaneEstimator()
+  common = dict(
+      controlled=False, lane_width_m=3.45,
+      left_lane_available=True, right_lane_available=True,
+      left_line_dashed=True, right_line_dashed=True,
+  )
+
+  # 1. First sensor frame commits immediately (2/3).
+  p0 = est.update(mapped_lane_count=3, left_road_edge_m=5.2, right_road_edge_m=5.2, v_ego=12.0, **common)
+  assert (p0.current_lane, p0.total_lanes, p0.confidence) == (2, 3, 0.75)
+
+  # 2. Short flicker toward 2/4 (SENSOR_DWELL_FRAMES - 1 consecutive raw frames) is rejected;
+  # returning to raw 2/3 resets pending dwell counter completely.
+  for _ in range(SENSOR_DWELL_FRAMES - 1):
+    p = est.update(mapped_lane_count=4, left_road_edge_m=5.2, right_road_edge_m=8.8, v_ego=12.0, **common)
+    assert (p.current_lane, p.total_lanes) == (2, 3)
+  p_back = est.update(mapped_lane_count=3, left_road_edge_m=5.2, right_road_edge_m=5.2, v_ego=12.0, **common)
+  assert (p_back.current_lane, p_back.total_lanes) == (2, 3)
+
+  # 3. Sustained moving transition commits on exact frame SENSOR_DWELL_FRAMES.
+  for _ in range(SENSOR_DWELL_FRAMES - 1):
+    p = est.update(mapped_lane_count=4, left_road_edge_m=5.2, right_road_edge_m=8.8, v_ego=12.0, **common)
+    assert (p.current_lane, p.total_lanes) == (2, 3)
+  p_commit = est.update(mapped_lane_count=4, left_road_edge_m=5.2, right_road_edge_m=8.8, v_ego=12.0, **common)
+  assert (p_commit.current_lane, p_commit.total_lanes) == (2, 4)
+
+  # 4. Stopped/crawl hold (<1.5 m/s) holds committed lane/count and freezes EMA.
+  ema_before_stop = (est._ema_left_m, est._ema_right_m)
+  for _ in range(30):
+    p_stop = est.update(
+        controlled=False, lane_width_m=3.45,
+        left_road_edge_m=1.8, right_road_edge_m=1.8,
+        left_lane_available=False, right_lane_available=False,
+        v_ego=0.5,
+    )
+    assert (p_stop.current_lane, p_stop.total_lanes) == (2, 4)
+  assert (est._ema_left_m, est._ema_right_m) == ema_before_stop
+
+  # 5. Confidence still drops fail-closed (<0.65) immediately when road edges disappear while holding.
+  p_blind = est.update(
+      controlled=False, lane_width_m=3.45,
+      left_road_edge_m=0.0, right_road_edge_m=0.0,
+      left_lane_available=False, right_lane_available=False,
+      v_ego=12.0,
+  )
+  assert (p_blind.current_lane, p_blind.total_lanes) == (2, 4)
+  assert p_blind.confidence <= 0.60
+
+  # 6. Hard safety boundary anchor (yellow solid centerline -> lane 1) commits immediately (0 dwell),
+  # even if the car is slow.
+  p_yel = est.update(
+      controlled=False, lane_width_m=3.45,
+      left_road_edge_m=1.8, right_road_edge_m=8.8,
+      left_lane_available=False, right_lane_available=True,
+      left_line_yellow=True, left_line_solid=True, right_line_dashed=True,
+      v_ego=0.5,
+  )
+  assert p_yel.current_lane == 1
+
+  # 7. Highway right solid outer edge anchor snaps immediately to last lane (safety veto).
+  est_hwy = HybridLaneEstimator()
+  p_mid = est_hwy.update(
+      controlled=True, mapped_lane_count=3, lane_width_m=3.45,
+      left_road_edge_m=6.4, right_road_edge_m=8.0,
+      left_lane_available=True, right_lane_available=True,
+      left_line_dashed=True, right_line_dashed=True, v_ego=25.0,
+  )
+  assert (p_mid.current_lane, p_mid.total_lanes) == (2, 3)
+  p_edge = est_hwy.update(
+      controlled=True, mapped_lane_count=3, lane_width_m=3.45,
+      left_road_edge_m=9.5, right_road_edge_m=4.6,
+      left_lane_available=True, right_lane_available=True,
+      left_line_dashed=True, right_line_solid=True, v_ego=25.0,
+  )
+  assert (p_edge.current_lane, p_edge.total_lanes) == (3, 3)
+
+  # 8. Lane change completion resets dwell lock so post-crossing lane commits on the next frame.
+  est_lc = HybridLaneEstimator()
+  p1 = est_lc.update(
+      controlled=False, mapped_lane_count=4, lane_width_m=3.45,
+      left_road_edge_m=5.2, right_road_edge_m=8.8,
+      left_lane_available=True, right_lane_available=True,
+      left_line_dashed=True, right_line_dashed=True, v_ego=15.0,
+  )
+  assert (p1.current_lane, p1.total_lanes) == (2, 4)
+  est_lc.notify_lane_change_completed("right", lane_w=3.45)
+  p2 = est_lc.update(
+      controlled=False, mapped_lane_count=4, lane_width_m=3.45,
+      left_road_edge_m=8.7, right_road_edge_m=5.3,
+      left_lane_available=True, right_lane_available=True,
+      left_line_dashed=True, right_line_dashed=True, v_ego=15.0,
+  )
+  assert (p2.current_lane, p2.total_lanes) == (3, 4)
