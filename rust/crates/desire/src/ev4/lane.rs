@@ -27,6 +27,14 @@ impl Position {
                 },
                 count: road.count,
                 mapped: road.guidance.mapped,
+                external_lanes: if input.indicator.navigation_valid
+                    && road.guidance.external
+                    && !road.stock
+                {
+                    road.guidance.lanes
+                } else {
+                    0
+                },
                 ev4_controlled: ev4 && road.controlled,
                 controlled: road.controlled,
                 radar_extent: road.radar_lane_extent,
@@ -130,11 +138,26 @@ impl Position {
         let sensor = (1 + counts[0] + counts[1]).min(6);
         // An old map narrower than the visible road does not shrink it, and a map count cannot
         // tell which lane this is while both sides look closed.
-        let map = (1..=6).contains(&obs.mapped)
-            && !(valid == [true, true] && sensor >= obs.mapped + 2)
-            && !(closed == [true, true] && obs.mapped > 1);
+        let mut map_raw = obs.mapped;
+        let mut map = (1..=6).contains(&map_raw)
+            && !(valid == [true, true] && sensor >= map_raw + 2)
+            && !(closed == [true, true] && map_raw > 1);
+        // Without a stock CAN map count, external nav (TMAP 7714 atcLaneCount) can corroborate a
+        // matching two-edge road width (no self-confirming stretch) or fill one occluded edge when
+        // the opposite side is anchored.
+        let ext_raw = obs.external_lanes;
+        if !map
+            && map_raw == 0
+            && (2..=6).contains(&ext_raw)
+            && closed != [true, true]
+            && ((valid == [true, true] && sensor == ext_raw)
+                || (valid[0] != valid[1] && (closed[0] || closed[1])))
+        {
+            map_raw = ext_raw;
+            map = true;
+        }
         if map {
-            self.count = obs.mapped.max(minimum[0] + 1 + minimum[1]).min(6);
+            self.count = map_raw.max(minimum[0] + 1 + minimum[1]).min(6);
             self.lane = match closed {
                 [true, _] => 1,
                 [_, true] => self.count,
@@ -404,5 +427,43 @@ mod tests {
             ..Case::default()
         });
         assert!(pos.count < 2);
+    }
+
+    #[test]
+    fn external_lane_count_corroborates_without_stretching_two_edge_width() {
+        let run = |ext: u8, edges: [f64; 2], available: [bool; 2], lines: [i32; 2]| {
+            let mut input = Input::default();
+            for s in 0..2 {
+                input.model.road_edges[s] = vec![edges[s]; 33];
+            }
+            input.model.lane_line_probs = [0.; 4];
+            let mut sides = [SideState::new("left"), SideState::new("right")];
+            for s in 0..2 {
+                sides[s].lane_available = available[s];
+                sides[s].update_line(lines[s]);
+            }
+            let mut pos = Position::default();
+            pos.estimate(
+                &input,
+                [&sides[0], &sides[1]],
+                crate::types::LaneObservation {
+                    external_lanes: ext,
+                    controlled: false,
+                    ..Default::default()
+                },
+            );
+            pos
+        };
+        let matched = run(3, [5.2, 5.2], [true, true], [10, 10]);
+        assert_eq!((matched.lane, matched.count, matched.confidence), (2, 3, 75));
+
+        let mismatched = run(5, [9.0, 5.4], [true, true], [10, 10]);
+        assert_eq!(
+            (mismatched.lane, mismatched.count, mismatched.confidence),
+            (3, 4, 65)
+        );
+
+        let occluded = run(4, [1.8, 0.0], [false, true], [21, 10]);
+        assert_eq!((occluded.lane, occluded.count), (1, 4));
     }
 }

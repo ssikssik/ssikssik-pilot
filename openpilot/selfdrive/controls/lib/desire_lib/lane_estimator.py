@@ -248,6 +248,7 @@ class HybridLaneEstimator:
       navi_current_lane: int = 0,
       navi_lane_count: int = 0,
       mapped_lane_count: int = 0,
+      external_lane_count: int = 0,
       lane_width_m: float = DEFAULT_LANE_W,
       left_road_edge_m: float = 0.0,
       right_road_edge_m: float = 0.0,
@@ -354,6 +355,16 @@ class HybridLaneEstimator:
     # 양쪽 모두 옆차로가 확인되지 않으면(실선 구간·인식 저하) 여러 차로 중 어디인지 알 수 없으므로 지도로 위치를 확정하지 않는다.
     position_unknown = left_anchored and right_anchored and map_raw > 1
     map_valid = (1 <= map_raw <= self.MAX_TOTAL_LANES) and not map_outdated and not position_unknown
+    # CAN 지도 차로 수가 없는 차종/시내 구간에서는 외부 내비(TMAP 7714) 차로 수를 보조 입력으로 사용한다.
+    # 양쪽 도로 경계가 모두 보일 때는 센서 총 차로 수와 일치할 때만 보강(순환 자기확증 방지)하고,
+    # 한쪽 경계가 가려진 경우에는 반대쪽 앵커가 있을 때만 총 차로 수를 보완한다.
+    ext_raw = int(external_lane_count or 0)
+    if (not map_valid and map_raw <= 0 and 2 <= ext_raw <= self.MAX_TOTAL_LANES and
+        not (left_anchored and right_anchored) and
+        ((left_edge_valid and right_edge_valid and sensor_total == ext_raw) or
+         (left_edge_valid != right_edge_valid and (left_anchored or right_anchored)))):
+      map_raw = ext_raw
+      map_valid = True
     if map_valid:
       map_total = map_raw
       total = min(self.MAX_TOTAL_LANES, max(map_total, min_left_hard + 1 + min_right_hard))

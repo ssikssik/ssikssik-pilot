@@ -392,3 +392,80 @@ def test_city_pre_lane_and_last_lane_arming_use_hybrid_sensor_position(monkeypat
   assert h_int.lane_position.current_lane < h_int.lane_position.total_lanes
   assert h_int.lane_position.confidence >= 0.65
   assert not h_int.auto_lane_change_enable
+
+
+def test_external_lane_count_corroborates_without_stretching_two_edge_width():
+  # Matching two-edge road width + TMAP lane count -> +0.10 confidence (0.65 -> 0.75).
+  pos_match = HybridLaneEstimator().update(
+      mapped_lane_count=0,
+      external_lane_count=3,
+      lane_width_m=3.5,
+      left_road_edge_m=5.2,
+      right_road_edge_m=5.2,
+      left_lane_available=True,
+      right_lane_available=True,
+      left_line_dashed=True,
+      right_line_dashed=True,
+  )
+  assert (pos_match.current_lane, pos_match.total_lanes, pos_match.confidence) == (2, 3, 0.75)
+
+  # Mismatched TMAP count must NOT stretch a clearly visible 4-lane road into 5 lanes.
+  pos_mismatch = HybridLaneEstimator().update(
+      mapped_lane_count=0,
+      external_lane_count=5,
+      lane_width_m=3.5,
+      left_road_edge_m=9.0,
+      right_road_edge_m=5.4,
+      left_lane_available=True,
+      right_lane_available=True,
+      left_line_dashed=True,
+      right_line_dashed=True,
+  )
+  assert (pos_mismatch.current_lane, pos_mismatch.total_lanes, pos_mismatch.confidence) == (3, 4, 0.65)
+
+  # Single occluded road edge + yellow left anchor -> TMAP fills the occluded side total.
+  pos_occluded = HybridLaneEstimator().update(
+      mapped_lane_count=0,
+      external_lane_count=4,
+      lane_width_m=3.5,
+      left_road_edge_m=1.8,
+      right_road_edge_m=0.0,
+      left_lane_available=False,
+      right_lane_available=True,
+      left_line_yellow=True,
+  )
+  assert (pos_occluded.current_lane, pos_occluded.total_lanes) == (1, 4)
+
+
+def test_city_signal_direction_and_candidate_use_effective_hybrid_position():
+  from types import SimpleNamespace as NS
+  from openpilot.selfdrive.controls.lib.desire_lib.city_lane_signal import CityLaneSignal, city_signal_direction
+
+  cs = NS(
+      canValid=True, vEgo=15.0, gearShifter='drive',
+      vehicleNaviControlledAccessRoad=False, naviMotorway=False, vehicleNaviCurveRoadAllowed=False,
+      vehicleNaviCurrentLane=0, vehicleNaviLaneCount=0,
+      turnSignalDriverValid=True, turnSignalDriverDirection=0,
+      blinkerLever=0, steeringPressed=False, steerFaultTemporary=False, steerFaultPermanent=False,
+      cruiseCancelState=False, naviTunnel=False, naviRoundabout=False,
+      tbtRearInputsAvailable=True, leftBlindspot=False, leftBlindspotOem=False,
+      rightBlindspot=False, rightBlindspotOem=False, tbtRightRearBlocked=False,
+      laneLineInfoMonoTime=int(9.99 * 1e9),
+  )
+  nav = NS(vehicleNaviAtcActive=True, externalRouteActive=False,
+           atcType='turn right prepare', xTurnInfo=2, xDistToTurn=250.0)
+  assert city_signal_direction(cs, nav, True, 500.0, effective_lane=2, effective_count=4) == 2
+  assert city_signal_direction(cs, nav, True, 500.0, effective_lane=4, effective_count=4) == 0
+  # Partial stock camera lane data (0/4) must not substitute sensor fallback.
+  cs.vehicleNaviLaneCount = 4
+  assert city_signal_direction(cs, nav, True, 500.0, effective_lane=2, effective_count=4) == 0
+  cs.vehicleNaviLaneCount = 0
+
+  side = NS(
+      object_detected_count=0, lane_line_info_raw=15,
+      dist_to_edge=5.0, dist_to_edge_far=5.0,
+      lane_available=True, lane_change_available_geom=True,
+  )
+  sig = CityLaneSignal()
+  assert sig.candidate(cs, side, 2, 10.0, 250.0, True, False, effective_lane=2, effective_count=4)
+  assert not sig.candidate(cs, side, 2, 10.0, 250.0, True, False, effective_lane=4, effective_count=4)

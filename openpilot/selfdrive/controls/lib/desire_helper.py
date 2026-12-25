@@ -2321,6 +2321,7 @@ class DesireHelper:
         navi_current_lane=nav_lane,
         navi_lane_count=nav_count,
         mapped_lane_count=getattr(carstate, "vehicleNaviMappedLaneCount", 0),
+        external_lane_count=getattr(self, "_external_lane_count", 0),
         lane_width_m=cur_lane_w,
         left_road_edge_m=left_edge_m,
         right_road_edge_m=right_edge_m,
@@ -2405,6 +2406,12 @@ class DesireHelper:
     lever_decided_turn = False
 
     # per-side compute (좌/우 모두)
+    self._external_lane_count = (
+      int(getattr(carrotMan, "atcLaneCount", 0) or 0)
+      if (atc_valid and getattr(carrotMan, "externalRouteActive", False) and
+          not getattr(carrotMan, "vehicleNaviAtcActive", False))
+      else 0
+    )
     self._process_sides(carstate, modeldata, radarState)
     if trailer_maneuver_blocked:
       self.left.lane_change_available = False
@@ -2451,7 +2458,9 @@ class DesireHelper:
         keep_pending_prep = (plan is not None and plan.wait and plan.changes > 0 and self.atc_pre_lane_move and
                              self.prev_desire_enabled and self.atc_type == carrotMan.atcType and
                              not (self.next_lane_change and self.atc_repeat_crossed))
-    stock_city_side = (city_signal_direction(carstate, carrotMan, city_distance > 0, city_distance)
+    city_eff_lane, city_eff_count = self._effective_city_lane_position(carstate)
+    stock_city_side = (city_signal_direction(carstate, carrotMan, city_distance > 0, city_distance,
+                                             effective_lane=city_eff_lane, effective_count=city_eff_count)
                        if self.city_lane_signal_enabled else BLINKER_NONE)
     driver_st, driver_changed, driver_enabled = self._update_driver_blinker(
       carstate, valid=driver_input_valid, allow_tbt_lane=not (lane_satisfied or stock_city_side or self.city_lane_signal.request_ns or
@@ -3237,7 +3246,8 @@ class DesireHelper:
                   front_clear is not None and signal.candidate(
                     carstate, side, blinker_state, now, getattr(carrotMan, 'xDistToTurn', 0.), front_clear, atc_lane_change_only,
                     native_ev4=self.ev4_lane_checks and not self.kick_supported,
-                    allow_right_dusk=not atc_controlled and ev4_right_interior and not target_left))
+                    allow_right_dusk=not atc_controlled and ev4_right_interior and not target_left,
+                    effective_lane=city_eff_lane, effective_count=city_eff_count))
                 ready = False
                 if city_signal_checked:
                   feedback = read_json(HOLD_PATH, {}) if pending_city_signal and self.kick_supported else None

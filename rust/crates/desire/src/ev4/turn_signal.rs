@@ -339,6 +339,7 @@ impl CitySignal {
         enabled: bool,
         city_pre_lane_enabled: bool,
         max_distance: f64,
+        effective_lane: (u8, u8),
     ) -> u8 {
         if !enabled {
             return 0;
@@ -360,12 +361,24 @@ impl CitySignal {
         if (side == 1 && kind == "atc left") || (side == 2 && kind == "atc right") {
             return side_u8;
         }
+        let (lane, count) = if r.known() {
+            (r.lane, r.count)
+        } else if r.lane == 0
+            && r.count == 0
+            && effective_lane.0 > 0
+            && effective_lane.0 <= effective_lane.1
+            && effective_lane.1 < 15
+        {
+            effective_lane
+        } else {
+            (0, 0)
+        };
         if city_pre_lane_enabled
             && d <= max_distance
             && ((side == 1 && kind == "turn left prepare")
                 || (side == 2 && kind == "turn right prepare"))
-            && r.known()
-            && r.lane != if side == 1 { 1 } else { r.count }
+            && count > 0
+            && lane != if side == 1 { 1 } else { count }
         {
             return side_u8;
         }
@@ -382,6 +395,7 @@ impl CitySignal {
         near: bool,
         native_ev4: bool,
         allow_right_dusk: bool,
+        effective_lane: (u8, u8),
     ) -> bool {
         let Some(r) = &i.ev4 else {
             return false;
@@ -392,7 +406,19 @@ impl CitySignal {
         if !matches!(direction, 1 | 2) {
             return false;
         }
-        let outermost = r.known() && r.lane == if direction == 1 { 1 } else { r.count };
+        let (lane, count) = if r.known() {
+            (r.lane, r.count)
+        } else if r.lane == 0
+            && r.count == 0
+            && effective_lane.0 > 0
+            && effective_lane.0 <= effective_lane.1
+            && effective_lane.1 < 15
+        {
+            effective_lane
+        } else {
+            (0, 0)
+        };
+        let outermost = count > 0 && lane == if direction == 1 { 1 } else { count };
         let bsd = if direction == 1 {
             c.left_blindspot || r.oem_blind[0]
         } else {
@@ -628,8 +654,8 @@ mod tests {
         i.navigation.x_turn_info = 2;
         i.navigation.x_dist_to_turn = 300.0;
         let mut signal = CitySignal::default();
-        assert_eq!(signal.cue(&i, true, false, 500.0), 0);
-        assert_eq!(signal.cue(&i, true, true, 500.0), 2);
+        assert_eq!(signal.cue(&i, true, false, 500.0, (0, 0)), 0);
+        assert_eq!(signal.cue(&i, true, true, 500.0, (0, 0)), 2);
 
         i.indicator.now = 10.0;
         i.car.v_ego = 15.0;
@@ -749,5 +775,40 @@ mod tests {
         i.navigation.x_dist_to_turn = 100.;
         assert_eq!(signal.update(&i, "turn left", 0, false, true, 1).0, 0);
         assert_eq!(signal.update(&i, "turn left", 0, false, true, 0).0, 1);
+    }
+
+    #[test]
+    fn city_signal_uses_effective_hybrid_lane_for_prepare_and_outermost() {
+        let mut i = Input::default();
+        i.car.can_valid = true;
+        i.car.v_ego = 15.0;
+        i.car.drive = true;
+        i.car.turn_signal_driver_valid = true;
+        i.car.lane_line_info_mono_time = 9_990_000_000;
+        i.indicator.now = 10.0;
+        i.navigation.atc_type = "turn right prepare".into();
+        i.navigation.x_turn_info = 2;
+        i.navigation.x_dist_to_turn = 250.0;
+        i.ev4 = Some(super::super::Road {
+            stock: true,
+            controlled: false,
+            rear_available: true,
+            ..Default::default()
+        });
+        let mut sig = CitySignal::default();
+        assert_eq!(sig.cue(&i, true, true, 500.0, (2, 4)), 2);
+        assert_eq!(sig.cue(&i, true, true, 500.0, (4, 4)), 0);
+        i.ev4.as_mut().unwrap().count = 4;
+        assert_eq!(sig.cue(&i, true, true, 500.0, (2, 4)), 0);
+        i.ev4.as_mut().unwrap().count = 0;
+
+        let mut side = SideState::new("right");
+        side.lane_line_info_raw = 15;
+        side.dist_to_edge = 5.0;
+        side.dist_to_edge_far = 5.0;
+        side.lane_available = true;
+        side.lane_change_available_geom = true;
+        assert!(sig.candidate(&i, &side, 2, true, false, false, false, (2, 4)));
+        assert!(!sig.candidate(&i, &side, 2, true, false, false, false, (4, 4)));
     }
 }

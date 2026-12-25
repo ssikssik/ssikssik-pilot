@@ -1277,11 +1277,13 @@ impl DesireHelper {
             .city_signal
             .or(self.config.ev4.city_signal)
             .unwrap_or(self.ev4_enabled && self.config.ev4.kick_model);
+        let city_eff_lane = self.effective_city_lane_position(input);
         let city_side = self.ev4.city.cue(
             input,
             city_signal_enabled && !blocked,
             city_distance > 0.0,
             city_distance,
+            city_eff_lane,
         );
         let (disp_lane, disp_count, disp_sensor, disp_conf) = self.display_lane_position();
         let sensor_pos = if self.ev4_enabled {
@@ -2407,6 +2409,7 @@ impl DesireHelper {
                                             atc_only,
                                             native_ev4,
                                             ev4_right_interior && !atc_controlled,
+                                            city_eff_lane,
                                         );
                                     let ready = city_checked
                                         && self.ev4.city.ready(

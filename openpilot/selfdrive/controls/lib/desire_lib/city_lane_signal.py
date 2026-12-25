@@ -8,7 +8,8 @@ OCCUPIED_LANE_SIGNAL_LOOKAHEAD_S = 16.
 SIGNAL_EDGE_MEMORY_S = .35
 
 
-def city_signal_direction(cs, nav, pre_lane_enabled, max_distance=CITY_PRE_LANE_MAX_DIST_M):
+def city_signal_direction(cs, nav, pre_lane_enabled, max_distance=CITY_PRE_LANE_MAX_DIST_M, *,
+                          effective_lane=0, effective_count=0):
   if (not getattr(nav, 'vehicleNaviAtcActive', False) or getattr(nav, 'externalRouteActive', False) or
       getattr(cs, 'vehicleNaviControlledAccessRoad', False) or getattr(cs, 'naviMotorway', False) or
       getattr(cs, 'vehicleNaviCurveRoadAllowed', False)):
@@ -22,6 +23,8 @@ def city_signal_direction(cs, nav, pre_lane_enabled, max_distance=CITY_PRE_LANE_
     return side
   if pre_lane_enabled and nav.atcType == 'turn ' + name + ' prepare' and distance <= max_distance:
     lane, count = cs.vehicleNaviCurrentLane, cs.vehicleNaviLaneCount
+    if not (1 <= lane <= count < 15) and not (lane or count) and 1 <= effective_lane <= effective_count < 15:
+      lane, count = effective_lane, effective_count
     if 1 <= lane <= count < 15 and lane != (1 if side == 1 else count):
       return side
   return 0
@@ -97,9 +100,11 @@ class CityLaneSignal:
     return bool(self.first_light and now - self.first_light >= 2. and self.distance >= 30.)
 
   def candidate(self, cs, side, direction, now, turn_distance, front_clear, near, *, native_ev4=False,
-                allow_right_dusk=False):
+                allow_right_dusk=False, effective_lane=0, effective_count=0):
     """Physical indication may precede the gap opening. Steering checks its full admission separately."""
     lane, count = cs.vehicleNaviCurrentLane, cs.vehicleNaviLaneCount
+    if not (1 <= lane <= count < 15) and not (lane or count) and 1 <= effective_lane <= effective_count < 15:
+      lane, count = effective_lane, effective_count
     outermost = 1 <= lane <= count < 15 and lane == (1 if direction == 1 else count)
     bsd = (cs.leftBlindspot or cs.leftBlindspotOem) if direction == 1 else (
       cs.rightBlindspot or cs.rightBlindspotOem or cs.tbtRightRearBlocked)

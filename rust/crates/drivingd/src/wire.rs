@@ -65,6 +65,14 @@ pub fn desire_input(
             },
             count: car.get_vehicle_navi_lane_count(),
             mapped: car.get_vehicle_navi_mapped_lane_count(),
+            external_lanes: if indicator.navigation_valid
+                && navigation.get_external_route_active()
+                && !navigation.get_vehicle_navi_atc_active()
+            {
+                navigation.get_atc_lane_count()
+            } else {
+                0
+            },
             ev4_controlled,
             controlled,
             radar_extent,
