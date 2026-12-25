@@ -27,8 +27,8 @@ const LETTER_BRIDGE_SHA256: &str =
     "4fdd7f0e44fcc4a669f74bfd8c52d3b34ae7442107533ef87a04d4099ad14e0c";
 const PREFIX_BRIDGE_SHA256: &str =
     "544b879555f88d969b09a0dcce3c7e2980bc0edd0b4f30825fea1948c827f45c";
-const TARGET_SHA256: &str = "9b8c3e662ac02ab9add6365e2b8e697c59414a2b7383d17dffada3f738766442";
-const TRT11_SHA256: &str = "f4b9fd4bb8404bf5809056f33802d6bd61e7e15d76b1b4208c9052e58a2d1570";
+const TARGET_SHA256: &str = "89d7ee7ad553ddd9f3117a4e6671843dfea0eaabf594ca0cfce6a87a9d90583e";
+const TRT11_SHA256: &str = "3b0449cbdaae0a9eb8ee6fa8838af41cdb49fbe8d8641d5863e62b9037869bc6";
 const ATTEMPT: &str = "/dev/shm/ssikssik-jetlink-upgrade";
 const BLOCK: usize = 64 * 1024;
 const LIMIT: usize = 64 << 20;
@@ -725,7 +725,7 @@ mod tests {
         assert_eq!(prefix.version, "0.10.4-ssikssik-0.9.4");
         assert_eq!(prefix.digest, PREFIX_BRIDGE_SHA256);
         let letter = release(prefix.version, false).unwrap();
-        assert_eq!(letter.version, "0.11.2-ssikssik-0.9.7");
+        assert_eq!(letter.version, "0.11.2-ssikssik-0.9.8");
         assert_eq!(letter.digest, TARGET_SHA256);
         assert_ne!(prefix.digest, letter.digest);
         assert_eq!(release("0.10.4-ssikssik-0.9.1", false), Some(prefix));
@@ -747,8 +747,8 @@ mod tests {
         }
         for current in [
             TARGET,
-            "0.11.2-ssikssik-0.9.7b",
-            "0.10.4-ssikssik-0.9.7",
+            "0.11.2-ssikssik-0.9.8b",
+            "0.10.4-ssikssik-0.9.8",
             "0.10.4-ssikssik-0.10",
             "0.10.4-ssikssik-0.06",
             "0.10.4-ssikssik-n16.3",
@@ -762,9 +762,11 @@ mod tests {
     #[test]
     fn orin_trt11_selects_its_own_artifact() {
         let hello = json!({"device": "Orin-sm87", "trt_version": "11.4.1.31"});
-        let update = release(TARGET, trt11_peer(&hello)).unwrap();
+        let update = release("0.11.2-ssikssik-0.9.7a", trt11_peer(&hello)).unwrap();
         assert!(update.trt11);
+        assert_eq!(update.digest, TRT11_SHA256);
         assert_eq!(update.version, jetson_version::target(true));
+        assert_eq!(release(TARGET, true), None);
         assert_eq!(release(TARGET, false), None);
         assert!(!trt11_peer(
             &json!({"device": "PC", "trt_version": "11.4.1.31"})
@@ -865,7 +867,7 @@ mod tests {
                 assert!(line.len() <= 100_000);
                 sent += 1;
                 Ok(match line.as_str() {
-                    "start 0.11.2-ssikssik-0.9.7" => "tls dGxz",
+                    "start 0.11.2-ssikssik-0.9.8" => "tls dGxz",
                     "tls YWNr" => "next",
                     "data " => {
                         if accepted {
@@ -874,7 +876,7 @@ mod tests {
                             "failed"
                         }
                     }
-                    "apply 0.11.2-ssikssik-0.9.7" => {
+                    "apply 0.11.2-ssikssik-0.9.8" => {
                         apply = true;
                         "queued"
                     }
@@ -1030,7 +1032,7 @@ mod tests {
         let old = json!({"version": "0.11.2-ssikssik-0.9.4a"});
         assert!(update_due(&json!({}), &marker));
         assert!(update_due(&old, &marker));
-        for version in [json!(TARGET), json!("0.11.2-ssikssik-0.9.7b"), Value::Null] {
+        for version in [json!(TARGET), json!("0.11.2-ssikssik-0.9.8b"), Value::Null] {
             assert!(!update_due(&json!({ "version": version }), &marker));
         }
         for attempt in [TARGET.to_owned(), format!("check {TARGET}")] {

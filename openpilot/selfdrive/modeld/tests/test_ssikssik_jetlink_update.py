@@ -12,7 +12,7 @@ from jetlink.openpilot.provision import ProvisioningRun
 
 OLD = "0.10.4-ssikssik-n16.4"
 PATCH_BRIDGE = "0.10.4-ssikssik-0.9"
-NEW = "0.11.2-ssikssik-0.9.7"
+NEW = "0.11.2-ssikssik-0.9.8"
 R1 = "8481d32731445ff8e06e2190c3ceab00dae52e4d57557ca78e0c3c950a768e97"
 INTEGRATED = "0e42a00ec008efcce119cbafecf3f4924102316671b2625ca919a4bf8f5ba030"
 
@@ -100,7 +100,7 @@ def test_four_automatic_hops_with_separate_hashes(setup, monkeypatch):
     assert transfer.call_args.args[-1] == wanted
     assert not u.update(op, client, {"ssikssik_update_v1": current}, lambda: False, Mock())
   assert u.TARGET == NEW
-  assert u.SHA256 == "9b8c3e662ac02ab9add6365e2b8e697c59414a2b7383d17dffada3f738766442"
+  assert u.SHA256 == "89d7ee7ad553ddd9f3117a4e6671843dfea0eaabf594ca0cfce6a87a9d90583e"
   assert u.PREFIX_BRIDGE_SHA256 == "544b879555f88d969b09a0dcce3c7e2980bc0edd0b4f30825fea1948c827f45c"
   assert u.LETTER_BRIDGE_SHA256 == "4fdd7f0e44fcc4a669f74bfd8c52d3b34ae7442107533ef87a04d4099ad14e0c"
   assert u.PATCH_BRIDGE_SHA256 == "6a8f56b22bdef3682cf75e66575dc4968816d9bbc8ceedf3723dc43db595ad28"
@@ -231,7 +231,7 @@ def test_due_update_requests_the_link_in_park(parked):
 @pytest.mark.parametrize("case", ["current", "newer", "cooldown", "pending", "detached", "usb_off", "unsupported"])
 def test_no_link_request_without_a_due_update(parked, monkeypatch, case):
   op, _, service = parked
-  u.observe_version(op, {"current": NEW, "newer": PATCH_BRIDGE + ".7b", "unsupported": None}.get(case, "0.11.2-ssikssik-0.9.4a"))
+  u.observe_version(op, {"current": NEW, "newer": PATCH_BRIDGE + ".8b", "unsupported": None}.get(case, "0.11.2-ssikssik-0.9.4a"))
   if case == "cooldown":
     u._mark_attempt(NEW)
   elif case == "pending":
@@ -284,7 +284,7 @@ def test_only_a_new_usb_hello_confirms_installation(setup, monkeypatch, previous
 
 @pytest.mark.parametrize("version, state", [(None, "unknown"), ([], "unknown"), ("10.6", "unknown"), (NEW, "installed"),
                                            (OLD, "pending"), (u.BRIDGE, "pending"), (u.PREFIX + "10", "newer"),
-                                           (PATCH_BRIDGE + ".7b", "newer"), (PATCH_BRIDGE + ".01", "unknown"), (PATCH_BRIDGE + ".0", "unknown"),
+                                           (PATCH_BRIDGE + ".8b", "newer"), (PATCH_BRIDGE + ".01", "unknown"), (PATCH_BRIDGE + ".0", "unknown"),
                                            (NEW + ".2", "unknown"), (OLD + ".1", "unknown"),
                                            ("0.10.4-ssikssik-n16.3", "unsupported")])
 def test_version_from_usb_provisioning_only(setup, version, state):
@@ -559,9 +559,9 @@ def test_old_receivers_only_hop_to_the_published_bridge(monkeypatch, target):
   assert u.next_release(u.PREFIX_BRIDGE) == (target, u.SHA256)
   assert u.next_release("0.11.2-ssikssik-0.9.4a") == (target, u.SHA256)
   assert u.next_release("0.11.2-ssikssik-0.9.4b") == (target, u.SHA256)
-  for v in ("9.7c", "9.8", "10", "9a", "9.2aa", "9.2A", "9.02a"):
+  for v in ("9.8c", "9.9", "10", "9a", "9.2aa", "9.2A", "9.02a"):
     assert u.next_release(u.PREFIX + v) is None
-  assert u._revision(u.LETTER_BRIDGE) < u._revision(PATCH_BRIDGE + ".2a") < u._revision(u.PREFIX_BRIDGE) < u._revision(NEW) < u._revision(PATCH_BRIDGE + ".7c")
+  assert u._revision(u.LETTER_BRIDGE) < u._revision(PATCH_BRIDGE + ".2a") < u._revision(u.PREFIX_BRIDGE) < u._revision(NEW) < u._revision(PATCH_BRIDGE + ".8c")
 
 
 def test_jetpack_722_selects_only_the_trt11_bundle(tmp_path, monkeypatch):
@@ -579,10 +579,11 @@ def test_jetpack_722_selects_only_the_trt11_bundle(tmp_path, monkeypatch):
   response.geturl = lambda: "https://github.com/"
   fetch = Mock(return_value=response)
   monkeypatch.setattr(u.urllib.request, "urlopen", fetch)
-  hello = {"ssikssik_update_v1": NEW, "device": "Orin-sm87", "trt_version": "11.4.1.31"}
-  assert not u.update(op, client, {**hello, "trt_version": "10.16.2.10"}, lambda: False, Mock())
-  assert not u.update(op, client, {**hello, "device": "NVIDIA PC"}, lambda: False, Mock())
-  u.observe_version(op, NEW, u.trt11_peer(hello))
+  old = "0.11.2-ssikssik-0.9.7a"
+  hello = {"ssikssik_update_v1": old, "device": "Orin-sm87", "trt_version": "11.4.1.31"}
+  assert not u.update(op, client, {**hello, "ssikssik_update_v1": NEW, "trt_version": "10.16.2.10"}, lambda: False, Mock())
+  assert not u.update(op, client, {**hello, "ssikssik_update_v1": NEW, "device": "NVIDIA PC"}, lambda: False, Mock())
+  u.observe_version(op, old, u.trt11_peer(hello))
   assert u.server_status(op)["target"] == u.TRT11_TARGET
   assert u.update(op, client, hello, lambda: False, Mock())
   assert fetch.call_args.args[0].endswith(f"jetlink-server-{u.TRT11_TARGET}-linux-aarch64-trt11.tar.gz")

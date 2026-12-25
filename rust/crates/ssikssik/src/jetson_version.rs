@@ -4,8 +4,9 @@
 pub const PATCH_BRIDGE: &str = "0.10.4-ssikssik-0.9";
 pub const LETTER_BRIDGE: &str = "0.10.4-ssikssik-0.9.2";
 pub const PREFIX_BRIDGE: &str = "0.10.4-ssikssik-0.9.4";
-pub const TARGET: &str = "0.11.2-ssikssik-0.9.7";
-const TRT11_TARGET: &str = "0.11.2-ssikssik-0.9.7a";
+pub const TARGET: &str = "0.11.2-ssikssik-0.9.8";
+/// JetPack 7.2.2 gets the same version, built for TensorRT 11.
+const TRT11_TARGET: &str = TARGET;
 
 pub fn target(trt11: bool) -> &'static str {
     if trt11 {
@@ -160,15 +161,19 @@ mod tests {
         assert_eq!(next_for(TARGET, TARGET), None);
         assert_eq!(next_for("0.11.2-ssikssik-0.9.4a", TARGET), Some(TARGET));
         assert_eq!(next_for("0.11.2-ssikssik-0.9.4b", TARGET), Some(TARGET));
-        assert_eq!(next_for("0.11.2-ssikssik-0.9.7b", TARGET), None);
+        assert_eq!(next_for("0.11.2-ssikssik-0.9.8b", TARGET), None);
         assert!(known(TARGET) && integrated_noo(TARGET));
-        assert!(!newer(TARGET) && newer("0.11.2-ssikssik-0.9.7b") && next(TARGET).is_none());
+        assert!(!newer(TARGET) && newer("0.11.2-ssikssik-0.9.8b") && next(TARGET).is_none());
     }
 
     #[test]
     fn trt11_skips_legacy_bridges_and_keeps_its_own_target() {
         assert_eq!(next_for_runtime(PREFIX_BRIDGE, true), None);
-        for old in ["0.11.2-ssikssik-0.9.4c", "0.11.2-ssikssik-0.9.4f", TARGET] {
+        for old in [
+            "0.11.2-ssikssik-0.9.4c",
+            "0.11.2-ssikssik-0.9.4f",
+            "0.11.2-ssikssik-0.9.7a",
+        ] {
             assert_eq!(next_for_runtime(old, true), Some(TRT11_TARGET));
         }
         assert_eq!(next_for_runtime(TRT11_TARGET, true), None);
@@ -216,7 +221,7 @@ mod tests {
         assert_eq!(next_for(PATCH_BRIDGE, FIX), Some(FIX));
         assert_eq!(next_for("0.10.4-ssikssik-0.9.2", FIX), Some(FIX));
         assert_eq!(next_for("0.10.4-ssikssik-0.9.11", FIX), None);
-        for target in [TARGET, "0.11.2-ssikssik-0.9.7b"] {
+        for target in [TARGET, "0.11.2-ssikssik-0.9.8b"] {
             for old in [PATCH_BRIDGE, "0.10.4-ssikssik-0.9.1", LETTER_BRIDGE] {
                 assert_eq!(next_for(old, target), Some(PREFIX_BRIDGE));
             }
