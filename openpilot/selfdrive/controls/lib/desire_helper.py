@@ -29,7 +29,7 @@ from openpilot.selfdrive.controls.lib.desire_lib.constants import (
 )
 from openpilot.selfdrive.controls.lib.desire_lib.side_state import SIDE_REAR_FAR_MIN_DIST, SideState
 from openpilot.selfdrive.controls.lib.desire_lib.lane_estimator import (
-  ATC_PRE_LANE_MAX_DIST_M, freeway_prep_distance,
+  ATC_PRE_LANE_MAX_DIST_M, freeway_prep_distance, is_solid_lane_line,
   HybridLaneEstimator, LanePositionEstimate, atc_lane_change_unneeded, atc_prep_plan, ev4_late_atc_move, stock_fork_matches,
 )
 from openpilot.selfdrive.controls.lib.desire_lib.bus_lane import (
@@ -2262,20 +2262,22 @@ class DesireHelper:
       right_line_ok = self.right.lane_line_info_mod in (0, 5)
     else:
       # Hyundai lane color: 0 none, 1 white, 2 yellow, 3 blue. Only yellow blocks a lane change.
-      # On EV4 controlled-access highways at dusk/night, the camera frequently reads interior white dashed
-      # dividers as 20/25; when stock navi confirms an interior same-direction boundary, allow 20/25.
+      # On controlled-access highways at dusk/night, Hyundai/Kia/Genesis cameras frequently read
+      # interior white dashed dividers as 20/25. Keep city roads strictly guarded (yellow curbs/centerlines).
       controlled = self._controlled_access_road(carstate)
       nav_lane, nav_count = self._navi_lane_position(carstate)
-      ev4_left_dashed_interior = (
-        self.ev4_lane_checks and controlled and nav_count > 0 and nav_lane > 1 and
-        self.left.lane_line_info_raw in (20, 25)
+      left_dashed_interior = (
+        controlled and self.left.lane_line_info_raw in (20, 25) and (
+          (nav_count > 0 and nav_lane > 1) or
+          (nav_count == 0 and self.left.lane_available and self.left.edge_available)
+        )
       )
-      ev4_right_dashed_interior = (
-        self.ev4_lane_checks and self.right.lane_line_info_raw in (20, 25) and
-        (controlled or (nav_count > 0 and nav_lane < nav_count))
+      right_dashed_interior = (
+        self.right.lane_line_info_raw in (20, 25) and
+        (controlled or (self.ev4_lane_checks and nav_count > 0 and nav_lane < nav_count))
       )
-      left_line_ok = (self.left.lane_line_info_raw // 10 != 2 or ev4_left_dashed_interior) and not left_yellow
-      right_line_ok = (self.right.lane_line_info_raw // 10 != 2 or ev4_right_dashed_interior) and not right_yellow
+      left_line_ok = (self.left.lane_line_info_raw // 10 != 2 or left_dashed_interior) and not left_yellow
+      right_line_ok = (self.right.lane_line_info_raw // 10 != 2 or right_dashed_interior) and not right_yellow
     self.left.compute_lane_change_available(lane_line_info_lt_20=left_line_ok, ignore_bsd=ignore_bsd)
     self.right.compute_lane_change_available(lane_line_info_lt_20=right_line_ok, ignore_bsd=ignore_bsd)
 
@@ -2313,7 +2315,15 @@ class DesireHelper:
 
     controlled = self._controlled_access_road(carstate)
     left_raw = self.left.lane_line_info_raw
-    ev4_left_dusk = self.ev4_lane_checks and controlled and left_raw in (20, 25)
+    right_raw = self.right.lane_line_info_raw
+    left_solid = is_solid_lane_line(left_raw)
+    right_solid = is_solid_lane_line(right_raw)
+    # Yellow dashed (20/25) is never a highway median; tunnel/dusk white solid lines can also
+    # read as yellow solid (21) while vision clearly sees both an adjacent left lane and edge.
+    left_line_yellow = (
+      (left_raw // 10 == 2) and left_solid and
+      not (controlled and self.left.lane_available and self.left.edge_available)
+    )
     left_leads = list(getattr(radarState, "leadsLeft", ()) or ()) + list(getattr(radarState, "leadsLeft2", ()) or ())
     right_leads = list(getattr(radarState, "leadsRight", ()) or ()) + list(getattr(radarState, "leadsRight2", ()) or ())
 
@@ -2322,17 +2332,18 @@ class DesireHelper:
         navi_lane_count=nav_count,
         mapped_lane_count=getattr(carstate, "vehicleNaviMappedLaneCount", 0),
         external_lane_count=getattr(self, "_external_lane_count", 0),
+        controlled=controlled,
         lane_width_m=cur_lane_w,
         left_road_edge_m=left_edge_m,
         right_road_edge_m=right_edge_m,
         left_lane_available=bool(self.left.lane_available or self.left.edge_available),
         right_lane_available=bool(self.right.lane_available or self.right.edge_available),
-        left_line_yellow=(left_raw // 10 == 2) and not ev4_left_dusk,
+        left_line_yellow=left_line_yellow,
         left_line_blue=controlled and (left_raw // 10 == 3),
-        left_line_solid=(self.left.lane_line_info_mod not in (0, 5)),
-        right_line_solid=(self.right.lane_line_info_mod not in (0, 5)),
-        left_line_dashed=(left_raw in (10, 15, 30, 35)),
-        right_line_dashed=(self.right.lane_line_info_raw in (10, 15, 30, 35)),
+        left_line_solid=left_solid,
+        right_line_solid=right_solid,
+        left_line_dashed=(left_raw in (10, 15, 30, 35)) or (controlled and left_raw in (20, 25)),
+        right_line_dashed=(right_raw in (10, 15, 30, 35)) or (controlled and right_raw in (20, 25)),
         left_blindspot=bool(getattr(carstate, "leftBlindspot", False)),
         right_blindspot=bool(getattr(carstate, "rightBlindspot", False)),
         left_radar_leads=left_leads,
@@ -2726,7 +2737,14 @@ class DesireHelper:
     new_automatic_move = self.atc_pre_lane_move or (atc_lane_change_only and blinker_state == BLINKER_LEFT and pre_lane_enabled)
     atc_is_right_dir = blinker_state == BLINKER_RIGHT and (self.atc_pre_lane_move or self.atc_type in ('fork right', 'atc right'))
     atc_is_left_dir = self.atc_type in ('fork left', 'atc left') and pre_lane_enabled and atc_controlled
-    if atc_controlled and (self.ev4_lane_checks or atc_nav_count > 0):
+    atc_eff_lane, atc_eff_count = self._effective_highway_lane_position(carstate)
+    atc_confirmed_interior = (
+      atc_eff_count > 0 and (
+        (atc_is_right_dir and atc_eff_lane < atc_eff_count) or
+        (not atc_is_right_dir and atc_eff_lane > 1)
+      )
+    )
+    if atc_controlled and (self.ev4_lane_checks or atc_nav_count > 0 or atc_confirmed_interior):
       atc_allowed_dashed = (10, 15, 20, 25, 35) if atc_is_right_dir else (10, 15, 20, 25)
     elif atc_is_right_dir and ev4_right_interior:
       atc_allowed_dashed = (10, 15, 20, 25, 35)

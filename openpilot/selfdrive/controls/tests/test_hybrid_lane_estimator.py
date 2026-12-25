@@ -469,3 +469,171 @@ def test_city_signal_direction_and_candidate_use_effective_hybrid_position():
   sig = CityLaneSignal()
   assert sig.candidate(cs, side, 2, 10.0, 250.0, True, False, effective_lane=2, effective_count=4)
   assert not sig.candidate(cs, side, 2, 10.0, 250.0, True, False, effective_lane=4, effective_count=4)
+
+
+def test_highway_shoulder_compensation_and_solid_edge_anchoring():
+  # Rightmost lane of a 2-lane highway with ~2.8 m shoulder (re=4.6 m) and solid outer line -> 2/2, not 2/3.
+  est_r = HybridLaneEstimator()
+  pos_r = est_r.update(
+      controlled=True,
+      mapped_lane_count=0,
+      lane_width_m=3.45,
+      left_road_edge_m=6.4,
+      right_road_edge_m=4.6,
+      left_lane_available=True,
+      right_lane_available=True,
+      left_line_dashed=True,
+      right_line_solid=True,
+  )
+  assert (pos_r.current_lane, pos_r.total_lanes) == (2, 2)
+
+  # Rightmost lane of a 4-lane highway with map=4 and shoulder re=4.8 m -> 4/4, not 3/4.
+  est_r4 = HybridLaneEstimator()
+  pos_r4 = est_r4.update(
+      controlled=True,
+      mapped_lane_count=4,
+      lane_width_m=3.45,
+      left_road_edge_m=12.5,
+      right_road_edge_m=4.8,
+      left_lane_available=True,
+      right_lane_available=True,
+      left_line_dashed=True,
+      right_line_solid=True,
+  )
+  assert (pos_r4.current_lane, pos_r4.total_lanes) == (4, 4)
+
+  # Lane 2/4 with ~1.0 m left median clearance (le=6.9 m) -> 2/4, not 3/4.
+  est_l = HybridLaneEstimator()
+  pos_l = est_l.update(
+      controlled=True,
+      mapped_lane_count=4,
+      lane_width_m=3.45,
+      left_road_edge_m=6.9,
+      right_road_edge_m=9.5,
+      left_lane_available=True,
+      right_lane_available=True,
+      left_line_dashed=True,
+      right_line_dashed=True,
+  )
+  assert (pos_l.current_lane, pos_l.total_lanes) == (2, 4)
+
+  # Adjacent-lane truck at 5.2 m must only assert 1 right lane (does not inflate a 2-lane map to 3).
+  est_rad = HybridLaneEstimator()
+  wide_truck = SimpleNamespace(status=True, dRel=25.0, yRel=-5.2)
+  pos_rad = est_rad.update(
+      controlled=True,
+      mapped_lane_count=2,
+      lane_width_m=3.45,
+      left_road_edge_m=2.9,
+      right_road_edge_m=7.8,
+      left_lane_available=False,
+      right_lane_available=True,
+      left_line_solid=True,
+      right_line_dashed=True,
+      right_radar_leads=[wide_truck],
+  )
+  assert (pos_rad.current_lane, pos_rad.total_lanes) == (1, 2)
+
+
+def test_undecided_raw2_is_not_solid_and_non_ev4_highway_dusk_20_is_not_blocked():
+  from openpilot.selfdrive.controls.lib.desire_lib.lane_estimator import is_solid_lane_line
+
+  assert not is_solid_lane_line(0)
+  assert not is_solid_lane_line(2)
+  assert not is_solid_lane_line(6)
+  assert not is_solid_lane_line(10)
+  assert not is_solid_lane_line(20)
+  assert is_solid_lane_line(11)
+  assert is_solid_lane_line(21)
+  assert is_solid_lane_line(14)
+
+  # Non-EV4 (e.g. GV80) on highway with dusk-misread 20 on left/right:
+  # - _update_lane_position must NOT false-anchor lane 1
+  # - _process_sides (laneLineCheck == 0) must allow 20 on controlled highway interior, but still block in city.
+  h = DesireHelper(has_rear_bsm=True, fingerprint="GENESIS_GV80")
+  h.laneLineCheck = 0
+  h.left.lane_available = h.left.edge_available = True
+  h.right.lane_available = h.right.edge_available = True
+  h.left.update_lane_line_info(20)
+  h.right.update_lane_line_info(20)
+
+  md = SimpleNamespace(
+      laneLines=[SimpleNamespace(y=[-5.2]), SimpleNamespace(y=[-1.7]), SimpleNamespace(y=[1.7]), SimpleNamespace(y=[5.2])],
+      laneLineProbs=[1.0, 1.0, 1.0, 1.0],
+      roadEdges=[SimpleNamespace(y=[-6.4]), SimpleNamespace(y=[8.0])],
+  )
+  radar = SimpleNamespace(leadsLeft=[], leadsLeft2=[], leadsRight=[], leadsRight2=[])
+  cs_hwy = SimpleNamespace(
+      canValid=True, vEgo=28.0,
+      vehicleNaviControlledAccessRoad=True, naviMotorway=False, vehicleNaviCurveRoadAllowed=False,
+      vehicleNaviCurrentLane=0, vehicleNaviLaneCount=0, vehicleNaviMappedLaneCount=3,
+      leftBlindspot=False, rightBlindspot=False,
+  )
+  h._update_lane_position(cs_hwy, md, radar)
+  assert h.lane_position.current_lane == 2
+  assert h.lane_position.total_lanes == 3
+
+  # Highway tunnel dusk 21 with clear adjacent left lane+edge must NOT force lane 1.
+  h.left.update_lane_line_info(21)
+  h._update_lane_position(cs_hwy, md, radar)
+  assert h.lane_position.current_lane == 2
+
+  # City road: raw=2 (undecided) on both sides with both edges open must NOT gain solid +0.15 confidence boost.
+  h_city = DesireHelper(has_rear_bsm=True, fingerprint="GENESIS_GV80")
+  h_city.left.lane_available = h_city.left.edge_available = True
+  h_city.right.lane_available = h_city.right.edge_available = True
+  h_city.left.update_lane_line_info(2)
+  h_city.right.update_lane_line_info(2)
+  cs_city = SimpleNamespace(
+      canValid=True, vEgo=12.0,
+      vehicleNaviControlledAccessRoad=False, naviMotorway=False, vehicleNaviCurveRoadAllowed=False,
+      vehicleNaviCurrentLane=0, vehicleNaviLaneCount=0, vehicleNaviMappedLaneCount=0,
+      leftBlindspot=False, rightBlindspot=False,
+  )
+  h_city._update_lane_position(cs_city, md, radar)
+  assert h_city.lane_position.confidence == 0.65  # 0.35 + 0.30 (two edges), NO +0.15 solid bonus
+
+  # City road: real yellow solid centerline (21) still anchors lane 1 even when oncoming lane looks open.
+  h_city.left.update_lane_line_info(21)
+  h_city._update_lane_position(cs_city, md, radar)
+  assert h_city.lane_position.current_lane == 1
+  assert h_city.lane_position.confidence >= 0.75
+
+  # _process_sides (laneLineCheck == 0): non-EV4 highway 20/25 allowed on interior, city 20/25 blocked.
+  def _make_full_md():
+    return SimpleNamespace(
+      laneLines=[SimpleNamespace(y=[-5.4] * 33), SimpleNamespace(y=[-1.8] * 33),
+                 SimpleNamespace(y=[1.8] * 33), SimpleNamespace(y=[5.4] * 33)],
+      laneLineProbs=[1.0, 1.0, 1.0, 1.0],
+      roadEdges=[SimpleNamespace(y=[-8.0] * 33), SimpleNamespace(y=[8.0] * 33)],
+    )
+
+  def _make_full_cs(controlled: bool):
+    return SimpleNamespace(
+      canValid=True, vEgo=25.0,
+      vehicleNaviControlledAccessRoad=controlled, naviMotorway=False, vehicleNaviCurveRoadAllowed=False,
+      vehicleNaviCurrentLane=0, vehicleNaviLaneCount=0, vehicleNaviMappedLaneCount=3 if controlled else 0,
+      leftLaneLine=20, rightLaneLine=20,
+      leftBlindspot=False, rightBlindspot=False, leftBlindspotOnnx=False, rightBlindspotOnnx=False,
+      leftLongDist=0.0, rightLongDist=0.0, leftRearLongDist=0.0, rightRearLongDist=0.0,
+      leftRearLatDist=0.0, rightRearLatDist=0.0,
+      leftBlinker=False, rightBlinker=False,
+    )
+
+  full_radar = SimpleNamespace(
+    leadLeft=SimpleNamespace(status=False), leadRight=SimpleNamespace(status=False),
+    leadsLeft=[], leadsLeft2=[], leadsRight=[], leadsRight2=[],
+  )
+  h_hwy_side = DesireHelper(has_rear_bsm=True, fingerprint="GENESIS_GV80")
+  h_hwy_side.laneLineCheck = 0
+  for _ in range(15):
+    h_hwy_side._process_sides(_make_full_cs(True), _make_full_md(), full_radar)
+  assert h_hwy_side.lane_change_available_left
+  assert h_hwy_side.lane_change_available_right
+
+  h_city_side = DesireHelper(has_rear_bsm=True, fingerprint="GENESIS_GV80")
+  h_city_side.laneLineCheck = 0
+  for _ in range(15):
+    h_city_side._process_sides(_make_full_cs(False), _make_full_md(), full_radar)
+  assert not h_city_side.lane_change_available_left
+  assert not h_city_side.lane_change_available_right

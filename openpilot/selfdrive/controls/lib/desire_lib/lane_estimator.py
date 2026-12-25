@@ -25,6 +25,22 @@ ATC_PRE_LANE_MAX_SCALED_DIST_M = 3500.0
 ATC_PRE_LANE_MOVE_S = 10.0
 _PREP_TYPES = {1: 'turn left prepare', 2: 'turn right prepare', 3: 'fork left prepare', 4: 'fork right prepare'}
 
+# Korean controlled-access highway shoulders outside outer lane lines:
+# left median clearance (~0.9-1.1 m) and right shoulder (~2.2-3.0 m).
+HWY_LEFT_SHOULDER_M = 0.9
+HWY_RIGHT_SHOULDER_M = 1.8
+HWY_LEFT_SOLID_EDGE_MAX_M = 3.8
+HWY_RIGHT_SOLID_EDGE_MAX_M = 5.5
+
+
+def is_solid_lane_line(raw: int) -> bool:
+  """True only for confirmed solid/edge/barrier markings (excludes undecided raw=0/2/6 and dashed 0/5)."""
+  if raw <= 0:
+    return False
+  line_type = raw % 10
+  line_color = raw // 10
+  return line_type in (1, 3, 4, 8) or (line_color > 0 and line_type not in (0, 2, 5, 6))
+
 
 def freeway_prep_distance(lanes_needed: int, base_distance: float = ATC_PRE_LANE_MAX_DIST_M) -> float:
   """Distance reserved for lane preparation. This does not authorize a lane change."""
@@ -240,7 +256,11 @@ class HybridLaneEstimator:
         max_lat = lat
     if max_lat <= 0.0:
       return 0
-    return min(3, max(1, int(round(max_lat / lane_w))))
+    # Require a clear lateral margin before claiming >=2 lanes (prevents a wide adjacent-lane
+    # truck at ~5.2 m from expanding a 2-lane map into 3 lanes).
+    if max_lat < 1.75 * lane_w:
+      return 1
+    return min(3, max(2, int(round(max_lat / lane_w))))
 
   def update(
       self,
@@ -249,6 +269,7 @@ class HybridLaneEstimator:
       navi_lane_count: int = 0,
       mapped_lane_count: int = 0,
       external_lane_count: int = 0,
+      controlled: bool = False,
       lane_width_m: float = DEFAULT_LANE_W,
       left_road_edge_m: float = 0.0,
       right_road_edge_m: float = 0.0,
@@ -297,20 +318,42 @@ class HybridLaneEstimator:
     left_edge_valid = math.isfinite(left_road_edge_m) and 1.0 <= left_road_edge_m <= 22.0
     right_edge_valid = math.isfinite(right_road_edge_m) and 1.0 <= right_road_edge_m <= 22.0
 
-    raw_left_m = float(left_road_edge_m) if left_edge_valid else (0.5 * w if not left_lane_available else 1.5 * w)
-    if left_line_yellow:
+    radar_left = self._radar_min_lanes_on_side(left_radar_leads, is_left=True, lane_w=w)
+    radar_right = self._radar_min_lanes_on_side(right_radar_leads, is_left=False, lane_w=w)
+
+    # On controlled highways, solid outer markings plus a shoulder-width road edge (without side traffic)
+    # anchor lane 1 / last lane so the highway shoulder is not counted as an extra travel lane.
+    left_solid_anchored = (
+      controlled and left_line_solid and not left_line_blue and not left_blindspot and radar_left == 0 and
+      left_edge_valid and left_road_edge_m <= HWY_LEFT_SOLID_EDGE_MAX_M
+    )
+    right_solid_anchored = (
+      controlled and right_line_solid and not right_blindspot and radar_right == 0 and
+      right_edge_valid and right_road_edge_m <= HWY_RIGHT_SOLID_EDGE_MAX_M
+    )
+
+    if left_edge_valid:
+      raw_left_m = max(0.5 * w, float(left_road_edge_m) - (HWY_LEFT_SHOULDER_M if controlled else 0.0))
+    else:
+      raw_left_m = 0.5 * w if not left_lane_available else 1.5 * w
+    if left_line_yellow or left_solid_anchored:
       raw_left_m = 0.5 * w
     elif left_line_blue:
       raw_left_m = min(raw_left_m, 1.5 * w)
     elif not left_lane_available and left_line_solid and not left_blindspot:
       raw_left_m = min(raw_left_m, 0.6 * w)
 
-    raw_right_m = float(right_road_edge_m) if right_edge_valid else (0.5 * w if not right_lane_available else 1.5 * w)
-    if not right_lane_available and right_line_solid and not right_blindspot:
+    if right_edge_valid:
+      raw_right_m = max(0.5 * w, float(right_road_edge_m) - (HWY_RIGHT_SHOULDER_M if controlled else 0.0))
+    else:
+      raw_right_m = 0.5 * w if not right_lane_available else 1.5 * w
+    if right_solid_anchored:
+      raw_right_m = 0.5 * w
+    elif not right_lane_available and right_line_solid and not right_blindspot:
       raw_right_m = min(raw_right_m, 0.6 * w)
 
-    alpha_l = 0.45 if left_line_yellow or (not left_lane_available and not left_blindspot) else 0.18
-    alpha_r = 0.45 if (not right_lane_available and not right_blindspot) else 0.18
+    alpha_l = 0.45 if left_line_yellow or left_solid_anchored or (not left_lane_available and not left_blindspot) else 0.18
+    alpha_r = 0.45 if right_solid_anchored or (not right_lane_available and not right_blindspot) else 0.18
     self._ema_left_m = raw_left_m if self._ema_left_m is None else (alpha_l * raw_left_m + (1.0 - alpha_l) * self._ema_left_m)
     self._ema_right_m = raw_right_m if self._ema_right_m is None else (alpha_r * raw_right_m + (1.0 - alpha_r) * self._ema_right_m)
 
@@ -318,21 +361,19 @@ class HybridLaneEstimator:
     n_right = max(0, int(round((self._ema_right_m - 0.5 * w) / w)))
 
     # 레이더 옆차로 차량·BSD(측후방 경보)·명확한 점선으로 최소 차로 하한 계산
-    radar_left = self._radar_min_lanes_on_side(left_radar_leads, is_left=True, lane_w=w)
-    radar_right = self._radar_min_lanes_on_side(right_radar_leads, is_left=False, lane_w=w)
-    min_left_hard = 0 if left_line_yellow else max(
+    min_left_hard = 0 if (left_line_yellow or left_solid_anchored) else max(
         radar_left if left_lane_available else 0,
         1 if left_blindspot else 0,
         1 if (left_line_dashed and left_lane_available) else 0,
     )
-    min_right_hard = max(
+    min_right_hard = 0 if right_solid_anchored else max(
         radar_right if right_lane_available else 0,
         1 if right_blindspot else 0,
         1 if (right_line_dashed and right_lane_available) else 0,
     )
 
-    left_anchored = left_line_yellow or (not left_lane_available and min_left_hard == 0)
-    right_anchored = (not right_lane_available and min_right_hard == 0)
+    left_anchored = left_line_yellow or left_solid_anchored or (not left_lane_available and min_left_hard == 0)
+    right_anchored = right_solid_anchored or (not right_lane_available and min_right_hard == 0)
 
     if left_anchored:
       n_left = 0

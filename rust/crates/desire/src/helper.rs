@@ -1144,17 +1144,21 @@ impl DesireHelper {
             let line_allowed = if self.config.line_check >= 1 {
                 matches!(side.lane_line_info_mod, 0 | 5)
             } else {
-                side.lane_line_info_raw.div_euclid(10) != 2
-                    || self.ev4_enabled
-                        && matches!(side.lane_line_info_raw, 20 | 25)
-                        && input.ev4.as_ref().is_some_and(|r| {
-                            let known = input.car.can_valid && r.known();
-                            if index == 0 {
-                                r.controlled && known && r.lane > 1
-                            } else {
-                                r.controlled || known && r.lane < r.count
-                            }
-                        })
+                let controlled = input.lane_observation.controlled
+                    || input.ev4.as_ref().is_some_and(|r| r.controlled);
+                let (nav_known, nav_lane, nav_count) = input.ev4.as_ref().map_or((false, 0, 0), |r| {
+                    let known = input.car.can_valid && r.known();
+                    (known, if known { r.lane } else { 0 }, if known { r.count } else { 0 })
+                });
+                let dusk_dashed_interior = matches!(side.lane_line_info_raw, 20 | 25)
+                    && if index == 0 {
+                        controlled
+                            && (nav_known && nav_lane > 1
+                                || !nav_known && side.lane_available && side.edge_available)
+                    } else {
+                        controlled || self.ev4_enabled && nav_known && nav_lane < nav_count
+                    };
+                side.lane_line_info_raw.div_euclid(10) != 2 || dusk_dashed_interior
             };
             side.compute_available(line_allowed && !yellow[index], self.config.bsd < 0);
             side.update_triggers();
@@ -2121,6 +2125,10 @@ impl DesireHelper {
                 self.turn_direction = 0;
                 match self.lane_change_state {
                     State::Off => {
+                        let (eff_lane, eff_count) = self.effective_lane_position(input);
+                        let confirmed_interior = eff_count > 0
+                            && (blinker == 2 && eff_lane < eff_count
+                                || blinker == 1 && eff_lane > 1);
                         if let Some(side) = side.filter(|side| {
                             let non_ev4_pre_lane_retry = non_ev4_freeway_pre_move
                                 && atc_controlled
@@ -2132,7 +2140,9 @@ impl DesireHelper {
                                 && freeway_retry_dashed(
                                     side.lane_line_info_raw,
                                     blinker,
-                                    car.can_valid && input.ev4.as_ref().is_some_and(|r| r.known()),
+                                    car.can_valid
+                                        && (input.ev4.as_ref().is_some_and(|r| r.known())
+                                            || confirmed_interior),
                                 );
                             let new_request = !self.prev_desire_enabled
                                 || non_ev4_pre_lane_retry
@@ -6074,5 +6084,32 @@ mod domain3_parity_tests {
         }
         assert_eq!(helper.lane_change_state, State::PreLaneChange);
         assert!(!helper.auto_lane_change_enable);
+    }
+
+    #[test]
+    fn non_ev4_highway_dusk_20_is_allowed_while_city_20_stays_blocked() {
+        let run = |controlled: bool| {
+            let mut helper = DesireHelper::new(false, None).with_oem_bsm(true, false);
+            let cfg = || Config {
+                line_check: 0,
+                ..Config::default()
+            };
+            let mut now = 10.0;
+            for _ in 0..20 {
+                now += DT;
+                let mut input = open_road_input(now);
+                input.car.left_lane_line = 20;
+                input.car.right_lane_line = 20;
+                input.lane_observation.controlled = controlled;
+                input.ev4 = None;
+                helper.update(&input, cfg, |_| None).unwrap();
+            }
+            (
+                helper.lane_change_available_left,
+                helper.lane_change_available_right,
+            )
+        };
+        assert_eq!(run(true), (true, true));
+        assert_eq!(run(false), (false, false));
     }
 }

@@ -1,6 +1,22 @@
 use super::Road;
 use crate::{side::SideState, types::Input};
 
+// Korean controlled-access highway shoulders outside outer lane lines:
+// left median clearance (~0.9-1.1 m) and right shoulder (~2.2-3.0 m).
+const HWY_LEFT_SHOULDER_M: f64 = 0.9;
+const HWY_RIGHT_SHOULDER_M: f64 = 1.8;
+const HWY_LEFT_SOLID_EDGE_MAX_M: f64 = 3.8;
+const HWY_RIGHT_SOLID_EDGE_MAX_M: f64 = 5.5;
+
+pub(crate) fn is_solid_lane_line(raw: i32) -> bool {
+    if raw <= 0 {
+        return false;
+    }
+    let line_type = raw % 10;
+    let line_color = raw / 10;
+    matches!(line_type, 1 | 3 | 4 | 8) || (line_color > 0 && !matches!(line_type, 0 | 2 | 5 | 6))
+}
+
 #[derive(Default)]
 pub(crate) struct Position {
     edges: [Option<f64>; 2],
@@ -79,12 +95,19 @@ impl Position {
             return;
         }
         let left = sides[0].lane_line_info_raw;
-        let yellow = left / 10 == 2 && !(obs.ev4_controlled && matches!(left, 20 | 25));
+        let solid = sides.map(|s| is_solid_lane_line(s.lane_line_info_raw));
+        // Yellow dashed (20/25) is never a highway median; tunnel/dusk white solid lines can also
+        // read as yellow solid (21) while vision clearly sees both an adjacent left lane and edge.
+        let yellow = left / 10 == 2
+            && solid[0]
+            && !(obs.controlled && sides[0].lane_available && sides[0].edge_available);
         // Only a freeway bus lane bounds the left side.
         let blue = obs.controlled && left / 10 == 3;
         let blindspot = [input.car.left_blindspot, input.car.right_blindspot];
-        let solid = sides.map(|s| !matches!(s.lane_line_info_mod, 0 | 5));
-        let dashed = sides.map(|s| matches!(s.lane_line_info_raw, 10 | 15 | 30 | 35));
+        let dashed = sides.map(|s| {
+            matches!(s.lane_line_info_raw, 10 | 15 | 30 | 35)
+                || (obs.controlled && matches!(s.lane_line_info_raw, 20 | 25))
+        });
         let available = sides.map(|s| s.lane_available || s.edge_available);
         let mut counts = [0u8; 2];
         let mut minimum = [0u8; 2];
@@ -95,21 +118,55 @@ impl Position {
             let blue = s == 0 && blue;
             let edge = model.road_edges[s][0].abs();
             valid[s] = (1.0..=22.).contains(&edge);
+            // Require a clear lateral margin before claiming >=2 lanes (prevents a wide adjacent-lane
+            // truck at ~5.2 m from expanding a 2-lane map into 3 lanes).
+            let radar_lanes = if obs.radar_extent[s] > 0. {
+                if obs.radar_extent[s] < 1.75 * width {
+                    1
+                } else {
+                    (obs.radar_extent[s] / width)
+                        .round_ties_even()
+                        .clamp(2., 3.) as u8
+                }
+            } else {
+                0
+            };
+            let solid_edge_max = if s == 0 {
+                HWY_LEFT_SOLID_EDGE_MAX_M
+            } else {
+                HWY_RIGHT_SOLID_EDGE_MAX_M
+            };
+            let solid_anchored = obs.controlled
+                && solid[s]
+                && !blue
+                && !blindspot[s]
+                && radar_lanes == 0
+                && valid[s]
+                && edge <= solid_edge_max;
+            let shoulder = if obs.controlled {
+                if s == 0 {
+                    HWY_LEFT_SHOULDER_M
+                } else {
+                    HWY_RIGHT_SHOULDER_M
+                }
+            } else {
+                0.0
+            };
             let mut raw = if valid[s] {
-                edge
+                (edge - shoulder).max(0.5 * width)
             } else if available[s] {
                 1.5 * width
             } else {
                 0.5 * width
             };
-            if yellow {
+            if yellow || solid_anchored {
                 raw = 0.5 * width;
             } else if blue {
                 raw = raw.min(1.5 * width);
             } else if !available[s] && solid[s] && !blindspot[s] {
                 raw = raw.min(0.6 * width);
             }
-            let alpha = if yellow || !available[s] && !blindspot[s] {
+            let alpha = if yellow || solid_anchored || !available[s] && !blindspot[s] {
                 0.45
             } else {
                 0.18
@@ -117,17 +174,15 @@ impl Position {
             let ema = self.edges[s].map_or(raw, |v| alpha * raw + (1. - alpha) * v);
             self.edges[s] = Some(ema);
             // Radar, blind-spot and dashed-line evidence of a neighboring lane.
-            if !yellow {
-                if available[s] && obs.radar_extent[s] > 0. {
-                    minimum[s] = (obs.radar_extent[s] / width)
-                        .round_ties_even()
-                        .clamp(1., 3.) as u8;
+            if !yellow && !solid_anchored {
+                if available[s] && radar_lanes > 0 {
+                    minimum[s] = radar_lanes;
                 }
                 if blindspot[s] || dashed[s] && available[s] {
                     minimum[s] = minimum[s].max(1);
                 }
             }
-            closed[s] = yellow || !available[s] && minimum[s] == 0;
+            closed[s] = yellow || solid_anchored || !available[s] && minimum[s] == 0;
             if !closed[s] {
                 counts[s] = (((ema - 0.5 * width) / width).round_ties_even() as u8).max(minimum[s]);
                 if blue {
@@ -465,5 +520,81 @@ mod tests {
 
         let occluded = run(4, [1.8, 0.0], [false, true], [21, 10]);
         assert_eq!((occluded.lane, occluded.count), (1, 4));
+    }
+
+    #[test]
+    fn highway_shoulder_dusk_yellow_and_undecided_raw2_handling() {
+        assert!(!is_solid_lane_line(0));
+        assert!(!is_solid_lane_line(2));
+        assert!(!is_solid_lane_line(6));
+        assert!(!is_solid_lane_line(10));
+        assert!(!is_solid_lane_line(20));
+        assert!(is_solid_lane_line(11));
+        assert!(is_solid_lane_line(21));
+
+        // Highway right shoulder (4.6 m) with solid outer line -> 2/2, not 2/3.
+        let r2 = sensed(&Case {
+            edges: [6.4, 4.6],
+            lines: [10, 11],
+            ..Case::default()
+        });
+        assert_eq!((r2.lane, r2.count), (2, 2));
+
+        // 4-lane highway rightmost lane with map=4 and shoulder 4.8 m -> 4/4, not 3/4.
+        let r4 = sensed(&Case {
+            mapped: 4,
+            edges: [12.5, 4.8],
+            lines: [10, 11],
+            ..Case::default()
+        });
+        assert_eq!((r4.lane, r4.count), (4, 4));
+
+        // Lane 2/4 with ~1.0 m left median clearance (le=6.9 m) -> 2/4, not 3/4.
+        let l2 = sensed(&Case {
+            mapped: 4,
+            edges: [6.9, 9.5],
+            lines: [10, 10],
+            ..Case::default()
+        });
+        assert_eq!((l2.lane, l2.count), (2, 4));
+
+        // Non-EV4 highway dusk 20 on left/right -> interior lane 2/3, never false lane 1.
+        let dusk20 = sensed(&Case {
+            mapped: 3,
+            edges: [6.4, 8.0],
+            lines: [20, 20],
+            ..Case::default()
+        });
+        assert_eq!((dusk20.lane, dusk20.count), (2, 3));
+
+        // Radar adjacent-lane wide truck at 5.2 m only asserts 1 right lane (keeps map=2).
+        let mut input = Input::default();
+        input.model.road_edges = [vec![2.9; 33], vec![7.8; 33]];
+        let mut sides = [SideState::new("left"), SideState::new("right")];
+        sides[0].lane_available = false;
+        sides[0].update_line(11);
+        sides[1].lane_available = true;
+        sides[1].update_line(10);
+        let mut pos_rad = Position::default();
+        pos_rad.estimate(
+            &input,
+            [&sides[0], &sides[1]],
+            crate::types::LaneObservation {
+                mapped: 2,
+                controlled: true,
+                radar_extent: [0.0, 5.2],
+                ..Default::default()
+            },
+        );
+        assert_eq!((pos_rad.lane, pos_rad.count), (1, 2));
+
+        // City undecided raw=2 must not receive +15 solid confidence bonus.
+        let raw2 = sensed(&Case {
+            edges: [5.2, 5.2],
+            lines: [2, 2],
+            controlled: false,
+            ..Case::default()
+        });
+        assert_eq!(raw2.confidence, 65);
     }
 }
