@@ -30,8 +30,15 @@ impl CapturePolicy {
         }
     }
 }
-pub fn next_delay(wall: f64, cpu: f64) -> f64 {
-    0_f64.max(0.05 - wall).max(2. * cpu - wall)
+/// Never faster than the 20 Hz camera. `cpu_limited` also rests as long as the
+/// frame computed, which keeps the observer at half of one core.
+pub fn next_delay(wall: f64, cpu: f64, cpu_limited: bool) -> f64 {
+    let rest = 0_f64.max(0.05 - wall);
+    if cpu_limited {
+        rest.max(2. * cpu - wall)
+    } else {
+        rest
+    }
 }
 pub fn result_fresh(eof_ns: u64, now_ns: u64) -> bool {
     now_ns >= eof_ns && now_ns - eof_ns <= 200_000_000
@@ -180,7 +187,7 @@ mod tests {
         );
         assert!(!result_fresh(10, 9));
         assert!(result_fresh(10, 200_000_010));
-        assert_eq!(next_delay(0.01, 0.07), 0.13);
+        assert_eq!(next_delay(0.01, 0.07, true), 0.13);
     }
     #[test]
     fn cadence_counts_time_already_spent_preempted_and_never_catches_up() {
@@ -190,9 +197,19 @@ mod tests {
             (0.010, 0.005, 0.040),
             (0.200, 0.200, 0.200),
         ] {
-            assert!((next_delay(wall, cpu) - expected).abs() < 1e-12);
-            assert!(wall + next_delay(wall, cpu) + 1e-12 >= 0.05);
-            assert!(wall + next_delay(wall, cpu) + 1e-12 >= 2. * cpu);
+            assert!((next_delay(wall, cpu, true) - expected).abs() < 1e-12);
+            assert!(wall + next_delay(wall, cpu, true) + 1e-12 >= 0.05);
+            assert!(wall + next_delay(wall, cpu, true) + 1e-12 >= 2. * cpu);
+        }
+    }
+    #[test]
+    fn without_the_cpu_limit_only_the_camera_rate_paces_the_worker() {
+        for (wall, cpu, expected) in [
+            (0.031, 0.031, 0.019),
+            (0.050, 0.050, 0.0),
+            (0.080, 0.080, 0.0),
+        ] {
+            assert!((next_delay(wall, cpu, false) - expected).abs() < 1e-12);
         }
     }
 }

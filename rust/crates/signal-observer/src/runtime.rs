@@ -46,6 +46,10 @@ pub fn monotonic_ns() -> u64 {
     let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
 }
+/// Log evidence of a move between the big core and the little cores.
+pub(crate) fn placement_event(placement: &scheduling::Placement) -> Value {
+    json!({"cpu_core":placement.core(),"cpu_limited":placement.cpu_limited(),"control_permission":false})
+}
 fn cpu() -> f64 {
     let t = rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime);
     t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
@@ -99,9 +103,9 @@ fn run_classical_selected(
         Err(rustix::io::Errno::WOULDBLOCK) => return Ok(()),
         Err(e) => return Err(e.into()),
     }
-    scheduling::configure()?;
+    let mut placement = scheduling::Placement::new()?;
     openpilot_opencv_runtime::initialize(1)?;
-    scheduling::configure()?;
+    placement.apply()?;
     let fixture: Value =
         serde_json::from_str(include_str!("../../../upstream/signal-source.json"))?;
     let algorithm = fixture["files"]["tools/signal_analysis/signal_tracker.py"]["sha256"]
@@ -120,7 +124,7 @@ fn run_classical_selected(
     let start = now();
     event(
         "signalTrackingShadowLoaded",
-        json!({"mode":"tracking_observation","algorithm_sha256":algorithm,"runtime":"4.13.0","pid":std::process::id(),"max_hz":20,"target_cpu_duty":0.5,"stream":"road","reference_width":1344,"reference_height":760,"control_permission":false,"assist_transport":false,"daytime_comparison":true,"revalidated":true,"single_tracker":true,"verified_lamps":true,"native_observer":true}),
+        json!({"mode":"tracking_observation","algorithm_sha256":algorithm,"runtime":"4.13.0","pid":std::process::id(),"max_hz":20,"target_cpu_duty":if placement.cpu_limited() {0.5} else {1.0},"cpu_core":placement.core(),"stream":"road","reference_width":1344,"reference_height":760,"control_permission":false,"assist_transport":false,"daytime_comparison":true,"revalidated":true,"single_tracker":true,"verified_lamps":true,"native_observer":true}),
     )?;
     let mut count = 0;
     while !stop.load(Ordering::Relaxed)
@@ -131,6 +135,9 @@ fn run_classical_selected(
             .is_none_or(|limit| now() - start < limit.as_secs_f64())
         && config.frames.is_none_or(|limit| count < limit)
     {
+        if placement.update() {
+            event("signalPlacement", placement_event(&placement))?;
+        }
         if !client.is_connected() && !client.connect()? {
             tracker = Process::default();
             identity = session();
@@ -222,6 +229,7 @@ fn run_classical_selected(
         thread::sleep(Duration::from_secs_f64(worker::next_delay(
             now() - work_start,
             cpu() - cpu_start,
+            placement.cpu_limited(),
         )));
     }
     Ok(())

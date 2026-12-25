@@ -185,10 +185,10 @@ fn run_loaded<N: crate::neural_sequence::Network>(
         Err(rustix::io::Errno::WOULDBLOCK) => return Ok(()),
         Err(e) => return Err(e.into()),
     }
-    scheduling::configure()?;
+    let mut placement = scheduling::Placement::new()?;
     openpilot_opencv_runtime::initialize(1)?;
     let mut network = load()?;
-    scheduling::configure()?;
+    placement.apply()?;
     let fixture: Value =
         serde_json::from_str(include_str!("../../../upstream/signal-source.json"))?;
     let algorithm = fixture["files"]["tools/signal_analysis/neural_signal.py"]["sha256"]
@@ -205,7 +205,7 @@ fn run_loaded<N: crate::neural_sequence::Network>(
     let began = now();
     event(
         "signalNeuralShadowLoaded",
-        json!({"backend":backend,"algorithm_sha256":algorithm,"detector_sha256":assets["models"]["detector"]["sha256"],"classifier_sha256":assets["models"]["classifier"]["sha256"],"pid":std::process::id(),"control_permission":false,"assist_transport":false}),
+        json!({"backend":backend,"algorithm_sha256":algorithm,"detector_sha256":assets["models"]["detector"]["sha256"],"classifier_sha256":assets["models"]["classifier"]["sha256"],"pid":std::process::id(),"cpu_core":placement.core(),"control_permission":false,"assist_transport":false}),
     )?;
     let selected_mode = if config.directory == Path::new(DIRECTORY) {
         Some(mode())
@@ -225,6 +225,9 @@ fn run_loaded<N: crate::neural_sequence::Network>(
             .is_none_or(|limit| now() - began < limit.as_secs_f64())
         && config.frames.is_none_or(|limit| count < limit)
     {
+        if placement.update() {
+            event("signalPlacement", runtime::placement_event(&placement))?;
+        }
         if !client.is_connected() && !client.connect()? {
             sequence = Sequence::default();
             identity = session();
@@ -302,6 +305,7 @@ fn run_loaded<N: crate::neural_sequence::Network>(
         thread::sleep(Duration::from_secs_f64(worker::next_delay(
             now() - begin,
             cpu() - cpu_start,
+            placement.cpu_limited(),
         )));
     }
     Ok(())
