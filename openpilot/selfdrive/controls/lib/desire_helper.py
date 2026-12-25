@@ -2348,6 +2348,7 @@ class DesireHelper:
         right_blindspot=bool(getattr(carstate, "rightBlindspot", False)),
         left_radar_leads=left_leads,
         right_radar_leads=right_leads,
+        v_ego=float(getattr(carstate, "vEgo", 0.0)),
     )
 
   def _get_selected_side(self, blinker_state: int) -> SideState:
