@@ -54,10 +54,16 @@ CLUSTER_ENCODER_SOFTWARE = 3
 CLUSTER_HUD_PARAM = "ClusterHud"
 CLUSTER_HUD_DEBUG_PARAM = "ClusterHudDebug"
 CLUSTER_BRIGHTNESS_PARAM = "ClusterHudBrightness"
+CLUSTER_BRIGHTNESS_SOURCE_PARAM = "ClusterHudBrightnessSource"
+CLUSTER_VEHICLE_BRIGHTNESS_SCALE_PARAM = "ClusterHudVehicleBrightnessScale"
+CLUSTER_AUTO_BRIGHTNESS_MIN_PARAM = "ClusterHudAutoBrightnessMin"
+CLUSTER_AUTO_BRIGHTNESS_MAX_PARAM = "ClusterHudAutoBrightnessMax"
 CLUSTER_ORIENTATION_PARAM = "ClusterHudOrientation"
 CLUSTER_ENCODER_PARAM = "ClusterHudEncoder"
 CLUSTER_HUD_MIRROR_PARAM = "ClusterHudMirror"
 CLUSTER_THEME_PARAM = "ClusterHudTheme"
+CLUSTER_DAY_START_PARAM = "ClusterHudDayStart"
+CLUSTER_NIGHT_START_PARAM = "ClusterHudNightStart"
 CLUSTER_RADAR_INFO_PARAM = "ClusterHudRadarInfo"
 CLUSTER_RADAR_DISPLAY_PARAM = "ClusterHudRadarDisplay"
 CLUSTER_RADAR_SOURCE_COLOR_PARAM = "ClusterHudRadarSourceColor"
@@ -83,7 +89,10 @@ CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT = 4
 CLUSTER_SCREEN_MODE_TRIP_REPORT = 5
 CLUSTER_SCREEN_MODE_NAVI = 6
 CLUSTER_SCREEN_MODE_NAV_MODEL = 7
+CLUSTER_SCREEN_MODE_SURROUND = 8
+CLUSTER_SCREEN_MODE_SURROUND_LEGACY = 9
 CLUSTER_SCREEN_MODE_PARAM = "ClusterHudScreenMode"
+CLUSTER_SURROUND_FPS_PARAM = "ClusterHudSurroundFps"
 CLUSTER_RADAR_INFO_NONE = 0
 CLUSTER_RADAR_INFO_VEHICLE_SPEED = 1
 CLUSTER_RADAR_INFO_VEHICLE_SPEED_DISTANCE = 2
@@ -94,8 +103,8 @@ CLUSTER_RADAR_DISPLAY_DETAIL = 1
 CLUSTER_RADAR_SOURCE_COLOR_DEFAULT = 0
 CLUSTER_RADAR_SOURCE_COLOR_BY_SOURCE = 1
 SHOW_PLOT_MODE_PARAM = "ShowPlotMode"
-AUTO_DARK_START_HOUR = 18
-AUTO_LIGHT_START_HOUR = 6
+DEFAULT_DAY_START = 7 * 60 + 30
+DEFAULT_NIGHT_START = 16 * 60 + 50
 H264_AUTO_BITRATE_REFERENCE_FPS = 30
 H264_AUTO_BITRATE_REFERENCE_BPS = 7_000_000
 H264_AUTO_BITRATE_MIN_BPS = 1_000_000
@@ -168,7 +177,6 @@ DARK_CLUSTER_THEME = ClusterTheme(
     model_vehicle=(108, 122, 138),
     default_vehicle=(84, 96, 110),
 )
-
 
 def normalize_cluster_theme_mode(value: object) -> str:
     if isinstance(value, str):
@@ -300,6 +308,12 @@ def cluster_camera_view_is_road_camera(mode: object) -> bool:
     )
 
 
+def cluster_live_usb_fps(screen_mode, camera_view_mode, egpu_active: bool, surround_fps: int = 30) -> int:
+    if normalize_cluster_screen_mode(screen_mode) == CLUSTER_SCREEN_MODE_SURROUND and not cluster_camera_view_is_road_camera(camera_view_mode):
+        return min(60, max(5, surround_fps)) if surround_fps > 0 else 30
+    return 5 if egpu_active else 10
+
+
 def cluster_camera_view_prefers_wide(mode: object, speed_kph: float, currently_wide: bool) -> bool:
     normalized = normalize_cluster_camera_view_mode(mode)
     if normalized == CLUSTER_CAMERA_VIEW_MODE_WIDE_CAMERA:
@@ -394,6 +408,7 @@ def normalize_cluster_screen_mode(value: object) -> int:
             "navi": CLUSTER_SCREEN_MODE_NAVI,
             "navigation": CLUSTER_SCREEN_MODE_NAVI,
             "nav-model": CLUSTER_SCREEN_MODE_NAV_MODEL,
+            "surround": CLUSTER_SCREEN_MODE_SURROUND,
         }
         if normalized in aliases:
             return aliases[normalized]
@@ -405,6 +420,8 @@ def normalize_cluster_screen_mode(value: object) -> int:
         mode = int(value)
     except (TypeError, ValueError):
         return CLUSTER_SCREEN_MODE_DEFAULT
+    if mode == CLUSTER_SCREEN_MODE_SURROUND_LEGACY:
+        return CLUSTER_SCREEN_MODE_SURROUND
     if mode in (
         CLUSTER_SCREEN_MODE_FULLSCREEN_3D,
         CLUSTER_SCREEN_MODE_DEFAULT,
@@ -415,6 +432,7 @@ def normalize_cluster_screen_mode(value: object) -> int:
         CLUSTER_SCREEN_MODE_TRIP_REPORT,
         CLUSTER_SCREEN_MODE_NAVI,
         CLUSTER_SCREEN_MODE_NAV_MODEL,
+        CLUSTER_SCREEN_MODE_SURROUND,
     ):
         return mode
     return CLUSTER_SCREEN_MODE_DEFAULT
@@ -500,17 +518,28 @@ def normalize_cluster_radar_source_color_mode(value: object) -> int:
     return CLUSTER_RADAR_SOURCE_COLOR_DEFAULT
 
 
+def scheduled_theme_mode(day_start: int = DEFAULT_DAY_START, night_start: int = DEFAULT_NIGHT_START,
+                         now: float | None = None) -> str:
+    local = time.localtime(now) if now is not None else time.localtime()
+    minute = local.tm_hour * 60 + local.tm_min
+    from cluster_platform import native_platform
+    lib = native_platform()
+    if lib is not None:
+        return "light" if lib.cluster_light_day_v1(day_start, night_start, minute) else "dark"
+    if day_start == night_start:
+        day_start, night_start = DEFAULT_DAY_START, DEFAULT_NIGHT_START
+    if day_start < night_start:
+        light = day_start <= minute < night_start
+    else:
+        light = minute >= day_start or minute < night_start
+    return "light" if light else "dark"
+
+
 def current_cluster_theme(mode: object = "auto", now: float | None = None) -> ClusterTheme:
     normalized = normalize_cluster_theme_mode(mode)
-    if normalized == "dark":
-        return DARK_CLUSTER_THEME
-    if normalized == "light":
-        return LIGHT_CLUSTER_THEME
-
-    local_hour = time.localtime(now).tm_hour if now is not None else time.localtime().tm_hour
-    if local_hour >= AUTO_DARK_START_HOUR or local_hour < AUTO_LIGHT_START_HOUR:
-        return DARK_CLUSTER_THEME
-    return LIGHT_CLUSTER_THEME
+    if normalized == "auto":
+        normalized = scheduled_theme_mode(now=now)
+    return DARK_CLUSTER_THEME if normalized == "dark" else LIGHT_CLUSTER_THEME
 
 
 BG = LIGHT_CLUSTER_THEME.bg
@@ -527,6 +556,8 @@ YELLOW = (218, 202, 37)
 GREEN = (20, 188, 104)
 AMBER = (244, 172, 54)
 RED = (222, 72, 64)
+GLASS_DOME_BODY = (58, 65, 72)   # #3A4148 — 글래스 돔 세단 차체 (가느다란 어두운 테두리)
+GLASS_DOME_GLASS = (11, 15, 20)  # #0B0F14 — 글래스 돔 세단 유리 (약간 푸른 기운)
 PURPLE = (156, 92, 255)
 VEHICLE_NAVI = (199, 125, 255)
 EGO = (32, 89, 179)

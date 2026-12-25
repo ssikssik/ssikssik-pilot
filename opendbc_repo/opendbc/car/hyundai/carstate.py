@@ -16,6 +16,7 @@ from opendbc.car.hyundai.casper_scc import CasperSccMonitor
 from opendbc.car.hyundai.navi_speedcam import KIND_BOX, SpeedcamPolicy
 from opendbc.car.hyundai.navi_fork import LEGACY_FORK, ForkReceiver
 from opendbc.car.hyundai.navi_turn import NaviTurn
+from opendbc.car.hyundai.stock_can import DISPLAY_RECEIVERS, StockCan
 from opendbc.car.hyundai.section_average import SectionAverage
 from opendbc.car.hyundai.steering_touch import HyundaiSteeringTouch
 from opendbc.car.hyundai.ev4_rear_objects import Ev4RearObjects
@@ -350,6 +351,7 @@ NUMERIC_TO_TZ = {
 class CarState(CarStateBase):
   def __init__(self, CP):
     super().__init__(CP)
+    self.stock_can: StockCan | None = None
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
 
     self.cruise_buttons: deque = deque([Buttons.NONE] * PREV_BUTTON_SAMPLES, maxlen=PREV_BUTTON_SAMPLES)
@@ -1189,9 +1191,21 @@ class CarState(CarStateBase):
     self.roundabout_hold_enabled = self.op_params.get_bool("RoundaboutLaneChangeHold")
     self.tunnel_hold_enabled = self.op_params.get_bool("TunnelLaneChangeHold")
     self.enable_corner_radar = self.op_params.get_int("EnableCornerRadar")
+    if getattr(self, "stock_can", None) is not None:
+      self._refresh_stock_display()
     self._read_vehicle_navi_curve_params()
     self._read_speedcam_params()
     return changed
+
+  def _refresh_stock_display(self):
+    panel = self._read_op_int("ClusterHud", 0)
+    enabled = panel in (1, 2)
+    if enabled:
+      try:
+        enabled = self.op_params.get("ExternalHudEnabled") not in (False, b"0", "0")
+      except Exception:
+        enabled = False
+    self.stock_can.configure(enabled, panel == 1 and self._read_op_int("ClusterHudScreenMode", 0) in (8, 9))
 
   def _read_op_int(self, key, default):
     try:
@@ -4477,6 +4491,8 @@ class CarState(CarStateBase):
 
     self.paddle_button_prev = paddle_button
 
+    if self.stock_can is not None and self.stock_can.enabled:
+      self.stock_can.publish(now, ret)
     return ret
 
   def get_can_parsers_canfd(self, CP):
@@ -4567,6 +4583,11 @@ class CarState(CarStateBase):
     }
     if self is not None:
       self.gv80_radar = None
+      receiver = DISPLAY_RECEIVERS.get(CP.carFingerprint)
+      if receiver is not None:
+        self.stock_can = receiver(parsers[Bus.pt], parsers[Bus.cam], parsers[Bus.alt])
+        if isinstance(self, CarState):  # Standalone parser tools may only supply a namespace.
+          self._refresh_stock_display()
     if (self is not None and CP.carFingerprint == CAR.GENESIS_GV80 and
         CP.extFlags & _HEF.CORNER_RADAR_OBJECTS_241 and self.op_params.get_int("EnableCornerRadar") in (1, 2)):
       from opendbc.car.hyundai.gv80_radar import Gv80CornerRadar

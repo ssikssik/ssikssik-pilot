@@ -462,7 +462,7 @@ driving screen also shows adjacent-lane objects separately from control leads. M
 and other receivers retain their behavior. A marker does not mean braking-target selection
 or Toyota corner-radar support. See the [display conditions](radar.md).
 
-USB external HUD output is fixed at **10 FPS**; while the eGPU is active, rendering, encoding, and USB output switch to **5 FPS**. Changes to eGPU activity apply automatically; changing the H.264 encoder rate restarts the HUD. `ClusterNaviMapFps` remains a separate setting for Android map input.
+For a USB panel, **3D Surround (screen 8)** targets 30 FPS by default. Set `ClusterHudSurroundFps` to 5–60 FPS. Higher rates may increase load. The old 15 FPS value migrates to 30 once. Later choices persist. The HUD reopens briefly when changing the H.264 frame rate. Other layouts use 10 FPS, or 5 FPS with an active external GPU. Android map input uses `ClusterNaviMapFps` separately.
 
 Onroad, the main UI uses CPU 6 and the external HUD uses CPU 7 with low-priority normal scheduling (nice 19). Offroad, both return to CPUs 0–3 so CPUs 4–7 can enter power save; always-on debug output follows the same rule. FPS selection, CPU selection, and realtime priority settings have been removed, and previously stored values are ignored. Actual refresh rates may fall below the output cap under load.
 
@@ -486,7 +486,12 @@ C4 hides the large-screen TPMS, device status, tire trajectory and C3X Lite opti
 
 `ShowModelView` (Driving Screen Layout) selects the C4 view: `0` camera + lanes/path, `1` camera only, `2` lanes/path on a black background, or `3` hide both. Lane/path graphics include lead-vehicle markers. It applies at every brightness setting, including automatic and 100%, with no additional wait after entering driving mode. Changes while driving appear within about five seconds without rebooting. Speed, alerts, and driver status stay visible; camera capture, driving decisions, and vehicle control are unchanged. This setting does not apply to C3/C3X. While an external HUD is connected, `ShowCameraWithCluster=0` hides both the on-device camera and lane/path graphics regardless of this choice.
 
-`ClusterHudBrightness=0` follows camera exposure automatically; values `1` through `100` select fixed brightness. `ClusterHudOrientation` supports only `0` (0 degrees) and `2` (180 degrees); values `1` and `3` are ignored. The running TURZX process checks both stored settings every 100 ms. Brightness applies live; a managed H.264 orientation change automatically restarts the HUD and applies it through the capture-compatible stream setup.
+**Brightness** · Set `ClusterHudBrightness` to 1–100 for a fixed level or 0 for automatic brightness. Choose the device screen (0) or vehicle light sensor (1) in `ClusterHudBrightnessSource`. The device screen is the fallback when sensor data is missing.
+
+- Set the automatic lower and upper limits with `ClusterHudAutoBrightnessMin` and `ClusterHudAutoBrightnessMax`.
+- `ClusterHudVehicleBrightnessScale` affects only the vehicle sensor. A 120% scale changes 50% to 60%, subject to the ceiling.
+
+`ClusterHudOrientation` supports only `0` (0 degrees) and `2` (180 degrees); values `1` and `3` are ignored. The running TURZX process checks both stored settings every 100 ms. Brightness applies live; a managed H.264 orientation change automatically restarts the HUD and applies it through the capture-compatible stream setup.
 
 `ClusterHudPanelLayout=0` places the driving view selected by `ClusterHudCameraViewMode` on the left and the information panel selected by the screen, debug, and navigation state on the right. `1` swaps them, placing information on the left and the driving view on the right. The running HUD applies the setting within about one second without a restart. Modes without two side regions, such as the full-screen graph and full-screen navigation, are unchanged. `ClusterHudDebug` forces always-on output and optional debug UI or navigation input; any resulting debug or navigation information panel follows the selected layout.
 
@@ -494,7 +499,7 @@ While the external HUD is connected over USB, `ShowCameraWithCluster=0` switches
 
 The final `ClusterHudScreenMode` layout is:
 
-On `thftgr/carrot-wip-cluster`, onroad P selects the parking screen and R selects the reverse reference screen ahead of the selected mode. P shows the clock, tyre pressures, trip statistics and available battery level; R shows a steering-based guide and blind-spot state. Other gears and offroad restore the existing `carrot-wip` display. The driving layout and device-screen sleep behavior are unchanged.
+While onroad, P opens the parking screen and R opens the reverse reference view. Other gears restore the selected layout.
 
 P/R car images follow the detected supported vehicle, falling back to EV6. Reverse lines use illustrative EV6 geometry; they are not rear-camera video or obstacle detection. Create `/data/ev6_park_screen_off` or `/data/ev6_reverse_screen_off` to disable only that screen. `/data/ev6_weather_off` disables parking weather queries. Weather uses the last position rounded to approximately 1 km for Open-Meteo and caches results for up to one hour.
 
@@ -507,6 +512,7 @@ P/R car images follow the detected supported vehicle, falling back to EV6. Rever
 - `5` always shows the driving report.
 - `6` shows external navigation fullscreen.
 - `7` keeps the driving view on the left and the grayscale Nav model map on the right. It preserves the camera/3D view, speed, steering information and alerts while reusing the shared map image. Missing route, GPS, or map data produces a black image or waiting message. The display refreshes at most twice per second; this setting does not select the driving model.
+- `8` Surround shows nearby traffic, lane and fork guidance, indicator and brake lights, blind spots and lead departure when signals are available. Lane numbers and paths are visual aids only. The K8 Hybrid PE has dedicated driving, parking and reverse artwork.
 
 `ClusterHudScreenMode=5` shows a live driving report in the information panel. In default screen mode (`0`), the same report is shown automatically while no live navigation is being received, and the navigation panel returns when reception starts. The report background, cards, outlines, primary text, secondary text, and unavailable-value colors follow the active `ClusterHudTheme`, including Auto, Dark, and Light modes. Its large card summarizes driving time, distance, average and maximum speed, the automated-driving ratio, maximum acceleration/deceleration, and hard acceleration/braking/corner counts. The small card presents CPU load, temperature, memory, and disk use as a 2×2 set of circular gauges. Its lower target plots the stored device pitch (P) vertically and yaw (Y) horizontally relative to the calibrated center while retaining the numeric angles. The driving area retains the branch, network address, and frame-rate status; the core-usage text is omitted when it would overlap the report. In road-camera view, detected vehicles are enclosed by transparent rounded frames whose border retains the existing detection color; ungrouped radar detections use smaller transparent rounded markers in their source color. Vehicle frames use one lightweight outline, and frames that would be partially projected at the screen edge or stretched by a noisy radar heading are omitted.
 
@@ -514,7 +520,7 @@ The external HUD follows the device `LanguageSetting` and updates driving-report
 
 The enlarged driving-mode text beside the speed display has no background or border and remains above the final speed digit. Its text is green for Efficiency, orange for Safety, white for Normal, and red for High Speed. The gear badge also has a transparent center, retaining only its letter and outline. The upper-left steering/LFA, Wi-Fi, and clock row keeps extra outer and inter-icon spacing, and the speed-limit sign is offset slightly left.
 
-`ClusterHudTheme=1` (Dark) renders the normal HUD's empty background in the same pure black used behind maps and while navigation is disconnected. Auto (`0`) uses the same dark palette from 18:00 to 06:00. The road, gauges, and regular information panels retain distinct dark shades for separation and readability.
+**Theme** · `ClusterHudTheme` selects local time (0), dark (1), light (2), or vehicle light sensor (3). Day starts at 07:30 (`ClusterHudDayStart`) and night at 16:50 (`ClusterHudNightStart`) by default. Equal times restore the default schedule. Sensor mode waits for a stable change for two seconds and falls back to the schedule if the signal is lost.
 
 On Hyundai/Kia CAN-FD hybrids, the external HUD's green `EV` indicator is enabled only when ECAN `0xFA` and `0x230` are both present with DLC32. It decodes the four-bit hybrid power-flow mode in `0x230` and shows `EV` for the observed motor/regen modes 1, 2, and 6. The normal HUD shows it between vehicle speed and cruise-set speed; full navigation intentionally omits it. The indicator remains hidden for other mode values and when the capability or sample is missing, invalid, or stale.
 

@@ -79,6 +79,12 @@ def write_catalog(root, payload):
 
 
 class WikiSettingsGeneratorTest(unittest.TestCase):
+  def test_hud_clock_time_uses_local_hours_and_minutes(self):
+    raw = dict(param("ClusterHudDayStart", default=450), display_unit="clockTime")
+    self.assertEqual(GENERATOR._format_value(raw, 450, "ko"), "`07:30`")
+    self.assertEqual(GENERATOR._format_value(raw, 1010, "en"), "`16:50`")
+    self.assertEqual(raw["default"], 450)
+
   def test_scaled_seconds_keep_raw_setting_values(self):
     raw = dict(param("Delay", default=30), display_unit="timeSec", display_decimals=2)
     self.assertEqual(GENERATOR._format_value(raw, raw["default"], "ko"), "`0.30s`")

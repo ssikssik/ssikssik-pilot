@@ -25,7 +25,7 @@ SETTINGS_PATH = Path(__file__).resolve().parents[3] / "ssikssik_settings.json"
 PARAMS_KEYS_PATH = Path(__file__).resolve().parents[4] / "common" / "params_keys.h"
 
 # Mirrors SETTING_DISPLAY_UNIT_TYPES / SETTING_CONTROL_KINDS in setting.js.
-KNOWN_DISPLAY_UNITS = {"raw", "speedKph", "speedSelected", "distanceM", "distanceCm", "timeSec", "timeMs", "timeMin", "percent", "degree", "acceleration"}
+KNOWN_DISPLAY_UNITS = {"raw", "speedKph", "speedSelected", "distanceM", "distanceCm", "timeSec", "timeMs", "timeMin", "clockTime", "percent", "degree", "acceleration"}
 KNOWN_CONTROL_KINDS = {"toggle", "segmented", "select", "slider"}
 KNOWN_RISK_LEVELS = {"high", "medium"}
 
@@ -1208,6 +1208,14 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
   brightness = by_name["ClusterHudBrightness"]
   assert (brightness["min"], brightness["max"], brightness["default"]) == (0, 100, 0)
   assert "live_update" not in brightness
+  scale = by_name["ClusterHudVehicleBrightnessScale"]
+  assert (scale["min"], scale["max"], scale["default"], scale["unit"], scale["display_unit"]) == (10, 200, 100, 1, "percent")
+  assert '{"ClusterHudVehicleBrightnessScale", {PERSISTENT, INT, "100"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+  for key, default in (("ClusterHudAutoBrightnessMin", 1), ("ClusterHudAutoBrightnessMax", 100)):
+    limit = by_name[key]
+    assert (limit["min"], limit["max"], limit["default"], limit["unit"]) == (1, 100, default, 1)
+    assert limit["display_unit"] == "percent"
+    assert f'{{"{key}", {{PERSISTENT, INT, "{default}"}}}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
 
   orientation = by_name["ClusterHudOrientation"]
   assert (orientation["min"], orientation["max"], orientation["default"]) == (0, 3, 0)
@@ -1228,7 +1236,7 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
   ]
   assert panel_layout["options"]["zh"] == ["左侧驾驶 / 右侧信息", "左侧信息 / 右侧驾驶"]
   screen_mode = by_name["ClusterHudScreenMode"]
-  assert (screen_mode["min"], screen_mode["max"], screen_mode["default"]) == (-1, 7, 0)
+  assert (screen_mode["min"], screen_mode["max"], screen_mode["default"]) == (-1, 8, 0)
   assert screen_mode["descr"].startswith("-1: 3D 전체화면\n0: 기본(내비/주행 리포트)")
   assert screen_mode["edescr"].startswith("-1: 3D fullscreen\n0: Default (navigation/driving report)")
   assert screen_mode["cdescr"].startswith("-1: 3D全屏\n0: 默认(导航/驾驶报告)")
@@ -1237,14 +1245,19 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
   hud = next(group for group in display["groups"] if group["id"] == "DISP_HUD")
   basic = next(group for group in hud["groups"] if group["id"] == "HUD_BASIC")
   screen = next(group for group in hud["groups"] if group["id"] == "HUD_SCREEN")
-  assert basic["params"][:3] == [
+  assert basic["params"][:7] == [
     "ClusterHud",
     "ClusterHudBrightness",
+    "ClusterHudBrightnessSource",
+    "ClusterHudVehicleBrightnessScale",
+    "ClusterHudAutoBrightnessMin",
+    "ClusterHudAutoBrightnessMax",
     "ClusterHudOrientation",
   ]
   assert screen["params"] == [
     "ClusterHudEncoder",
     "ClusterHudScreenMode",
+    "ClusterHudSurroundFps",
     "ClusterHudPanelLayout",
     "ClusterHudCameraViewMode",
     "ShowCameraWithCluster",

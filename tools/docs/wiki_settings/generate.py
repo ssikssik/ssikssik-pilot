@@ -80,6 +80,7 @@ DISPLAY_UNITS = {
   "timeSec": "s",
   "timeMs": "ms",
   "timeMin": "min",
+  "clockTime": "HH:mm",
   "percent": "%",
   "degree": "°",
   "acceleration": "m/s²",
@@ -507,6 +508,8 @@ def _format_value(raw: dict[str, Any], value: Any, locale: str) -> str:
       int_index = int(index)
       if 0 <= int_index < len(labels):
         return f"{labels[int_index]} (`{value}`)"
+  if raw.get("display_unit") == "clockTime" and isinstance(value, int):
+    return f"`{value // 60:02d}:{value % 60:02d}`"
   unit = DISPLAY_UNITS.get(raw.get("display_unit", "raw"), "")
   if decimals := raw.get("display_decimals"):
     value = f"{value / 10**decimals:.{decimals}f}"

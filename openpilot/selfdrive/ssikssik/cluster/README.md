@@ -303,7 +303,8 @@ hardware path.
 `--usb-h264-align 16` deliberately tests macroblock-aligned output such as
 1920x464. When `--fps` is omitted, non-live H264 USB runs use
 `--usb-h264-fps 30` as the render cap. Device live USB output fixes rendering,
-encoding and the TURZX controller to 10 FPS, or 5 FPS while eGPU is active.
+encoding and the TURZX controller to `ClusterHudSurroundFps` (5–60, default 30) in 3D Surround (8). Other layouts use 10 FPS, or 5 FPS with an active eGPU.
+Manager moves an existing 15 FPS setting to 30 once. Subsequent selections, including 15, persist across restarts.
 Diagnostic non-live runs still accept explicit FPS overrides. H264 chunks are no-ACK by
 default like JPEG frame uploads; use
 `--usb-h264-wait-ack` for strict response diagnostics, or
@@ -318,6 +319,59 @@ the SPS summary should show `display=462x1920` rather than only the coded
 If the hardware SPS summary shows `vui=0`, `timing=0`, or `timing=?`, the
 default patch rebuilds SPS VUI timing and bitstream restriction info to match
 the selected H264 FPS and the libx264-style no-reorder DPB metadata.
+
+On ARM64 Linux, Surround sends nearby sedan geometry to a Rust batch renderer.
+The mesh and colors come from the same Python model. The helper transforms the
+vertices and emits ordered quads using the active raylib context. If the module
+or its versioned symbol is unavailable, the Python renderer draws the sedan.
+The device uses the bundled library and needs no Rust installation.
+
+The ARM64 road helper builds triangle strips for model lane lines and road
+edges in the 3D driving view. Calculations use doubles up to the final pair
+of raylib Vector3 vertices. The renderer reuses the packed buffer across
+frames. Camera overlays retain the Python geometry. Missing libraries,
+unsupported inputs or a full output buffer select the Python path for that
+line. The same library packs the tapered path on screen 8. If the stock
+navigation overlay needs to read its edges, it keeps double precision in
+Python.
+
+On screen 8, `native/surround.rs` is compiled into the same road library.
+Each renderer owns one state buffer. The lane hint, stationary line snapshot
+decision and turn/hazard animation clock advance together with the tapered
+path, or once without vertices when the path is cached or computed in Python.
+While stopped the renderer can reuse a snapshot if the visible layout is
+unchanged and both meshes are still present. Traffic and the path remain live.
+These values only affect the display. The GPU shader still draws the lights.
+An older library without the frame ABI keeps the Python filters.
+
+Screen 8 uses a separate ARM64 effects library for the ground, soft vehicle
+shadows, K8 lamps and reflected light. Python owns the colors, K8 body lamp timing
+and the raylib batch state. Rust transforms cached artwork and emits the
+triangles in the original blend order. The renderer falls back to Python
+if the library or its callbacks are unavailable. These helpers only affect
+display output.
+
+To rebuild from the cluster directory with Rust 1.100.1 and rustup
+on a Linux development host, use the following commands.
+
+```sh
+cd native
+rustup target add aarch64-unknown-linux-gnu
+host=$(rustc -vV | sed -n 's/^host: //p')
+linker="$(rustc --print sysroot)/lib/rustlib/$host/bin/rust-lld"
+rustc --target aarch64-unknown-linux-gnu --edition=2021 --crate-type=cdylib \
+  -C panic=abort -C opt-level=3 -C linker-flavor=ld.lld -C linker="$linker" \
+  -C strip=symbols sedan.rs -o libcluster_sedan_aarch64.so
+rustc --target aarch64-unknown-linux-gnu --edition=2021 --crate-type=cdylib \
+  -C panic=abort -C opt-level=3 -C linker-flavor=ld.lld -C linker="$linker" \
+  -C lto=fat -C codegen-units=1 -C strip=symbols road.rs -o libcluster_road_aarch64.so
+rustc --target aarch64-unknown-linux-gnu --edition=2021 --crate-type=cdylib \
+  -C panic=abort -C opt-level=3 -C linker-flavor=ld.lld -C linker="$linker" \
+  -C lto=fat -C codegen-units=1 -C strip=symbols effects.rs -o libcluster_effects_aarch64.so
+rustc --target aarch64-unknown-linux-gnu --edition=2021 --crate-type=cdylib \
+  -C panic=abort -C opt-level=3 -C lto=fat -C codegen-units=1 -C strip=symbols \
+  -C linker=aarch64-linux-gnu-gcc platform.rs -o libcluster_platform_aarch64.so
+```
 
 For route replay against a saved device route, run:
 
@@ -394,7 +448,7 @@ Keep `--usb-h264-input-format nv12` for native hardware testing. Direct RGB
 USERPTR diagnostics were removed after measured device tests showed corrupted
 output across direct and hidden 32-bit RGB variants.
 
-Manager autostart uses 10 FPS, or 5 FPS while eGPU is active. Device live USB
+Manager autostart uses the live USB layout rates above. Device live USB
 output ignores legacy FPS settings and environment overrides. The live loop
 checks eGPU activity each second; JPEG/PNG update in place, while H264 restarts
 to keep encoder timing, SPS timing and automatic bitrate consistent.
@@ -422,13 +476,34 @@ worker also explicitly selects `SCHED_OTHER` before `ls-remote`/`fetch`.
 Native H.264 callback output is queued as complete access units. The bounded
 queue retains the latest codec config, keyframe, and frame without waiting for
 USB; stale access units are dropped and reported instead of failing the run.
-When `--usb-brightness` is omitted, USB launches follow `ClusterHudBrightness`:
-`0` auto follows live `wideRoadCameraState.exposureValPercent` after samples are
-available, falling back to `deviceState.screenBrightnessPercent`; `1` through
-`100` are fixed brightness percentages. `ClusterHudOrientation` supports `0`
-(0 degrees) and `2` (180 degrees); values `1` and `3` are ignored. The existing
-web settings UI stores both Params without a custom slider path. The running
-HUD checks the stored brightness and orientation every 100 ms. Brightness
+When `--usb-brightness` is omitted, `ClusterHudBrightness=0` uses
+`ClusterHudBrightnessSource` (0 device screen, 1 vehicle light sensor).
+Both sources respect `ClusterHudAutoBrightnessMin`
+(default 1%) and `ClusterHudAutoBrightnessMax` (default 100%). The maximum
+wins if the limits cross. Live output starts at 30% within these limits and
+retains the last brightness within the limits during a device data gap.
+An offroad shutdown can still set brightness to zero. Fixed brightness
+values 1–100 and CLI overrides bypass the automatic limits.
+
+The K8 HEV PE display profile reads the 8-byte LIGHT_SENSOR message on
+bus 0. Levels from 256 to 500 map to 30–100% using a square-root curve.
+Higher valid samples saturate at 100%. A 0.8 s filter and a two-point
+deadband reduce USB updates. `ClusterHudVehicleBrightnessScale` (10–200%,
+default 100%) multiplies the filtered target before rounding and applying
+the automatic limits. The HUD reloads the scale every 100 ms while using
+the sensor. After 500 ms without a valid sample, the HUD falls back to
+`deviceState.screenBrightnessPercent`. Scaling never applies to fallback
+values or the day/night signal.
+
+`ClusterHudTheme` selects schedule (0), dark (1), light (2) or the vehicle
+sensor (3). The sensor follows IS_DARK after a stable change for two seconds,
+falling back to the schedule. `ClusterHudDayStart` and `ClusterHudNightStart`
+store minutes past local midnight. The default schedule is light from 07:30
+until 16:50. Equal times use the default schedule. Overnight ranges are valid.
+
+`ClusterHudOrientation` supports `0` (0 degrees) and `2` (180 degrees).
+Values `1` and `3` are ignored. The running HUD checks the stored
+brightness, automatic limits and orientation every 100 ms. Brightness
 applies without restarting. A managed H.264 orientation change exits cleanly
 and autorun relaunches immediately. The new stream uses the captured
 `10, 111, 112, 13, 14, 52, 102, 15, 17` setup sequence, including the selected
@@ -541,7 +616,7 @@ the drive, lavender `vNAVI` appears in the same status slot instead. This
 availability status never follows `activeCarrot`, because vehicle-CAN speed
 candidates also change that control state. The center clock, EV indicator, and
 fuel/DEF gauges are unchanged.
-Device live USB output uses the fixed 10/5 FPS policy described above. Desktop
+Device live USB output uses the layout-specific rate described above. Desktop
 and non-live diagnostic runs retain explicit `--fps`; without it non-live H264
 uses `--usb-h264-fps`. These diagnostic overrides do not change device live USB output.
 
@@ -777,3 +852,26 @@ reusable plane textures rather than expanding to RGBA.
 USB frame upload runs in no-ACK mode by default because some TURZX panels accept
 image data but never return a frame-upload response. Use `--usb-wait-frame-ack`
 only when testing a panel/driver combination known to reply after each frame.
+
+## Screen 8 on the Python manager branch
+
+The display ports the monitor behavior from ssikK8-rust at 84df8ab43,
+4bee63e65 and 7743e1e1c. The Python adapters and Rust drawing kernels are
+based on the corresponding 785917027 integration. The stock display receiver
+uses the signals from 41a9ce8d1. The manager, USB output and compositor stay
+on the host branch. No alternate driving runtime is installed.
+
+- Add a verified CAN mapping in the Hyundai stock_can.py DISPLAY_RECEIVERS table.
+  The display borrows already decoded values. Optional messages do not become
+  requirements for vehicle control. Disabling the HUD detaches the observers.
+- CarState 180 and 181 remain the existing ATC fields. Fields 182–186 are for
+  display only. Do not feed the displayed fork or lane estimate back into ATC.
+- K8 HEV PE uses a driving mesh plus pre-rendered parking and reverse views.
+  Gear changes reuse the selected texture. Other cars keep their own mappings.
+- native/platform.rs contains the Rust light filter, schedule, brightness and
+  USB presence check. After attachment the Python USB driver confirms the
+  product with a fresh libusb context. An early kernel event gets a 300 ms retry.
+  A missing native library leaves the Python path available.
+- The bundled libraries are ARM64 Linux builds. From native/ use the commands
+  above to rebuild. Run rustc --edition=2021 --test platform.rs and the resulting
+  test executable for the sensor and simulated attach/detach tests.

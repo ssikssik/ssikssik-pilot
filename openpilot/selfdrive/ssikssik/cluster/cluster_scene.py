@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import math
+import struct
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from statistics import median
 
-from cluster_vehicle_models import ego_model_name
+import cluster_road
+from cluster_vehicle_models import K8_DRIVING_EGO_SCALE, K8_EGO_SCALE, SURROUND_OBJECT_SIZES, ego_model_name
 
 from cluster_config import (
     AMBER,
@@ -27,6 +29,8 @@ from cluster_config import (
     PATH_LANE_CHANGE_CURVE_START_M,
     PATH_START_M,
     GREEN,
+    GLASS_DOME_BODY,
+    GLASS_DOME_GLASS,
     RED,
     ROAD_CURVE_M_PER_M2,
     ROAD_FAR_M,
@@ -132,7 +136,9 @@ MODEL_LINE_STRIP_GROUP_CACHE_LIMIT = 48
 MODEL_LINE_STRIP_GROUP_CACHE_GRID_M = 0.5
 MODEL_LINE_STRIP_GROUP_CACHE_POINT_GRID_M = 0.05
 MODEL_LINE_STRIP_GROUP_CACHE_COLOR: Color = (0, 0, 0, 0)
-MODEL_LINE_RENDER_POINT_KEY_CACHE_LIMIT = 256
+# Identity caches only help while consecutive frames reuse the same model
+# objects. Holding older snapshots also pins their point arrays and strips.
+MODEL_LINE_RENDER_POINT_KEY_CACHE_LIMIT = 32
 MODEL_LINE_RENDER_POINT_LIMIT = 0
 LANE_OFFSET_STRIP_CACHE_LIMIT = 64
 LANE_OFFSET_STRIP_CACHE_OFFSET_GRID = 0.01
@@ -163,8 +169,8 @@ ROAD_EDGE_BODY_OFFSET_M = 0.055
 ROAD_EDGE_CREST_OFFSET_M = -0.045
 ROAD_EDGE_BACKING_COLOR = LIGHT_CLUSTER_THEME.road_edge_backing
 ROAD_EDGE_MODEL_POINT_LIMIT = 0
-STYLE_MESH_STRIP_GROUP_CACHE_LIMIT = 128
-MERGED_MESH_STRIP_CACHE_LIMIT = 128
+STYLE_MESH_STRIP_GROUP_CACHE_LIMIT = 32
+MERGED_MESH_STRIP_CACHE_LIMIT = 24
 PATH_SHADOW_LAYER_M = 0.024
 PATH_UNCERTAINTY_LAYER_M = PATH_HEIGHT_M + 0.002
 PATH_BODY_LAYER_M = PATH_HEIGHT_M + 0.046
@@ -208,12 +214,44 @@ class CameraSpec:
     fovy_deg: float
 
 
+SURROUND_DRIVING_CAMERA = CameraSpec(Vec3(0.0, -9.3, 6.2), Vec3(0.0, 10.0, 0.0), 34.0)
+
+
+@dataclass(frozen=True, slots=True)
+class PackedSide:
+    """One side of a native triangle strip. Only CPU readers need individual points."""
+    vertices: bytes
+    offset: int
+
+    def __len__(self) -> int:
+        return len(self.vertices) // cluster_road.PAIR_BYTES
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return tuple(self[i] for i in range(*index.indices(len(self))))
+        if index < 0:
+            index += len(self)
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        return Vec3(*struct.unpack_from("=fff", self.vertices, index * cluster_road.PAIR_BYTES + self.offset))
+
+
+StripSide = tuple[Vec3, ...] | PackedSide
+
+
 @dataclass(frozen=True, slots=True)
 class MeshStrip:
-    left: tuple[Vec3, ...]
-    right: tuple[Vec3, ...]
+    left: StripSide
+    right: StripSide
     color: Color
     x_offset_m: float = 0.0
+
+    @property
+    def packed_vertices(self) -> bytes | None:
+        if (isinstance(self.left, PackedSide) and isinstance(self.right, PackedSide)
+                and self.left.vertices is self.right.vertices and self.left.offset == 0 and self.right.offset == 12):
+            return self.left.vertices
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,6 +282,8 @@ class VehicleBox:
     annotate: bool = False
     model_key: int = -1  # Radar track id (stable surrounding model choice)
     model_name: str = "cybertruck"
+    road_aligned: bool = False
+    object_kind: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,6 +320,7 @@ ModelLineStripCacheKey = tuple[
     float,
     float,
     str,
+    bool,
     bool,
     ModelLineStripGeometrySpecs,
 ]
@@ -320,10 +361,10 @@ _STYLE_MESH_STRIP_GROUP_CACHE: OrderedDict[
     tuple[MeshStripGroups, MeshStripGroups],
 ] = OrderedDict()
 MergedMeshStripCacheKey = tuple[tuple[int, int], ...]
-MergedMeshStripRefs = tuple[tuple[tuple[Vec3, ...], tuple[Vec3, ...]], ...]
+MergedMeshStripRefs = tuple[tuple[StripSide, StripSide], ...]
 _MERGED_MESH_STRIP_CACHE: OrderedDict[
     MergedMeshStripCacheKey,
-    tuple[MergedMeshStripRefs, tuple[Vec3, ...], tuple[Vec3, ...]],
+    tuple[MergedMeshStripRefs, StripSide, StripSide],
 ] = OrderedDict()
 
 
@@ -338,6 +379,8 @@ class ClusterScene:
     planned_path: tuple[MeshStrip, ...]
     radar_points: tuple[RadarPointMarker, ...]
     vehicles: tuple[VehicleBox, ...]
+    fork_path: bool = False
+    maneuver_path: tuple[MeshStrip, ...] = ()
 
 
 def vec3_with_x_offset(vec: Vec3, x_offset_m: float) -> Vec3:
@@ -348,6 +391,12 @@ def vehicle_box_with_x_offset(vehicle: VehicleBox, x_offset_m: float) -> Vehicle
     if abs(x_offset_m) <= 0.0001:
         return vehicle
     return replace(vehicle, center=vec3_with_x_offset(vehicle.center, x_offset_m))
+
+
+def vehicle_box_with_road_heading(vehicle: VehicleBox, heading_rad: float) -> VehicleBox:
+    forward_x, forward_y = math.sin(heading_rad), math.cos(heading_rad)
+    return replace(vehicle, forward_x=forward_x, forward_y=forward_y, right_x=forward_y, right_y=-forward_x,
+                   road_aligned=True)
 
 
 def rgba(color: tuple[int, int, int], alpha: int = 255) -> Color:
@@ -427,10 +476,11 @@ def render_relative_forward_m_from_scene(forward_m: float, longitudinal_scale: f
     return scene_data_relative_forward_m(forward_m) / scale
 
 
-def detected_vehicle_scene_forward_m(vehicle: DetectedVehicle, state: ClusterUiState) -> float:
+def detected_vehicle_scene_forward_m(vehicle: DetectedVehicle, state: ClusterUiState, surround: bool = False) -> float:
     forward_m = render_scene_forward_m(vehicle.longitudinal_m, state)
     if vehicle.longitudinal_m > 0.0 and (vehicle.primary or vehicle.cut_in):
-        forward_m += VEHICLE_LENGTH_M * 0.5
+        length = SURROUND_OBJECT_SIZES[vehicle.object_kind][1] if surround and vehicle.object_kind in SURROUND_OBJECT_SIZES else VEHICLE_LENGTH_M
+        forward_m += length * 0.5
     return forward_m
 
 
@@ -492,6 +542,57 @@ def model_line_lateral_at_forward(
             return previous.lateral_m + (point.lateral_m - previous.lateral_m) * amount + lateral_shift_m
         previous = point
     return None
+
+
+def surround_vehicle_heading(
+    vehicle: VehicleBox, state: ClusterUiState, longitudinal_scale: float,
+) -> VehicleBox:
+    """Align the car with a chord spanning its wheelbase in the rendered lane."""
+    if (not vehicle.source or vehicle.source == "carState" or vehicle.cut_in
+            or vehicle.longitudinal_m is None or vehicle.longitudinal_m <= 0.0
+            or vehicle.forward_y <= 0.0
+            or (vehicle.absolute_speed_kph is not None and vehicle.absolute_speed_kph < 0.0)):
+        return vehicle
+
+    forward_m = render_relative_forward_m_from_scene(vehicle.center.y, longitudinal_scale)
+    lane_width_m = clamp(state.lane_width_m or DEFAULT_LANE_WIDTH_M, 2.4, 4.6)
+    half_wheelbase_m = vehicle.length_m * 0.30 / longitudinal_scale
+    nearby_lines: list[tuple[float, float]] = []
+    for marking in state.lanes:
+        points = marking.model_points
+        if not marking.visible or len(points) < 2 or not points[0].forward_m <= forward_m <= points[-1].forward_m:
+            continue
+        near_m = max(points[0].forward_m, forward_m - half_wheelbase_m)
+        far_m = min(points[-1].forward_m, forward_m + half_wheelbase_m)
+        if far_m - near_m < 2.0:
+            continue
+        lane_x = model_line_lateral_at_forward(points, forward_m, marking.model_lateral_shift_m)
+        near_x = model_line_lateral_at_forward(points, near_m)
+        far_x = model_line_lateral_at_forward(points, far_m)
+        if lane_x is None or near_x is None or far_x is None or not all(map(math.isfinite, (lane_x, near_x, far_x))):
+            continue
+        offset = lane_x - vehicle.center.x
+        if abs(offset) < lane_width_m:
+            slope = (far_x - near_x) / ((far_m - near_m) * longitudinal_scale)
+            nearby_lines.append((offset, slope))
+
+    if not nearby_lines:
+        return vehicle
+
+    left = max((line for line in nearby_lines if line[0] <= 0.0), default=None)
+    right = min((line for line in nearby_lines if line[0] >= 0.0), default=None)
+    if left is not None and right is not None and right[0] - left[0] > 0.01:
+        fraction = -left[0] / (right[0] - left[0])
+        lane_heading = math.atan(left[1] + (right[1] - left[1]) * fraction)
+        weight = 1.0
+    else:
+        offset, slope = min(nearby_lines, key=lambda line: abs(line[0]))
+        lane_heading = math.atan(slope)
+        # When only one lane boundary is nearby, gradually trust it less farther from it.
+        weight = clamp(2.0 * (1.0 - abs(offset) / lane_width_m), 0.0, 1.0)
+
+    heading = math.atan2(vehicle.forward_x, vehicle.forward_y)
+    return vehicle_box_with_road_heading(vehicle, heading + (lane_heading - heading) * weight)
 
 
 def strip_between_model_lines(
@@ -1060,6 +1161,34 @@ def cached_or_merged_mesh_strip(strips: tuple[MeshStrip, ...]) -> MeshStrip | No
             )
         _MERGED_MESH_STRIP_CACHE.pop(key, None)
 
+    sides = _merge_strip_sides(strips)
+    if sides is None:
+        return None
+    merged_left, merged_right = sides
+    _MERGED_MESH_STRIP_CACHE[key] = (
+        tuple((strip.left, strip.right) for strip in strips),
+        merged_left,
+        merged_right,
+    )
+    while len(_MERGED_MESH_STRIP_CACHE) > MERGED_MESH_STRIP_CACHE_LIMIT:
+        _MERGED_MESH_STRIP_CACHE.popitem(last=False)
+    return MeshStrip(merged_left, merged_right, first.color, first.x_offset_m)
+
+
+def _merge_strip_sides(strips: tuple[MeshStrip, ...]) -> tuple[StripSide, StripSide] | None:
+    # Copy whole native buffers, with the same two degenerate pairs as below.
+    parts: list[bytes] = []
+    for strip in strips:
+        vertices = strip.packed_vertices
+        if not vertices:
+            break
+        if parts:
+            parts.append(parts[-1][-12:] * 2 + vertices[:12] * 2)
+        parts.append(vertices)
+    else:
+        packed = b"".join(parts)
+        return PackedSide(packed, 0), PackedSide(packed, 12)
+
     left_group: list[Vec3] = []
     right_group: list[Vec3] = []
     for strip in strips:
@@ -1079,22 +1208,7 @@ def cached_or_merged_mesh_strip(strips: tuple[MeshStrip, ...]) -> MeshStrip | No
     if len(left_group) < 2 or len(right_group) < 2:
         return None
 
-    merged_left = tuple(left_group)
-    merged_right = tuple(right_group)
-    _MERGED_MESH_STRIP_CACHE[key] = (
-        tuple((strip.left, strip.right) for strip in strips),
-        merged_left,
-        merged_right,
-    )
-    merged = MeshStrip(
-        left=merged_left,
-        right=merged_right,
-        color=first.color,
-        x_offset_m=first.x_offset_m,
-    )
-    while len(_MERGED_MESH_STRIP_CACHE) > MERGED_MESH_STRIP_CACHE_LIMIT:
-        _MERGED_MESH_STRIP_CACHE.popitem(last=False)
-    return merged
+    return tuple(left_group), tuple(right_group)
 
 
 def merge_mesh_strips_by_style(strips: Iterable[MeshStrip]) -> tuple[MeshStrip, ...]:
@@ -1211,6 +1325,8 @@ def cached_model_line_strip_groups(
     longitudinal_scale: float = 1.0,
     profile_add: ProfileAdd | None = None,
     profile_prefix: str = "scene.model_line",
+    *,
+    packed: bool = False,
 ) -> ModelLineStripGroups:
     scale = max(0.001, float(longitudinal_scale))
     cache_start_m = model_line_cache_start_m(start_m)
@@ -1226,6 +1342,7 @@ def cached_model_line_strip_groups(
         scale,
         style,
         extend_before_model,
+        packed,
         geometry_specs,
     )
     cached = _MODEL_LINE_STRIP_GROUP_CACHE.get(key)
@@ -1236,6 +1353,27 @@ def cached_model_line_strip_groups(
 
     profile_scene_add_elapsed(profile_add, f"{profile_prefix}.miss", 0.0)
     profile_stage = profile_scene_start(profile_add)
+    native = cluster_road.model_strips(
+        render_points, geometry_specs, cache_start_m, cache_end_m, scale, EGO_FORWARD_M,
+        DRIVE_VIEW_REAR_VISIBLE_M, 0. if style == "solid" else LANE_DASH_LENGTH_M, LANE_DASH_GAP_M, extend_before_model,
+    ) if packed else None
+    if native is not None:
+        groups = tuple(
+            (MeshStrip(PackedSide(data, 0), PackedSide(data, 12), MODEL_LINE_STRIP_GROUP_CACHE_COLOR),) if data else ()
+            for data in native
+        )
+        profile_scene_add(profile_add, f"{profile_prefix}.rust", profile_stage)
+    else:
+        groups = _reference_model_line_groups(render_points, cache_start_m, cache_end_m, scale, extend_before_model,
+                                              geometry_specs, style, profile_stage, profile_add, profile_prefix)
+    _MODEL_LINE_STRIP_GROUP_CACHE[key] = groups
+    while len(_MODEL_LINE_STRIP_GROUP_CACHE) > MODEL_LINE_STRIP_GROUP_CACHE_LIMIT:
+        _MODEL_LINE_STRIP_GROUP_CACHE.popitem(last=False)
+    return groups
+
+
+def _reference_model_line_groups(render_points, cache_start_m, cache_end_m, scale, extend_before_model,
+                                 geometry_specs, style, profile_stage, profile_add, profile_prefix) -> ModelLineStripGroups:
     centerline = model_line_centerline(
         render_points,
         cache_start_m,
@@ -1259,9 +1397,6 @@ def cached_model_line_strip_groups(
         )
         profile_scene_add(profile_add, f"{profile_prefix}.strips", profile_stage)
 
-    _MODEL_LINE_STRIP_GROUP_CACHE[key] = groups
-    while len(_MODEL_LINE_STRIP_GROUP_CACHE) > MODEL_LINE_STRIP_GROUP_CACHE_LIMIT:
-        _MODEL_LINE_STRIP_GROUP_CACHE.popitem(last=False)
     return groups
 
 
@@ -1418,6 +1553,8 @@ def model_line_strip_groups(
     longitudinal_scale: float = 1.0,
     profile_add: ProfileAdd | None = None,
     profile_prefix: str = "scene.model_line",
+    *,
+    packed: bool = False,
 ) -> ModelLineStripGroups:
     groups = cached_model_line_strip_groups(
         model_points,
@@ -1429,6 +1566,7 @@ def model_line_strip_groups(
         longitudinal_scale,
         profile_add,
         profile_prefix,
+        packed=packed,
     )
     if groups is None:
         return None
@@ -1560,6 +1698,39 @@ def model_path_centerline(
             for point in model_points
         ]
     return tuple(points) if len(points) >= 2 else ()
+
+
+def surround_path_strips(
+    state: ClusterUiState,
+    lane_width_m: float,
+    blockers: tuple[PathBlocker, ...],
+    theme: ClusterTheme,
+    frame: cluster_road.SurroundFrame | None = None,
+) -> tuple[MeshStrip, ...]:
+    points = tuple(point for point in model_path_centerline(state, lane_width_m, blockers)
+                   if point.y <= PATH_START_M + 20.0)
+    if len(points) < 2 or points[-1].y <= points[0].y:
+        return ()
+    color = theme.path_body if state.lfa_active else (148, 150, 153, 120)
+    width_m, taper_factor = 1.35, 0.78
+    # The route accent reads the center back from the edges. Keep its double
+    # precision, including near the thresholds used to stop at a boundary.
+    if not cluster_camera_view_is_road_camera(state.camera_view_mode) and not state.stock_route_can_follow_path:
+        data = cluster_road.tapered_path(points, width_m, taper_factor, frame)
+        if data is not None:
+            return (MeshStrip(PackedSide(data, 0), PackedSide(data, 12), color),)
+    strip = strip_from_centerline(points, width_m, color)
+    span = points[-1].y - points[0].y
+
+    def taper(edge: tuple[Vec3, ...]) -> tuple[Vec3, ...]:
+        result = []
+        for point, center in zip(edge, points, strict=True):
+            width = 1.0 - taper_factor * (center.y - points[0].y) / span
+            result.append(Vec3(center.x + (point.x - center.x) * width,
+                               center.y + (point.y - center.y) * width, point.z))
+        return tuple(result)
+
+    return (replace(strip, left=taper(strip.left), right=taper(strip.right)),)
 
 
 def planned_path_strips(
@@ -1936,6 +2107,7 @@ def merged_radar_point(points: list[RadarPoint], state: ClusterUiState) -> Radar
     first = points[0]
     label = first.label if len(points) == 1 else f"{first.label}+{len(points) - 1}"
     source = first.source if all(point.source == first.source for point in points) else "merged"
+    kinds = {point.object_kind for point in points if point.object_kind}
     return RadarPoint(
         label=label,
         longitudinal_m=average_float(point.longitudinal_m for point in points),
@@ -1951,6 +2123,7 @@ def merged_radar_point(points: list[RadarPoint], state: ClusterUiState) -> Radar
         in_my_lane=max_optional_int(point.in_my_lane for point in points),
         motion_consistent=merged_radar_motion_consistent(point.motion_consistent for point in points),
         promotion_held=any(point.promotion_held for point in points),
+        object_kind=next(iter(kinds)) if len(kinds) == 1 else "",
     )
 
 
@@ -2040,13 +2213,13 @@ def radar_point_hidden_by_vehicle_box(
     return any(radar_points_same_vehicle(point, vehicle_point) for vehicle_point in vehicle_points)
 
 
-def radar_vehicle_points(state: ClusterUiState, lane_width_m: float) -> tuple[RadarPoint, ...]:
+def radar_vehicle_points(state: ClusterUiState, lane_width_m: float, surround: bool = False) -> tuple[RadarPoint, ...]:
     selected: list[RadarPoint] = []
     candidates = sorted(
         (
             point
             for point in state.radar_points
-            if radar_point_is_vehicle_candidate(point, state, lane_width_m)
+            if radar_point_is_vehicle_candidate(point, state, lane_width_m, surround)
         ),
         key=lambda point: radar_point_display_priority(point, state),
     )
@@ -2085,6 +2258,7 @@ def detected_vehicles_with_merged_radar(
             replace(
                 vehicle,
                 source=f"{vehicle.source}{RADAR_MERGED_SOURCE_TAG}{point.label}",
+                object_kind=matching_display_kind(vehicle, point),
                 relative_speed_mps=point.relative_speed_mps
                 if point.relative_speed_mps is not None
                 else vehicle.relative_speed_mps,
@@ -2194,10 +2368,19 @@ def vehicle_source_is_radar_track(source: str) -> bool:
     return source in ("radarPoint", "liveTracks", "cornerRadar") or RADAR_MERGED_SOURCE_TAG in source
 
 
+def matching_display_kind(base, other):
+    if not other.object_kind:
+        return base.object_kind
+    if abs(base.longitudinal_m - other.longitudinal_m) > 1.5 or abs(base.lateral_m - other.lateral_m) > 1.:
+        return base.object_kind
+    return other.object_kind if not base.object_kind or base.object_kind == other.object_kind else ""
+
+
 def merge_detected_vehicle_for_display(base: DetectedVehicle, other: DetectedVehicle) -> DetectedVehicle:
     return replace(
         base,
         source=merged_detected_vehicle_source(base.source, other.source),
+        object_kind=matching_display_kind(base, other),
         probability=max(base.probability, other.probability),
         relative_speed_mps=base.relative_speed_mps if base.relative_speed_mps is not None else other.relative_speed_mps,
         absolute_speed_kph=base.absolute_speed_kph if base.absolute_speed_kph is not None else other.absolute_speed_kph,
@@ -2311,6 +2494,7 @@ def radar_vehicle_box(
     lane_width_m: float,
     theme: ClusterTheme = LIGHT_CLUSTER_THEME,
     lateral_speed_offset_mps: float = 0.0,
+    surround: bool = False,
 ) -> VehicleBox:
     confidence = radar_vehicle_confidence(point)
     alpha = int(92 + 163 * confidence)
@@ -2324,10 +2508,12 @@ def radar_vehicle_box(
     center_x_m = radar_point_scene_x_m(point, state, lane_width_m, forward_m)
     right_x, right_y, forward_x, forward_y = radar_point_vehicle_heading(point, state, lateral_speed_offset_mps)
     if point.source == "cornerRadar" and state.surround_view_active:
-        center_x_m += forward_x * VEHICLE_LENGTH_M * 0.5
-        forward_m += forward_y * VEHICLE_LENGTH_M * 0.5
+        length = SURROUND_OBJECT_SIZES[point.object_kind][1] if surround and point.object_kind in SURROUND_OBJECT_SIZES else VEHICLE_LENGTH_M
+        center_x_m += forward_x * length * 0.5
+        forward_m += forward_y * length * 0.5
     return VehicleBox(
         center=Vec3(center_x_m, forward_m, VEHICLE_HEIGHT_M * 0.5),
+        object_kind=point.object_kind,
         right_x=right_x,
         right_y=right_y,
         forward_x=forward_x,
@@ -2351,7 +2537,172 @@ def radar_vehicle_box(
     )
 
 
-def radar_point_is_vehicle_candidate(point: RadarPoint, state: ClusterUiState, lane_width_m: float) -> bool:
+SEDAN_TRUNK_FRAC = 0.132
+SEDAN_CABIN_FRAC = 0.60
+SEDAN_BELT_FRAC = 0.88 / 1.35        # 벨트라인 높이: 전체 높이의 65.2% (0.88m)
+SEDAN_GLASS_HALF_WIDTH_FRAC = 0.84
+SEDAN_ROOF_WIDTH_FRAC = 0.82
+SEDAN_ROOF_LENGTH_FRAC = 0.50
+SEDAN_HOOD_DROP_FRAC = 0.08 / 1.35   # 후드 앞쪽이 벨트라인보다 낮아지는 정도 (0.08m)
+SEDAN_WHEEL_CIRCLE = tuple((math.cos(i * math.tau / 12), math.sin(i * math.tau / 12)) for i in range(12))
+
+
+def glass_dome_sedan_geometry(
+    vehicle: VehicleBox,
+) -> tuple[tuple[tuple[Vec3, Vec3, Vec3, Vec3, Color], ...], tuple[tuple[Vec3, Vec3], ...]]:
+    """Build sedan panels, wheel arches, and wheels in the detected car's pose."""
+    half_w = vehicle.width_m * 0.5
+    half_l = vehicle.length_m * 0.5
+    length = vehicle.length_m
+    height = vehicle.height_m
+    if half_w <= 0.0 or half_l <= 0.0 or height <= 0.0:
+        return (), ()
+    z0 = 0.035
+    z1 = z0 + height
+    z_belt = z0 + SEDAN_BELT_FRAC * height
+    z_hood_front = z_belt - SEDAN_HOOD_DROP_FRAC * height
+    body_end = 0.885 * half_l
+    y_trunk_end = -body_end + SEDAN_TRUNK_FRAC * length
+    cabin_len = SEDAN_CABIN_FRAC * length
+    y_cabin_end = y_trunk_end + cabin_len
+    y_roof_rear = y_trunk_end + 0.5 * (1.0 - SEDAN_ROOF_LENGTH_FRAC) * cabin_len
+    y_roof_front = y_roof_rear + SEDAN_ROOF_LENGTH_FRAC * cabin_len
+    glass_hw = half_w * SEDAN_GLASS_HALF_WIDTH_FRAC
+    roof_hw = glass_hw * SEDAN_ROOF_WIDTH_FRAC
+    alpha = vehicle.body_color[3] if len(vehicle.body_color) > 3 else 255
+    matte = not vehicle.cut_in and (vehicle.primary or vehicle.body_color[:3] == GLASS_DOME_BODY)
+    if matte:
+        offset = 8 if vehicle.primary else 0
+        body = rgba((173 + offset, 172 + offset, 165 + offset), alpha)
+        side = rgba((128 + offset, 130 + offset, 128 + offset), alpha)
+        rear = rgba((147 + offset, 146 + offset, 140 + offset), alpha)
+        bumper = rgba((68, 74, 76), alpha)
+        glass = rgba((107, 109, 105), alpha)
+        side_glass = rgba((86, 91, 89), alpha)
+        roof_glass = rgba((126, 128, 121), alpha)
+        frame = rgba((160 + offset, 160 + offset, 153 + offset), alpha)
+    else:
+        body = vehicle.body_color
+        side = vehicle.side_color
+        rear = vehicle.rear_color
+        bumper = rear
+        glass = rgba(GLASS_DOME_GLASS, alpha)
+        side_glass = glass
+        roof_glass = rgba(lighten(GLASS_DOME_GLASS, 0.12), alpha)
+        frame = glass
+
+    def corner(local_x: float, local_y: float, z: float) -> Vec3:
+        return Vec3(
+            vehicle.center.x + vehicle.right_x * local_x + vehicle.forward_x * local_y,
+            vehicle.center.y + vehicle.right_y * local_x + vehicle.forward_y * local_y,
+            z,
+        )
+
+    tire = rgba((51, 55, 61), alpha)
+    tread = rgba((39, 43, 49), alpha)
+    rim = rgba((169, 183, 197), alpha)
+    hub = rgba((93, 107, 121), alpha)
+    wheel_radius = min(0.246 * height, 0.19 * half_l, 0.40 * half_w)
+    arch_radius = wheel_radius * 1.18
+    axles = (-0.64 * half_l, 0.64 * half_l)
+    wheel_z = z0 + wheel_radius
+    sill_z = z0 + 0.19 * height
+    bumper_z = z0 + 0.23 * height
+    bumper_bevel = 0.055 * length
+
+    # Station rings bevel both bumpers and open the side panels at each axle.
+    stations = {y_trunk_end, 0.0, y_cabin_end}
+    for sign in (-1, 1):
+        stations.update(sign * (body_end - bumper_bevel * f) for f in (0.0, 0.28, 0.58, 1.0))
+    for axle in axles:
+        stations.update(axle + arch_radius * f for f in (-1.0, -0.78, -0.47, 0.0, 0.47, 0.78, 1.0))
+
+    def body_section(y: float) -> tuple[Vec3, ...]:
+        end_ratio = clamp((abs(y) - (body_end - bumper_bevel)) / bumper_bevel, 0.0, 1.0)
+        axle_offset = min(abs(y - axle) for axle in axles)
+        fender = 1.0 - 0.045 * clamp(axle_offset / (0.21 * length), 0.0, 1.0)
+        width = half_w * (fender - end_ratio**2 * 0.16)
+        hood = clamp((y - y_cabin_end) / max(body_end - y_cabin_end, 1e-6), 0.0, 1.0)
+        top = z_belt - (z_belt - z_hood_front) * hood - 0.045 * height * end_ratio
+        opening = 0.0 if axle_offset >= arch_radius else math.sqrt(arch_radius**2 - axle_offset**2)
+        low = max(sill_z + (bumper_z - sill_z) * end_ratio, wheel_z + opening if opening else sill_z)
+        ledge = max(low, top - 0.10 * height)
+        shoulder = max(ledge, top - 0.034 * height)
+        lower_side = min(ledge, low + 0.10 * height)
+        left = ((-0.82, low), (-0.94, low), (-1, lower_side),
+                (-1, ledge), (-0.952, shoulder), (-0.844, top))
+        profile = (*left, *((-x, z) for x, z in reversed(left)))
+        return tuple(corner(x * width, y - y * end_ratio * 0.044 * abs(x)**4, z) for x, z in profile)
+
+    sections = [body_section(y) for y in sorted(y for y in stations if -body_end <= y <= body_end)]
+    quads: list[tuple[Vec3, Vec3, Vec3, Vec3, Color]] = []
+    panel_colors = (bumper, bumper, side, rear, body, body, body, rear, side, bumper, bumper)
+    for a, b in zip(sections, sections[1:]):
+        for i, color in enumerate(panel_colors):
+            quads.append((a[i], a[i + 1], b[i + 1], b[i], color))
+    for section, front in ((sections[0], False), (sections[-1], True)):
+        for i, color in enumerate((bumper, rear, rear, body), start=1):
+            points = (section[i], section[-i - 1], section[-i - 2], section[i + 1])
+            if front:
+                points = points[::-1]
+            quads.append((*points, color))
+
+    for sign in (-1, 1):
+        for axle in axles:
+            # Wheel side faces sit inside the fender, with a contrasting rim.
+            outer = sign * half_w * 0.998
+            inner = sign * half_w * 0.775
+            ring = tuple(corner(outer, axle + wheel_radius * c, wheel_z + wheel_radius * s)
+                         for c, s in SEDAN_WHEEL_CIRCLE)
+            inside = tuple(corner(inner, axle + wheel_radius * c, wheel_z + wheel_radius * s)
+                           for c, s in SEDAN_WHEEL_CIRCLE)
+            rim_ring = tuple(corner(outer, axle + 0.73 * wheel_radius * c, wheel_z + 0.73 * wheel_radius * s)
+                             for c, s in SEDAN_WHEEL_CIRCLE)
+            center = corner(outer, axle, wheel_z)
+            for i, outer_point in enumerate(ring):
+                j = (i + 1) % len(ring)
+                faces = (
+                    (outer_point, inside[i], inside[j], ring[j], tread),
+                    (outer_point, ring[j], rim_ring[j], rim_ring[i], tire),
+                    (rim_ring[i], rim_ring[j], center, center, rim if i % 2 == 0 else hub),
+                )
+                for p0, p1, p2, p3, color in faces:
+                    quads.append((p0, p1, p2, p3, color) if sign > 0 else (p3, p2, p1, p0, color))
+
+    # The roof narrows toward its crown without a separate floating panel.
+    roof_edge_z = z1 - 0.048 * height
+    xs = (-1.0, -0.86, 0.86, 1.0)
+    rear_glass_base = tuple(corner(x * glass_hw, y_trunk_end, z_belt) for x in xs)
+    front_glass_base = tuple(corner(x * glass_hw, y_cabin_end, z_belt) for x in xs)
+    rear_roof = tuple(corner(x * roof_hw, y_roof_rear, roof_edge_z if abs(x) == 1.0 else z1) for x in xs)
+    front_roof = tuple(corner(x * roof_hw, y_roof_front, roof_edge_z if abs(x) == 1.0 else z1) for x in xs)
+    for a, b, colors in (
+        (rear_glass_base, rear_roof, (frame, glass, frame)),
+        (rear_roof, front_roof, (frame, roof_glass, frame)),
+        (front_roof, front_glass_base, (frame, glass, frame)),
+    ):
+        for i, color in enumerate(colors):
+            quads.append((a[i], a[i + 1], b[i + 1], b[i], color))
+
+    for j, sign in ((0, -1), (-1, 1)):
+        # Close the sloping side windows from the wider beltline to the roof.
+        inset = 0.14
+        window_hw = glass_hw + inset * (roof_hw - glass_hw)
+        window_low_z = z_belt + inset * (roof_edge_z - z_belt)
+        rear_window = corner(sign * window_hw, y_trunk_end + inset * (y_roof_rear - y_trunk_end), window_low_z)
+        front_window = corner(sign * window_hw, y_cabin_end + inset * (y_roof_front - y_cabin_end), window_low_z)
+        sill = (rear_glass_base[j], front_glass_base[j], front_window, rear_window)
+        window = (rear_window, front_window, front_roof[j], rear_roof[j])
+        quads.append((*(sill if sign > 0 else sill[::-1]), body))
+        quads.append((*(window if sign > 0 else window[::-1]), side_glass))
+
+    edges = [
+        (a[i], b[i]) for a, b in zip(sections, sections[1:]) for i in (5, 6)
+    ] if not matte else []
+    return tuple(quads), tuple(edges)
+
+
+def radar_point_is_vehicle_candidate(point: RadarPoint, state: ClusterUiState, lane_width_m: float, surround: bool = False) -> bool:
     if not 2.5 <= point.longitudinal_m <= RADAR_VEHICLE_MAX_DISTANCE_M:
         return False
     if abs(point.lateral_m) > lane_width_m * RADAR_VEHICLE_MAX_LATERAL_LANES:
@@ -2364,6 +2715,8 @@ def radar_point_is_vehicle_candidate(point: RadarPoint, state: ClusterUiState, l
     ):
         return False
     if radar_point_is_confirmed_vehicle_source(point):
+        return True
+    if surround and point.valid == 1 and point.object_kind in ("person", "bicycle", "motorcycle", "cone"):
         return True
     meaningful_motion = radar_point_has_meaningful_motion(point, state)
     if radar_point_is_outside_outer_lane(point, state, lane_width_m) and not meaningful_motion:
@@ -2855,6 +3208,7 @@ def vehicle_box(
     center_x_m_override: float | None = None,
     center_z_m_offset: float = 0.0,
     model_key: int = -1,
+    object_kind: str = "",
 ) -> VehicleBox:
     confidence = clamp(confidence, 0.0, 1.0)
     alpha = int(92 + 163 * confidence)
@@ -2911,6 +3265,7 @@ def vehicle_box(
         primary=primary,
         annotate=annotate,
         model_key=model_key,
+        object_kind=object_kind,
     )
 
 
@@ -3018,6 +3373,7 @@ def translate_vehicle_box_x(vehicle: VehicleBox, shift_x_m: float) -> VehicleBox
         annotate=vehicle.annotate,
         model_key=vehicle.model_key,
         model_name=vehicle.model_name,
+        object_kind=vehicle.object_kind,
     )
 
 
@@ -3085,12 +3441,13 @@ EV6_EGO_WIDTH_M = 1.88 / 0.878
 EV6_EGO_HEIGHT_M = 1.55 / 1.065
 
 
-def ev6_ego_vehicle_box(box: VehicleBox) -> VehicleBox:
+def _scale_ego_vehicle_box(box: VehicleBox, scale: tuple[float, float, float], model_name: str) -> VehicleBox:
     # keep the front bumper where it was (the path, lead distance and radar overlay are measured from it)
-    back = (EV6_EGO_LENGTH_M - box.length_m) * 0.5
+    width, length, height = scale
+    back = (length - box.length_m) * 0.5
     center = Vec3(box.center.x - box.forward_x * back, box.center.y - box.forward_y * back,
-                  box.center.z + (EV6_EGO_HEIGHT_M - box.height_m) * 0.5)
-    return replace(box, center=center, width_m=EV6_EGO_WIDTH_M, length_m=EV6_EGO_LENGTH_M, height_m=EV6_EGO_HEIGHT_M)
+                  box.center.z + (height - box.height_m) * 0.5)
+    return replace(box, center=center, width_m=width, length_m=length, height_m=height, model_name=model_name)
 
 
 def clean_ui_enabled() -> bool:
@@ -3307,6 +3664,8 @@ def road_edge_model_strips(
     longitudinal_scale: float = 1.0,
     theme: ClusterTheme = LIGHT_CLUSTER_THEME,
     profile_add: ProfileAdd | None = None,
+    *,
+    packed: bool = False,
 ) -> tuple[MeshStrip, ...]:
     layers = road_edge_3d_layers(color, theme)
     specs = road_edge_layer_specs(layers)
@@ -3324,6 +3683,7 @@ def road_edge_model_strips(
         longitudinal_scale,
         profile_add,
         "scene.road_model",
+        packed=packed,
     )
     if groups is None:
         return ()
@@ -3372,14 +3732,16 @@ def vehicle_color_for_source(
     theme: ClusterTheme,
     source_color_mode: int,
 ) -> tuple[int, int, int]:
+    # 레이더 트랙(일반 다른 차량)은 글래스 돔 세단 색. 소스별 색상 모드와 무관하게
+    # AMBER 박스 대신 다크 세단으로 그린다. 끼어들기/역주행/전방 레이더 경고색은 그대로 둔다.
+    if vehicle_source_is_radar_track(source):
+        return GLASS_DOME_BODY
     if source_color_mode != CLUSTER_RADAR_SOURCE_COLOR_BY_SOURCE:
         return theme.default_vehicle
     if vehicle_source_is_adas(source):
         return GREEN
     if vehicle_source_is_front_radar(source):
         return RED
-    if vehicle_source_is_radar_track(source):
-        return AMBER
     if vehicle_source_is_camera(source):
         return BLUE_SOFT
     if source.startswith("modelV2"):
@@ -3480,6 +3842,7 @@ def road_edge_strips(
                     longitudinal_scale,
                     theme,
                     profile_add,
+                    packed=not cluster_camera_view_is_road_camera(state.camera_view_mode),
                 )
             )
         elif state.left_road_edge_offset is not None:
@@ -3509,6 +3872,7 @@ def road_edge_strips(
                     longitudinal_scale,
                     theme,
                     profile_add,
+                    packed=not cluster_camera_view_is_road_camera(state.camera_view_mode),
                 )
             )
         elif state.right_road_edge_offset is not None:
@@ -3588,6 +3952,9 @@ def data_geometry_mode_for_state(state: ClusterUiState) -> bool:
 
 
 SCENE_STATE_FIELDS = (
+    "lfa_active",
+    "stock_route_can_follow_path",
+    "gear_text",
     "car_fingerprint",
     "speed_kph",
     "steering",
@@ -3634,11 +4001,36 @@ def cluster_scene_state_key(state: ClusterUiState) -> tuple[object, ...]:
     return tuple(getattr(state, field) for field in SCENE_STATE_FIELDS)
 
 
+def _can_reuse_stopped_lines(state, held, start, end, scale):
+    """Only skip building meshes when the two layout-presence bits cannot change."""
+    if not held.road_edges or not held.lane_markings or MODEL_LINE_RENDER_POINT_LIMIT or ROAD_EDGE_MODEL_POINT_LIMIT:
+        return False
+
+    def spans(points):
+        # Two in-range samples spanning a full dash period guarantee a visible
+        # segment. Rebuild normally for disappearing, clipped or very short lines.
+        first = None
+        for point in points:
+            y = EGO_FORWARD_M + point.forward_m * scale
+            if start <= y <= end:
+                if first is None:
+                    first = y
+                elif y - first >= LANE_DASH_LENGTH_M + LANE_DASH_GAP_M:
+                    return True
+        return False
+
+    return ((spans(state.left_road_edge_points) or spans(state.right_road_edge_points))
+            and any(line.visible and spans(line.model_points) for line in state.lanes))
+
+
 def build_cluster_scene(
     state: ClusterUiState,
     profile_add: ProfileAdd | None = None,
     highlight_lane_lit: bool = True,
     theme: ClusterTheme = LIGHT_CLUSTER_THEME,
+    *,
+    surround: bool = False,
+    road_frame: cluster_road.SurroundFrame | None = None,
 ) -> ClusterScene:
     profile_stage = profile_scene_start(profile_add)
     lane_width_m = max(2.4, min(4.6, state.lane_width_m or DEFAULT_LANE_WIDTH_M))
@@ -3687,10 +4079,12 @@ def build_cluster_scene(
     relative_scene_x_offset_m = -scene_shift_x_m
     radar_vehicle_x_offset_m = relative_scene_x_offset_m
     camera = scene_camera(state, lane_width_m, anchor_x_m)
+    if surround and not state.surround_view_active:
+        camera = SURROUND_DRIVING_CAMERA
     camera_active = state.surround_view_active
-    selected_radar_vehicle_points = radar_vehicle_points(state, lane_width_m)
+    selected_radar_vehicle_points = radar_vehicle_points(state, lane_width_m, surround)
     selected_radar_vehicle_boxes = tuple(
-        radar_vehicle_box(point, state, lane_width_m, theme, corner_lateral_speed_offset_mps)
+        radar_vehicle_box(point, state, lane_width_m, theme, corner_lateral_speed_offset_mps, surround)
         for point in selected_radar_vehicle_points
     )
     route_mode = data_geometry_mode_for_state(state)
@@ -3737,10 +4131,18 @@ def build_cluster_scene(
     lane_model_ms = 0.0
     lane_offset_ms = 0.0
     lane_collect_ms = 0.0
-    bsd_marking_offsets = bsd_lane_marking_offsets(state)
-    for marking in state.lanes:
+    bsd_marking_offsets = () if surround else bsd_lane_marking_offsets(state)
+    frozen = road_frame.reusable if surround and road_frame is not None else None
+    if frozen is not None and not _can_reuse_stopped_lines(state, frozen, road_start_m, road_end_m, longitudinal_scale):
+        frozen = None
+    for marking in (() if frozen is not None else state.lanes):
         if not marking.visible:
             continue
+        marking_color = lane_marking_color_for_state(marking, bsd_marking_offsets)
+        marking_alpha = 255
+        if surround and (marking_color in (BLUE, BLUE_SOFT) or max(marking_color) - min(marking_color) <= 18):
+            marking_color = (171, 173, 177) if theme.is_dark else (236, 232, 225)
+            marking_alpha = 153 if theme.is_dark else 176
         marking_specs = (
             (
                 marking.width + LANE_MARKING_BORDER_EXTRA_WIDTH_PX,
@@ -3749,10 +4151,13 @@ def build_cluster_scene(
             ),
             (
                 marking.width,
-                rgba(lane_marking_color_for_state(marking, bsd_marking_offsets)),
+                rgba(marking_color, marking_alpha),
                 LANE_MARKING_HEIGHT_M,
             ),
         )
+        if surround:
+            # Surround has no dark backing. Skip its geometry for model and fallback lanes.
+            marking_specs = marking_specs[1:]
         strip_groups: tuple[tuple[MeshStrip, ...], ...] | None = None
         if marking.model_points:
             profile_step = profile_scene_start(profile_add)
@@ -3767,6 +4172,7 @@ def build_cluster_scene(
                 longitudinal_scale,
                 profile_add,
                 "scene.lane_model",
+                packed=not cluster_camera_view_is_road_camera(state.camera_view_mode),
             )
             if profile_add is not None:
                 lane_model_ms += (time.perf_counter() - profile_step) * 1000.0
@@ -3784,16 +4190,15 @@ def build_cluster_scene(
             if profile_add is not None:
                 lane_offset_ms += (time.perf_counter() - profile_step) * 1000.0
         profile_step = profile_scene_start(profile_add)
-        backing_strips, foreground_strips = strip_groups
-        lane_strips.extend(backing_strips)
-        lane_strips.extend(foreground_strips)
+        for group in strip_groups:
+            lane_strips.extend(group)
         if profile_add is not None:
             lane_collect_ms += (time.perf_counter() - profile_step) * 1000.0
     profile_scene_add_elapsed(profile_add, "scene.build.lane_markings.model", lane_model_ms)
     profile_scene_add_elapsed(profile_add, "scene.build.lane_markings.offset", lane_offset_ms)
     profile_scene_add_elapsed(profile_add, "scene.build.lane_markings.collect", lane_collect_ms)
     profile_merge = profile_scene_start(profile_add)
-    lane_markings = merge_mesh_strips_by_style(lane_strips)
+    lane_markings = frozen.lane_markings if frozen is not None else merge_mesh_strips_by_style(lane_strips)
     profile_scene_add(profile_add, "scene.build.lane_markings.merge", profile_merge)
     profile_scene_add(profile_add, "scene.build.lane_markings", profile_stage)
 
@@ -3809,11 +4214,15 @@ def build_cluster_scene(
         camera_active,
         target_offset,
     )
-    if clean_ui_enabled():
-        model_name = ego_model_name(state.car_fingerprint)
+    model_name = ego_model_name(state.car_fingerprint)
+    if model_name == "k8":
+        scale = K8_EGO_SCALE if state.gear_text in ("P", "R") else K8_DRIVING_EGO_SCALE
+        ego_vehicle = _scale_ego_vehicle_box(ego_vehicle, scale, model_name)
+    elif clean_ui_enabled():
         if model_name == "ev6":
-            ego_vehicle = ev6_ego_vehicle_box(ego_vehicle)
-        ego_vehicle = replace(ego_vehicle, model_name=model_name)
+            ego_vehicle = _scale_ego_vehicle_box(ego_vehicle, (EV6_EGO_WIDTH_M, EV6_EGO_LENGTH_M, EV6_EGO_HEIGHT_M), model_name)
+        else:
+            ego_vehicle = replace(ego_vehicle, model_name=model_name)
     show_ego_vehicle = not cluster_camera_view_is_road_camera(state.camera_view_mode)
     merged_radar_labels = frozenset[str]()
     if route_mode:
@@ -3838,7 +4247,7 @@ def build_cluster_scene(
         detected_vehicle_boxes = tuple(
             vehicle_box(
                 clamp(detected.lateral_m / lane_width_m, -2.2, 2.2),
-                detected_vehicle_scene_forward_m(detected, state),
+                detected_vehicle_scene_forward_m(detected, state, surround),
                 state.steering,
                 lane_width_m,
                 vehicle_color_for_detection(detected, theme, state.radar_source_color_mode),
@@ -3864,6 +4273,7 @@ def build_cluster_scene(
                 center_x_m_override=detected.lateral_m + relative_scene_x_offset_m,
                 center_z_m_offset=DETECTED_VEHICLE_DISPLAY_HEIGHT_OFFSET_M,
                 model_key=detected.radar_track_id if detected.radar_track_id is not None else -1,
+                object_kind=detected.object_kind,
             )
             for detected in render_detected_vehicles
         )
@@ -3899,6 +4309,19 @@ def build_cluster_scene(
             vehicle_box_with_x_offset(vehicle, radar_vehicle_x_offset_m)
             for vehicle in visible_radar_vehicle_boxes_raw
         )
+        if surround:
+            detected_vehicle_boxes = tuple(
+                surround_vehicle_heading(box, state, longitudinal_scale)
+                if (detected.lateral_speed_mps is None
+                    or abs(detected.lateral_speed_mps) < RADAR_CROSS_TRAFFIC_MIN_LATERAL_SPEED_MPS)
+                else box
+                for detected, box in zip(render_detected_vehicles, detected_vehicle_boxes, strict=True)
+            )
+            visible_radar_vehicle_boxes = tuple(
+                box if radar_point_is_cross_traffic(point, corner_lateral_speed_offset_mps)
+                else surround_vehicle_heading(box, state, longitudinal_scale)
+                for point, box in zip(visible_radar_vehicle_points, visible_radar_vehicle_boxes, strict=True)
+            )
         blockers = (*detected_blockers, *radar_blockers)
         scene_vehicles = (*detected_vehicle_boxes, *visible_radar_vehicle_boxes)
         vehicles = (ego_vehicle, *scene_vehicles) if show_ego_vehicle else scene_vehicles
@@ -3913,15 +4336,21 @@ def build_cluster_scene(
 
     profile_stage = profile_scene_start(profile_add)
     profile_geometry = profile_scene_start(profile_add)
-    road_edges_raw = road_edge_strips(state, route_mode, lane_width_m, road_start_m, road_end_m, theme, profile_add)
+    road_edges_raw = () if frozen is not None else road_edge_strips(
+        state, route_mode, lane_width_m, road_start_m, road_end_m, theme, profile_add)
     profile_scene_add(profile_add, "scene.build.road_edges.geometry", profile_geometry)
     profile_merge = profile_scene_start(profile_add)
-    road_edges = merge_mesh_strips_by_style(road_edges_raw)
+    road_edges = frozen.road_edges if frozen is not None else merge_mesh_strips_by_style(road_edges_raw)
     profile_scene_add(profile_add, "scene.build.road_edges.merge", profile_merge)
     profile_scene_add(profile_add, "scene.build.road_edges", profile_stage)
 
     profile_stage = profile_scene_start(profile_add)
-    planned_path = planned_path_strips(state, lane_width_m, blockers, theme, profile_add)
+    if surround:
+        if road_frame is not None:
+            road_frame.layout(lane_markings, road_edges)
+        planned_path = surround_path_strips(state, lane_width_m, blockers, theme, road_frame)
+    else:
+        planned_path = planned_path_strips(state, lane_width_m, blockers, theme, profile_add)
     profile_scene_add(profile_add, "scene.build.planned_path", profile_stage)
 
     profile_stage = profile_scene_start(profile_add)

@@ -187,6 +187,15 @@ def _libusb_backend() -> Any:
     return _LIBUSB_BACKEND
 
 
+def _fresh_usb_backend():
+    # PyUSB caches a process-wide backend even after the panel disconnects.
+    # Give each Linux scan/open its own libusb context, leaving other USB clients alone.
+    backend = _libusb_backend()
+    if sys.platform == "linux" and getattr(backend, "lib", None) is not None:
+        return type(backend)(backend.lib)
+    return backend
+
+
 def _windows_usb_access_help(exc: BaseException) -> RuntimeError:
     return RuntimeError(
         "TURZX USB display was found, but Windows denied libusb access. "
@@ -210,10 +219,14 @@ def find_supported_usb_product(expected_product_id: int | None = None) -> int | 
         return None
 
     product_ids = [expected_product_id] if expected_product_id is not None else list(TURZX_USB_PRODUCT_IDS)
+    from cluster_platform import native_platform
+    platform = native_platform()
     for product_id in product_ids:
+        if platform is not None and not platform.cluster_usb_may_exist_v1(product_id):
+            continue
         try:
             with usbgpu_bus_lock():
-                dev = usb.core.find(idVendor=TURZX_USB_VENDOR_ID, idProduct=product_id, backend=_libusb_backend())
+                dev = usb.core.find(idVendor=TURZX_USB_VENDOR_ID, idProduct=product_id, backend=_fresh_usb_backend())
         except Exception as exc:
             print(f"TURZX USB scan failed for pid=0x{product_id:04x}: {exc}", flush=True)
             return None
@@ -395,7 +408,7 @@ class TuringUsbDisplay:
         import usb.core  # type: ignore
         import usb.util  # type: ignore
 
-        backend = _libusb_backend()
+        backend = _fresh_usb_backend()
         product_ids = (
             [self.expected_product_id]
             if self.expected_product_id is not None

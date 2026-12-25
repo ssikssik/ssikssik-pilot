@@ -377,6 +377,21 @@ struct CarState {
   vehicleNaviAdasisForkSide @180 :UInt8; # 0 unavailable, 1 left, 2 right
   vehicleNaviAdasisForkDistance @181 :Float32; # metres to the mapped split
 
+  # External display observations. Keep these separate from control and lane change inputs.
+  stockMapLaneCount @182 :UInt8; # fresh map count independent of the camera
+  stockDisplayCurrentLane @183 :UInt8; # numbered from the left, 0 unknown
+  stockDisplayLaneCount @184 :UInt8; # camera count confirmed by the map
+  stockDisplayFork @185 :StockDisplayFork;
+  vehicleNaviTurnAngle @186 :Float32; # signed degrees for an existing ADASIS turn, positive right
+
+  struct StockDisplayFork {
+    distanceM @0 :Float32;
+    selectedDeg @1 :Float32;
+    otherDeg @2 :Float32;
+    selectedCurve @3 :List(Int16); # +right, 1e-5/m at 0,10,...,90 m from split
+    otherCurve @4 :List(Int16);
+  }
+
   struct StockHudLanes {
     receivedMonoTime @0 :UInt64;
     leftCode @1 :UInt8; # OEM 0x161 display state, not a lane paint classification

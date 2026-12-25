@@ -12,6 +12,9 @@ from pathlib import Path
 
 from openpilot.common.external_hud import external_hud_enabled
 from openpilot.common.params import Params
+from openpilot.selfdrive.ssikssik.cluster.cluster_config import (
+    CLUSTER_CAMERA_VIEW_MODE_PARAM, CLUSTER_SCREEN_MODE_PARAM, CLUSTER_SURROUND_FPS_PARAM, cluster_live_usb_fps,
+)
 from openpilot.system.hardware import TICI
 
 
@@ -26,6 +29,7 @@ IS_ONROAD_PARAM = "IsOnroad"
 RETRY_INTERVAL_S = 5.0
 HUD_CHECK_INTERVAL_S = 0.1
 USB_FALLBACK_SCAN_INTERVAL_S = 5.0
+USB_SETTLE_S = 0.3
 USB_OFF_DIM_INTERVAL_S = 30.0
 USBGPU_DISCOVERY_GRACE_S = 3.0
 USBGPU_STARTUP_TIMEOUT_S = 60.0
@@ -144,6 +148,11 @@ def _read_orientation(params: Params) -> int | None:
     return orientation if orientation in (0, 2) else None
 
 
+def _live_usb_fps(params: Params) -> int:
+    return cluster_live_usb_fps(params.get_int(CLUSTER_SCREEN_MODE_PARAM), params.get_int(CLUSTER_CAMERA_VIEW_MODE_PARAM),
+                                params.get_bool(USBGPU_ACTIVE_PARAM), params.get_int(CLUSTER_SURROUND_FPS_PARAM))
+
+
 def _encoder_sequence(encoder_mode: int) -> list[int]:
     if encoder_mode == ENCODER_AUTO:
         return [ENCODER_HARDWARE, ENCODER_SOFTWARE, ENCODER_JPEG] if TICI else [ENCODER_SOFTWARE, ENCODER_JPEG]
@@ -171,6 +180,7 @@ def _cluster_args(
     active_encoder_mode: int,
     output_mode: str = "usb",
     usbgpu_active: bool = False,
+    usb_fps: int | None = None,
 ) -> list[str]:
     args = [
         "--input",
@@ -182,7 +192,7 @@ def _cluster_args(
         "--cluster-hud-encoder",
         str(configured_encoder_mode),
     ]
-    fps = USBGPU_DISPLAY_FPS if usbgpu_active else 10
+    fps = usb_fps if usb_fps is not None else cluster_live_usb_fps(0, 0, usbgpu_active)
     args.extend(["--fps", str(fps)])
     if output_mode in ("usb", "both"):
         args[4:4] = _encoder_args(active_encoder_mode)
@@ -195,6 +205,7 @@ def _run_cluster_once(
     encoder_mode: int,
     output_mode: str = "usb",
     usbgpu_active: bool = False,
+    usb_fps: int | None = None,
 ) -> None:
     from selfdrive.ssikssik import cluster_run
     # Install before renderer/encoder dependencies can bind graphics symbols.
@@ -231,6 +242,7 @@ def _run_cluster_once(
                         active_encoder_mode,
                         output_mode,
                         usbgpu_active,
+                        usb_fps,
                     ),
                 ]
                 run_cluster_entry()
@@ -376,7 +388,8 @@ def _wait_for_supported_usb_device(params: Params, expected_product_id: int, rea
         )
 
     next_hud_check = time.monotonic()
-    next_fallback_scan = time.monotonic() + USB_FALLBACK_SCAN_INTERVAL_S
+    # Catch devices attached between the initial scan and the event subscription.
+    next_fallback_scan = time.monotonic() + USB_SETTLE_S
     try:
         while True:
             now = time.monotonic()
@@ -407,6 +420,8 @@ def _wait_for_supported_usb_device(params: Params, expected_product_id: int, rea
 
             wait_s = max(0.1, min(next_hud_check, next_fallback_scan) - time.monotonic())
             if _wait_for_usb_uevent(usb_events, wait_s, expected_product_id):
+                # The add event can precede the usable USB node.
+                next_fallback_scan = min(next_fallback_scan, time.monotonic() + USB_SETTLE_S)
                 found_product_id = find_supported_usb_product(expected_product_id)
                 if found_product_id is not None:
                     return found_product_id
@@ -600,21 +615,28 @@ def main() -> None:
             )
             if found_product_id is None:
                 continue
+            # Re-read the panel, master switch and encoder after an unplugged wait.
+            hud_mode = _read_hud_mode(params)
+            if product_id_for_hud_mode(hud_mode) != found_product_id or not _hud_output_allowed(params):
+                continue
+            encoder_mode = _read_encoder_mode(params)
             print(f"[cluster_autorun] found {product_label(found_product_id)}; starting cluster HUD", flush=True)
         else:
             print(f"[cluster_autorun] found {product_label(expected_product_id)}; starting cluster HUD", flush=True)
 
         try:
+            session_fps = _live_usb_fps(params)
             _run_cluster_once(
                 hud_mode,
                 encoder_mode,
-                usbgpu_active=params.get_bool(USBGPU_ACTIVE_PARAM),
+                usb_fps=session_fps,
             )
             next_hud_mode = _read_hud_mode(params)
             next_encoder_mode = _read_encoder_mode(params)
             next_orientation = _read_orientation(params)
             if (
-                next_hud_mode != hud_mode
+                _live_usb_fps(params) != session_fps
+                or next_hud_mode != hud_mode
                 or next_encoder_mode != encoder_mode
                 or (next_orientation is not None and next_orientation != orientation)
             ):

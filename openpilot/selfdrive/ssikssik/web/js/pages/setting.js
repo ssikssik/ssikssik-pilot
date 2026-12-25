@@ -4187,6 +4187,7 @@ async function renderItems(group, options = {}) {
           title: title || name,
           defaultValue: initial,
           placeholder: units.number(p.default),
+          inputType: units.inputType,
           confirmLabel: getUIText("ok", "OK"),
           cancelLabel: getUIText("cancel", "Cancel"),
           showCancel: true,
@@ -4194,7 +4195,8 @@ async function renderItems(group, options = {}) {
       );
       if (input === null || String(input).trim() === initial) return;
       const text = String(input).trim();
-      const next = text && Number.isFinite(Number(text)) ? normalizeSettingValue(units.toRaw(text)) : null;
+      const raw = text ? units.toRaw(text) : NaN;
+      const next = Number.isFinite(raw) ? normalizeSettingValue(raw) : null;
       if (next === null) {
         showAppToast(getUIText("setting_value_invalid", "Enter a valid number."), { tone: "error" });
         return;

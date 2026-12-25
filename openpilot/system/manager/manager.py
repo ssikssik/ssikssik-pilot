@@ -17,6 +17,7 @@ from openpilot.common.utils import atomic_write
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params, ParamKeyFlag
 from openpilot.common.atc_params import migrate_atc_params
+from openpilot.common.cluster_hud_params import migrate_cluster_hud_fps
 from openpilot.common.cruise_accel_params import migrate_cruise_accel_defaults
 from openpilot.common.lateral_geometry_params import migrate_lateral_geometry_params, migrate_steer_actuator_delay
 from openpilot.common.stopping_params import get_stopping_speed
@@ -93,6 +94,7 @@ def manager_init() -> UpdateStatus:
 
   configure_monitoring(params)
   migrate_atc_params(params)
+  migrate_cluster_hud_fps(params)
   migrate_lateral_geometry_params(params)
   migrate_steer_actuator_delay(params)
   migrate_cruise_accel_defaults(params)

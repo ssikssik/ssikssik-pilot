@@ -11,9 +11,13 @@ import time
 from pathlib import Path
 
 from cluster_config import (
+    CLUSTER_AUTO_BRIGHTNESS_MAX_PARAM,
+    CLUSTER_AUTO_BRIGHTNESS_MIN_PARAM,
     CLUSTER_BRIGHTNESS_PARAM,
+    CLUSTER_BRIGHTNESS_SOURCE_PARAM,
     CLUSTER_CAMERA_VIEW_MODE_PARAM,
     CLUSTER_CAMERA_VIEW_MODE_ROAD_CAMERA,
+    CLUSTER_DAY_START_PARAM,
     CLUSTER_ENCODER_AUTO,
     CLUSTER_ENCODER_HARDWARE,
     CLUSTER_ENCODER_JPEG,
@@ -22,6 +26,7 @@ from cluster_config import (
     CLUSTER_HUD_MIRROR_PARAM,
     CLUSTER_HUD_DEBUG_PARAM,
     CLUSTER_HUD_PARAM,
+    CLUSTER_NIGHT_START_PARAM,
     CLUSTER_ORIENTATION_PARAM,
     CLUSTER_PANEL_LAYOUT_DRIVING_LEFT,
     CLUSTER_PANEL_LAYOUT_PARAM,
@@ -34,11 +39,16 @@ from cluster_config import (
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
     CLUSTER_SCREEN_MODE_NAVI,
     CLUSTER_SCREEN_MODE_PARAM,
+    CLUSTER_SURROUND_FPS_PARAM,
     CLUSTER_THEME_PARAM,
+    CLUSTER_VEHICLE_BRIGHTNESS_SCALE_PARAM,
+    DEFAULT_DAY_START,
+    DEFAULT_NIGHT_START,
     DESIGN_HEIGHT,
     DESIGN_WIDTH,
     normalize_cluster_brightness_percent,
     cluster_camera_view_is_road_camera,
+    cluster_live_usb_fps,
     normalize_cluster_camera_view_mode,
     normalize_cluster_encoder_mode,
     normalize_cluster_panel_layout,
@@ -48,6 +58,7 @@ from cluster_config import (
     normalize_cluster_screen_mode,
     normalize_cluster_theme_mode,
     resolved_usb_h264_bitrate,
+    scheduled_theme_mode,
 )
 from cluster_gamepad import DualSenseSimulator
 from cluster_git_status import GitBranchStatusProvider
@@ -86,6 +97,7 @@ from openpilot.selfdrive.controls.lib.cutin_alert import CutinAlertCandidate, Cu
 
 DEFAULT_FPS = 0.0
 DEFAULT_USB_BRIGHTNESS = 80
+INITIAL_LIVE_USB_BRIGHTNESS = 30
 DEFAULT_H264_BITRATE = "auto"
 DEFAULT_H264_GOP = 1
 DEFAULT_H264_DIMENSION_ALIGN = 1
@@ -231,13 +243,28 @@ class ClusterThemeParamReader:
         except Exception:
             pass
 
-    def read(self) -> str:
-        if self._params is None:
-            return "auto"
+    def _minute(self, key: str, default: int) -> int:
         try:
-            return normalize_cluster_theme_mode(self._params.get_int(CLUSTER_THEME_PARAM))
+            value = int(self._params.get(key, return_default=True))
+            return value if 0 <= value < 1440 else default
         except Exception:
-            return "auto"
+            return default
+
+    def read(self, live_source: OpenpilotLiveSource | None = None, now: float | None = None) -> str:
+        if self._params is None:
+            return scheduled_theme_mode(now=now)
+        try:
+            mode = self._params.get_int(CLUSTER_THEME_PARAM)
+        except Exception:
+            mode = 0
+        if mode in (1, 2):
+            return normalize_cluster_theme_mode(mode)
+        if mode == 3 and live_source is not None:
+            ambient = live_source.ambient_light()
+            if ambient is not None:
+                return "dark" if ambient[1] else "light"
+        return scheduled_theme_mode(self._minute(CLUSTER_DAY_START_PARAM, DEFAULT_DAY_START),
+                                    self._minute(CLUSTER_NIGHT_START_PARAM, DEFAULT_NIGHT_START), now)
 
 
 class ClusterDisplayPreferencesParamReader:
@@ -287,7 +314,11 @@ class ClusterClockVisibilityParamReader:
 
 
 class ClusterUsbFpsReader:
-    def __init__(self, normal_fps: float = 10.0, *, egpu_max_fps: float = 5.0) -> None:
+    def __init__(self, normal_fps: float = 10.0, *, egpu_max_fps: float = 5.0,
+                 live_usb: bool = False, screen_mode=None, camera_view_mode=None) -> None:
+        self.live_usb = live_usb
+        self.screen_mode = screen_mode
+        self.camera_view_mode = camera_view_mode
         self.normal_fps = normal_fps
         self.egpu_max_fps = egpu_max_fps
         self._params = None
@@ -299,6 +330,14 @@ class ClusterUsbFpsReader:
             pass
 
     def read(self) -> float:
+        if self.live_usb and self._params is not None:
+            try:
+                screen = self.screen_mode if self.screen_mode is not None else self._params.get_int(CLUSTER_SCREEN_MODE_PARAM)
+                view = self.camera_view_mode if self.camera_view_mode is not None else self._params.get_int(CLUSTER_CAMERA_VIEW_MODE_PARAM)
+                return cluster_live_usb_fps(screen, view, self._params.get_bool("UsbGpuActive"),
+                                            self._params.get_int(CLUSTER_SURROUND_FPS_PARAM))
+            except (AttributeError, TypeError, ValueError, RuntimeError):
+                pass
         if self._params is None:
             return self.normal_fps
         try:
@@ -317,13 +356,34 @@ class ClusterHudBrightnessParamReader:
         except Exception:
             pass
 
-    def read(self) -> int:
+    def _read_percent(self, key: str, default: int) -> int:
         if self._params is None:
-            return 0
+            return default
         try:
-            return normalize_cluster_brightness_percent(self._params.get_int(CLUSTER_BRIGHTNESS_PARAM))
+            return normalize_cluster_brightness_percent(self._params.get_int(key)) or default
         except Exception:
-            return 0
+            return default
+
+    def read(self) -> int:
+        return self._read_percent(CLUSTER_BRIGHTNESS_PARAM, 0)
+
+    def read_limits(self) -> tuple[int, int]:
+        lower = self._read_percent(CLUSTER_AUTO_BRIGHTNESS_MIN_PARAM, 1)
+        upper = self._read_percent(CLUSTER_AUTO_BRIGHTNESS_MAX_PARAM, 100)
+        # The two controls are saved separately. Never exceed the selected ceiling.
+        return min(lower, upper), upper
+
+    def use_vehicle_sensor(self) -> bool:
+        return self._read_percent(CLUSTER_BRIGHTNESS_SOURCE_PARAM, 0) == 1
+
+    def read_vehicle_scale(self) -> int:
+        if self._params is None:
+            return 100
+        try:
+            scale = self._params.get_int(CLUSTER_VEHICLE_BRIGHTNESS_SCALE_PARAM)
+            return scale if 10 <= scale <= 200 else 100
+        except Exception:
+            return 100
 
 
 class ClusterHudOrientationParamReader:
@@ -580,18 +640,34 @@ def resolved_usb_brightness(
     setting: int,
     live_source: OpenpilotLiveSource | None,
     *,
-    auto_enabled: bool,
+    reader: ClusterHudBrightnessParamReader | None,
+    fallback: int,
 ) -> int:
     normalized = normalize_cluster_brightness_percent(setting)
-    if normalized > 0 or not auto_enabled:
+    if normalized > 0 or reader is None:
         return normalized
 
+    lower, upper = reader.read_limits()
+    target = fallback
     if live_source is not None:
-        auto_brightness = live_source.screen_brightness_percent()
-        if auto_brightness is not None:
-            return normalize_cluster_brightness_percent(auto_brightness)
-
-    return DEFAULT_USB_BRIGHTNESS
+        if live_source.onroad_state() is False:
+            return 0
+        ambient = live_source.ambient_light() if reader.use_vehicle_sensor() else None
+        from cluster_platform import native_platform
+        lib = native_platform()
+        if lib is not None:
+            device = live_source.screen_brightness_percent() if ambient is None else None
+            return lib.cluster_brightness_v1(ambient[0] if ambient is not None else -1,
+                                             fallback if device is None else device,
+                                             reader.read_vehicle_scale() if ambient is not None else 100, lower, upper)
+        if ambient is not None:
+            # Scale the filtered sensor target once, never the last USB output.
+            target = (ambient[0] * reader.read_vehicle_scale() + 50) // 100
+        else:
+            device_brightness = live_source.screen_brightness_percent()
+            if device_brightness is not None:
+                target = device_brightness
+    return min(upper, max(lower, target))
 
 
 def build_rgba_color_test_pattern(width: int, height: int) -> bytearray:
@@ -724,11 +800,11 @@ def run_demo(
     hud_mirror_param_reader = ClusterHudMirrorParamReader()
     active_hud_mirror_mode = hud_mirror_param_reader.read()
 
-    usb_brightness_auto_enabled = usb_brightness_param_reader is not None
     initial_usb_brightness = resolved_usb_brightness(
         active_brightness_setting,
         None,
-        auto_enabled=usb_brightness_auto_enabled,
+        reader=usb_brightness_param_reader,
+        fallback=INITIAL_LIVE_USB_BRIGHTNESS if input_mode == "live" else DEFAULT_USB_BRIGHTNESS,
     )
     if output_mode in ("usb", "both"):
         usb_display = TuringUsbDisplay(
@@ -1178,7 +1254,7 @@ def run_demo(
                 next_hud_mirror_param_read = now + HUD_MIRROR_PARAM_POLL_SECONDS
 
             if theme_override is None and now >= next_theme_param_read:
-                next_theme_mode = theme_param_reader.read() if theme_param_reader is not None else "auto"
+                next_theme_mode = theme_param_reader.read(live_source) if theme_param_reader is not None else "auto"
                 if next_theme_mode != renderer.theme_mode:
                     renderer.set_theme_mode(next_theme_mode)
                 next_theme_param_read = now + THEME_PARAM_POLL_SECONDS
@@ -1604,7 +1680,8 @@ def run_demo(
                 next_usb_brightness = resolved_usb_brightness(
                     active_brightness_setting,
                     live_source,
-                    auto_enabled=usb_brightness_auto_enabled,
+                    reader=usb_brightness_param_reader,
+                    fallback=usb_display.brightness,
                 )
                 usb_display.set_brightness(next_usb_brightness)
                 next_orientation = usb_orientation_param_reader.read()
@@ -1962,7 +2039,7 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help=(
             "Target refresh rate. Use 0 for uncapped/as-fast-as-possible. "
-            "Live USB output on devices is fixed at 10 FPS, or 5 FPS with eGPU."
+            "Live USB 3D Surround targets 5-60 FPS (default 30). Other layouts use 10 FPS, or 5 FPS with eGPU."
         ),
     )
     parser.add_argument(
@@ -2028,7 +2105,7 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help=(
             "Manual TURZX brightness 0-100. When omitted, live USB mode reads "
-            f"{CLUSTER_BRIGHTNESS_PARAM}: 0 auto, 1-100 manual."
+            f"{CLUSTER_BRIGHTNESS_PARAM}: 0 follows device brightness within the configured limits, 1-100 manual."
         ),
     )
     parser.add_argument(
@@ -2339,7 +2416,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--screen-mode",
         default=None,
-        help=f"HUD screen override: 3d-fullscreen, default, debug-system, trip-report, or navi; default reads {CLUSTER_SCREEN_MODE_PARAM}.",
+        help=f"HUD screen override: 3d-fullscreen, default, debug-system, trip-report, navi, or surround; default reads {CLUSTER_SCREEN_MODE_PARAM}.",
     )
     parser.add_argument(
         "--cluster-hud-mode",
@@ -2514,9 +2591,9 @@ def resolve_usb_output_rate(args: argparse.Namespace):
     usb_fps_reader = None
     usb_output_enabled = args.output in ("usb", "both")
     if TICI and args.input == "live" and usb_output_enabled:
-        usb_fps_reader = ClusterUsbFpsReader()
+        usb_fps_reader = ClusterUsbFpsReader(live_usb=True, screen_mode=args.screen_mode, camera_view_mode=args.camera_view_mode)
         target_fps = usb_fps_reader.read()
-        fps_source = "fixed USB policy"
+        fps_source = "live USB layout policy"
     elif usb_output_enabled and args.usb_codec == "h264" and not args.fps_from_cli:
         target_fps = float(args.usb_h264_fps)
         fps_source = "--usb-h264-fps"
