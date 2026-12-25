@@ -9,6 +9,7 @@ reads frame f (SOURCE_LAG). The process also makes that frame's tokens of the sm
 
 Without an answer in time the head reads the last one for up to SIDE_REUSE frames, then no side view at all, as the training rows without
 one. A process that died or hangs is started again once."""
+import logging
 import os
 import socket
 import struct
@@ -19,7 +20,6 @@ import time
 
 import numpy as np
 
-from openpilot.common.swaglog import cloudlog
 from ..context.indexes import SIDE_LOOKS
 from ..heads import edge
 from ..heads.edge import Conv, SIZE, _silu
@@ -106,6 +106,15 @@ class SideNet:
     pass
 
 
+def _log():
+  # Only a failure needs the logger: replay, tests and Jetson hosts run without its ZMQ.
+  try:
+    from openpilot.common.swaglog import cloudlog
+  except ImportError:
+    return logging.getLogger(__name__)
+  return cloudlog
+
+
 class SideProcess:
   """SideNet and the small encoder in a process of their own. It never raises and never makes modeld wait.
   collect() -> (frame id, answer, tokens) or None"""
@@ -140,12 +149,12 @@ class SideProcess:
         ours.setblocking(False)
         self.sock = ours   # last: free() reads it
       except Exception:
-        cloudlog.exception('Parallax side net process did not start')
+        _log().exception('Parallax side net process did not start')
     self.thread = threading.Thread(target=run, daemon=True)
     self.thread.start()
 
   def failed(self, why):
-    cloudlog.error(f'Parallax side net process failed: {why}')
+    _log().error(f'Parallax side net process failed: {why}')
     self.sock.close()
     self.sock, self.waiting = None, None
     self.buffer.clear()

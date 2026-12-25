@@ -78,7 +78,9 @@ jobs:
           python -m pytest -c /dev/null --noconftest -q \
             openpilot/selfdrive/modeld/tests/test_parallax_v4.py \
             openpilot/selfdrive/modeld/tests/test_parallax_early.py \
-            openpilot/selfdrive/modeld/tests/test_parallax_nav.py
+            openpilot/selfdrive/modeld/tests/test_parallax_nav.py \
+            openpilot/selfdrive/modeld/tests/test_parallax_sidenet.py \
+            openpilot/selfdrive/modeld/tests/test_parallax_reverse.py
       - name: Model orientation uncertainty publication
         run: python -m pytest -c /dev/null --noconftest -q openpilot/selfdrive/modeld/tests/test_orientation_rate_std.py tools/modeld/test_curve_comparison.py
       - name: Stationary monitoring pause and immediate resumption
