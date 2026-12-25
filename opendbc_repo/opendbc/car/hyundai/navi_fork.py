@@ -4,7 +4,6 @@ from typing import NamedTuple
 
 from opendbc.car.common.navi_fork import BranchRecord, SECOND, SelectedFork
 from opendbc.car.hyundai.navi_turn import accepted_navigation_batch
-from opendbc.car.hyundai.values import CAR
 
 
 class ForkSignals(NamedTuple):
@@ -17,9 +16,9 @@ class ForkSignals(NamedTuple):
   overlay: str
 
 
-# Add another fingerprint here only after checking both branches on its bus.
+# Match the wire format, not the model. Wrapped ADASIS has different frame
+# layouts and its existing native turn receiver owns those instructions.
 LEGACY_FORK = ForkSignals(0x4B9, 0x4C1, 0x4BF, 8, 9, 5, "hyundai_canfd_navi_fork")
-FORK_SIGNALS = {CAR.KIA_K8_HEV_PE: LEGACY_FORK}
 
 
 class ForkReceiver:

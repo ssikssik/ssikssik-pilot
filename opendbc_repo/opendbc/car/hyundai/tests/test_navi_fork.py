@@ -17,7 +17,7 @@ HEARTBEAT = ((0x4A3, "41649a0940000100"), (0x4B4, "03000d4050750420"))
 def _setup(monkeypatch, car=CAR.KIA_K8_HEV_PE):
   state, parsers = _make_real_canfd_navi(monkeypatch, car)
   assert state.fork_receiver is None
-  state.op_params.get_bool.side_effect = lambda key: key in ("VehicleNaviRouteDrive", "VehicleNaviForkAtc", "ControlsReady")
+  state.op_params.get_bool.side_effect = lambda key: key in ("VehicleNaviRouteDrive", "ControlsReady")
   state._read_vehicle_navi_curve_params()
   state.controls_ready_count = 122
   state.monitor_fingerprint(parsers, True)
@@ -44,7 +44,7 @@ def test_selected_fork_burst(monkeypatch, frames, side, target):
   ret = step(2200, distance=18.)
   assert (ret.vehicleNaviAdasisForkSide, ret.vehicleNaviAdasisForkDistance) == (side, target - 18.)
   assert (ret.vehicleNaviTurnSource, ret.vehicleNaviTurnInfo) == (2, -1)
-  state.op_params.get_bool.side_effect = lambda key: key == "VehicleNaviRouteDrive"
+  state.op_params.get_bool.side_effect = lambda key: key == "ControlsReady"
   state._read_vehicle_navi_curve_params()
   assert state.fork_receiver is None
 
@@ -77,8 +77,18 @@ def test_fork_cannot_survive_invalid_input(monkeypatch, reason):
   assert not step(4100).vehicleNaviAdasisForkSide
 
 
-def test_other_car_has_no_implicit_opt_in(monkeypatch):
-  state, _ = _setup(monkeypatch, CAR.KIA_K8_HEV_1ST_GEN)
+@pytest.mark.parametrize("car", [CAR.KIA_K8_HEV_1ST_GEN, CAR.HYUNDAI_IONIQ_5, CAR.GENESIS_GV80_PE])
+def test_same_wire_protocol_uses_the_same_pairing(monkeypatch, car):
+  _, step = _setup(monkeypatch, car)
+  step(1000, RIGHT[:1])
+  step(1100, RIGHT)
+  step(1600)
+  assert step(2200).vehicleNaviAdasisForkSide == 2
+
+
+@pytest.mark.parametrize("car", [CAR.KIA_EV4, CAR.KIA_PV5])
+def test_wrapped_protocol_keeps_its_native_receiver(monkeypatch, car):
+  state, _ = _setup(monkeypatch, car)
   assert state.fork_receiver is None
 
 

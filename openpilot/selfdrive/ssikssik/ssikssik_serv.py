@@ -21,6 +21,7 @@ from openpilot.system.zone_file import LOCALTIME_PATH
 from openpilot.selfdrive.navd.helpers import Coordinate
 from openpilot.common.constants import CV
 from openpilot.common.atc_params import atc_activation_distance
+from openpilot.common.tbt_signal import StockTurnResumeGuard
 from openpilot.common.gps import get_gps_location_service
 from openpilot.selfdrive.ssikssik.deceleration_source import deceleration_candidates
 from openpilot.selfdrive.ssikssik.gps_sources import GPSSources
@@ -283,6 +284,9 @@ class SsikssikServ:
     self.xTurnInfoNext = -1
     self.xDistToTurnNext = 0
     self.vehicleNaviRouteDrive = False
+    self.vehicleNaviAllowWithoutLong = False
+    self.last_atc_from_stock = False
+    self.stock_turn_resume = StockTurnResumeGuard()
     self.vehicle_navi_tbt_active = False
     self.vehicle_navi_guidance = None
     self.vehicle_navi_tbt_display_type = 0
@@ -399,7 +403,7 @@ class SsikssikServ:
     self.vehicleNaviCurveControlEnd = max(0.0, float(self._get_int_param("VehicleNaviCurveCtrlEnd", 3)))
     self.vehicleNaviJunctionAssist = self._get_bool_param("VehicleNaviJunctionAssist", False)
     self.vehicleNaviRouteDrive = self._get_bool_param("VehicleNaviRouteDrive", False)
-    self.vehicleNaviForkAtc = self._get_bool_param("VehicleNaviForkAtc", False)
+    self.vehicleNaviAllowWithoutLong = self._get_bool_param("VehicleNaviAllowWithoutLong", False)
     self.vehicleSpeedCameraControlMode = min(3, max(0, self.params.get_int("VehicleSpeedCameraControlMode")))
     self.autoNaviSpeedSafetyFactor = float(self.params.get_int("AutoNaviSpeedSafetyFactor")) * 0.01
     # GpsSpeedCalib on: camera/section targets mean true speed (k learned by speed_calib); 0 = unchanged
@@ -2080,7 +2084,7 @@ class SsikssikServ:
     # Inferred geometry is only an ATC input. Never promote it to an explicit
     # turn icon, a target lane, a speed limit or a request to operate a lamp.
     side = getattr(cs, "vehicleNaviAdasisForkSide", 0)
-    if (side not in (1, 2) or sm is None or not getattr(self, "vehicleNaviForkAtc", False) or
+    if (side not in (1, 2) or sm is None or
         self.autoTurnControl not in (1, 2, 3) or not cs.canValid or cs.canTimeout or cs.gearShifter != "drive" or
         not math.isfinite(cs.vEgo) or cs.vEgo < 15 / 3.6 or not cs.vehicleNaviCurveRoadAllowed or not cs.vehicleNaviCurveRouteActive or
         cs.vehicleNaviCurveRouteState != 1 or cs.vehicleNaviTurnDistanceUnconfirmed or cs.vehicleNaviTurnDisplayType):
@@ -2090,7 +2094,7 @@ class SsikssikServ:
       received = sm.recv_time.get(service, 0.)
       if not (sm.valid.get(service) and sm.alive.get(service) and received > 0 and 0 <= now - received < .35):
         return None
-    if not sm["selfdriveState"].enabled or not sm["carControl"].longActive:
+    if not (sm["selfdriveState"].enabled or getattr(sm["carControl"], "latActive", False)):
       return None
     distance = cs.vehicleNaviAdasisForkDistance
     if INFERRED_FORK_END_M < distance <= 2000:
@@ -2425,10 +2429,20 @@ class SsikssikServ:
       pass
 
     atc_mode = self.autoTurnControl
+    # A stock lamp may still be held after the last turn packet. Preserve its
+    # owner until another navigation source takes over, as in navi/35e267820.
+    if self.vehicle_navi_tbt_active or self.xTurnInfo >= 0 or self.external_navigation_active or getattr(self, "mapbox_nav_active", False):
+      self.last_atc_from_stock = self.vehicle_navi_tbt_active
+    requires_long = self.last_atc_from_stock and not self.vehicleNaviAllowWithoutLong
+    long_active = (requires_long and CS is not None and sm.valid.get("carControl", False) and sm.alive.get("carControl", False) and
+                   0 <= now - sm.recv_time["carControl"] < .35 and sm["carControl"].longActive and
+                   sm.valid.get("carState", False) and sm.alive.get("carState", False) and not CS.brakePressed)
+    nav_blocked = self.stock_turn_resume.blocked(
+      now, requires_long, long_active, self.xTurnInfo, self.xDistToTurn, CS.steeringAngleDeg if long_active else 0.)
     if atc_mode not in [2, 3]:    # auto turn speed control
       atc_desired = atc_desired_next = 250
 
-    if atc_mode not in [1, 2]:    # auto turn control
+    if atc_mode not in [1, 2] or nav_blocked:    # auto turn control
       self.atcType = "none"
 
     post_exit_speed = self._update_atc_post_exit_hold(
@@ -2556,6 +2570,8 @@ class SsikssikServ:
     msg.carrotMan.xTurnCountDown = int(left_tbt_sec)
     msg.carrotMan.atcType = self.atcType
     msg.carrotMan.vehicleNaviAtcActive = self.vehicle_navi_tbt_active
+    msg.carrotMan.vehicleNaviAtcRequiresLong = requires_long
+    msg.carrotMan.vehicleNaviAtcBlocked = nav_blocked
     if ssikssik_navi_active and not self.vehicle_navi_tbt_active:
       msg.carrotMan.atcLaneCount, msg.carrotMan.atcRecommendedLaneMask = atc_recommended_lanes(
         sm, now, self.ssikssik_navi_control, self.nTBTTurnType, self.xTurnInfo, self.xDistToTurn)

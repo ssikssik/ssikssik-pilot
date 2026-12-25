@@ -39,7 +39,8 @@ def drive(monkeypatch):
         cs.laneLineInfoMonoTime = int((state.now - (1.0 if state.stale_line else 0.01)) * 1e9)
       if state.stock_tbt_age is not None:
         cs.vehicleNaviStockTbtMonoTime = int((state.now - state.stock_tbt_age) * 1e9)
-      helper.update(cs, md, state.lateral, probability, nav, radar, atc_valid=state.valid, indicator_valid=state.indicator_valid)
+      helper.update(cs, md, state.lateral, probability, nav, radar, atc_valid=state.valid, indicator_valid=state.indicator_valid,
+                    long_active=getattr(state, "long_active", False))
     return helper.lane_change_state
 
   monkeypatch.setattr('openpilot.selfdrive.controls.lib.desire_helper.time.monotonic', lambda: state.now)
@@ -501,6 +502,28 @@ def city_light(d, side, request):
   d.cs.leftBlinker, d.cs.rightBlinker = side == 1, side == 2
   d.cs.blinkerLamp = side
   d.echo = {'city_lane_signal': {'request': request, 'direction': 'left' if side == 1 else 'right', 'id': 'test:1'}}
+
+
+@pytest.mark.parametrize('veto', ['brake', 'source', 'long_off'])
+def test_stock_lamp_request_expires_when_permission_ends(city_drive, veto):
+  d = city_drive
+  d.nav.vehicleNaviAtcRequiresLong = d.long_active = True
+  city_light(d, 2, city_request(d, 2))
+  assert d.step(5) == LCS.preLaneChange
+  d.cs.brakePressed = veto == 'brake'
+  d.nav.vehicleNaviAtcBlocked = veto == 'source'
+  d.long_active = veto != 'long_off'
+  assert d.step() == LCS.off
+  assert not d.h.city_lane_signal.request_ns and not d.h.auto_turn_signal
+
+
+def test_stock_prepare_requires_long_control_even_with_earlier_atc_message(city_drive):
+  d = city_drive
+  d.nav.vehicleNaviAtcRequiresLong = True
+  assert d.step(30) == LCS.off and not d.h.city_lane_signal.request_ns
+  d.cs.blinkerLever = d.cs.turnSignalDriverDirection = 2
+  d.cs.rightBlinker = True
+  assert d.step() == LCS.preLaneChange and d.h.driver_blinker_state == 2
 
 
 @pytest.mark.parametrize(('speed', 'wait_ticks'), [(20., 39), (10., 59)])

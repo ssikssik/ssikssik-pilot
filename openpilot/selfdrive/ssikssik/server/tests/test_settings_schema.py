@@ -941,7 +941,8 @@ def test_atc_has_one_shared_control_group_and_stock_route_switches(settings):
   assert by_name["AutoTurnControlRightLaneChange"]["detail_parent"] == "AutoTurnControl"
   assert nav_model["items"] == ["MapCarHeading", "NavModelCommand"]
   assert general["count"] == 19
-  assert tbt["items"] == ["VehicleNaviRouteDrive", "VehicleNaviForkAtc", "UseHiPass"]
+  assert tbt["items"] == ["VehicleNaviRouteDrive", "VehicleNaviAllowWithoutLong", "UseHiPass"]
+  assert "VehicleNaviForkAtc" not in by_name
   assert "UseHiPass" not in lane_change["items"]
   assert by_name["UseHiPass"]["default"] == 0
   assert by_name["UseHiPass"]["control"] == "toggle"
@@ -1177,7 +1178,7 @@ def test_vehicle_navi_curve_control_settings_present(settings):
     assert params_keys.count('{"' + name + '",') == 1
 
 
-@pytest.mark.parametrize("name", ["VehicleNaviRouteDrive", "VehicleNaviForkAtc"])
+@pytest.mark.parametrize("name", ["VehicleNaviRouteDrive", "VehicleNaviAllowWithoutLong"])
 def test_vehicle_navi_route_drive_setting_defaults_off(settings, params, name):
   by_name = {p["name"]: p for p in params}
   atc = by_name[name]

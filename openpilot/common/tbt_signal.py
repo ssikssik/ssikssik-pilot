@@ -2,6 +2,42 @@
 import math
 
 
+class StockTurnResumeGuard:
+  """Do not join a close intersection turn when longitudinal control returns mid-steer."""
+  NEAR_M = 30.
+  TURN_ANGLE_DEG = 45.
+  GAP_S = 1.
+  NEW_TURN_M = 40.
+
+  def __init__(self):
+    self.was_active = False
+    self.blocked_side = 0
+    self.last_seen = -math.inf
+
+  def blocked(self, now, required, active, side, distance, angle):
+    if not required:
+      self.was_active = False
+      self.blocked_side = 0
+      return False
+    near = side in (1, 2) and math.isfinite(distance) and 0 <= distance <= self.NEAR_M
+    # Brief missing TBT packets and steering returning to center do not create a new maneuver.
+    new_turn = side > 0 and (side != self.blocked_side or distance > self.NEW_TURN_M)
+    if self.blocked_side and (new_turn or not 0 <= now - self.last_seen <= self.GAP_S):
+      self.blocked_side = 0
+    if near and active and not self.was_active and abs(angle) >= self.TURN_ANGLE_DEG:
+      self.blocked_side = side
+    self.was_active = active
+    if self.blocked_side and side == self.blocked_side:
+      self.last_seen = now
+    return not active or bool(self.blocked_side)
+
+
+def navigation_allowed(nav, cs, long_active):
+  """The source can veto a maneuver. Consumers must also check their newer control sample."""
+  return not getattr(nav, 'vehicleNaviAtcBlocked', False) and (
+    not getattr(nav, 'vehicleNaviAtcRequiresLong', False) or (long_active and not getattr(cs, 'brakePressed', False)))
+
+
 def lane_request(journal, now):
   stamp = journal.get('time')
   request = journal.get('tbt_lane_request')

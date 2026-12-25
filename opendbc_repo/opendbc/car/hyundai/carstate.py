@@ -14,7 +14,7 @@ from opendbc.car.hyundai.ev4_fork_preview import Ev4ForkPreview
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.casper_scc import CasperSccMonitor
 from opendbc.car.hyundai.navi_speedcam import KIND_BOX, SpeedcamPolicy
-from opendbc.car.hyundai.navi_fork import FORK_SIGNALS, ForkReceiver
+from opendbc.car.hyundai.navi_fork import LEGACY_FORK, ForkReceiver
 from opendbc.car.hyundai.navi_turn import NaviTurn
 from opendbc.car.hyundai.section_average import SectionAverage
 from opendbc.car.hyundai.steering_touch import HyundaiSteeringTouch
@@ -415,6 +415,7 @@ class CarState(CarStateBase):
     self.ev4_fork_preview = Ev4ForkPreview() if self.canfd_ev4_navi else None
     self.ev4_fork_lane = Ev4ForkLane() if self.canfd_ev4_navi else None
     self.navi_turn = NaviTurn(self.canfd_wrapped_navi or self.canfd_ev4_navi)
+    self.fork_signals = LEGACY_FORK if CP.flags & _HF.CANFD and self.navi_turn.segment == LEGACY_FORK.segment else None
     self.fork_receiver = None
     self.canfd_wrapped_navi_full = self.canfd_ev4_navi
     self.hda_info_msg = CANFD_HDA_INFO_MSG if (self.canfd_wrapped_navi or self.canfd_ev4_navi) else "HDA_INFO_4A3"
@@ -1220,9 +1221,9 @@ class CarState(CarStateBase):
     self.vehicleNaviCurveDecelRate = max(0.01, raw_decel * 0.01)
     self.vehicleNaviCurveControlEnd = max(0.0, float(raw_ctrl_end))
     self.fork_shadow = self._read_op_bool("VehicleNaviForkShadow", False)
-    signals = FORK_SIGNALS.get(self.CP.carFingerprint)
+    signals = getattr(self, "fork_signals", None)
     if signals is not None:
-      if not (self._read_op_bool("VehicleNaviForkAtc", False) and self._read_op_bool("VehicleNaviRouteDrive", False)):
+      if not self._read_op_bool("VehicleNaviRouteDrive", False):
         self.fork_receiver = None
       elif self.fork_receiver is None:
         self.fork_receiver = ForkReceiver(signals)
@@ -4526,9 +4527,10 @@ class CarState(CarStateBase):
     pt_overlay = CANFD_NAVI_TBT_DBC if ev4_navi or wrapped_navi else (
       GV80_PE_DBC if CP.carFingerprint == CAR.GENESIS_GV80_PE else None
     )
-    fork = FORK_SIGNALS.get(CP.carFingerprint)
+    fork = None if wrapped_navi or ev4_navi else LEGACY_FORK
     if fork is not None:
-      pt_overlay = fork.overlay
+      # The GV80 PE overlay already carries this alternate segment.
+      pt_overlay = pt_overlay or fork.overlay
       msgs.append((fork.alternate, math.nan))
     pt_parser = register_vehicle_gps(CANParser(DBC[CP.carFingerprint][Bus.pt], msgs, CAN.ECAN, dbc_overlay=pt_overlay,
                                               dbc_rx_signals=EV4_NAVI_RX_DBC if ev4_navi else None))

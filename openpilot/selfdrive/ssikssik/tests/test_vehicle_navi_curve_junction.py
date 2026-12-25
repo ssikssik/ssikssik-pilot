@@ -1418,6 +1418,10 @@ def test_carplay_tmap_0x2a3_0x41_straight_and_0x93_0x95_ramps(monkeypatch):
     valid = {"carState": True, "selfdriveState": True, "navInstruction": False}
 
   sm = _SM(carState=cs, selfdriveState=SimpleNamespace(distanceTraveled=0.))
+  sm["carControl"] = SimpleNamespace(longActive=True)
+  sm.alive["carControl"] = sm.valid["carControl"] = True
+  sm.recv_time = {"carControl": ssikssik_serv.time.monotonic()}
+  cs.brakePressed, cs.steeringAngleDeg = False, 0.
   sent = {}
   pm = SimpleNamespace(send=lambda name, msg: sent.update({name: msg}))
   serv.update_navi("", sm, pm, 200., [], [], 200., "gpsLocationExternal")

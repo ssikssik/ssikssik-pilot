@@ -15,7 +15,7 @@ def guided_fork(navigation_update, monkeypatch):
   serv, _, _ = navigation_update
   serv.update_params = lambda: None
   serv.update_auto_turn = SsikssikServ.update_auto_turn.__get__(serv)
-  serv.vehicleNaviRouteDrive = serv.vehicleNaviForkAtc = True
+  serv.vehicleNaviRouteDrive = True
   serv.autoTurnControl = 2
   serv.autoTurnControlSpeedTurn = 30
   serv.autoTurnControlTurnEnd = 5
@@ -46,28 +46,31 @@ def guided_fork(navigation_update, monkeypatch):
 
 @pytest.mark.parametrize(("side", "info", "label"), [(1, 3, "fork left"), (2, 4, "fork right")])
 def test_atc_consumes_selected_fork_without_rewriting_tbt(guided_fork, side, info, label):
-  _, sm, cs, update = guided_fork
+  serv, sm, cs, update = guided_fork
   cs.vehicleNaviAdasisForkSide = side
   out = update()
   assert out.vehicleNaviAtcActive and (out.xTurnInfo, out.atcType) == (info, label)
   assert cs.vehicleNaviTurnInfo == -1
   sm["carControl"].longActive = False
   out = update()
-  assert not out.vehicleNaviAtcActive and out.atcType == "none"
+  assert out.vehicleNaviAtcActive and out.vehicleNaviAtcBlocked and out.atcType == "none"
+  assert out.xTurnInfo == info
+  sm["selfdriveState"].enabled = False
+  sm["carControl"].latActive = True
+  serv.vehicleNaviAllowWithoutLong = True
+  assert update().atcType == label
   cs.vehicleNaviAdasisForkDistance = 37.
   sm["carControl"].longActive = True
   assert not update().vehicleNaviAtcActive
 
 
-@pytest.mark.parametrize("reason", ["off", "no_route", "no_atc", "stale", "can", "no_long", "disabled", "timeout",
+@pytest.mark.parametrize("reason", ["no_route", "no_atc", "stale", "can", "disabled", "timeout",
                                     "no_path", "uncertain", "near", "wrong_road", "expired", "route_reset", "stationary"])
 def test_no_inferred_fork_when_unavailable(guided_fork, reason):
   serv, sm, cs, update = guided_fork
-  serv.vehicleNaviForkAtc = reason != "off"
   serv.vehicleNaviRouteDrive = reason != "no_route"
   serv.autoTurnControl = 0 if reason == "no_atc" else 2
   sm.recv_time["carControl"] = 9. if reason == "stale" else 10.
-  sm["carControl"].longActive = reason != "no_long"
   sm["selfdriveState"].enabled = reason != "disabled"
   sm.valid["selfdriveState"] = reason != "expired"
   cs.canValid = reason != "can"
@@ -88,6 +91,22 @@ def test_explicit_or_city_turn_has_priority(guided_fork, source):
   cs.vehicleNaviTurnInfo = 1
   cs.vehicleNaviTurnDistance = 130.
   assert update().xTurnInfo == 1
+
+
+@pytest.mark.parametrize("source", [1, 2])
+@pytest.mark.parametrize("reason", ["long_off", "stale", "invalid", "brake"])
+def test_stock_turn_keeps_guidance_and_speed_plan(guided_fork, source, reason):
+  _, sm, cs, update = guided_fork
+  cs.vehicleNaviTurnSource, cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDistance = source, 2, 35.
+  active = update()
+  assert active.vehicleNaviAtcRequiresLong and active.atcType != "none"
+  sm["carControl"].longActive = reason != "long_off"
+  sm.recv_time["carControl"] = 9. if reason == "stale" else 10.
+  sm.valid["carControl"] = reason != "invalid"
+  cs.brakePressed = reason == "brake"
+  blocked = update()
+  assert blocked.vehicleNaviAtcBlocked and blocked.atcType == "none"
+  assert (blocked.xTurnInfo, blocked.xDistToTurn, blocked.desiredSpeed) == (2, 35, active.desiredSpeed)
 
 
 @pytest.mark.parametrize("source", ["mapbox_nav_active", "external_navigation_active"])

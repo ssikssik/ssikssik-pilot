@@ -39,6 +39,7 @@ def navigation(monkeypatch):
   class SM(dict):
     def __init__(self):
       super().__init__(carState=car.CarState.new_message(vEgo=20.),
+                       carControl=car.CarControl.new_message(longActive=True, latActive=True),
                        selfdriveState=NS(distanceTraveled=0.),
                        navInstruction=log.NavInstruction.new_message(
                          distanceRemaining=5000, timeRemaining=300, speedLimit=80 / 3.6,
@@ -46,17 +47,58 @@ def navigation(monkeypatch):
                          maneuverType='turn', maneuverModifier='right',
                          allManeuvers=[{'type': 'turn', 'modifier': 'right', 'distance': 250}]))
       self.alive = {'carState': True, 'selfdriveState': True, 'navInstruction': True, 'carrotNavi': False}
+      self.alive['carControl'] = True
+      self.recv_time = {}
       self.valid = self.alive.copy()
       self.updated = self.alive.copy()
 
   sm, sent = SM(), {}
 
   def update():
+    sm.recv_time['carControl'] = ssikssik_serv.time.monotonic()
     serv.update_navi('', sm, NS(send=lambda name, msg: sent.update({name: msg})),
                      250., [], [], 250., 'gpsLocationExternal')
     return sent['carrotMan'].carrotMan, sent['navInstructionCarrot']
 
   return serv, sm, values, update
+
+
+@pytest.mark.parametrize("side,angle", [(1, 110.), (2, -90.)])
+def test_no_mid_turn_rejoin_or_relight_after_long_resume(navigation, side, angle):
+  _, sm, values, update = navigation
+  values["VehicleNaviRouteDrive"] = 1
+  sm.alive["navInstruction"] = sm.valid["navInstruction"] = False
+  cs = sm["carState"]
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDistance = side, 14
+  cs.brakePressed, cs.steeringAngleDeg = True, angle
+  assert update()[0].vehicleNaviAtcBlocked
+  cs.brakePressed = False
+  for steering in (angle, 20., 0.):
+    cs.steeringAngleDeg = steering
+    msg, guide = update()
+    assert msg.atcType == "none" and msg.vehicleNaviAtcBlocked
+    assert msg.xTurnInfo == side and guide.valid
+  cs.vehicleNaviTurnDistance = 85
+  assert not update()[0].vehicleNaviAtcBlocked
+  cs.steeringAngleDeg, cs.vehicleNaviTurnDistance = angle, 14
+  assert not update()[0].vehicleNaviAtcBlocked
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_steering_only_opt_in_is_stock_only(navigation, allow):
+  _, sm, values, update = navigation
+  values.update(VehicleNaviRouteDrive=1, VehicleNaviAllowWithoutLong=int(allow))
+  sm.alive["navInstruction"] = sm.valid["navInstruction"] = False
+  sm["carControl"].longActive = False
+  sm["carState"].vehicleNaviTurnInfo, sm["carState"].vehicleNaviTurnDistance = 2, 35
+  msg, guide = update()
+  assert msg.vehicleNaviAtcActive and guide.valid
+  assert (msg.atcType != "none") == allow
+  assert msg.vehicleNaviAtcBlocked != allow
+  sm.alive["navInstruction"] = sm.valid["navInstruction"] = True
+  external, _ = update()
+  assert not external.vehicleNaviAtcRequiresLong and not external.vehicleNaviAtcBlocked
+  assert external.atcType != "none"
 
 
 @pytest.mark.parametrize(("turn", "junction_side", "lane", "taper_distance", "advance"), (

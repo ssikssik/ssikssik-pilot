@@ -286,7 +286,8 @@ def test_audio_cue_schema_roundtrip():
 
 
 @pytest.mark.parametrize('stopped_speed', [0., -.003020115/3.6])
-def test_actual_source_loop_starts_from_audio_cue_before_model_turn(monkeypatch, stopped_speed):
+@pytest.mark.parametrize('long_required', [False, True])
+def test_actual_source_loop_starts_from_audio_cue_before_model_turn(monkeypatch, stopped_speed, long_required):
   import blink_source as source
   from opendbc.car.hyundai.values import HyundaiSafetyFlags
   import json
@@ -299,6 +300,7 @@ def test_actual_source_loop_starts_from_audio_cue_before_model_turn(monkeypatch,
   sm=Vehicle()
   sm['modelV2']=NS(meta=NS(desire='none',autoTurnSignal='none',autoTurnSignalLaneChange=False))
   sm['carrotMan']=NS(atcType='none',xDistToTurn=0)
+  sm['carrotMan'].vehicleNaviAtcRequiresLong=long_required
   sm['livePose']=NS(inputsOK=True,sensorsOK=True,posenetOK=True,orientationNED=NS(valid=True,z=0.))
   sm.services=list(sm);sm.valid=dict.fromkeys(sm,True);sm.alive=dict.fromkeys(sm,True)
   def tick(_):
@@ -312,6 +314,7 @@ def test_actual_source_loop_starts_from_audio_cue_before_model_turn(monkeypatch,
     sm['carState'].standstill=3<=i<=5
     sm['carState'].steeringAngleDeg=60. if i==6 else 0.
     sm['carControl'].latActive=not 3<=i<=5
+    sm['carControl'].longActive=i<3
     sm['livePose'].orientationNED.z=-.5 if i>=6 else 0.
   sm.update=tick
   fake_params=types.ModuleType('openpilot.common.params')
@@ -335,6 +338,9 @@ def test_actual_source_loop_starts_from_audio_cue_before_model_turn(monkeypatch,
   assert sent[0]['hold'] is None
   assert sent[1]['hold']['source']=='turn' and sent[1]['hold']['direction']=='left'
   assert sent[2]['hold']['id']==sent[1]['hold']['id']
+  if long_required:
+    assert all(s['hold'] is None for s in sent[3:])
+    return
   assert all(s['hold']['id']==sent[1]['hold']['id'] for s in sent[2:7])
   # Stopped approach survives, but measured turn + wheel return ends at i=7.
   assert all(s['hold'] is None for s in sent[7:])
