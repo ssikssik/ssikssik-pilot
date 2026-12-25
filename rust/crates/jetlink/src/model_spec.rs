@@ -51,7 +51,7 @@ impl ModelSpec {
     pub fn navigation(&self) -> bool {
         self.input_shapes.contains_key("nav_map") || self.input_shapes.contains_key("navigation")
     }
-    /// The pinned Big + Parallax V4.2.14 camera graph.
+    /// The pinned Big + Parallax camera graph.
     pub fn is_parallax(&self) -> bool {
         self.sha256 == crate::parallax::PARALLAX_SHA
     }

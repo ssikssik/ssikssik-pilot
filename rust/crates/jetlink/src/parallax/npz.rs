@@ -154,7 +154,7 @@ fn parse_npy(bytes: &[u8]) -> Result<NpyArray, String> {
             if elem_count.checked_mul(4) != Some(payload.len()) {
                 return Err("NPY f32 byte length mismatch".to_owned());
             }
-            // The V4.2.14 ctx.past_proj matrix is column-major on disk.
+            // The V4 ctx.past_proj matrix is column-major on disk.
             let mut values = vec![0.; elem_count];
             for (i, c) in payload.chunks_exact(4).enumerate() {
                 let at = if fortran {

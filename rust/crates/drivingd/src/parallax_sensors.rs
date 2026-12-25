@@ -1,8 +1,11 @@
-//! V4.0.4 side strips. Mirror parallax/vision/side.py, including half-size
-//! coordinates, limited-range Y conversion and black padding outside the sensor.
+//! Side strips, bit for bit those of parallax/vision/side.py and of training: each
+//! luma value goes to full range, the image is halved with a rounded 2x2 mean, then
+//! sampled at 1/32 pixel with integer weights and black padding outside the sensor.
 const SIZE: usize = 80;
 const PIXELS: usize = SIZE * SIZE * 2;
-type Corners = [(usize, f64); 4];
+type Corners = [(usize, u32); 4];
+/// Coordinate steps per half-size pixel.
+const PARTS: f64 = 32.;
 
 #[derive(Default)]
 pub struct SideStrips {
@@ -39,23 +42,24 @@ impl SideStrips {
                     if !x.is_finite() || x <= 0. {
                         return None;
                     }
-                    let px = (w as f64 * 0.5 + focal * y / x) * 0.5;
-                    let py = (h as f64 * 0.5 + focal * z / x) * 0.5;
-                    let (fx, fy) = (px - px.floor(), py - py.floor());
+                    let px = ((w as f64 * 0.5 + focal * y / x) * 0.5 * PARTS).round_ties_even();
+                    let py = ((h as f64 * 0.5 + focal * z / x) * 0.5 * PARTS).round_ties_even();
+                    let (fx, fy) = (px.rem_euclid(PARTS), py.rem_euclid(PARTS));
+                    let (px, py) = ((px / PARTS).floor(), (py / PARTS).floor());
                     let corners = [
-                        (0., 0., (1. - fx) * (1. - fy)),
-                        (1., 0., fx * (1. - fy)),
-                        (0., 1., (1. - fx) * fy),
+                        (0., 0., (PARTS - fx) * (PARTS - fy)),
+                        (1., 0., fx * (PARTS - fy)),
+                        (0., 1., (PARTS - fx) * fy),
                         (1., 1., fx * fy),
                     ];
                     self.grid.push(corners.map(|(dx, dy, weight)| {
-                        let (ix, iy) = (px.floor() + dx, py.floor() + dy);
+                        let (ix, iy) = (px + dx, py + dy);
                         if (0.0..(w / 2) as f64).contains(&ix)
                             && (0.0..(h / 2) as f64).contains(&iy)
                         {
-                            (2 * (iy as usize * stride + ix as usize), weight)
+                            (2 * (iy as usize * stride + ix as usize), weight as u32)
                         } else {
-                            (0, 0.)
+                            (0, 0)
                         }
                     }));
                 }
@@ -80,20 +84,18 @@ impl SideStrips {
             self.key = None;
             return None;
         }
-        static HALF: std::sync::OnceLock<[u8; 1021]> = std::sync::OnceLock::new();
-        let levels = HALF.get_or_init(|| {
-            std::array::from_fn(|i| ((i as f64 * 0.25 - 16.) * 255. / 219.).round_ties_even() as u8)
+        static FULL_RANGE: std::sync::OnceLock<[u8; 256]> = std::sync::OnceLock::new();
+        let levels = FULL_RANGE.get_or_init(|| {
+            std::array::from_fn(|i| ((i as f64 - 16.) * 255. / 219.).round_ties_even() as u8)
         });
+        let level = |i: usize| u32::from(levels[usize::from(luma[i])]);
         let pixel = |corners: &Corners| {
-            let mut value = 0.5;
+            let mut value = 512;
             for &(i, weight) in corners {
-                let sum = luma[i] as usize
-                    + luma[i + 1] as usize
-                    + luma[i + stride] as usize
-                    + luma[i + stride + 1] as usize;
-                value += f64::from(levels[sum]) * weight;
+                let sum = level(i) + level(i + 1) + level(i + stride) + level(i + stride + 1);
+                value += ((sum + 2) >> 2) * weight;
             }
-            value as u8
+            (value >> 10) as u8
         };
         for (dest, pair) in sample[11..].iter_mut().zip(self.grid.chunks_exact(2)) {
             *dest = f32::from(u16::from_le_bytes([pixel(&pair[0]), pixel(&pair[1])]));
@@ -111,8 +113,8 @@ mod tests {
         let mut strips = SideStrips::default();
         let mut sample = vec![0.; 8475];
         for (w, h, total, weighted) in [
-            (1928, 1208, 1627581, 10395386745u64),
-            (1344, 760, 1571801, 9879905274),
+            (1928, 1208, 1630340, 10413417615u64),
+            (1344, 760, 1575947, 9904860466),
         ] {
             let stride = w + 16;
             let bytes: Vec<u8> = (0..stride * h).map(|i| (i % 251) as u8).collect();

@@ -305,10 +305,15 @@ impl<T: Transport> Client<T> {
                 .or_else(|| self.app.is_none().then_some(contract::SHA256))
             {
                 value["sha256"] = json!(sha256);
+                // A signed V2 package brings its own Parallax. The catalog names the comma's.
+                let head = self
+                    .session
+                    .as_ref()
+                    .map_or(crate::parallax::HEAD, |session| session.parallax_head());
                 value["model"] = if noo_v8 {
-                    json!("Springbok NOO v8 / Parallax V4.2.14")
+                    json!(format!("Springbok NOO v8 / Parallax {head}"))
                 } else {
-                    json!(crate::status::model_name(sha256))
+                    json!(crate::status::model_name(sha256).replace(crate::parallax::HEAD, head))
                 };
             }
             value["preparation"] = json!({"stage":stage});

@@ -10,6 +10,13 @@ pub struct SessionContract {
     pub(crate) noo_v8: bool,
 }
 impl SessionContract {
+    /// Version of the Parallax policy of this session. V3 runs it on the comma, V2 in the signed package.
+    pub fn parallax_head(&self) -> &'static str {
+        match self.version {
+            crate::wire::Version::V2 => crate::parallax::SIGNED_HEAD,
+            crate::wire::Version::V3 => crate::parallax::HEAD,
+        }
+    }
     pub fn native_default() -> &'static Self {
         static NATIVE: std::sync::LazyLock<SessionContract> = std::sync::LazyLock::new(|| {
             SessionContract::native_legacy().expect("embedded native contract validated")

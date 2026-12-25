@@ -22,6 +22,8 @@ pub struct DrivingPrediction {
     pub noo_aux: Option<[f32; NOO_AUX_LEN]>,
     /// Parallax forecast `[mode, acceleration, curvature, should_stop]` when active.
     pub parallax: Option<[f32; 4]>,
+    /// Version of the policy that made it: the comma's own or that of a signed package.
+    pub parallax_head: &'static str,
     /// Separate display geometry. Never substitute for the planner's stock fields.
     pub parallax_scene: Option<[f32; 144]>,
     /// Display-only probabilities at 0, 2, 4, 6, 8 and 10 seconds.
@@ -85,6 +87,7 @@ impl DrivingPrediction {
                 None
             },
             parallax: None,
+            parallax_head: "",
             parallax_scene: None,
             parallax_horn: None,
             noo_corrections: None,

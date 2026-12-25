@@ -12,7 +12,7 @@ pub struct Adapter {
     previous_features: Vec<f32>,
     /// A navigation graph (N16): `navigation` follows the 12 scalars.
     navigation: bool,
-    /// Pinned Parallax V4.2.14 graph: 8,475 motion and sensor floats follow the 12 scalars
+    /// Pinned Parallax graph: 8,475 motion and sensor floats follow the 12 scalars
     /// and the 2,066 driving outputs are followed by action and scene.
     parallax: bool,
 }

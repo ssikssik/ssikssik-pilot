@@ -6,6 +6,37 @@ pub const DISTANCES: [f64; 3] = [15.0, 40.0, 80.0];
 pub const SLOTS: usize = 8;
 pub const MAX_AGE: f64 = 180.0;
 pub const MAX_GAP: f64 = 0.65;
+/// Keep exact steps despite the rounding of `(tick + 3) / 20`.
+const MARGIN: f64 = 1e-6;
+
+/// Finds the newest entry at or behind a place on the driven path. Reverse takes metres back, so
+/// stations do not only rise. An entry with a newer one at the same place or further back can
+/// never be the answer and is dropped. What stays rises in both numbers.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Places {
+    items: std::collections::VecDeque<(f64, usize)>,
+}
+
+impl Places {
+    pub(super) fn add(&mut self, station: f64, number: usize) {
+        while self.items.back().is_some_and(|item| item.0 >= station) {
+            self.items.pop_back();
+        }
+        self.items.push_back((station, number));
+    }
+
+    pub(super) fn newest(&self, station: f64) -> Option<usize> {
+        let end = self.items.partition_point(|item| item.0 <= station);
+        Some(self.items[end.checked_sub(1)?].1)
+    }
+
+    /// Forget the entries with a number below `oldest`.
+    pub(super) fn prune(&mut self, oldest: usize) {
+        while self.items.front().is_some_and(|item| item.1 < oldest) {
+            self.items.pop_front();
+        }
+    }
+}
 
 /// SE(2) previous rig pose expressed in the current rig. Positive y and yaw point right.
 #[must_use]
@@ -34,6 +65,9 @@ pub struct PoseBank {
     reuse: bool,
     times: Vec<f64>,
     stations: Vec<f64>,
+    places: Places,
+    /// Entry number in `places` = position in the lists + entries pruned.
+    pruned: usize,
     decisions: Vec<f64>,
     poses: Vec<[f64; 3]>,
     rows: Vec<i32>,
@@ -52,6 +86,8 @@ impl PoseBank {
             reuse: false,
             times: Vec::new(),
             stations: Vec::new(),
+            places: Places::default(),
+            pruned: 0,
             decisions: Vec::new(),
             poses: Vec::new(),
             rows: Vec::new(),
@@ -74,6 +110,8 @@ impl PoseBank {
     pub fn reset(&mut self) {
         self.times.clear();
         self.stations.clear();
+        self.places = Places::default();
+        self.pruned = 0;
         self.decisions.clear();
         self.poses.clear();
         self.rows.clear();
@@ -82,6 +120,8 @@ impl PoseBank {
         self.yaw_rate = 0.0;
     }
 
+    /// A negative speed is reverse. The car goes back along its path, so a distance slot reads the
+    /// picture taken that far behind the place where the car is now.
     pub fn step(
         &mut self,
         index: i32,
@@ -90,8 +130,7 @@ impl PoseBank {
         yaw_rate: f64,
         decision_t: Option<f64>,
     ) -> Result<([i32; SLOTS], [bool; SLOTS], [[f32; 4]; SLOTS]), String> {
-        if index < 0 || !t.is_finite() || !speed.is_finite() || !yaw_rate.is_finite() || speed < 0.0
-        {
+        if index < 0 || !t.is_finite() || !speed.is_finite() || !yaw_rate.is_finite() {
             return Err("Invalid source row or motion".to_owned());
         }
         let decision_t = decision_t.unwrap_or(t);
@@ -123,11 +162,6 @@ impl PoseBank {
         if !pose.iter().all(|v| v.is_finite()) || !station.is_finite() {
             return Err("Non-finite position".to_owned());
         }
-        if let Some(&last_station) = self.stations.last() {
-            if station < last_station {
-                return Err("Path distance must not decrease".to_owned());
-            }
-        }
         self.speed = speed;
         self.yaw_rate = yaw_rate;
         if let Some(&first_t) = self.times.first() {
@@ -138,10 +172,13 @@ impl PoseBank {
                 self.poses.drain(..n);
                 self.rows.drain(..n);
                 self.decisions.drain(..n);
+                self.pruned += n;
+                self.places.prune(self.pruned);
             }
         }
         self.times.push(t);
         self.decisions.push(decision_t);
+        self.places.add(station, self.pruned + self.stations.len());
         self.stations.push(station);
         self.poses.push(pose);
         self.rows.push(index);
@@ -163,37 +200,44 @@ impl PoseBank {
         valid[0] = true;
         self.distance = [0.0; SLOTS];
 
-        let mut add = |slot: usize, values: &[f64], threshold: f64, tolerance: f64| {
-            // Keep exact steps despite floating-point rounding of (tick + 3) / 20.
-            let mut pos = bisect_right(values, threshold + 1e-6) as isize - 1;
-            while pos >= 0 {
-                let row = self.rows[pos as usize];
-                if (self.reuse || !indices[..slot].contains(&row))
-                    && (last_row - row) % self.stride == 0
-                {
-                    break;
+        let mut add =
+            |slot: usize, mut pos: isize, values: &[f64], threshold: f64, tolerance: f64| {
+                while pos >= 0 {
+                    let row = self.rows[pos as usize];
+                    if (self.reuse || !indices[..slot].contains(&row))
+                        && (last_row - row) % self.stride == 0
+                        && values[pos as usize] <= threshold + MARGIN
+                    {
+                        break;
+                    }
+                    pos -= 1;
                 }
-                pos -= 1;
-            }
-            if pos < 0 {
-                return;
-            }
-            let p = pos as usize;
-            if threshold - values[p] > tolerance || t - self.times[p] > self.max_age {
-                return;
-            }
-            let row = self.rows[p];
-            indices[slot] = row;
-            self.distance[slot] = (station - self.stations[p]) as f32;
-            delta[slot] = relative(self.poses[p], pose, t - self.times[p]);
-            valid[slot] = true;
-        };
+                if pos < 0 {
+                    return;
+                }
+                let p = pos as usize;
+                if threshold - values[p] > tolerance || t - self.times[p] > self.max_age {
+                    return;
+                }
+                let row = self.rows[p];
+                indices[slot] = row;
+                self.distance[slot] = (station - self.stations[p]) as f32;
+                delta[slot] = relative(self.poses[p], pose, t - self.times[p]);
+                valid[slot] = true;
+            };
 
         for (i, &age) in TIMES.iter().enumerate() {
-            add(1 + i, &self.decisions, decision - age, 0.62);
+            let threshold = decision - age;
+            let pos = bisect_right(&self.decisions, threshold + MARGIN) as isize - 1;
+            add(1 + i, pos, &self.decisions, threshold, 0.62);
         }
         for (i, &length) in DISTANCES.iter().enumerate() {
-            add(1 + TIMES.len() + i, &self.stations, station - length, 8.0);
+            let threshold = station - length;
+            let pos = self
+                .places
+                .newest(threshold + MARGIN)
+                .map_or(-1, |number| number as isize - self.pruned as isize);
+            add(1 + TIMES.len() + i, pos, &self.stations, threshold, 8.0);
         }
         Ok((indices, valid, delta))
     }
@@ -202,6 +246,23 @@ impl PoseBank {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reverse_reads_the_picture_that_far_behind_the_present_place() {
+        let mut bank = PoseBank::new(300., MAX_GAP);
+        // 60 m forward at 10 m/s, then 30 m back at 5 m/s: the car stands at 30 m again.
+        for i in 0..=240 {
+            let speed = if i < 120 { 10. } else { -5. };
+            let (index, valid, delta) = bank.step(i, f64::from(i) / 20., speed, 0., None).unwrap();
+            if i == 240 {
+                assert!(valid[5] && !valid[6]);
+                let ahead = delta[5][0];
+                assert!((ahead + 15.).abs() < 0.6, "{ahead}");
+                assert!(index[5] < 40, "{}", index[5]);
+                assert!((bank.distance[5] - 15.).abs() < 0.6);
+            }
+        }
+    }
 
     #[test]
     fn five_hz_slots_reuse_frames_for_time_and_distance() {

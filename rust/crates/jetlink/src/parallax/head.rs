@@ -1,4 +1,4 @@
-//! Port of `openpilot/selfdrive/modeld/parallax/heads/v4.py` (V4.2.14).
+//! Port of `openpilot/selfdrive/modeld/parallax/heads/v4.py` (V4.2.20).
 use super::{
     npz::{NpyArray, NpyData},
     panel::{add_scaled, Panels},
@@ -8,7 +8,7 @@ use std::collections::HashMap;
 const GEOMETRY_BYTES: &[u8] =
     include_bytes!("../../../../../openpilot/selfdrive/modeld/parallax/heads/parallax_v2.npz");
 const GEOMETRY_SHA: &str = "45b9986ce9d3df0a8e7a30869aa7e43d773edf1fc9d20ad4bc8162df7f0adbf2";
-pub const WEIGHTS_SHA256: &str = "9d7d0728e778b81c0b0a1ace2e61c86081c672a3d770d14cda9a0bacfca98fe6";
+pub const WEIGHTS_SHA256: &str = "d3f1eaee36282a3ae76691a02a3da3a64404a24191801ade2dcf59186b4c5d39";
 pub const WEIGHTS_BYTES: &[u8] =
     include_bytes!("../../../../../openpilot/selfdrive/modeld/parallax/heads/parallax_v4.npz");
 pub const EXPECTED_SCALE: [f32; 6] = [1.0, 5.0, 1.0, 2.0, 2.0, 10.0];
@@ -25,6 +25,34 @@ pub(super) struct Extras {
     pub distance_plan: DistancePlan,
     pub blinker: [[f32; 2]; 6],
     pub reverse: [f32; 6],
+}
+
+/// Metres at `horizons` along `heading` (degrees, 0 at 0 s), with straight lines between the points of
+/// both. The same sum as in training: 8 steps between two points.
+fn distance_driven(
+    horizons: &[f32; 10],
+    speed: f64,
+    speeds: [f32; 10],
+    heading: [f32; 10],
+) -> [f64; 10] {
+    let (mut time, mut before, mut angle, mut distance) = (0., speed, 0., 0.);
+    std::array::from_fn(|i| {
+        let (end, after, turn) = (
+            f64::from(horizons[i]),
+            f64::from(speeds[i]),
+            f64::from(heading[i]).to_radians(),
+        );
+        let mean = (0..8)
+            .map(|step| {
+                let u = (f64::from(step) + 0.5) / 8.;
+                (before * (1. - u) + after * u) * (angle * (1. - u) + turn * u).cos()
+            })
+            .sum::<f64>()
+            / 8.;
+        distance += mean * (end - time);
+        (time, before, angle) = (end, after, turn);
+        distance
+    })
 }
 
 fn sigmoid(x: f32) -> f32 {
@@ -258,6 +286,8 @@ pub struct Weights {
     pub plan_norm: LayerNorm,
     pub plan_hidden: Linear,
     pub plan_out: Linear,
+    /// The acceleration and steering requests are read from the plan, 0.25 s ahead.
+    request_path: Linear,
     pub plan_horizons: [f32; 10],
     pub plan_mean: [f32; 80],
     pub plan_std: [f32; 80],
@@ -326,7 +356,11 @@ pub(super) fn take_linear(
     })
 }
 
-fn take_norm(map: &HashMap<String, NpyArray>, name: &str, dim: usize) -> Result<LayerNorm, String> {
+pub(super) fn take_norm(
+    map: &HashMap<String, NpyArray>,
+    name: &str,
+    dim: usize,
+) -> Result<LayerNorm, String> {
     Ok(LayerNorm {
         dim,
         weight: take_f32(map, &format!("{name}.weight"), &[1, dim])?,
@@ -372,6 +406,8 @@ pub(super) fn load_weights_from_map(map: &HashMap<String, NpyArray>) -> Result<W
     {
         return Err("Unexpected Parallax motion mask".to_owned());
     }
+    // The plan of these weights holds the real speeds.
+    take_f32(map, "plan_own_speed", &[1])?;
     let spatial_1 = take_linear(map, "spatial.1", 32, 512, false)?;
     Ok(Weights {
         scale,
@@ -417,6 +453,7 @@ pub(super) fn load_weights_from_map(map: &HashMap<String, NpyArray>) -> Result<W
         plan_norm: take_norm(map, "plan_head.0", FEATURES)?,
         plan_hidden: take_linear(map, "plan_head.1", 256, FEATURES, true)?,
         plan_out: take_linear(map, "plan_head.3", 80, 256, true)?,
+        request_path: take_linear(map, "request_path", 2, 80, true)?,
         plan_horizons: take_fixed::<10>(map, "plan_horizons")?,
         plan_mean: take_fixed::<80>(map, "plan_mean")?,
         plan_std: take_fixed::<80>(map, "plan_std")?,
@@ -791,6 +828,12 @@ impl Head {
             }
         }
 
+        if let Some(term) = context.and_then(|ctx| ctx.side_root) {
+            for (value, term) in root.iter_mut().zip(term) {
+                *value += term;
+            }
+        }
+
         // Omit masked cells entirely. The softmax denominator then contains
         // precisely the available Big and side-view cells.
         // Keep original slot indices for read_where even when history has gaps.
@@ -885,13 +928,6 @@ impl Head {
             (features, out) = self.decode(&next_motion, &signal);
         }
 
-        if !out.iter().all(|v| v.is_finite()) {
-            return Err("Nonfinite Parallax forecast".to_owned());
-        }
-        let mut scaled = [0.0_f32; 6];
-        for i in 0..6 {
-            scaled[i] = out[i] * self.w.scale[i];
-        }
         // The plan reads the final latent state, independently of the control targets.
         let mut normalized = [0.0; FEATURES];
         self.w.plan_norm.apply_vec(&features, &mut normalized);
@@ -899,6 +935,14 @@ impl Head {
         self.w.plan_hidden.apply_vec(&normalized, &mut hidden);
         let mut path = [0.0; 80];
         self.w.plan_out.apply_vec(&hidden.map(silu), &mut path);
+        self.w.request_path.apply_vec(&path, &mut out[..2]);
+        if !out.iter().all(|v| v.is_finite()) {
+            return Err("Nonfinite Parallax forecast".to_owned());
+        }
+        let mut scaled = [0.0_f32; 6];
+        for i in 0..6 {
+            scaled[i] = out[i] * self.w.scale[i];
+        }
         let mut plan = [[0.0; 6]; 10];
         for (i, row) in plan.iter_mut().enumerate() {
             row[0] = self.w.plan_horizons[i];
@@ -906,8 +950,20 @@ impl Head {
                 let k = i * 5 + j;
                 *dst = path[k] * self.w.plan_std[k] + self.w.plan_mean[k];
             }
-            row[1] += speed * row[0];
-            row[3] += speed;
+        }
+        // The plan's own speed at 0 s gives way to the measured one. The distance follows from the speeds.
+        let correction = speed - plan[0][1];
+        for row in &mut plan {
+            row[3] += correction;
+        }
+        let distance = distance_driven(
+            &self.w.plan_horizons,
+            f64::from(speed),
+            plan.map(|row| row[3]),
+            plan.map(|row| row[5]),
+        );
+        for (row, distance) in plan.iter_mut().zip(distance) {
+            row[1] = distance as f32;
         }
         if !plan.iter().flatten().all(|v| v.is_finite()) {
             return Err("Nonfinite Parallax plan".to_owned());

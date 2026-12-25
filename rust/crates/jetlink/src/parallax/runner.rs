@@ -155,7 +155,7 @@ impl ParallaxRunner {
         history_only: bool,
     ) -> Result<Option<Forecast>, String> {
         let result = (|| {
-            if !speed.is_finite() || !curvature.is_finite() || speed < 0.0 {
+            if !speed.is_finite() || !curvature.is_finite() {
                 return Err("Invalid measured speed or curvature".to_owned());
             }
             let Some(inputs) = self.context.step_with_output(
@@ -179,6 +179,8 @@ impl ParallaxRunner {
             if history_only {
                 return Ok(None);
             }
+            // The history counts reverse as negative metres. The head reads it as standing.
+            let speed = speed.max(0.);
             let (prediction, plan, extras) = self.heads.predict_sensors(
                 &HeadInputs {
                     x: &inputs.x,
@@ -294,8 +296,14 @@ pub struct HostPolicy {
 
 impl HostPolicy {
     pub fn new() -> Result<Self, Error> {
-        let runner =
+        #[cfg_attr(test, allow(unused_mut))]
+        let mut runner =
             ParallaxRunner::new(1).map_err(|_| Error::Contract("Parallax weights/stats"))?;
+        // Tests feed frames faster than a camera, so there the side net answers in this thread.
+        #[cfg(not(test))]
+        {
+            runner.context.side_work = super::sidenet::Work::thread()?;
+        }
         Ok(Self {
             runner,
             next_log_ns: 0,

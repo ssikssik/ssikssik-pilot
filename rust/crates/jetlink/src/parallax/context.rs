@@ -1,6 +1,6 @@
 //! Port of `openpilot/selfdrive/modeld/parallax/context/runtime.py` (`History` + `Context`).
 use super::{
-    bank::{PoseBank, SLOTS},
+    bank::{Places, PoseBank, SLOTS},
     f16::{f16_to_f32, f32_to_f16},
     geometry::{cells_from_slots, from_grid, prepare_slot, PreparedSlot},
     npz::{NpyArray, NpyData},
@@ -149,6 +149,10 @@ struct HistoryRow {
 
 pub struct History {
     rows: VecDeque<HistoryRow>,
+    places: Places,
+    /// Entry number in `places` = position in `rows` + rows pruned.
+    pruned: usize,
+    /// Metres along the driven path. Reverse takes them back.
     distance: f64,
     pub tick: i64,
     now: f64,
@@ -166,6 +170,8 @@ impl History {
     pub fn new() -> Self {
         Self {
             rows: VecDeque::new(),
+            places: Places::default(),
+            pruned: 0,
             distance: 0.0,
             tick: -1,
             now: 0.0,
@@ -177,8 +183,19 @@ impl History {
         self.tick += 1;
         self.now = self.tick as f64 / RATE;
         self.station = self.distance;
+        // Rows go by age alone. A car that backs up needs a row again that was too far behind it.
+        while self
+            .rows
+            .front()
+            .is_some_and(|row| self.now - row.time > TTL)
+        {
+            self.rows.pop_front();
+            self.pruned += 1;
+        }
+        self.places.prune(self.pruned);
         // Match the 5 Hz training taps by camera frame ID, including after a restart.
         if frame_id % 4 == 2 {
+            self.places.add(self.station, self.pruned + self.rows.len());
             self.rows.push_back(HistoryRow {
                 time: self.now,
                 station: self.station,
@@ -186,15 +203,7 @@ impl History {
                 memory: project(stats, summary),
             });
         }
-        while let Some(row) = self.rows.front() {
-            let age = self.now - row.time;
-            if age > 20.215 && (age > TTL || self.station - row.station > 88.0) {
-                self.rows.pop_front();
-            } else {
-                break;
-            }
-        }
-        self.distance += speed.clamp(0.0, 45.0) * 0.05;
+        self.distance += speed.clamp(-45.0, 45.0) * 0.05;
     }
 
     fn context(&self) -> ([[f32; 72]; 6], [bool; 6]) {
@@ -207,8 +216,9 @@ impl History {
                         self.rows
                             .partition_point(|row| row.time <= self.now - SLOTS_S[i])
                     } else {
-                        self.rows
-                            .partition_point(|row| row.station <= self.station - SLOTS_M[i - 3])
+                        self.places
+                            .newest(self.station - SLOTS_M[i - 3])
+                            .map_or(0, |number| number + 1 - self.pruned)
                     };
                     if pos == 0 {
                         continue;
@@ -231,7 +241,7 @@ impl History {
                     older[i][..64].copy_from_slice(&row.memory);
                     older[i][64 + i] = 1.0;
                     older[i][70] = (age.ln_1p() / 3.0) as f32;
-                    older[i][71] = (distance.ln_1p() / 5.0) as f32;
+                    older[i][71] = (distance.max(0.).ln_1p() / 5.0) as f32;
                 }
             }
         }
@@ -252,12 +262,14 @@ pub(super) struct Lamps {
     sides: [LampSide; 2],
     seconds: f64,
     metres: f64,
+    reversed: bool,
 }
 
 impl Lamps {
     fn observe(&mut self, frame: u64, speed: f64, left: bool, right: bool) {
         self.seconds += 1. / RATE;
-        self.metres += speed.max(0.) / RATE;
+        self.metres += speed / RATE;
+        self.reversed |= speed < 0.;
         for (side, on) in self.sides.iter_mut().zip([left, right]) {
             if on {
                 side.duration = self.seconds - *side.on_since.get_or_insert(self.seconds);
@@ -283,7 +295,13 @@ impl Lamps {
                 out[2 * i..2 * i + 2].copy_from_slice(&self.rows[index].2);
             }
             for (i, back) in SLOTS_M.iter().enumerate() {
-                let index = self.rows.partition_point(|r| r.1 < self.metres - back);
+                // The first row after the car was last that far behind this place.
+                let behind = |r: &(u64, f64, [f32; 2])| r.1 < self.metres - back;
+                let index = if self.reversed {
+                    self.rows.iter().rposition(behind).map_or(0, |i| i + 1)
+                } else {
+                    self.rows.partition_point(behind)
+                };
                 out[68 + 2 * i..70 + 2 * i].copy_from_slice(&self.rows[index].2);
             }
         }
@@ -292,7 +310,7 @@ impl Lamps {
                 .last_on
                 .unwrap_or((f64::NEG_INFINITY, f64::NEG_INFINITY));
             out[74 + 3 * i] = (self.seconds - sec).min(60.).ln_1p() as f32;
-            out[75 + 3 * i] = (self.metres - m).min(500.).ln_1p() as f32;
+            out[75 + 3 * i] = (self.metres - m).clamp(0., 500.).ln_1p() as f32;
             out[76 + 3 * i] = side.duration.ln_1p() as f32;
         }
         out
@@ -312,6 +330,8 @@ pub struct ContextOutput {
     pub cells: Box<[[[f32; 36]; 128]; 8]>,
     pub history: [bool; 8],
     pub edges: [Vec<[f32; 36]>; 8],
+    /// The root term of the newest slot's own side net. None also leaves `edges` empty.
+    pub(super) side_root: Option<[f32; 96]>,
 }
 
 struct View {
@@ -352,6 +372,9 @@ pub struct Context {
     side_scratch: super::side::Scratch,
     /// Source frame and its tokens, encoded by `prepare_strips` ahead of `add_strips`.
     pub(crate) prepared: Option<(u64, Vec<f32>)>,
+    /// Answers of the newest slot's own net, by frame ID.
+    side_answers: std::collections::BTreeMap<u64, Vec<f32>>,
+    pub(super) side_work: super::sidenet::Work,
     tick_frame: HashMap<i64, u64>,
     views: VecDeque<View>,
     past: std::collections::BTreeMap<u64, Arc<super::head::PastFrame>>,
@@ -385,6 +408,8 @@ impl Context {
             edge_tokens: Default::default(),
             side_scratch: super::side::Scratch::default(),
             prepared: None,
+            side_answers: Default::default(),
+            side_work: super::sidenet::Work::inline(),
             tick_frame: HashMap::new(),
             views: VecDeque::with_capacity(3),
             past: Default::default(),
@@ -413,6 +438,8 @@ impl Context {
         self.edge_tokens.clear();
         self.side_scratch = super::side::Scratch::default();
         self.prepared = None;
+        self.side_answers.clear();
+        self.side_work.discard();
         self.tick_frame.clear();
         self.views.clear();
         self.past.clear();
@@ -458,22 +485,24 @@ impl Context {
         lanes: [f64; 4],
         poly: [[f64; 5]; 2],
     ) {
+        // The metres count reverse as negative. The head's own speed and heading read it as standing.
+        let (signed, v) = (v, v.max(0.));
         let side = i32::from(right) - i32::from(left);
         if side != 0 && side == self.side {
             self.lamp_ticks += 1;
-            self.lamp_distance += (self.previous_speed + v.max(0.0)) / (2.0 * RATE);
+            self.lamp_distance += (self.previous_speed + signed) / (2.0 * RATE);
         } else {
             self.lamp_ticks = 0;
             self.lamp_distance = 0.0;
         }
         self.side = side;
-        self.previous_speed = v.max(0.0);
+        self.previous_speed = signed;
 
         let lamps = [
             f64::from(side),
             if side != 0 { 1.0 } else { 0.0 },
             (self.lamp_ticks as f64 / RATE).ln_1p(),
-            self.lamp_distance.ln_1p(),
+            self.lamp_distance.max(0.).ln_1p(),
         ];
 
         if self.motion.len() == 27 {
@@ -570,7 +599,32 @@ impl Context {
         if let Some((source, tokens)) = encoded {
             self.edge_tokens.insert(source, tokens);
         }
+        // The answer of the frame before, which is the source frame of this frame's forecast.
+        if let Some(answer) = self.side_work.collect()? {
+            self.side_answers.insert(answer.frame, answer.look);
+            self.side_answers
+                .retain(|&id, _| id >= answer.frame.saturating_sub(24));
+        }
+        if self.side_work.free() {
+            let pictures = self.side_pictures(frame);
+            self.side_work.enqueue(frame, pictures)?;
+        }
         Ok(())
+    }
+
+    /// The frame, 0.5 s before and 0.2 s before. As in training, a missing first one repeats the
+    /// frame and a missing second one is black.
+    fn side_pictures(&self, frame: u64) -> Vec<u8> {
+        let at = |back| frame.checked_sub(back).and_then(|id| self.strips.get(&id));
+        let now = &self.strips[&frame];
+        let mut pictures = Vec::with_capacity(3 * now.len());
+        pictures.extend_from_slice(now);
+        pictures.extend_from_slice(at(10).unwrap_or(now));
+        match at(4) {
+            Some(recent) => pictures.extend_from_slice(recent),
+            None => pictures.resize(3 * now.len(), 0),
+        }
+        pictures
     }
 
     fn build_inputs(&mut self) -> Result<ContextOutput, String> {
@@ -658,8 +712,22 @@ impl Context {
         }
         let history = view.mask;
         let mut edges = std::array::from_fn(|_| Vec::new());
-        for (slot, &tick) in view.indices.iter().enumerate() {
-            if !history[slot] {
+        // Without an answer for the newest slot there is no side view at all, as in training.
+        let answer = self
+            .tick_frame
+            .get(&i64::from(view.indices[0]))
+            .and_then(|&id| {
+                self.side_answers
+                    .range(id.saturating_sub(4)..=id)
+                    .next_back()
+            })
+            .map(|(_, answer)| answer.as_slice());
+        let side_root = answer.map(|a| std::array::from_fn(|i| a[i]));
+        if let Some(answer) = answer {
+            edges[0] = super::side::newest_cells(&answer[96..], view.delta[0].map(f64::from))?;
+        }
+        for (slot, &tick) in view.indices.iter().enumerate().skip(1) {
+            if !history[slot] || answer.is_none() {
                 continue;
             }
             if let Some(&id) = self.tick_frame.get(&i64::from(tick)) {
@@ -681,6 +749,7 @@ impl Context {
                     .and_then(|f| self.past.get(&f).cloned())
             }),
             edges,
+            side_root,
             x,
             valid: [true; 4],
             sig,
@@ -716,13 +785,9 @@ impl Context {
         self.history.update(self.stats, v, &summary, frame_id);
         let i = self.history.tick;
         let idx = i32::try_from(i).map_err(|_| "Parallax tick overflow".to_owned())?;
-        let (indices, mask, delta) = self.snap.step(
-            idx,
-            i as f64 / RATE,
-            v.max(0.0),
-            v * k,
-            Some((i + 3) as f64 / RATE),
-        )?;
+        let (indices, mask, delta) =
+            self.snap
+                .step(idx, i as f64 / RATE, v, v * k, Some((i + 3) as f64 / RATE))?;
         let occ = from_grid(&grid)?;
         let slot = prepare_slot(&stage, &occ)?;
         self.frames.insert(i, slot);
