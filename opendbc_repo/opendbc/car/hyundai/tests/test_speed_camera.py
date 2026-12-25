@@ -61,6 +61,7 @@ class FakeParams:
 
 def _car_state(distance_time_tenths=60):
   state = CarState.__new__(CarState)
+  state.CP = structs.CarParams()
   state.op_params = FakeParams(distance_time_tenths)
   state.totalDistance = 0.0
   state.speedLimitDistance = 0.0
@@ -408,6 +409,100 @@ def test_vehicle_navi_stale_calculated_route_rejects_route_filtered_bump():
   assert state.vehicleNaviRoutePathIndex is None
   assert state.vehicleNaviEvents == []
   assert ret.speedBumpDistance == 0
+
+
+@pytest.mark.parametrize(("address", "profile"), [(0x4B9, 0x4BE), (0x099, 0x093)])
+def test_bump_recovers_segment_before_padding_without_renewing_route(address, profile):
+  state = _car_state()
+  state.vehicleNaviCanControl = 2
+  cp = CANParser("hyundai_canfd_generated", [(address, math.nan), (profile, math.nan)], 0)
+  state.navi_segment_msg = cp.message_states[address].name
+  state.navi_segment_4b9 = cp.vl[address]
+  state.navi_profile_msg = cp.message_states[profile].name
+  state.navi_profile_4be = cp.vl[profile]
+  ret = SimpleNamespace(speedLimit=0.)
+  start = 1_000_000_000
+  expires = start + VEHICLE_NAVI_ROUTE_TIMEOUT_NS
+
+  def frame(addr, data):
+    return addr, data if address == 0x4B9 else bytes(8) + data + bytes(8), 0
+
+  # The segment payload is independent of the envelope and derived lane fields.
+  segment = frame(address, bytes.fromhex("ca0779034470fcff"))
+  fill = frame(address, b"\xff" * 8)
+  bump = frame(profile, bytes.fromhex("060000000fe0081c"))
+  cp.update([(start, [segment]), (start + 10, [fill, bump]), (start + 20, [fill])])
+  state._update_vehicle_navi_events(cp, ret, False)
+  assert state.vehicleNaviSegmentTimestamp == start
+  assert state.vehicleNaviRoutePathIndex == 8
+  assert ret.speedBumpDistance == 15.
+  assert state.vehicleNaviCurveSegmentTimestamp == 0
+
+  for now, expected in ((expires, 15.), (expires + 1, 0.)):
+    cp.update([(now, [fill])])
+    state._update_vehicle_navi_events(cp, ret, False)
+    assert state.vehicleNaviSegmentTimestamp == start
+    assert ret.speedBumpDistance == expected
+  assert state.vehicleNaviRoutePathIndex is None
+
+
+@pytest.mark.parametrize("case", ["same_timestamp", "other_path", "missing_byte", "truncated_clock", "padding_only"])
+def test_bump_batch_requires_matching_route_and_aligned_samples(case):
+  state = _car_state()
+  state.vehicleNaviCanControl = 2
+  cp = CANParser("hyundai_canfd_generated", [(0x4B9, math.nan), (0x4BE, math.nan)], 0)
+  state.navi_segment_4b9 = cp.vl[0x4B9]
+  state.navi_profile_4be = cp.vl[0x4BE]
+  segment = (0x4B9, bytes.fromhex("ca0779034470fcff"), 0)
+  fill = (0x4B9, b"\xff" * 8, 0)
+  path = 9 if case == "other_path" else 8
+  bump = (0x4BE, bytes([6, 0, 0, 0, 15, 0xe0, path, 0x1c]), 0)
+  cp.update([(100, [fill if case == "padding_only" else segment]),
+             (100 if case == "same_timestamp" else 110, [fill, bump])])
+  if case == "missing_byte":
+    cp.vl_all[0x4B9]["BYTE_8"].pop()
+  elif case == "truncated_clock":
+    cp.message_states[0x4B9].timestamps.popleft()
+
+  ret = SimpleNamespace(speedLimit=0.)
+  state._update_vehicle_navi_events(cp, ret, False)
+  assert ret.speedBumpDistance == (15. if case == "same_timestamp" else 0.)
+  assert state.vehicleNaviCurveSegmentTimestamp == 0
+
+
+@pytest.mark.parametrize(("payload", "remaining"), (
+  (b"\xff" * 7 + b"\xfe", {"camera"}),
+  (((9 << 13) | (1 << 22) | (6 << 24)).to_bytes(8, "little"), {"camera"}),
+  (((2 << 22) | (6 << 24)).to_bytes(8, "little"), set()),
+))
+def test_bump_padding_cannot_hide_invalid_route_path_change_or_reset(payload, remaining):
+  state = _car_state()
+  state.vehicleNaviCanControl = 2
+  state.vehicleNaviRouteState = 1
+  state.vehicleNaviRoutePathIndex = 8
+  state.vehicleNaviEvents = [
+    {"type": "bump", "speed": 0, "kind": 6, "target": 200.0},
+    {"type": "camera", "speed": 50, "kind": 1, "target": 300.0},
+  ]
+  cp = CANParser("hyundai_canfd_generated", [(0x4B9, math.nan)], 0)
+  state.navi_segment_4b9 = cp.vl[0x4B9]
+  cp.update([(100, [(0x4B9, bytes.fromhex("ca0779034470fcff"), 0)]),
+             (110, [(0x4B9, payload, 0)]), (120, [(0x4B9, b"\xff" * 8, 0)])])
+  state._update_vehicle_navi_events(cp, SimpleNamespace(speedLimit=0.), False)
+  assert state.vehicleNaviSegmentTimestamp == 110
+  assert {event["type"] for event in state.vehicleNaviEvents} == remaining
+
+
+@pytest.mark.parametrize("mode", [0, 1, 3])
+def test_other_modes_keep_existing_segment_policy_for_padded_batches(mode):
+  state = _car_state()
+  state.vehicleNaviCanControl = mode
+  cp = CANParser("hyundai_canfd_generated", [(0x4B9, math.nan)], 0)
+  state.navi_segment_4b9 = cp.vl[0x4B9]
+  cp.update([(100, [(0x4B9, bytes.fromhex("ca0779034470fcff"), 0)]), (110, [(0x4B9, b"\xff" * 8, 0)])])
+  state._update_vehicle_navi_events(cp, SimpleNamespace(speedLimit=0.), False)
+  assert state.vehicleNaviSegmentTimestamp == 0
+  assert state.vehicleNaviRoutePathIndex is None
 
 
 def test_vehicle_navi_route_recalculation_clears_events():

@@ -7,6 +7,7 @@ import ast
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs, DT_CTRL
 from opendbc.car.common.conversions import Conversions as CV
+from opendbc.car.common.navi_segment import latest_route_segment
 from opendbc.car.carlog import carlog
 from opendbc.car.hyundai.ev4_fork_lane import Ev4ForkLane
 from opendbc.car.hyundai.ev4_fork_preview import Ev4ForkPreview
@@ -90,6 +91,7 @@ VEHICLE_NAVI_RANGE_AVG_MAX_SPEED = 255  # Rejects 510 (0x1FE, EV4 0x363 boot inv
 SPEEDCAM_SKIP_MIN_SPEED = 5.0  # m/s; below this + keeps its resume/set-speed role
 SPEEDCAM_GAS_TOK_FRAMES = 40   # matches cruise.py _gas_tok_timer (0.4 s at 100 Hz)
 VEHICLE_NAVI_ROUTE_TIMEOUT_NS = 2_000_000_000
+VEHICLE_NAVI_SEGMENT_BYTES = tuple(f"BYTE_{i}" for i in range(1, 9))
 CANFD_HDA_INFO_MSG = "CANFD_HDA_INFO_364"
 CANFD_NAVI_POSITION_MSG = "CANFD_NAVI_POSITION_363"
 CANFD_NAVI_PROFILE_MSG = "CANFD_NAVI_PROFILE_093"
@@ -3083,7 +3085,7 @@ class CarState(CarStateBase):
 
   @staticmethod
   def _decode_vehicle_navi_segment(values):
-    raw = sum(int(values.get(f"BYTE_{i + 1}", 0)) << (i * 8) for i in range(8))
+    raw = sum(int(values.get(key, 0)) << (i * 8) for i, key in enumerate(VEHICLE_NAVI_SEGMENT_BYTES))
     return {
       "offset": raw & 0x1fff,
       "path_index": (raw >> 13) & 0x3f,
@@ -3532,17 +3534,18 @@ class CarState(CarStateBase):
     range_section_active = 0 < range_avg_speed <= VEHICLE_NAVI_RANGE_AVG_MAX_SPEED
 
     if self.navi_segment_4b9 is not None:
-      timestamp = self._vehicle_navi_message_timestamp(cp, self.navi_segment_msg)
-      # Both legacy 0x4B9 and wrapped 0x099 send all-FF padding after sparse
-      # route updates. It neither invalidates the route nor renews its timeout.
-      empty_segment = all(
-        int(self.navi_segment_4b9.get(f"BYTE_{i + 1}", 0)) == 0xff for i in range(8))
-      if timestamp > 0 and not empty_segment:
+      # Mode 2 filters bumps by route. Real route changes and resets still
+      # use the shared event policy. Curve control only reads the latest frame.
+      sample = latest_route_segment(
+        cp, self.navi_segment_msg, self.navi_segment_4b9, byte_fields=VEHICLE_NAVI_SEGMENT_BYTES,
+        after_ns=self.vehicleNaviSegmentTimestamp, recover_batch=self.vehicleNaviCanControl == 2,
+      )
+      if sample is not None:
+        timestamp = sample.received_ns
         self.vehicleNaviSegment4b9Seen = True
-      if timestamp > self.vehicleNaviSegmentTimestamp and not empty_segment:
         self.vehicleNaviSegmentTimestamp = timestamp
-        segment = self._decode_vehicle_navi_segment(self.navi_segment_4b9)
-        if self._vehicle_navi_curve_timestamp(cp, self.navi_segment_msg):
+        segment = self._decode_vehicle_navi_segment(sample.values)
+        if not sample.recovered and self._vehicle_navi_curve_timestamp(cp, self.navi_segment_msg):
           self._apply_vehicle_navi_curve_segment(segment, timestamp)
         previous_route_state = self.vehicleNaviRouteState
         previous_path_index = self.vehicleNaviRoutePathIndex
