@@ -61,6 +61,7 @@ from cluster_config import (
     CLUSTER_SCREEN_MODE_NAVI,
     CLUSTER_SCREEN_MODE_NAV_MODEL,
     CLUSTER_SCREEN_MODE_SURROUND,
+    CLUSTER_SCREEN_MODE_SURROUND_MOTION,
     CLUSTER_SCREEN_MODE_TRIP_REPORT,
     CLUSTER_SCREEN_MODE_DEFAULT,
     CLUSTER_SCREEN_MODE_DEBUG_SYSTEM,
@@ -109,6 +110,7 @@ from cluster_scene import (
     EV6_EGO_HEIGHT_M,
     EV6_EGO_LENGTH_M,
     EV6_EGO_WIDTH_M,
+    LEAD_BLUE,
     MeshStrip,
     RADAR_STATIC_OBJECT_SPEED_KPH,
     RadarPointMarker,
@@ -134,6 +136,7 @@ from cluster_surround_hud import (
 )
 from cluster_surround_maneuver import ManeuverRoad
 from cluster_surround_signals import SurroundSignals
+from cluster_surround_surface import DARK_BACKGROUND, LIGHT_BACKGROUND, draw_asphalt
 from cluster_vehicle_models import K8_EGO_SCALE, SURROUND_OBJECT_SIZES, ego_model_name
 from cluster_utils import batch_vertex_functions, blink_visible, clamp
 
@@ -545,6 +548,8 @@ SURROUND_DARK_THEME = replace(
 # Keep the existing parking palette. Driving uses cooler asphalt under the side readouts.
 SURROUND_DRIVE_LIGHT_THEME = replace(SURROUND_LIGHT_THEME, bg=(201, 208, 214), road=(155, 164, 171), road_edge=(164, 173, 181))
 SURROUND_DRIVE_DARK_THEME = replace(SURROUND_DARK_THEME, bg=(23, 30, 40), road=(47, 54, 64), road_edge=(70, 79, 89))
+MOTION_LIGHT_THEME = replace(SURROUND_DRIVE_LIGHT_THEME, bg=LIGHT_BACKGROUND, road=(162, 172, 183))
+MOTION_DARK_THEME = replace(SURROUND_DRIVE_DARK_THEME, bg=DARK_BACKGROUND, road=(47, 57, 70))
 SURROUND_SHADOW_RING = tuple(
     (math.cos(angle * math.tau / 12), math.sin(angle * math.tau / 12))
     for angle in range(12)
@@ -1359,6 +1364,7 @@ class ClusterUiRenderer:
         self.target_fps = target_fps
         self.theme_mode = normalize_cluster_theme_mode(theme_mode)
         self.screen_mode = normalize_cluster_screen_mode(screen_mode)
+        self._surround_motion = None
         self.panel_layout = normalize_cluster_panel_layout(panel_layout)
         self.language = normalize_cluster_language(language, default=CLUSTER_LANGUAGE_KO)
         self.is_metric = bool(is_metric)
@@ -1517,7 +1523,10 @@ class ClusterUiRenderer:
         self._invalidate_trip_report_cache()
 
     def set_screen_mode(self, screen_mode: int) -> None:
-        self.screen_mode = normalize_cluster_screen_mode(screen_mode)
+        mode = normalize_cluster_screen_mode(screen_mode)
+        if self.screen_mode != mode:
+            self._surround_motion = None
+        self.screen_mode = mode
         self._invalidate_trip_report_cache()
 
     def set_panel_layout(self, panel_layout: int) -> None:
@@ -2023,7 +2032,7 @@ class ClusterUiRenderer:
         gear = (state.gear_text or "").strip().upper()
         show_rear_lamps = (
             state.onroad and ego_model_name(state.car_fingerprint) == "k8"
-            and self.screen_mode in (CLUSTER_SCREEN_MODE_DEFAULT, CLUSTER_SCREEN_MODE_SURROUND)
+            and self.screen_mode in (CLUSTER_SCREEN_MODE_DEFAULT, CLUSTER_SCREEN_MODE_SURROUND, CLUSTER_SCREEN_MODE_SURROUND_MOTION)
             and not cluster_camera_view_is_road_camera(state.camera_view_mode)
             and gear not in ("P", "R")
         )
@@ -2034,6 +2043,12 @@ class ClusterUiRenderer:
         reverse_screen = not park_screen and self._ev6_reverse_screen_active(state)
         surround = not (park_screen or reverse_screen) and self._effective_screen_mode(state) == CLUSTER_SCREEN_MODE_SURROUND
         surround_drive = surround and state.onroad and gear in ("D", "B", "L", "1", "2", "3", "4", "5", "6", "7", "8")
+        if surround_drive and self.screen_mode == CLUSTER_SCREEN_MODE_SURROUND_MOTION:
+            if self._surround_motion is None:
+                from cluster_surround_motion import SurroundMotion
+                self._surround_motion = SurroundMotion()
+        else:
+            self._surround_motion = None
         self._surround_cue_frame_time = now if surround_drive else None
         self._road_frame = None
         self._lead_start_age = self._lead_start_cue.update(state, now, enabled=surround_drive)
@@ -2864,6 +2879,8 @@ class ClusterUiRenderer:
         surround = self._effective_screen_mode(state) == CLUSTER_SCREEN_MODE_SURROUND
         if surround:
             theme = SURROUND_DRIVE_DARK_THEME if theme.is_dark else SURROUND_DRIVE_LIGHT_THEME
+            if self._surround_motion is not None:
+                theme = MOTION_DARK_THEME if theme.is_dark else MOTION_LIGHT_THEME
         profile_stage = self._profile_start()
         projection = None
         if surround and state.stock_turn is not None and state.stock_turn.fork is not None:
@@ -2876,13 +2893,15 @@ class ClusterUiRenderer:
         frame = self._road_filters
         self._road_frame = None
         if frame is not None and surround and self._surround_cue_frame_time is not None:
-            if frame.begin(state, surround_lanes(state), self._surround_cue_frame_time,
+            if frame.begin(state, surround_lanes(state, enhanced=self._surround_motion is not None), self._surround_cue_frame_time,
                            surround_lights(self, state, signal_lights), theme.is_dark,
                            cluster_camera_view_is_road_camera(state.camera_view_mode)):
                 self._road_frame = frame
         scene = self._scene_for_state(scene_state, self._highlight_lane_lit(state, signal_lights), theme, surround=surround)
         if self._road_frame is not None:
             self._road_frame = frame.finish(scene)
+        if surround and self._surround_motion is not None and self._surround_cue_frame_time is not None:
+            scene = self._surround_motion.update(scene, state, self._surround_cue_frame_time)
         if projection:
             # Animate only the current frame. Never retain a route in the scene cache.
             scene = projection.draw(scene, theme.is_dark)
@@ -4664,20 +4683,25 @@ class ClusterUiRenderer:
         if abs(scene.scene_shift_x_m) > 0.0001:
             rl.rl_translatef(scene.scene_shift_x_m, 0.0, 0.0)
         try:
-            if surround_theme is not None or clean_ui_enabled():
-                self._draw_ground(surround_theme)
-            if surround_theme is not None and self._surround_cue_frame_time is not None:
-                self._surround_blindspot_cue.draw(scene, state, now=self._surround_cue_frame_time, ground_z=GROUND_Z_M)
-            profile_stage = self._profile_start()
-            for strip in scene.highlight_lanes:
-                self._draw_strip(strip)
-            self._profile_add("draw_scene.highlight_lanes", profile_stage)
-            profile_stage = self._profile_start()
             held = None
             if surround_theme is not None and self._surround_cue_frame_time is not None:
                 held = (self._road_frame.held if self._road_frame is not None else
                         self._stopped_road_lines.update(state, scene, self._surround_cue_frame_time, surround_theme.is_dark))
             lines = held or scene
+            enhanced = surround_theme is not None and self._surround_motion is not None
+            if enhanced:
+                draw_asphalt(lines.road_edges, state.lane_width_m, lines.scene_shift_x_m - scene.scene_shift_x_m,
+                             surround_theme, GROUND_Z_M)
+            elif surround_theme is not None or clean_ui_enabled():
+                self._draw_ground(surround_theme)
+            if surround_theme is not None and self._surround_cue_frame_time is not None:
+                self._surround_blindspot_cue.draw(scene, state, now=self._surround_cue_frame_time, ground_z=GROUND_Z_M,
+                                                  enhanced=self._surround_motion is not None)
+            profile_stage = self._profile_start()
+            for strip in scene.highlight_lanes:
+                self._draw_strip(strip)
+            self._profile_add("draw_scene.highlight_lanes", profile_stage)
+            profile_stage = self._profile_start()
             # The scene origin also follows the estimated lane center. Cancel
             # its motion only for held lines, leaving the path and traffic live.
             if held is not None:
@@ -4713,6 +4737,9 @@ class ClusterUiRenderer:
             self._profile_add("draw_scene.radar_points", profile_stage)
             profile_stage = self._profile_start()
             vehicles = scene.vehicles if surround_theme is None else self._surround_display_vehicles(scene.vehicles)
+            if enhanced:
+                from cluster_surround_drive import draw_floor_effects
+                draw_floor_effects(vehicles, surround_theme.is_dark)
             if surround_theme is not None and self._lead_start_age is not None and state.lead_start_sample is not None:
                 lead = next((vehicle for vehicle in vehicles
                              if vehicle.primary and vehicle.model_key == state.lead_start_sample.track_id), None)
@@ -5060,9 +5087,15 @@ class ClusterUiRenderer:
                       radar_source_color_mode: int = CLUSTER_RADAR_SOURCE_COLOR_DEFAULT) -> None:
         # Neutralize only the draw copy. Keep the actual lead/cut-in for distance
         # labels, blind-spot indicators and the lead start animation.
-        if (surround and radar_source_color_mode == CLUSTER_RADAR_SOURCE_COLOR_DEFAULT and vehicle.source
-                and (vehicle.cut_in or vehicle.primary or vehicle.body_color[:3] != GLASS_DOME_BODY)):
-            vehicle = replace(vehicle, body_color=GLASS_DOME_BODY, cut_in=False, primary=False)
+        if surround and radar_source_color_mode == CLUSTER_RADAR_SOURCE_COLOR_DEFAULT and vehicle.source:
+            if (getattr(self, "_surround_motion", None) is not None and not vehicle.cut_in
+                    and vehicle.object_kind not in ("cone", "person", "bicycle")
+                    and vehicle.longitudinal_m is not None and math.isfinite(vehicle.longitudinal_m)
+                    and vehicle_has_lead_one_metrics(vehicle)):
+                vehicle = replace(vehicle, body_color=LEAD_BLUE, side_color=(36, 102, 173),
+                                  rear_color=(41, 123, 209), primary=False)
+            elif vehicle.cut_in or vehicle.primary or vehicle.body_color[:3] != GLASS_DOME_BODY:
+                vehicle = replace(vehicle, body_color=GLASS_DOME_BODY, cut_in=False, primary=False)
         if surround and vehicle.source and vehicle.object_kind in SURROUND_OBJECT_SIZES:
             if self._draw_surround_object(vehicle):
                 return
@@ -5107,7 +5140,7 @@ class ClusterUiRenderer:
         color = vehicle.body_color[:3]
         if vehicle.cut_in:
             color = VEHICLE_CUTIN_TINT
-        elif color not in (RED, AMBER):
+        elif color not in (RED, AMBER, LEAD_BLUE):
             color = WHITE
         alpha = int(92 + 163 * clamp(vehicle.confidence, 0.0, 1.0))
         rl.rl_disable_backface_culling()
@@ -5266,6 +5299,8 @@ class ClusterUiRenderer:
         self._profile_add_elapsed("draw_scene.radar_labels.text", text_ms)
 
     def _draw_vehicle_shadow(self, vehicle: VehicleBox, *, soft: bool = False) -> None:
+        if soft and getattr(self, "_surround_motion", None) is not None:
+            return  # Screen 9 draws all contact shadows together before traffic.
         half_width = vehicle.width_m * 0.5
         half_length = vehicle.length_m * 0.5
         alpha = int(18 + 34 * clamp(vehicle.confidence, 0.0, 1.0))
@@ -5359,7 +5394,7 @@ class ClusterUiRenderer:
                 warning = VEHICLE_CUTIN_TINT if held else None
                 if vehicle.cut_in:
                     warning = VEHICLE_CUTIN_TINT
-                elif body_rgb in (tuple(RED), tuple(AMBER)):
+                elif body_rgb in (tuple(RED), tuple(AMBER), LEAD_BLUE):
                     warning = body_rgb  # oncoming / crossing traffic keeps its warning colour
                 ghost = (warning is None and not vehicle.primary and not vehicle.cut_in
                          and vehicle.confidence < SIDE_VEHICLE_MODEL_MIN_CONFIDENCE)
@@ -5911,6 +5946,9 @@ class ClusterUiRenderer:
 
     def _effective_screen_mode(self, state: ClusterUiState) -> int:
         requested_screen_mode = getattr(self, "screen_mode", CLUSTER_SCREEN_MODE_DEFAULT)
+        # Screen 9 shares screen 8's layout and adds display-only driving cues.
+        if requested_screen_mode == CLUSTER_SCREEN_MODE_SURROUND_MOTION:
+            requested_screen_mode = CLUSTER_SCREEN_MODE_SURROUND
         if (
             requested_screen_mode in (CLUSTER_SCREEN_MODE_FULLSCREEN_3D, CLUSTER_SCREEN_MODE_SURROUND)
             and cluster_camera_view_is_road_camera(getattr(state, "camera_view_mode", 0))

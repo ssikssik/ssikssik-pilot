@@ -529,7 +529,9 @@ class OpenpilotLiveSource:
             vehicle_navi_curve_speed_kph = min(raw_curve_speed, VEHICLE_NAVI_CURVE_SPEED_MAX_KPH)
         vehicle_navi_curve_is_ramp = bool(vehicle_navi_curve_speed_kph is not None and safe_get(ssikssik_man, "vehicleNaviCurveIsRamp", False))
         vehicle_navi_junction_badge = ""
-        stock_fresh = onroad and not external_nav_active and self._fresh_sensor_time("carState", now) is not None
+        # The lane position describes this road, not the selected navigation route.
+        lanes_fresh = onroad and self._fresh_sensor_time("carState", now) is not None
+        stock_fresh = lanes_fresh and not external_nav_active
         if not external_nav_active:
             vehicle_navi_junction_badge = format_vehicle_navi_junction(
                 int(safe_get(ssikssik_man, "vehicleNaviJunctionType", 0) or 0),
@@ -560,15 +562,19 @@ class OpenpilotLiveSource:
                             vehicle_navi_active=bool(vehicle_navi_available and not external_nav_active),
                         )
 
+        assist = state.assist_activity if onroad and self._fresh_sensor_time("carControl", now) is not None else None
+        output_fresh = (assist and assist[1] and state.sent_accel_mps2 is not None
+                        and all(self._fresh_sensor_time(s, now) is not None for s in ("carState", "selfdriveState", "carOutput")))
         return replace(
             state,
             onroad=onroad,
-            assist_activity=state.assist_activity if onroad and self._fresh_sensor_time("carControl", now) is not None else None,
+            assist_activity=assist,
+            sent_accel_mps2=state.sent_accel_mps2 if output_fresh else None,
             alert=self._live_cluster_alert(state.alert, onroad),
             egpu_active=getattr(self, "_egpu_active", False),
             external_compute_label=getattr(self, '_external_compute_label', ''),
             external_nav_active=external_nav_active,
-            stock_lanes=state.stock_lanes if stock_fresh else None,
+            stock_lanes=state.stock_lanes if lanes_fresh else None,
             stock_turn=state.stock_turn if stock_fresh else None,
             vehicle_navi_available=vehicle_navi_available,
             speed_limit_kph=speed_limit_kph,
@@ -593,6 +599,7 @@ class OpenpilotLiveSource:
             blindspot_data_valid=bool(
                 car_state is not None
                 and safe_get(car_state, "canValid", True)
+                and not safe_get(car_state, "canTimeout", False)
                 and self._fresh_sensor_time("carState", now) is not None
             ),
         )
@@ -754,7 +761,9 @@ class OpenpilotLiveSource:
         elif service == "controlsState":
             self.parser._update_controls_state(data)
         elif service == "selfdriveState":
-            self.parser._update_selfdrive_state(data, event_t)
+            self.parser._update_selfdrive_state(data, event_t, valid=self._service_valid(service))
+        elif service == "carOutput":
+            self.parser._update_car_output(data, event_t, valid=self._service_valid(service))
         elif service == "carControl":
             self.parser._update_car_control(data, event_t, valid=self._service_valid(service))
         elif service == "deviceState":

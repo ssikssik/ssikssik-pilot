@@ -59,7 +59,7 @@ def _cue_center(vehicles: tuple[VehicleBox, ...], ego_x: float, ego_y: float, la
 
 
 def _draw_wash(state: ClusterUiState, lane_width: float, direction: int, center_y: float,
-               opacity: float, ground_z: float) -> None:
+               opacity: float, ground_z: float, *, color: tuple[int, int, int] = (231, 152, 66)) -> None:
     offset = clamp(state.ego_lane_offset, -1.25, 1.25) + direction * .5
     lane = min((mark for mark in state.lanes if mark.visible and abs(mark.offset - offset) < .45),
                key=lambda mark: abs(mark.offset - offset), default=None)
@@ -75,7 +75,7 @@ def _draw_wash(state: ClusterUiState, lane_width: float, direction: int, center_
     def vertex(sample: tuple[float, float, float], section: tuple[float, float]) -> None:
         x, y, fade = sample
         lateral_offset, falloff = section
-        rl.rl_color4ub(231, 152, 66, round(opacity * fade * falloff))
+        rl.rl_color4ub(*color, round(opacity * fade * falloff))
         rl.rl_vertex3f(x + direction * lateral_offset, y, ground_z + .010)
 
     rows = tuple(row(start + (end - start) * step / 16.0) for step in range(17))
@@ -103,7 +103,7 @@ class SurroundBlindSpotCue:
             self._last_update = None
             self._sides = (_SideCue(), _SideCue())
 
-    def draw(self, scene: ClusterScene, state: ClusterUiState, *, now: float, ground_z: float) -> None:
+    def draw(self, scene: ClusterScene, state: ClusterUiState, *, now: float, ground_z: float, enhanced: bool = False) -> None:
         if not state.blindspot_data_valid:
             self.reset()
             return
@@ -130,6 +130,10 @@ class SurroundBlindSpotCue:
                 zones.append((direction, cue.center_y, opacity))
         if not zones:
             return
+        warning = 0
+        if enhanced:
+            from cluster_surround_drive import warning_pulse, warning_side
+            warning = warning_side(state)
 
         rl.rl_draw_render_batch_active()
         rl.rl_disable_depth_mask()
@@ -137,7 +141,11 @@ class SurroundBlindSpotCue:
             rl.rl_begin(rl.RL_TRIANGLES)
             try:
                 for direction, center, opacity in zones:
-                    _draw_wash(state, lane_width, direction, center, opacity, ground_z)
+                    if direction == warning:
+                        _draw_wash(state, lane_width, direction, center, min(255., opacity * 1.35) * warning_pulse(now),
+                                   ground_z, color=(255, 49, 43))
+                    else:
+                        _draw_wash(state, lane_width, direction, center, opacity, ground_z)
             finally:
                 rl.rl_end()
         finally:

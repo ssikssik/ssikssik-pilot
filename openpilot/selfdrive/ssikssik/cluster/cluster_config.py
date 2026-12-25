@@ -90,7 +90,7 @@ CLUSTER_SCREEN_MODE_TRIP_REPORT = 5
 CLUSTER_SCREEN_MODE_NAVI = 6
 CLUSTER_SCREEN_MODE_NAV_MODEL = 7
 CLUSTER_SCREEN_MODE_SURROUND = 8
-CLUSTER_SCREEN_MODE_SURROUND_LEGACY = 9
+CLUSTER_SCREEN_MODE_SURROUND_MOTION = 9
 CLUSTER_SCREEN_MODE_PARAM = "ClusterHudScreenMode"
 CLUSTER_SURROUND_FPS_PARAM = "ClusterHudSurroundFps"
 CLUSTER_RADAR_INFO_NONE = 0
@@ -309,7 +309,8 @@ def cluster_camera_view_is_road_camera(mode: object) -> bool:
 
 
 def cluster_live_usb_fps(screen_mode, camera_view_mode, egpu_active: bool, surround_fps: int = 30) -> int:
-    if normalize_cluster_screen_mode(screen_mode) == CLUSTER_SCREEN_MODE_SURROUND and not cluster_camera_view_is_road_camera(camera_view_mode):
+    if (normalize_cluster_screen_mode(screen_mode) in (CLUSTER_SCREEN_MODE_SURROUND, CLUSTER_SCREEN_MODE_SURROUND_MOTION)
+            and not cluster_camera_view_is_road_camera(camera_view_mode)):
         return min(60, max(5, surround_fps)) if surround_fps > 0 else 30
     return 5 if egpu_active else 10
 
@@ -420,8 +421,6 @@ def normalize_cluster_screen_mode(value: object) -> int:
         mode = int(value)
     except (TypeError, ValueError):
         return CLUSTER_SCREEN_MODE_DEFAULT
-    if mode == CLUSTER_SCREEN_MODE_SURROUND_LEGACY:
-        return CLUSTER_SCREEN_MODE_SURROUND
     if mode in (
         CLUSTER_SCREEN_MODE_FULLSCREEN_3D,
         CLUSTER_SCREEN_MODE_DEFAULT,
@@ -433,6 +432,7 @@ def normalize_cluster_screen_mode(value: object) -> int:
         CLUSTER_SCREEN_MODE_NAVI,
         CLUSTER_SCREEN_MODE_NAV_MODEL,
         CLUSTER_SCREEN_MODE_SURROUND,
+        CLUSTER_SCREEN_MODE_SURROUND_MOTION,
     ):
         return mode
     return CLUSTER_SCREEN_MODE_DEFAULT

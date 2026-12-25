@@ -623,6 +623,8 @@ class RouteReplayFrame:
     assist_activity: tuple[bool, bool] | None = None  # fresh carControl (latActive, longActive)
     stock_turn: StockTurn | None = None
     stock_lanes: StockLanes | None = None
+    sent_accel_mps2: float | None = None
+    blindspot_data_valid: bool = True
 
 
 @dataclass
@@ -1510,6 +1512,9 @@ class RouteLogParser:
         # Logs interleave services out of timestamp order. Retain a short, bounded
         # history so a newer carControl cannot leak into an earlier carState.
         self._assist_samples: deque[tuple[float, tuple[bool, bool] | None]] = deque(maxlen=32)
+        self._active_stamp = -math.inf
+        self._output_stamp = -math.inf
+        self._output_accel: float | None = None
         self.active_lane_line: bool | None = None
         self.selfdrive_enabled: bool | None = None
         self.controls_enabled: bool | None = None
@@ -1684,7 +1689,9 @@ class RouteLogParser:
             elif event_type == "controlsState":
                 self._update_controls_state(event.controlsState)
             elif event_type == "selfdriveState":
-                self._update_selfdrive_state(event.selfdriveState, event_t)
+                self._update_selfdrive_state(event.selfdriveState, event_t, valid=event.valid)
+            elif event_type == "carOutput":
+                self._update_car_output(event.carOutput, event_t, valid=event.valid)
             elif event_type == "carControl":
                 self._update_car_control(event.carControl, event_t, valid=event.valid)
             elif event_type == "deviceState":
@@ -1755,6 +1762,9 @@ class RouteLogParser:
         rear_lamps = None
         if safe_get(car_state, "canValid", False) and safe_get(lamps, "available", False):
             rear_lamps = (bool(lamps.leftTurn), bool(lamps.rightTurn), bool(lamps.brake))
+        can_valid = car_state_valid and safe_get(car_state, "canValid", False)
+        fresh = can_valid and not safe_get(car_state, "canTimeout", False) and 0. <= hud_t - event_t <= .30
+        assist = self._assist_at(event_t, display_time) if can_valid else None
         left_blindspot = bool(safe_get(car_state, "leftBlindspot", False))
         right_blindspot = bool(safe_get(car_state, "rightBlindspot", False))
         observed_ego_lane_offset = 0.0
@@ -1857,7 +1867,9 @@ class RouteLogParser:
                                                event_t=event_t, hud_t=hud_t, can_clock_offset=can_clock_offset),
             stock_turn=stock_turn(car_state, valid=car_state_valid, age=hud_t - event_t,
                                   path_fresh=0.0 <= hud_t - self._stock_path_t <= .25),
-            assist_activity=self._assist_at(event_t, display_time) if car_state_valid and safe_get(car_state, "canValid", False) else None,
+            assist_activity=assist,
+            sent_accel_mps2=self._sent_accel_at(hud_t) if fresh and assist and assist[1] else None,
+            blindspot_data_valid=fresh,
             left_blindspot=left_blindspot,
             right_blindspot=right_blindspot,
             lane_width_m=lane_values["width"],
@@ -2224,8 +2236,9 @@ class RouteLogParser:
             self.controls_curvature_m_inv = curvature
             self.controls_curvature_source = "controlsState"
 
-    def _update_selfdrive_state(self, selfdrive_state: Any, event_t: float) -> None:
+    def _update_selfdrive_state(self, selfdrive_state: Any, event_t: float, *, valid: bool = True) -> None:
         enabled = safe_get(selfdrive_state, "enabled", None)
+        self._active_stamp = event_t if valid and enabled and safe_get(selfdrive_state, "active", False) else -math.inf
         if enabled is not None:
             self.selfdrive_enabled = bool(enabled)
         alert_size = safe_enum_int(
@@ -2259,6 +2272,18 @@ class RouteLogParser:
         cruise_gap = self._cruise_gap_from_personality(safe_get(selfdrive_state, "personality"))
         if cruise_gap is not None:
             self.cruise_gap = cruise_gap
+
+    def _update_car_output(self, output: Any, event_t: float, *, valid: bool) -> None:
+        self._output_stamp = event_t
+        self._output_accel = safe_optional_float(safe_get(output, "actuatorsOutput"), "accel") if valid else None
+
+    def _sent_accel_at(self, now: float) -> float | None:
+        # Suppress the display instead of substituting a planned or measured acceleration.
+        if not (0. <= now - self._active_stamp <= .20 and 0. <= now - self._output_stamp <= .10):
+            return None
+        if not self._assist_samples or not 0. <= now - self._assist_samples[-1][0] <= .10:
+            return None
+        return self._output_accel
 
     def _assist_at(self, event_t: float, display_time: float | None) -> tuple[bool, bool] | None:
         now = event_t if display_time is None else display_time
@@ -3896,6 +3921,8 @@ def frame_to_state(frame: RouteReplayFrame) -> ClusterUiState:
         stock_turn=frame.stock_turn,
         stock_lanes=frame.stock_lanes,
         assist_activity=frame.assist_activity,
+        sent_accel_mps2=frame.sent_accel_mps2,
+        blindspot_data_valid=frame.blindspot_data_valid,
         left_blindspot=frame.left_blindspot,
         right_blindspot=frame.right_blindspot,
         lane_change=frame.lane_change,
@@ -4112,6 +4139,10 @@ def blend_frames(left: RouteReplayFrame, right: RouteReplayFrame, amount: float)
         stock_turn=right.stock_turn if amount >= 1.0 else left.stock_turn,
         stock_lanes=right.stock_lanes if amount >= 1.0 else left.stock_lanes,
         assist_activity=right.assist_activity if amount >= 1.0 else left.assist_activity,
+        sent_accel_mps2=(right.sent_accel_mps2 if amount >= 1.0 else
+                         left.sent_accel_mps2 if (right.t - left.t) * amount <= .10 else None),
+        blindspot_data_valid=(right.blindspot_data_valid if amount >= 1.0 else
+                              discrete.blindspot_data_valid and (right.t - left.t) * amount <= .30),
         left_blindspot=discrete.left_blindspot,
         right_blindspot=discrete.right_blindspot,
         lane_width_m=lerp(left.lane_width_m, right.lane_width_m),

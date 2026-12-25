@@ -338,6 +338,18 @@ def test_stock_directions_must_not_outlive_car_state_or_the_drive(lead_start_sou
   assert source._with_live_hud_state(state).stock_turn is None
 
 
+def test_new_surround_can_keep_lane_data_but_not_stock_turns_with_external_nav(lead_start_source, monkeypatch):
+  from cluster_stock_guidance import StockLanes, StockTurn
+  source, *_ = lead_start_source
+  monkeypatch.setattr(cluster_live.time, "monotonic", lambda: 10.0)
+  monkeypatch.setattr(cluster_live, "external_navigation_connected", lambda *_: True)
+  frame = replace(standby_state(), stock_lanes=StockLanes(3, 2), stock_turn=StockTurn(2, 42.))
+  live = source._with_live_hud_state(frame)
+  assert live.external_nav_active and live.stock_turn is None and live.stock_lanes == frame.stock_lanes
+  source.sm.logMonoTime["carState"] = 9_000_000_000
+  assert source._with_live_hud_state(frame).stock_lanes is None
+
+
 def test_surround_assist_needs_live_controls_and_onroad_state(lead_start_source, monkeypatch) -> None:
   source, data, _, _, _ = lead_start_source
   monkeypatch.setattr(cluster_live.time, "monotonic", lambda: 10.0)
