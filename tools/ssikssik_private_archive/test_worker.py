@@ -26,7 +26,7 @@ def reply(payload, status=200):
 class WorkerTest(Fixture, unittest.TestCase):
   def setUp(self):
     super().setUp()
-    self.device = OwnerDevice(self.data, self.proc)
+    self.device = OwnerDevice(self.data, self.proc, self.shm)
     (self.flags / "DongleId").write_text("0123456789abcdef")
     self.http = Mock()
     self.http.post.return_value = reply({"ok": True, "token": "test", "archiveVersion": 1})
@@ -289,3 +289,112 @@ class WorkerTest(Fixture, unittest.TestCase):
     self.assertEqual(drain(self.device, self.http), 1)
     self.assertEqual(set(uploaded), {"rlog.zst", "qlog.zst", "qcamera.ts"})
     self.assertFalse(seg.exists())
+
+  def test_worker_logs_sanitized_hold_reasons_and_skips_to_persistent_bounded_log(self):
+    from . import worker as worker_mod
+    from .device import StateError
+
+    enable(self.device, self.http)
+    # Sequence of outcomes across 5 loop ticks:
+    # 1. StateError("waiting for monotonic offroad stability") -> logged once
+    # 2. Same StateError again -> deduplicated (not spammed)
+    # 3. Unsanitized ValueError with secret text -> only "ValueError" logged, secret never written
+    # 4. drain returns 0 with skipped segments -> skip reason counts logged without segment names
+    # 5. ArchiveError with arbitrary text -> only "ArchiveError" logged
+    outcomes = [
+      StateError("waiting for monotonic offroad stability"),
+      StateError("waiting for monotonic offroad stability"),
+      ValueError("SECRET_SERIAL_12345 https://secret.example/token=abc"),
+      0,
+      client.ArchiveError("SECRET_SERVER_BODY"),
+    ]
+    idx = {"i": 0}
+
+    def fake_drain(dev, _http):
+      item = outcomes[idx["i"]]
+      idx["i"] += 1
+      if isinstance(item, Exception):
+        raise item
+      dev.last_skip_summary = {"locked, incomplete or unknown segment": 2, "segment in use": 1}
+      return item
+
+    sleeps = []
+
+    def fake_sleep(sec):
+      sleeps.append(sec)
+      if idx["i"] >= len(outcomes):
+        raise KeyboardInterrupt()
+
+    with (patch("sys.argv", ["worker"]),
+          patch.object(worker_mod, "OwnerDevice", return_value=self.device),
+          patch.object(worker_mod, "drain", side_effect=fake_drain),
+          patch("time.sleep", side_effect=fake_sleep)):
+      with self.assertRaises(KeyboardInterrupt):
+        main()
+
+    log_path = self.device.config / "worker.log"
+    self.assertTrue(log_path.exists())
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    # Deduplicated: 4 distinct lines for 5 ticks (ticks 1 & 2 merged).
+    self.assertEqual(len(lines), 4)
+    joined = "\n".join(lines)
+    self.assertIn("보관 보류 중 (waiting for monotonic offroad stability)", lines[0])
+    self.assertIn("보관 보류 중 (ValueError)", lines[1])
+    self.assertIn("locked, incomplete or unknown segment=2, segment in use=1", lines[2])
+    self.assertIn("보관 재시도 대기 중 (ArchiveError)", lines[3])
+    for forbidden in ("SECRET_SERIAL_12345", "secret.example", "SECRET_SERVER_BODY", "test-only", "0123456789abcdef", SEGMENT):
+      self.assertNotIn(forbidden, joined)
+
+    # Rotation caps persistent log size cleanly.
+    log_path.write_bytes(b"x" * worker_mod._LOG_MAX_BYTES)
+    worker_mod._append_persistent_log(self.device, "after-rotate")
+    self.assertTrue((self.device.config / "worker.log.1").exists())
+    self.assertEqual(log_path.read_text(encoding="utf-8").strip(), "after-rotate")
+
+  def test_worker_loop_recovers_and_archives_after_boot_ntp_clock_jump(self):
+    import struct
+    from . import worker as worker_mod
+
+    enable(self.device, self.http)
+    # Simulate comma 4 boot: +3.5h NTP clock jump after manager wrote offroad flags.
+    self.flag("IsOnroad", "0", age=12600)
+    self.flag("IsOffroad", "1", age=12600)
+    (self.shm / "msgq_managerState").write_bytes(struct.pack("<QQQ", 1, 64, 1234))
+    mgr = self.proc / "5678"
+    (mgr / "fd").mkdir(parents=True, exist_ok=True)
+    (mgr / "cmdline").write_bytes(b"/data/openpilot/rust/bin/openpilot-manager\x00--root\x00/data/openpilot\x00")
+    (mgr / "status").write_bytes(b"State:\tS (sleeping)\n")
+
+    def put(url, **kwargs):
+      name = url.split("/")[-1]
+      content = (self.segment / name).read_bytes()
+      return reply({
+        "ok": True,
+        "size": len(content),
+        "filename": name,
+        "sha256": hashlib.sha256(content).hexdigest(),
+        "segment": self.segment.name,
+      })
+
+    self.http.put.side_effect = put
+    uptimes = iter(["34.0 10.0\n", "93.0 10.0\n", "94.0 10.0\n"])
+    (self.proc / "uptime").write_text(next(uptimes))
+
+    def advance(_sec):
+      try:
+        (self.proc / "uptime").write_text(next(uptimes))
+      except StopIteration:
+        raise KeyboardInterrupt()
+
+    with (patch("sys.argv", ["worker"]),
+          patch.object(worker_mod, "OwnerDevice", return_value=self.device),
+          patch.object(worker_mod.requests, "Session", return_value=Mock(__enter__=lambda s: self.http, __exit__=lambda *a: False)),
+          patch("time.sleep", side_effect=advance)):
+      with self.assertRaises(KeyboardInterrupt):
+        main()
+
+    self.assertFalse(self.segment.exists())
+    log_text = (self.device.config / "worker.log").read_text(encoding="utf-8")
+    self.assertIn("보관 보류 중 (device starting)", log_text)
+    self.assertIn("보관 보류 중 (waiting for monotonic offroad stability)", log_text)
+    self.assertIn("NAS 검증 후 주행 1개 구간 정리 완료", log_text)

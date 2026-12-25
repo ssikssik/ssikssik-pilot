@@ -3,15 +3,85 @@ import argparse
 import fcntl
 import hashlib
 import os
+import re
 import secrets
+import stat
 import sys
 import time
 
 import requests
 
 from .client import ArchiveClient, ArchiveConflict, ArchiveError, ArchiveQuota
-from .device import Device, _directory
+from .device import Device, StateError, _directory
 from .settings import OwnerDevice
+
+_LOG_FILE = "worker.log"
+_LOG_ROTATED = "worker.log.1"
+_LOG_MAX_BYTES = 64 * 1024
+_STATUS_REPEAT_S = 1800.0
+_SAFE_ARCHIVE_REASONS = frozenset({
+  "archive disappeared",
+  "daily quota reached",
+  "invalid NAS response",
+  "invalid disk receipt",
+  "NAS verification unavailable",
+  "no remaining segment could be stored",
+  "unregistered device",
+})
+
+
+def _safe_reason(exc: BaseException) -> str:
+  """Extract only static, allowlisted error reasons. Never log IDs, tokens, URLs or response text."""
+  if isinstance(exc, StateError):
+    return exc.reason
+  if isinstance(exc, ArchiveError):
+    msg = str(exc)
+    if msg in _SAFE_ARCHIVE_REASONS or re.fullmatch(r"HTTP \d{3}", msg):
+      return f"{type(exc).__name__}: {msg}"
+    return type(exc).__name__
+  if isinstance(exc, OSError) and exc.errno is not None:
+    return f"{type(exc).__name__}({exc.errno})"
+  return type(exc).__name__
+
+
+def _log_prefix(device: OwnerDevice) -> str:
+  stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+  try:
+    up = float((device.proc / "uptime").read_bytes().split()[0])
+    return f"{stamp} up={int(up)}s"
+  except (OSError, ValueError, IndexError):
+    return stamp
+
+
+def _append_persistent_log(device: OwnerDevice, line: str) -> None:
+  """Write a bounded, reboot-surviving status line under device.config without ever failing archiving."""
+  try:
+    with _directory(device.config) as folder:
+      folder_info = os.fstat(folder)
+      if folder_info.st_uid != os.geteuid():
+        return
+      try:
+        info = os.stat(_LOG_FILE, dir_fd=folder, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+          return
+        if info.st_size >= _LOG_MAX_BYTES:
+          os.replace(_LOG_FILE, _LOG_ROTATED, src_dir_fd=folder, dst_dir_fd=folder)
+      except FileNotFoundError:
+        pass
+      fd = os.open(_LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+      try:
+        info = os.fstat(fd)
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+          os.write(fd, (line + "\n").encode("utf-8"))
+      finally:
+        os.close(fd)
+  except OSError:
+    pass
+
+
+def _log(device: OwnerDevice, message: str) -> None:
+  print(message, flush=True)
+  _append_persistent_log(device, f"{_log_prefix(device)} {message}")
 
 
 def registration_code(device):
@@ -120,11 +190,31 @@ def main():
     with (device.config / "worker.lock").open("a") as lock:
       fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
       backoff = 30
+      last_status = None
+      last_status_mono = 0.0
+
+      def log_status(key, message):
+        nonlocal last_status, last_status_mono
+        now_mono = time.monotonic()
+        if key != last_status or (now_mono - last_status_mono) >= _STATUS_REPEAT_S:
+          _log(device, message)
+          last_status = key
+          last_status_mono = now_mono
+
       while True:
         try:
           count = drain(device, http)
           if count:
-            print(f"NAS 검증 후 주행 {count}개 구간 정리 완료", flush=True)
+            _log(device, f"NAS 검증 후 주행 {count}개 구간 정리 완료")
+            last_status = None
+          else:
+            skips = getattr(device, "last_skip_summary", {})
+            if skips:
+              items = tuple(sorted(skips.items()))
+              summary = ", ".join(f"{k}={v}" for k, v in items)
+              log_status(("skipped", items), f"보관 대기 중 (건너뛴 구간: {summary})")
+            else:
+              log_status(("idle",), "보관 대상 구간 없음")
           backoff = 30
         except (ArchiveError, OSError, ValueError, RuntimeError) as exc:
           if args.once:
@@ -132,11 +222,15 @@ def main():
           # Never log device IDs, session tokens, URLs or server response text.
           if isinstance(exc, ArchiveQuota):
             backoff = 86400 - time.time_ns() // 1_000_000_000 % 86400 + 30
-            print("하루 전송 한도를 소진해 다음 UTC 날짜에 재시도합니다.", flush=True)
+            _log(device, "하루 전송 한도를 소진해 다음 UTC 날짜에 재시도합니다.")
+            last_status = None
           elif isinstance(exc, ValueError):
+            reason = _safe_reason(exc)
+            log_status(("hold", reason), f"보관 보류 중 ({reason})")
             backoff = 30
           else:
-            print(f"보관 재시도 대기 중 ({type(exc).__name__})", flush=True)
+            _log(device, f"보관 재시도 대기 중 ({_safe_reason(exc)})")
+            last_status = None
             backoff = min(backoff * 2, 900)
         if args.once:
           return
@@ -147,5 +241,5 @@ if __name__ == "__main__":
   try:
     main()
   except (ArchiveError, OSError, ValueError, RuntimeError) as error:
-    print(f"자동 보관을 시작할 수 없습니다 ({type(error).__name__}). 기기 등록, 정차 상태, NAS 버전을 확인하세요.", file=sys.stderr)
+    print(f"자동 보관을 시작할 수 없습니다 ({_safe_reason(error)}). 기기 등록, 정차 상태, NAS 버전을 확인하세요.", file=sys.stderr)
     sys.exit(1)

@@ -7,7 +7,7 @@ import secrets
 import stat
 from contextlib import contextmanager
 
-from .device import Device, _directory, _READ
+from .device import Device, StateError, _directory, _READ
 
 
 def _tag(owner):
@@ -32,10 +32,10 @@ def _read_switch(folder):
   with os.fdopen(fd, "rb") as f:
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-      raise ValueError("invalid switch")
+      raise StateError("invalid switch")
     value = f.read(3)
     if value not in (b"0\n", b"1\n"):
-      raise ValueError("invalid switch")
+      raise StateError("invalid switch")
     return value == b"1\n", (info.st_dev, info.st_ino, info.st_ctime_ns)
 
 
@@ -50,13 +50,13 @@ class OwnerDevice(Device):
       try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-          raise ValueError("invalid owner file")
+          raise StateError("invalid owner file")
         marker = os.read(fd, 66).removesuffix(b"\n")
       finally:
         os.close(fd)
     identity = self.identity()
     if marker != identity.encode():
-      raise ValueError("wrong owner")
+      raise StateError("wrong owner")
     return identity
 
   def metadata(self):
@@ -64,7 +64,7 @@ class OwnerDevice(Device):
     params = self.data / "params/d"
     device_id = (params / "DongleId").read_text().strip()
     if device_id.lower() == "unregistereddevice" or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", device_id):
-      raise ValueError("missing device registration")
+      raise StateError("missing device registration")
     return {"dongleId": device_id, "carName": _tag(self.identity())}
 
   @contextmanager
@@ -76,11 +76,11 @@ class OwnerDevice(Device):
 
   def session(self, owner):
     if self.enrolled() != owner:
-      raise ValueError("owner changed")
+      raise StateError("owner changed")
     with _directory(self.config) as folder:
       enabled, generation = _read_switch(folder)
     if not enabled:
-      raise ValueError("automatic transfer paused")
+      raise StateError("automatic transfer paused")
     # Even a quick off/on cycle invalidates an in-flight deletion.
     return f"{super().session(owner)}:{generation}"
 
@@ -95,7 +95,7 @@ class OwnerDevice(Device):
 
   def set_automatic(self, enabled):
     if type(enabled) is not bool:
-      raise ValueError("expected a boolean")
+      raise StateError("expected a boolean")
     with _directory(self.config) as folder:
       fcntl.flock(folder, fcntl.LOCK_EX)
       self.enrolled()

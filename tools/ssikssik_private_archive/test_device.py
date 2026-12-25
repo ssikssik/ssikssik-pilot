@@ -1,5 +1,6 @@
 import hashlib
 import os
+import struct
 import tempfile
 import time
 import unittest  # noqa: TID251 - the standalone tool also runs on hosts without pytest
@@ -23,7 +24,8 @@ class Fixture:
     tmp = tempfile.TemporaryDirectory()
     self.addCleanup(tmp.cleanup)
     self.base = Path(tmp.name).resolve()
-    self.data, self.proc = self.base / "data", self.base / "proc"
+    self.data, self.proc, self.shm = self.base / "data", self.base / "proc", self.base / "shm"
+    self.shm.mkdir()
     self.flags = self.data / "params/d"
     self.flags.mkdir(parents=True)
     self.flag("IsOnroad", "0")
@@ -35,7 +37,7 @@ class Fixture:
     (self.proc / "uptime").write_text("180.5 50.0\n")
     self.fds = self.proc / "1234/fd"
     self.fds.mkdir(parents=True)
-    self.device = Device(self.data, self.proc)
+    self.device = Device(self.data, self.proc, self.shm)
     self.owner = hashlib.sha256(b"test-only").hexdigest()
     self.session = self.device.session(self.owner)
     self.args = self.owner, self.session, SEGMENT
@@ -352,6 +354,129 @@ class DeviceTest(Fixture, unittest.TestCase):
     with self.assertRaises(ValueError):
       self.device.remove(*self.args, snap, digests)
     self.assertEqual(set(snap) | {"rlog.lock"}, set(os.listdir(self.segment)))
+
+  def _activate_manager(self, cmdline=b"/data/openpilot/rust/bin/openpilot-manager\x00--root\x00/data/openpilot\x00",
+                        write_pointer=64, write_uid=1234, status=b"State:\tS (sleeping)\n"):
+    (self.shm / "msgq_managerState").write_bytes(struct.pack("<QQQ", 1, write_pointer, write_uid))
+    mgr = self.proc / "5678"
+    (mgr / "fd").mkdir(parents=True, exist_ok=True)
+    (mgr / "cmdline").write_bytes(cmdline)
+    (mgr / "status").write_bytes(status)
+    return mgr
+
+  def test_monotonic_fallback_recovers_after_forward_and_backward_ntp_clock_jumps(self):
+    # Forward +3.5h NTP jump after manager wrote flags at boot (exact comma 4 boot failure).
+    dev = Device(self.data, self.proc, self.shm)
+    self.flag("IsOnroad", "0", age=12600)
+    self.flag("IsOffroad", "1", age=12600)
+    self._activate_manager()
+    # Early boot poll records first observation once manager is live, still blocks while uptime < 90.
+    (self.proc / "uptime").write_text("34.0 10.0\n")
+    with self.assertRaisesRegex(ValueError, "device starting"):
+      dev.session(self.owner)
+    # At uptime=93s only 59s have elapsed monotonically: still blocked.
+    (self.proc / "uptime").write_text("93.0 10.0\n")
+    with self.assertRaisesRegex(ValueError, "waiting for monotonic offroad stability"):
+      dev.session(self.owner)
+    # At uptime=94s full 60s monotonic offroad stability with live manager: succeeds.
+    (self.proc / "uptime").write_text("94.0 10.0\n")
+    tok = dev.session(self.owner)
+    self.assertEqual(len(tok), 64)
+    # Subsequent checks on the same unchanged flags keep the exact same session token.
+    (self.proc / "uptime").write_text("125.0 10.0\n")
+    self.assertEqual(dev.session(self.owner), tok)
+
+    # Backward -5m NTP jump (negative wall-clock age) also recovers via pure monotonic stability.
+    self.flag("IsOnroad", "0", age=-300)
+    self.flag("IsOffroad", "1", age=-300)
+    (self.proc / "uptime").write_text("200.0 10.0\n")
+    with self.assertRaisesRegex(ValueError, "waiting for monotonic offroad stability"):
+      dev.session(self.owner)
+    (self.proc / "uptime").write_text("260.0 10.0\n")
+    tok2 = dev.session(self.owner)
+    self.assertNotEqual(tok2, tok)
+
+    # Python manager argv is also recognized.
+    self._activate_manager(cmdline=b"/usr/local/venv/bin/python\x00./manager.py\x00")
+    self.assertEqual(dev.session(self.owner), tok2)
+
+    # Going onroad clears monotonic state and requires a fresh 60s wait after returning offroad.
+    self.flag("IsOnroad", "1", age=-300)
+    with self.assertRaisesRegex(ValueError, "not offroad"):
+      dev.session(self.owner)
+    self.flag("IsOnroad", "0", age=-300)
+    (self.proc / "uptime").write_text("270.0 10.0\n")
+    with self.assertRaisesRegex(ValueError, "waiting for monotonic offroad stability"):
+      dev.session(self.owner)
+    (self.proc / "uptime").write_text("329.0 10.0\n")
+    with self.assertRaisesRegex(ValueError, "waiting for monotonic offroad stability"):
+      dev.session(self.owner)
+    (self.proc / "uptime").write_text("330.0 10.0\n")
+    self.assertNotEqual(dev.session(self.owner), tok2)
+
+  def test_monotonic_fallback_fails_closed_without_live_published_manager(self):
+    self.flag("IsOnroad", "0", age=12600)
+    self.flag("IsOffroad", "1", age=12600)
+    for label, setup in (
+      ("no_shm_or_proc", lambda: None),
+      ("unpublished_shm_zero_ptr", lambda: self._activate_manager(write_pointer=0)),
+      ("unpublished_shm_zero_uid", lambda: self._activate_manager(write_uid=0)),
+      ("zombie_manager", lambda: self._activate_manager(status=b"State:\tZ (zombie)\n")),
+      ("inspect_helper", lambda: self._activate_manager(cmdline=b"/data/openpilot/rust/bin/openpilot-manager\x00--inspect\x00")),
+      ("unrelated_process", lambda: self._activate_manager(cmdline=b"/usr/bin/python3\x00worker.py\x00")),
+    ):
+      with self.subTest(label=label):
+        (self.shm / "msgq_managerState").unlink(missing_ok=True)
+        mgr = self.proc / "5678"
+        if mgr.exists():
+          for f in ("cmdline", "status"):
+            (mgr / f).unlink(missing_ok=True)
+        setup()
+        dev = Device(self.data, self.proc, self.shm)
+        for up in ("100.0 10.0\n", "200.0 10.0\n", "700.0 10.0\n"):
+          (self.proc / "uptime").write_text(up)
+          with self.assertRaisesRegex(ValueError, "stale boot state"):
+            dev.session(self.owner)
+
+    # Symlink msgq_managerState is rejected (O_NOFOLLOW).
+    real_shm = self.base / "fake_shm"
+    real_shm.write_bytes(struct.pack("<QQQ", 1, 64, 1234))
+    (self.shm / "msgq_managerState").unlink(missing_ok=True)
+    (self.shm / "msgq_managerState").symlink_to(real_shm)
+    (self.proc / "5678/cmdline").write_bytes(b"/data/openpilot/rust/bin/openpilot-manager\x00--root\x00/data/openpilot\x00")
+    (self.proc / "5678/status").write_bytes(b"State:\tS (sleeping)\n")
+    dev = Device(self.data, self.proc, self.shm)
+    for up in ("100.0 10.0\n", "200.0 10.0\n"):
+      (self.proc / "uptime").write_text(up)
+      with self.assertRaises(ValueError):
+        dev.session(self.owner)
+
+  def test_stale_lock_refuses_pre_ntp_current_boot_lock_after_forward_clock_jump(self):
+    # Boot had +4h NTP forward jump: IsOnroad/IsOffroad written at pre-NTP boot floor (age=14400s).
+    dev = Device(self.data, self.proc, self.shm)
+    self.flag("IsOnroad", "0", age=14400)
+    self.flag("IsOffroad", "1", age=14400)
+    self._activate_manager()
+    (self.proc / "uptime").write_text("120.0 10.0\n")
+    with self.assertRaises(ValueError):
+      dev.session(self.owner)
+    (self.proc / "uptime").write_text("180.0 10.0\n")
+    sess = dev.session(self.owner)
+
+    # Lock created during this boot right after flags (pre-NTP, age=14390s > uptime & > 3600s): MUST BE REFUSED.
+    seg_pre_ntp = self.make_segment(ROUTE + "--40")
+    lock_cur = seg_pre_ntp / "rlog.lock"
+    lock_cur.touch()
+    self.age(lock_cur, age=14390)
+    self.assertNotIn(seg_pre_ntp.name, dev.listing(self.owner, sess))
+    self.assertEqual(dev.last_skip_summary.get("current-boot or recent lock file"), 1)
+
+    # Lock created genuinely >1h BEFORE pre-NTP boot floor (age=18600s): safely accepted.
+    seg_old = self.make_segment(ROUTE + "--41")
+    lock_old = seg_old / "rlog.lock"
+    lock_old.touch()
+    self.age(lock_old, age=18600)
+    self.assertIn(seg_old.name, dev.listing(self.owner, sess))
 
 
 if __name__ == "__main__":
