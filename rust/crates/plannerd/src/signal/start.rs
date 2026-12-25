@@ -45,6 +45,8 @@ pub struct Guard {
     since: f64,
     count: u64,
     anchors: Vec<Anchor>,
+    /// Identity and last place of every red wide enough to count at this stop.
+    accepted: Vec<(Option<i64>, [f64; 4])>,
     track_id: Option<i64>,
     track_wide: bool,
     release_authorized: bool,
@@ -52,6 +54,10 @@ pub struct Guard {
     last_now: f64,
     cooldown: f64,
 }
+/// Narrowest red light, in road-image pixels, that may start or keep a veto.
+/// Shop signs and distant signals of other roads measured 12-16, while the
+/// light the car was waiting for measured at least 40.
+const MIN_RED_WIDTH: f64 = 20.;
 /// A stopped-car veto owns only the stop/creep phase, up to 5 km/h.
 pub fn departed_signal_stop(speed: f64) -> bool {
     speed.is_finite() && speed.abs() > 5. / 3.6
@@ -70,6 +76,7 @@ impl Default for Guard {
             since: 0.,
             count: 0,
             anchors: Vec::new(),
+            accepted: Vec::new(),
             track_id: None,
             track_wide: false,
             release_authorized: false,
@@ -150,6 +157,39 @@ impl Guard {
             a.pending.clear();
             a.count = 0;
         }
+    }
+    /// A restarted observer numbers its lights anew; the places stay valid.
+    fn forget_identities(&mut self) {
+        for (id, _) in &mut self.accepted {
+            *id = None;
+        }
+    }
+    /// A small red counts only as a light already accepted here: the same
+    /// identity, or a new one where that light was. Its shrinking is no release.
+    fn accept_red(&mut self, t: &Track) -> bool {
+        let same = self
+            .accepted
+            .iter()
+            .position(|(id, _)| id.is_some() && *id == t.id);
+        if same.is_none()
+            && !t.wide
+            && t.bounds[2] - t.bounds[0] < MIN_RED_WIDTH
+            && !self
+                .accepted
+                .iter()
+                .map(|(_, b)| *b)
+                .chain(self.anchors.iter().map(|a| a.bounds))
+                .any(|b| intersection(b, t.bounds) > 0.)
+        {
+            return false;
+        }
+        if let Some(i) = same {
+            self.accepted.remove(i);
+        } else if self.accepted.len() >= 64 {
+            self.accepted.remove(0);
+        }
+        self.accepted.push((t.id, t.bounds));
+        true
     }
     fn group(&mut self, tracks: &[Track], ts: f64, gap: f64) -> Option<&'static str> {
         let reds: Vec<_> = tracks.iter().filter(|t| t.raw == "red").collect();
@@ -270,6 +310,7 @@ impl Guard {
             self.pending.clear();
             self.count = 0;
             self.anchors.clear();
+            self.forget_identities();
         }
         if ts <= self.timestamp || frame <= self.frame {
             return "repeated_or_reordered";
@@ -321,6 +362,7 @@ impl Guard {
                 time,
             });
         }
+        tracks.retain(|t| t.raw != "red" || self.accept_red(t));
         let group = self.group(&tracks, ts, gap);
         let candidates: Vec<_> = tracks
             .iter()
@@ -470,6 +512,7 @@ impl Guard {
             self.bounds = None;
             self.session = None;
             self.anchors.clear();
+            self.forget_identities();
             self.release_authorized = false;
             self.green_evidence = false;
             return decision(self.hold, "clock_discontinuity");
@@ -698,5 +741,185 @@ mod wide_tests {
         for frame in 14..40 {
             assert!(step(&mut guard, frame, json!([light(-60., "green", true)])).hold);
         }
+    }
+}
+
+#[cfg(test)]
+mod small_red_tests {
+    use super::*;
+    use serde_json::json;
+    fn step(guard: &mut Guard, frame: i64, tracks: Value) -> Decision {
+        let now = 100. + frame as f64 * 0.1;
+        guard.update(&Input {
+            now,
+            observation: Some(
+                json!({"timestamp":now-0.05,"frame_id":frame,"session":"s","tracks":tracks}),
+            ),
+            enabled: true,
+            valid: true,
+            drive: true,
+            gas: false,
+            speed: 0.,
+            departure: true,
+        })
+    }
+    fn light(bounds: [f64; 4], raw: &str, id: i64) -> Value {
+        json!({"box":bounds,"raw":raw,"id":id,"seen_red":true})
+    }
+    const MAIN: [f64; 4] = [738., 285., 778., 305.];
+
+    #[test]
+    fn a_small_red_sign_does_not_start_a_veto() {
+        let mut guard = Guard::default();
+        for frame in 0..20 {
+            let sign = light([891., 352., 903., 358.], "red", 1);
+            let decision = step(&mut guard, frame, json!([sign]));
+            assert!(!decision.hold && !decision.warn);
+        }
+    }
+
+    #[test]
+    fn small_distant_reds_do_not_block_the_green_release() {
+        let mut guard = Guard::default();
+        let far = [
+            light([383., 387., 399., 395.], "red", 2),
+            light([405., 389., 421., 397.], "red", 3),
+        ];
+        for frame in 0..5 {
+            step(
+                &mut guard,
+                frame,
+                json!([light(MAIN, "red", 1), far[0], far[1]]),
+            );
+        }
+        assert!(guard.holding());
+        let released = (5..14)
+            .map(|frame| {
+                step(
+                    &mut guard,
+                    frame,
+                    json!([light(MAIN, "green", 1), far[0], far[1]]),
+                )
+            })
+            .position(|decision| decision.released);
+        assert_eq!(released, Some(7));
+    }
+
+    #[test]
+    fn a_red_light_at_the_limit_still_holds_and_blocks_green() {
+        let mut guard = Guard::default();
+        let other = [600., 290., 620., 300.];
+        for frame in 0..5 {
+            step(
+                &mut guard,
+                frame,
+                json!([light(MAIN, "red", 1), light(other, "red", 2)]),
+            );
+        }
+        // The second light stays red, now measured slightly below the limit.
+        for frame in 5..30 {
+            let shrunk = light([600., 290., 618., 300.], "red", 2);
+            let tracks = json!([light(MAIN, "green", 1), shrunk]);
+            assert!(step(&mut guard, frame, tracks).hold);
+        }
+    }
+
+    #[test]
+    fn a_held_light_that_shrinks_abruptly_still_blocks_a_neighbouring_green() {
+        // With eight other lights the held one is selected but has no anchor.
+        for others in [0, 8] {
+            let mut guard = Guard::default();
+            let centre = [652., 285., 692., 305.];
+            let mut start: Vec<Value> = (0..others)
+                .map(|i| {
+                    let x = 410. + f64::from(i) * 25.;
+                    light([x, 100., x + 22., 111.], "red", 10 + i64::from(i))
+                })
+                .collect();
+            if others == 0 {
+                start.push(light(centre, "red", 1));
+            }
+            start.push(light([660., 200., 684., 212.], "red", 2));
+            for frame in 0..5 {
+                step(&mut guard, frame, json!(start));
+            }
+            assert!(guard.holding());
+            for frame in 5..30 {
+                let shrunk = light([664., 202., 680., 210.], "red", 2);
+                let tracks = json!([light(centre, "green", 1), shrunk]);
+                assert!(step(&mut guard, frame, tracks).hold);
+            }
+        }
+    }
+
+    #[test]
+    fn a_shrunk_light_with_a_new_identity_still_blocks_green() {
+        let mut guard = Guard::default();
+        let centre = [652., 285., 692., 305.];
+        for frame in 0..5 {
+            let held = light([700., 200., 728., 214.], "red", 2);
+            step(&mut guard, frame, json!([light(centre, "red", 1), held]));
+        }
+        for frame in 5..30 {
+            let shrunk = light([706., 203., 722., 211.], "red", 3);
+            let tracks = json!([light(centre, "green", 1), shrunk]);
+            assert!(step(&mut guard, frame, tracks).hold);
+        }
+    }
+
+    #[test]
+    fn a_shrunk_light_beyond_the_anchor_limit_still_blocks_green() {
+        let mut guard = Guard::default();
+        let centre = [640., 285., 680., 305.];
+        let mut start: Vec<Value> = (0..7)
+            .map(|i| {
+                let x = 410. + f64::from(i) * 25.;
+                light([x, 100., x + 22., 111.], "red", 10 + i64::from(i))
+            })
+            .collect();
+        start.push(light(centre, "red", 1));
+        start.push(light([660., 200., 684., 212.], "red", 2));
+        for frame in 0..5 {
+            step(&mut guard, frame, json!(start));
+        }
+        assert!(guard.holding());
+        let shrunk = light([664., 202., 680., 210.], "red", 2);
+        for frame in 5..40 {
+            let raw = if frame < 10 { "red" } else { "green" };
+            let tracks = json!([light(centre, raw, 1), shrunk]);
+            assert!(step(&mut guard, frame, tracks).hold);
+        }
+    }
+
+    #[test]
+    fn a_light_returning_small_from_the_wide_camera_still_blocks_green() {
+        let mut guard = Guard::default();
+        let centre = [652., 285., 692., 305.];
+        for frame in 0..5 {
+            let now = 100. + frame as f64 * 0.1;
+            let mut held = light([700., 44., 728., 58.], "red", 2);
+            held["wide"] = json!(true);
+            held["timestamp"] = json!(now - 0.1);
+            step(&mut guard, frame, json!([light(centre, "red", 1), held]));
+        }
+        for frame in 5..30 {
+            let back = light([706., 64., 722., 72.], "red", 2);
+            let tracks = json!([light(centre, "green", 1), back]);
+            assert!(step(&mut guard, frame, tracks).hold);
+        }
+    }
+
+    #[test]
+    fn places_of_red_lights_survive_an_observer_restart() {
+        let mut guard = Guard::default();
+        let held = light([700., 200., 728., 214.], "red", 2);
+        for frame in 0..5 {
+            step(&mut guard, frame, json!([held]));
+        }
+        guard.session = Some("before restart".into());
+        let shrunk = light([706., 203., 722., 211.], "red", 7);
+        step(&mut guard, 5, json!([shrunk]));
+        assert_eq!(guard.accepted.last().unwrap().0, Some(7));
+        assert_eq!(guard.accepted[0].0, None);
     }
 }

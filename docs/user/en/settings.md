@@ -568,6 +568,8 @@ Experimental DM switches to standard monitoring for 20 seconds only when moving 
 
 The stopped-red departure veto is limited to stopping and creeping at up to 5km/h. Above 5km/h, its previous stop memory is cleared so losing a lead after departure cannot reactivate that stop. This does not confirm green or authorize acceleration; normal model and lead control and explicit driver holds remain active.
 
+To avoid waiting for shop signs or distant signals on other roads, the stopped-red departure veto ignores red lights narrower than 20 pixels in the road camera image. A light already accepted as red keeps counting even if it looks smaller later. At a wide intersection where the signal is very far from the stop line, a real red light can also look this small and may not hold the car, so check the signal yourself. Deceleration preparation and the display are unchanged.
+
 On comma 4 at 30km/h or below, a red light that leaves the top of the road camera view is followed in the wide camera; this turns off above 35km/h. Only a light that both cameras saw red at the same time is followed. A light seen only by the wide camera is never used to hold or release. This affects only the stopped-red departure veto, not deceleration preparation or the display. It can lose or misread a light, so check the signal yourself.
 
 Mode `2` gradually requests acceleration toward approximately −0.5m/s² after qualifying red evidence, with no lead, pedal input or turn and a speed above 5km/h and below 82km/h. At night, at least two persistent red lamps must have compatible placement and road-direction support; inferred housing size is not used as a stopping distance.
