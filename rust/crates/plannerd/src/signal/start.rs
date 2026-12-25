@@ -14,6 +14,8 @@ struct Track {
     /// Capture time of the image this light was seen in.
     #[serde(default)]
     time: f64,
+    /// Green while no red light counts in this observation.
+    only_green: bool,
 }
 #[derive(Clone, Debug)]
 struct Anchor {
@@ -24,6 +26,8 @@ struct Anchor {
     pending: String,
     count: u64,
     since: f64,
+    /// The green count includes a smaller outline than a red allows.
+    small: bool,
 }
 #[derive(Debug, Default, Serialize)]
 pub struct Decision {
@@ -57,7 +61,7 @@ pub struct Guard {
 /// Narrowest red light, in road-image pixels, that may start or keep a veto.
 /// Shop signs and distant signals of other roads measured 12-16, while the
 /// light the car was waiting for measured at least 40.
-const MIN_RED_WIDTH: f64 = 20.;
+const MIN_RED_WIDTH: f64 = 18.;
 /// A stopped-car veto owns only the stop/creep phase, up to 5 km/h.
 pub fn departed_signal_stop(speed: f64) -> bool {
     speed.is_finite() && speed.abs() > 5. / 3.6
@@ -114,6 +118,11 @@ fn matches(a: [f64; 4], b: [f64; 4]) -> bool {
     i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i) >= 0.6
 }
 fn anchor_matches(b: [f64; 4], id: Option<i64>, wide: bool, t: &Track) -> bool {
+    // A lit green lens is often outlined smaller than the red one was. While
+    // any red light remains, a smaller one is no proof of the same light.
+    anchor_matches_from(if t.only_green { 0.4 } else { 0.5 }, b, id, wide, t)
+}
+fn anchor_matches_from(least: f64, b: [f64; 4], id: Option<i64>, wide: bool, t: &Track) -> bool {
     // A light above the road view is matched by identity, never by place alone.
     if !(wide || t.wide) && matches(b, t.bounds) {
         return true;
@@ -124,7 +133,7 @@ fn anchor_matches(b: [f64; 4], id: Option<i64>, wide: bool, t: &Track) -> bool {
     let o = t.bounds;
     let (w, h, ow, oh) = (b[2] - b[0], b[3] - b[1], o[2] - o[0], o[3] - o[1]);
     let i = intersection(b, o);
-    (0.5..=2.).contains(&(ow * oh / (w * h)))
+    (least..=2.).contains(&(ow * oh / (w * h)))
         && i / (w * h + ow * oh - i) >= 0.4
         && ((b[0] + b[2] - o[0] - o[2]) / 2.).abs() <= 0.25 * w
         && ((b[1] + b[3] - o[1] - o[3]) / 2.).abs() <= 0.25 * h
@@ -208,6 +217,7 @@ impl Guard {
                     pending: String::new(),
                     count: 0,
                     since: ts,
+                    small: false,
                 });
             }
         }
@@ -228,12 +238,20 @@ impl Guard {
             {
                 color = "unknown";
             }
-            if !["red", "green"].contains(&color) || color != a.pending || gap > 0.7 {
+            let small = color == "green"
+                && !anchor_matches_from(0.5, a.bounds, a.id, a.wide, candidates[0]);
+            if !["red", "green"].contains(&color)
+                || color != a.pending
+                || gap > 0.7
+                || a.small && !reds.is_empty()
+            {
                 a.pending = color.into();
                 a.since = at;
                 a.count = 1;
+                a.small = small;
             } else {
                 a.count += 1;
+                a.small |= small;
             }
             if color == "red" {
                 a.bounds = candidates[0].bounds;
@@ -360,9 +378,15 @@ impl Guard {
                     .unwrap_or(false),
                 wide,
                 time,
+                only_green: false,
             });
         }
         tracks.retain(|t| t.raw != "red" || self.accept_red(t));
+        if tracks.iter().all(|t| t.raw != "red") {
+            for t in &mut tracks {
+                t.only_green = t.raw == "green";
+            }
+        }
         let group = self.group(&tracks, ts, gap);
         let candidates: Vec<_> = tracks
             .iter()
@@ -372,33 +396,37 @@ impl Guard {
             })
             .collect();
         let reds: Vec<_> = tracks.iter().filter(|t| t.raw == "red").collect();
-        let selected = if self.bounds.is_none() || (candidates.is_empty() && !reds.is_empty()) {
-            let s = reds.iter().copied().min_by(|a, b| {
-                (((a.bounds[0] + a.bounds[2]) / 2688.) - 0.5)
-                    .abs()
-                    .total_cmp(&(((b.bounds[0] + b.bounds[2]) / 2688.) - 0.5).abs())
-            });
-            if let Some(t) = s {
-                self.bounds = Some(t.bounds);
-                self.track_id = t.id;
-                self.track_wide = t.wide;
-                self.pending.clear();
-                self.count = 0;
-            }
-            s
-        } else {
-            candidates
-                .iter()
-                .copied()
-                .find(|t| t.raw == "red")
-                .or_else(|| {
-                    if candidates.len() == 1 {
-                        Some(candidates[0])
-                    } else {
-                        None
-                    }
-                })
-        };
+        // Before any veto, a light no longer red must not hide another red.
+        let turned =
+            !self.hold && !self.release_authorized && candidates.iter().all(|t| t.raw != "red");
+        let selected =
+            if self.bounds.is_none() || ((candidates.is_empty() || turned) && !reds.is_empty()) {
+                let s = reds.iter().copied().min_by(|a, b| {
+                    (((a.bounds[0] + a.bounds[2]) / 2688.) - 0.5)
+                        .abs()
+                        .total_cmp(&(((b.bounds[0] + b.bounds[2]) / 2688.) - 0.5).abs())
+                });
+                if let Some(t) = s {
+                    self.bounds = Some(t.bounds);
+                    self.track_id = t.id;
+                    self.track_wide = t.wide;
+                    self.pending.clear();
+                    self.count = 0;
+                }
+                s
+            } else {
+                candidates
+                    .iter()
+                    .copied()
+                    .find(|t| t.raw == "red")
+                    .or_else(|| {
+                        if candidates.len() == 1 {
+                            Some(candidates[0])
+                        } else {
+                            None
+                        }
+                    })
+            };
         let at = selected.map_or(ts, |t| t.time);
         let mut color = selected.map_or("unknown", |t| t.raw.as_str());
         if color == "red" {
@@ -807,21 +835,130 @@ mod small_red_tests {
 
     #[test]
     fn a_red_light_at_the_limit_still_holds_and_blocks_green() {
+        let centre = [652., 285., 692., 305.];
+        for remains in [true, false] {
+            let mut guard = Guard::default();
+            let other = light([600., 290., 618., 299.], "red", 2);
+            for frame in 0..5 {
+                step(&mut guard, frame, json!([light(centre, "red", 1), other]));
+            }
+            // The second light stays red, now measured slightly below the limit.
+            let released = (5..30)
+                .map(|frame| {
+                    let mut tracks = vec![light(centre, "green", 1)];
+                    if remains {
+                        tracks.push(light([600., 290., 616., 299.], "red", 2));
+                    }
+                    step(&mut guard, frame, json!(tracks))
+                })
+                .position(|decision| decision.released);
+            assert_eq!(released, if remains { None } else { Some(7) });
+        }
+    }
+
+    #[test]
+    fn a_lone_red_light_at_the_limit_holds() {
+        for (right, hold) in [(690., true), (689., false)] {
+            let mut guard = Guard::default();
+            for frame in 0..5 {
+                let red = light([672., 290., right, 299.], "red", 1);
+                assert_eq!(
+                    step(&mut guard, frame, json!([red])).hold,
+                    hold && frame >= 2
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn small_greens_do_not_release_while_a_red_remains() {
         let mut guard = Guard::default();
-        let other = [600., 290., 620., 300.];
+        let low = light([658., 350., 686., 364.], "red", 3);
         for frame in 0..5 {
-            step(
-                &mut guard,
-                frame,
-                json!([light(MAIN, "red", 1), light(other, "red", 2)]),
-            );
+            let left = light([600., 285., 640., 305.], "red", 1);
+            let right = light([700., 285., 740., 305.], "red", 2);
+            step(&mut guard, frame, json!([left, right, low]));
         }
-        // The second light stays red, now measured slightly below the limit.
         for frame in 5..30 {
-            let shrunk = light([600., 290., 618., 300.], "red", 2);
-            let tracks = json!([light(MAIN, "green", 1), shrunk]);
-            assert!(step(&mut guard, frame, tracks).hold);
+            let left = light([606.5, 288.5, 633.5, 301.5], "green", 1);
+            let right = light([706.5, 288.5, 733.5, 301.5], "green", 2);
+            assert!(step(&mut guard, frame, json!([left, right, low])).hold);
         }
+    }
+
+    #[test]
+    fn a_small_green_count_does_not_carry_over_to_a_returning_red() {
+        let mut guard = Guard::default();
+        let low = |raw| light([658., 350., 686., 364.], raw, 3);
+        let pair = |small: bool, raw| {
+            let d = if small { [6.5, 3.5] } else { [0., 0.] };
+            [(600., 1), (700., 2)].map(|(x, id)| {
+                light(
+                    [x + d[0], 285. + d[1], x + 40. - d[0], 305. - d[1]],
+                    raw,
+                    id,
+                )
+            })
+        };
+        for frame in 0..5 {
+            let [a, b] = pair(false, "red");
+            step(&mut guard, frame, json!([a, b, low("red")]));
+        }
+        for frame in 5..30 {
+            let [a, b] = pair(frame != 12, "green");
+            let rest = low(if frame < 12 { "unknown" } else { "red" });
+            // The red returns one frame before the small greens would release.
+            let decision = step(&mut guard, frame, json!([a, b, rest]));
+            assert!(decision.hold, "{frame}");
+        }
+    }
+
+    #[test]
+    fn a_light_no_longer_red_does_not_hide_a_remaining_red() {
+        for next in ["green", "unknown"] {
+            let mut guard = Guard::default();
+            let other = light([700., 200., 740., 220.], "red", 2);
+            for frame in 0..4 {
+                let raw = if frame == 0 { "red" } else { next };
+                let centre = light([663., 290., 681., 299.], raw, 1);
+                step(&mut guard, frame, json!([centre, other]));
+            }
+            assert!(guard.holding(), "{next}");
+        }
+    }
+
+    #[test]
+    fn a_small_green_does_not_hide_a_remaining_red() {
+        let mut guard = Guard::default();
+        let other = light([700., 200., 740., 220.], "red", 2);
+        let centre = light([652., 285., 692., 305.], "red", 1);
+        step(&mut guard, 0, json!([centre, other]));
+        for frame in 1..5 {
+            let green = light([658.5, 288.5, 685.5, 301.5], "green", 1);
+            step(&mut guard, frame, json!([green, other]));
+        }
+        assert!(guard.holding());
+    }
+
+    #[test]
+    fn a_green_outlined_smaller_than_the_red_still_releases() {
+        let mut guard = Guard::default();
+        for frame in 0..5 {
+            step(&mut guard, frame, json!([light(MAIN, "red", 1)]));
+        }
+        assert!(guard.holding());
+        // Alternates between full size and 0.44 of the red area.
+        let released = (5..14)
+            .map(|frame| {
+                let bounds = if frame % 2 == 0 {
+                    MAIN
+                } else {
+                    [744.5, 288.5, 771.5, 301.5]
+                };
+                step(&mut guard, frame, json!([light(bounds, "green", 1)]))
+            })
+            .position(|decision| decision.released);
+        assert_eq!(released, Some(7));
     }
 
     #[test]
