@@ -14,7 +14,8 @@ pub(in crate::brands::hyundai) struct Turn {
     adasis: NaviTurn,
 }
 
-fn maneuver(icon: u8, dir: u8, carplay: bool, highway: bool) -> Option<i8> {
+fn maneuver(icon: u8, dir: u8, carplay: bool, link: u8, ev4: bool) -> Option<i8> {
+    let highway = (1..=3).contains(&link);
     Some(match icon {
         0x46 => 1,
         0x47 => {
@@ -25,6 +26,9 @@ fn maneuver(icon: u8, dir: u8, carplay: bool, highway: bool) -> Option<i8> {
             }
         }
         0x60 | 0x61 | 0x68 | 0x69 | 0x6b if !carplay => 10,
+        // EV4 CarPlay also sends 0x45 at ordinary intersections. An unknown
+        // maneuver keeps explicit TBT ownership without requesting a turn.
+        0x45 if carplay && ev4 && link != 6 => return None,
         0x44 | 0x45 | 0x66 if carplay => 10,
         0x43 | 0x63 => 2,
         0x51 => {
@@ -226,7 +230,8 @@ impl Turn {
                 icon,
                 get(&v, "TBT_DIRECTION")? as u8,
                 carplay,
-                (1..=3).contains(&link),
+                link,
+                allow_stock_roundabout,
             )
         };
         if !allow_stock_roundabout
@@ -805,6 +810,19 @@ mod tests {
             address: 0x09a,
             bus: 0,
             data,
+        }
+    }
+
+    #[test]
+    fn carplay_ambiguous_left_requires_ev4_roundabout_link() {
+        for link in [0, 1, 5, 6] {
+            let expected = if link == 6 { Some(10) } else { None };
+            assert_eq!(maneuver(0x45, 15, true, link, true), expected);
+            assert_eq!(maneuver(0x45, 15, true, link, false), Some(10));
+            assert_eq!(maneuver(0x45, 15, false, link, true), None);
+            assert_eq!(maneuver(0x66, 15, true, link, true), Some(10));
+            assert_eq!(maneuver(0x44, 9, true, link, true), Some(10));
+            assert_eq!(maneuver(0x46, 15, true, link, true), Some(1));
         }
     }
 
