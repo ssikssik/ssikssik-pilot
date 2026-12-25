@@ -43,7 +43,7 @@ The standard V2 request adds 8,475 motion and sensor floats to the 12 controls. 
 
 ## Side net
 
-V4.2.20 adds a net for the newest side view. It reads three pictures of each strip, from the frame, 0.5 s before and 0.2 s before. Upstream runs it on the comma GPU. Here driver monitoring and the camera warp keep the GPU, so `vision/sidenet.py` runs NumPy in a separate process on cores 0–3 with ordinary priority. The Rust driving process uses a worker thread with the same placement. The answer for one frame is read in the next, which is the frame the head forecasts from. A late answer is reused for up to four frames. After that the head runs without a side view. A failed Python process is started again once.
+V4.2.20 adds a net for the newest side view. It reads three pictures of each strip, from the frame, 0.5 s before and 0.2 s before. Upstream runs it on the comma GPU. Here driver monitoring and the camera warp keep the GPU, so `vision/sidenet.py` runs NumPy in a separate process on cores 0–3 with ordinary priority. The Rust build runs it in a worker thread of `jetlinkd-rs` with the same placement. The answer for one frame is read in the next, which is the frame the head forecasts from. A late answer is reused for up to four frames. After that the head runs without a side view. A failed Python process is started again once.
 
 The strips are resampled with the integer steps used in training. The answer time on a comma has not been measured.
 
