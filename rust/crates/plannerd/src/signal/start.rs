@@ -9,11 +9,17 @@ struct Track {
     id: Option<i64>,
     #[serde(default)]
     seen_red: bool,
+    #[serde(default)]
+    wide: bool,
+    /// Capture time of the image this light was seen in.
+    #[serde(default)]
+    time: f64,
 }
 #[derive(Clone, Debug)]
 struct Anchor {
     bounds: [f64; 4],
     id: Option<i64>,
+    wide: bool,
     red: bool,
     pending: String,
     count: u64,
@@ -40,6 +46,7 @@ pub struct Guard {
     count: u64,
     anchors: Vec<Anchor>,
     track_id: Option<i64>,
+    track_wide: bool,
     release_authorized: bool,
     green_evidence: bool,
     last_now: f64,
@@ -64,6 +71,7 @@ impl Default for Guard {
             count: 0,
             anchors: Vec::new(),
             track_id: None,
+            track_wide: false,
             release_authorized: false,
             green_evidence: false,
             last_now: f64::NEG_INFINITY,
@@ -82,6 +90,15 @@ pub(crate) fn front(b: [f64; 4]) -> bool {
         && (0.3..=0.75).contains(&((b[0] + b[2]) / 2688.))
         && (0.08..=0.55).contains(&((b[1] + b[3]) / 1520.))
 }
+/// A red light the observer continued in the wide camera after it left the top
+/// of the road view. Road pixels, so y is above `front` and mostly negative.
+fn above(b: [f64; 4]) -> bool {
+    b.iter().all(|v| v.is_finite())
+        && b[0] < b[2]
+        && b[1] < b[3]
+        && (0.3..=0.75).contains(&((b[0] + b[2]) / 2688.))
+        && (-0.6..0.08).contains(&((b[1] + b[3]) / 1520.))
+}
 fn intersection(a: [f64; 4], b: [f64; 4]) -> f64 {
     (a[2].min(b[2]) - a[0].max(b[0])).max(0.) * (a[3].min(b[3]) - a[1].max(b[1])).max(0.)
 }
@@ -89,8 +106,9 @@ fn matches(a: [f64; 4], b: [f64; 4]) -> bool {
     let i = intersection(a, b);
     i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i) >= 0.6
 }
-fn anchor_matches(b: [f64; 4], id: Option<i64>, t: &Track) -> bool {
-    if matches(b, t.bounds) {
+fn anchor_matches(b: [f64; 4], id: Option<i64>, wide: bool, t: &Track) -> bool {
+    // A light above the road view is matched by identity, never by place alone.
+    if !(wide || t.wide) && matches(b, t.bounds) {
         return true;
     }
     if id.is_none() || id != t.id || !t.seen_red {
@@ -140,11 +158,12 @@ impl Guard {
                 && !self
                     .anchors
                     .iter()
-                    .any(|a| anchor_matches(a.bounds, a.id, t))
+                    .any(|a| anchor_matches(a.bounds, a.id, a.wide, t))
             {
                 self.anchors.push(Anchor {
                     bounds: t.bounds,
                     id: t.id,
+                    wide: t.wide,
                     red: false,
                     pending: String::new(),
                     count: 0,
@@ -156,8 +175,9 @@ impl Guard {
         for a in &mut self.anchors {
             let candidates: Vec<_> = tracks
                 .iter()
-                .filter(|t| anchor_matches(a.bounds, a.id, t))
+                .filter(|t| anchor_matches(a.bounds, a.id, a.wide, t))
                 .collect();
+            let at = candidates.first().map_or(ts, |t| t.time);
             let mut color = if candidates.len() == 1 {
                 candidates[0].raw.as_str()
             } else {
@@ -170,7 +190,7 @@ impl Guard {
             }
             if !["red", "green"].contains(&color) || color != a.pending || gap > 0.7 {
                 a.pending = color.into();
-                a.since = ts;
+                a.since = at;
                 a.count = 1;
             } else {
                 a.count += 1;
@@ -178,10 +198,11 @@ impl Guard {
             if color == "red" {
                 a.bounds = candidates[0].bounds;
                 a.id = candidates[0].id;
-                if a.count >= 2 && ts - a.since >= 0.15 - 1e-9 {
+                a.wide = candidates[0].wide;
+                if a.count >= 2 && at - a.since >= 0.15 - 1e-9 {
                     a.red = true;
                 }
-            } else if color == "green" && a.count >= 3 && ts - a.since >= 0.7 - 1e-9 {
+            } else if color == "green" && a.count >= 3 && at - a.since >= 0.7 - 1e-9 {
                 greens.push(a.bounds);
             }
         }
@@ -272,9 +293,18 @@ impl Guard {
             else {
                 continue;
             };
-            if !front(bounds) {
+            let wide = value.get("wide").and_then(Value::as_bool) == Some(true);
+            if !(front(bounds) || wide && above(bounds)) {
                 continue;
             }
+            let time = if wide {
+                match value.get("timestamp").and_then(super::transport::numeric) {
+                    Some(time) if (0. ..=0.3).contains(&(ts - time)) => time,
+                    _ => continue,
+                }
+            } else {
+                ts
+            };
             let Some(raw) = value.get("raw") else {
                 self.reset_votes();
                 return "malformed";
@@ -287,6 +317,8 @@ impl Guard {
                     .get("seen_red")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                wide,
+                time,
             });
         }
         let group = self.group(&tracks, ts, gap);
@@ -294,7 +326,7 @@ impl Guard {
             .iter()
             .filter(|t| {
                 self.bounds
-                    .is_some_and(|b| anchor_matches(b, self.track_id, t))
+                    .is_some_and(|b| anchor_matches(b, self.track_id, self.track_wide, t))
             })
             .collect();
         let reds: Vec<_> = tracks.iter().filter(|t| t.raw == "red").collect();
@@ -307,6 +339,7 @@ impl Guard {
             if let Some(t) = s {
                 self.bounds = Some(t.bounds);
                 self.track_id = t.id;
+                self.track_wide = t.wide;
                 self.pending.clear();
                 self.count = 0;
             }
@@ -324,13 +357,28 @@ impl Guard {
                     }
                 })
         };
+        let at = selected.map_or(ts, |t| t.time);
         let mut color = selected.map_or("unknown", |t| t.raw.as_str());
         if color == "red" {
             let t = selected.unwrap();
             self.bounds = Some(t.bounds);
             self.track_id = t.id;
+            self.track_wide = t.wide;
         }
         if color == "green" && !reds.is_empty() {
+            color = "unknown";
+        }
+        // One red sample selects a light; above the road view, green also needs
+        // the same light to have been confirmed red here.
+        if color == "green"
+            && selected.is_some_and(|t| {
+                t.wide
+                    && !self
+                        .anchors
+                        .iter()
+                        .any(|a| a.red && anchor_matches(a.bounds, a.id, a.wide, t))
+            })
+        {
             color = "unknown";
         }
         if let Some(g) = group {
@@ -338,15 +386,15 @@ impl Guard {
         }
         if !["red", "green"].contains(&color) || color != self.pending || gap > 0.7 {
             self.pending = color.into();
-            self.since = ts;
+            self.since = at;
             self.count = 1;
         } else {
             self.count += 1;
         }
-        if color == "red" && self.count >= 2 && ts - self.since >= 0.15 - 1e-9 {
+        if color == "red" && self.count >= 2 && at - self.since >= 0.15 - 1e-9 {
             return "red";
         }
-        if color == "green" && self.count >= 3 && ts - self.since >= 0.7 - 1e-9 {
+        if color == "green" && self.count >= 3 && at - self.since >= 0.7 - 1e-9 {
             return "green";
         }
         "unconfirmed"
@@ -512,4 +560,143 @@ pub fn observation_color(input: &Input) -> u8 {
         }
     }
     color
+}
+
+#[cfg(test)]
+mod wide_tests {
+    use super::*;
+    use serde_json::json;
+    fn step(guard: &mut Guard, frame: i64, mut tracks: Value) -> Decision {
+        let now = 100. + frame as f64 * 0.1;
+        for track in tracks.as_array_mut().unwrap() {
+            if track["wide"] == true && track.get("timestamp").is_none() {
+                track["timestamp"] = json!(now - 0.1);
+            }
+        }
+        guard.update(&Input {
+            now,
+            observation: Some(
+                json!({"timestamp":now-0.05,"frame_id":frame,"session":"s","tracks":tracks}),
+            ),
+            enabled: true,
+            valid: true,
+            drive: true,
+            gas: false,
+            speed: 0.,
+            departure: true,
+        })
+    }
+    fn light(y: f64, raw: &str, wide: bool) -> Value {
+        json!({"box":[640.,y,740.,y+26.],"raw":raw,"id":4,"seen_red":true,"wide":wide})
+    }
+
+    #[test]
+    fn a_continued_red_light_above_the_view_holds_until_it_turns_green() {
+        let mut guard = Guard::default();
+        for frame in 0..5 {
+            step(&mut guard, frame, json!([light(-60., "red", true)]));
+        }
+        assert!(guard.holding());
+        // Neither losing the light nor a farther green light releases it.
+        for frame in 5..20 {
+            let far = json!({"box":[660.,300.,690.,308.],"raw":"green","id":9,"seen_red":true});
+            assert!(step(&mut guard, frame, json!([far])).hold);
+        }
+        for frame in 20..26 {
+            assert!(step(&mut guard, frame, json!([light(-60., "green", true)])).hold);
+        }
+        let released = (26..32)
+            .map(|frame| step(&mut guard, frame, json!([light(-60., "green", true)])))
+            .any(|decision| decision.released);
+        assert!(released && !guard.holding());
+    }
+
+    #[test]
+    fn a_light_that_left_the_road_view_while_stopped_keeps_its_identity() {
+        let mut guard = Guard::default();
+        for frame in 0..5 {
+            step(&mut guard, frame, json!([light(50., "red", false)]));
+        }
+        assert!(guard.holding());
+        for frame in 5..8 {
+            assert!(step(&mut guard, frame, json!([light(44., "red", true)])).hold);
+        }
+        let released = (8..20)
+            .map(|frame| step(&mut guard, frame, json!([light(44., "green", true)])))
+            .any(|decision| decision.released);
+        assert!(released);
+    }
+
+    #[test]
+    fn another_or_barely_seen_light_above_the_view_never_releases() {
+        // Overlapping place but a different identity.
+        let mut guard = Guard::default();
+        for frame in 0..5 {
+            step(&mut guard, frame, json!([light(50., "red", false)]));
+        }
+        let mut other = light(44., "green", true);
+        other["id"] = json!(9);
+        for frame in 5..30 {
+            assert!(step(&mut guard, frame, json!([other])).hold);
+        }
+        // A single red sample of another light before its green.
+        let mut other = light(-90., "red", true);
+        other["id"] = json!(9);
+        step(&mut guard, 30, json!([other]));
+        other["raw"] = json!("green");
+        for frame in 31..60 {
+            assert!(step(&mut guard, frame, json!([other])).hold);
+        }
+    }
+
+    #[test]
+    fn a_different_road_light_at_a_continued_place_never_releases() {
+        let mut guard = Guard::default();
+        for frame in 0..5 {
+            step(&mut guard, frame, json!([light(44., "red", true)]));
+        }
+        assert!(guard.holding());
+        let mut other = light(50., "green", false);
+        other["id"] = json!(9);
+        for frame in 5..30 {
+            assert!(step(&mut guard, frame, json!([other])).hold);
+        }
+    }
+
+    #[test]
+    fn green_time_is_counted_between_wide_captures() {
+        let mut guard = Guard::default();
+        for frame in 0..5 {
+            step(&mut guard, frame, json!([light(-60., "red", true)]));
+        }
+        // Published 0.7 s apart but captured only 0.6 s apart.
+        for frame in 10..=17 {
+            let mut green = light(-60., "green", true);
+            let publication = 100. + frame as f64 * 0.1 - 0.05;
+            let age = 0.05 + (frame - 10) as f64 * 0.1 / 7.;
+            green["timestamp"] = json!(publication - age);
+            assert!(step(&mut guard, frame, json!([green])).hold);
+        }
+        // A light without a usable capture time is not evidence.
+        let mut guard = Guard::default();
+        for frame in 0..9 {
+            let mut red = light(-60., "red", true);
+            red["timestamp"] = json!(90.);
+            assert!(!step(&mut guard, frame, json!([red])).hold);
+        }
+    }
+
+    #[test]
+    fn unmarked_boxes_above_the_view_and_a_first_seen_green_do_nothing() {
+        let mut guard = Guard::default();
+        for frame in 0..9 {
+            assert!(!step(&mut guard, frame, json!([light(-60., "red", false)])).hold);
+        }
+        for frame in 9..14 {
+            step(&mut guard, frame, json!([light(300., "red", false)]));
+        }
+        for frame in 14..40 {
+            assert!(step(&mut guard, frame, json!([light(-60., "green", true)])).hold);
+        }
+    }
 }

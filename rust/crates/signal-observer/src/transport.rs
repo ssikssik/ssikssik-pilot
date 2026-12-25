@@ -76,6 +76,10 @@ pub fn start(record: &Value) -> Result<Value, Error> {
         }
         out.push(json!({"box":field(t,"box")?,"raw":raw,"id":t.get("id"),"seen_red":t.get("seen_red").and_then(Value::as_bool).unwrap_or(false)&&!neural}));
     }
+    // Continued above the road view; the guard accepts these only by this mark.
+    if let (false, Some(wide)) = (neural, record.get("wide_tracks").and_then(Value::as_array)) {
+        out.extend(wide.iter().take(8).cloned());
+    }
     header(record, out)
 }
 pub fn prepare(record: &Value) -> Result<Value, Error> {
@@ -169,5 +173,18 @@ mod tests {
                 .len(),
             20
         );
+    }
+    #[test]
+    fn only_the_start_guard_receives_lights_continued_above_the_road_view() {
+        let mut record = json!({"timestamp_eof":10_000_000_000_u64,"frame_id":30,"session":"s","tracks":[],
+            "wide_tracks":(0..12).map(|id|json!({"id":id,"box":[600.,-90.,700.,-64.],"raw":"red","seen_red":true,"wide":true})).collect::<Vec<_>>()});
+        let sent = start(&record).unwrap();
+        assert_eq!(sent["tracks"].as_array().unwrap().len(), 8);
+        assert_eq!(sent["tracks"][0], record["wide_tracks"][0]);
+        assert_eq!(prepare(&record).unwrap()["tracks"], json!([]));
+        assert_eq!(display(&record).unwrap()["tracks"], json!([]));
+        record["neural"] = json!(true);
+        record["backend"] = json!("cpu");
+        assert_eq!(start(&record).unwrap()["tracks"], json!([]));
     }
 }

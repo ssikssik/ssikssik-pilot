@@ -12,6 +12,8 @@ pub mod worker;
 
 pub mod scheduling;
 
+pub mod wide;
+
 pub mod backend;
 
 #[cfg(feature = "daemon")]

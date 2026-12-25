@@ -117,6 +117,7 @@ fn run_classical_selected(
     let mut last_shadow_log = 0.;
     let mut tracker = Process::default();
     let mut brake_observer = crate::lead_brake::runtime::Runtime::default();
+    let mut wide = crate::wide::runtime::Runtime::default();
     let mut identity = session();
     let mut previous_view = None;
     let mut client = VisionClient::new("camerad", VisionStream::Road, true)?;
@@ -138,11 +139,16 @@ fn run_classical_selected(
         if placement.update() {
             event("signalPlacement", placement_event(&placement))?;
         }
-        if !client.is_connected() && !client.connect()? {
-            tracker = Process::default();
-            identity = session();
-            thread::sleep(Duration::from_millis(200));
-            continue;
+        if !client.is_connected() {
+            if !client.connect()? {
+                tracker = Process::default();
+                identity = session();
+                thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+            if let Err(error) = wide.connect() {
+                event("signalWideFailed", json!({"error":error.to_string()}))?;
+            }
         }
         let Some(frame) = client.receive(Duration::from_millis(100))? else {
             tracker = Process::default();
@@ -198,7 +204,8 @@ fn run_classical_selected(
         let cpu_ms = (cpu() - cpu_start) * 1000.;
         let start_guard_transport =
             view.allows_assist() && observation_requested(config, "start_guard_enabled", mode)?;
-        let record = json!({"mode":"tracking_observation","algorithm_sha256":algorithm,"stream":"road","frame_id":meta.frame_id,"frame_gap":gap,"timestamp_eof":meta.timestamp_eof,"recorded_monotonic_ns":recorded_monotonic_ns,"reference_width":1344,"reference_height":760,"input_age_ms":(i128::from(input_now)-i128::from(meta.timestamp_eof)) as f64/1e6,"result_age_ms":(i128::from(result_now)-i128::from(meta.timestamp_eof)) as f64/1e6,"work_ms":work_ms,"cpu_ms":cpu_ms,"tracks":result["tracks"],"daytime_comparison":true,"start_guard_transport":start_guard_transport,"assist_transport":false,"revalidated":true,"single_tracker":true,"verified_lamps":true,"session":identity,"prediction":if fresh{result["state"].clone()}else{json!("unknown")},"fresh":fresh,"reason":if fresh{result["reason"].clone()}else{json!("stale_result")},"control_permission":false});
+        let wide_tracks = wide.take(&identity, &result["tracks"]);
+        let record = json!({"mode":"tracking_observation","algorithm_sha256":algorithm,"stream":"road","frame_id":meta.frame_id,"frame_gap":gap,"timestamp_eof":meta.timestamp_eof,"recorded_monotonic_ns":recorded_monotonic_ns,"reference_width":1344,"reference_height":760,"input_age_ms":(i128::from(input_now)-i128::from(meta.timestamp_eof)) as f64/1e6,"result_age_ms":(i128::from(result_now)-i128::from(meta.timestamp_eof)) as f64/1e6,"work_ms":work_ms,"cpu_ms":cpu_ms,"tracks":result["tracks"],"wide_tracks":wide_tracks,"daytime_comparison":true,"start_guard_transport":start_guard_transport,"assist_transport":false,"revalidated":true,"single_tracker":true,"verified_lamps":true,"session":identity,"prediction":if fresh{result["state"].clone()}else{json!("unknown")},"fresh":fresh,"reason":if fresh{result["reason"].clone()}else{json!("stale_result")},"control_permission":false});
         let log_now = now();
         let (log_shadow, next_sig) =
             should_log_shadow(&record, last_shadow_sig.as_ref(), last_shadow_log, log_now);
@@ -223,6 +230,13 @@ fn run_classical_selected(
                 session: &identity,
                 work_start,
             },
+            event,
+        );
+        wide.update(
+            start_guard_transport,
+            &identity,
+            meta.timestamp_eof,
+            &result["tracks"],
             event,
         );
         count += 1;
@@ -287,7 +301,12 @@ pub fn should_log_shadow(
         .unwrap_or_default()
         .to_owned();
     let active_tracks = active_shadow_tracks(record);
-    let active = is_active_shadow_state(Some(prediction.as_str())) || !active_tracks.is_empty();
+    let active = is_active_shadow_state(Some(prediction.as_str()))
+        || !active_tracks.is_empty()
+        || record
+            .get("wide_tracks")
+            .and_then(Value::as_array)
+            .is_some_and(|tracks| !tracks.is_empty());
     let sig = ShadowLogSignature {
         session: record
             .get("session")
