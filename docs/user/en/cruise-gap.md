@@ -105,6 +105,12 @@ Tune the speed band containing the symptom instead of changing the whole table. 
 <a id="stop-resume"></a>
 ## 3. Stopping and restarting
 
+### Stopping smoothly behind a stationary vehicle
+
+**Smooth stop behind a lead** (`SmoothLeadStop`) is off by default. Turn it on to slow down gradually behind a vehicle that has already stopped, for example at a red light. The car uses your existing stopping gap.
+
+Available on the original and PE versions of the K8 Hybrid and on the EV4. It works when openpilot controls acceleration and braking and radar reliably confirms that the vehicle ahead has stopped.
+
 ### Returning to cruise behind a slowing vehicle
 
 With openpilot longitudinal control and a consistent radar track, the controller projects the gap 0.45 seconds ahead using closing speed and lead deceleration. This calculation sends no acceleration or brake command while longitudinal control is off.

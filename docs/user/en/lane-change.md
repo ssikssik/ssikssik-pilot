@@ -274,11 +274,20 @@ A TBT hold with confirmed transmission and illumination continues through a rece
 
 ## Stock navigation routes and ATC
 
-`VehicleNaviRouteDrive` (vNAVI Route Driving) is OFF by default. It uses compatible stock TBT turn/fork guidance for ATC and builds a local route from map roads and the current instruction. It does not recover the entire stock route; ambiguous nearby parallel roads or branches suppress route synthesis. Connected external navigation and external destination guidance take priority.
+**vNAVI Route Driving** (`VehicleNaviRouteDrive`) is off by default. Turn it on to let Automatic Turn Control (ATC) use the car’s turn and fork directions on a guided route. Connected external navigation takes priority. The map shows only the route near the next instruction. It skips the route when it cannot distinguish nearby parallel roads or branches.
 
-On Hyundai/Kia CAN-FD without explicit TBT, compatible ADASIS guidance can also supply clear left/right turns. Both an active calculated route and the matching selected-route turn flag are required; unguided most-probable paths (MPP) are excluded. Recalculation, route cancellation and expired reception discard old candidates. Support depends on the message protocol rather than a model whitelist.
+**When you control speed and use steering assistance only**, `VehicleNaviAllowWithoutLong` determines what the car can do.
 
-This fallback covers 45–135-degree left/right turns on ordinary roads. It does not infer shallow forks, U-turns, compound junctions or roundabouts; those require explicit TBT. New candidates wait one second for neighboring guidance and can remain active for at most 35 m / 8 s after the turn point. Once explicit TBT has been received during the drive, losing that stream does not switch to ADASIS. Existing ATC settings and steering/lane-change conditions still apply; receiving guidance does not provide automatic passage through every intersection.
+- **Off (default)** — You still hear or see the right-turn instruction. That instruction alone will not trigger an indicator, lane change or turn. You can still signal manually.
+- **On** — In ATC mode 1 or 2, the car may signal and help change lanes or turn if the usual conditions for that maneuver are met.
+- **ATC mode 3** controls speed only. The switch cannot enable automatic signals, lane changes or turns in that mode. When openpilot controls acceleration and braking, the usual ATC settings apply regardless of the switch.
+
+**Where do directions come from?** Direct turn-by-turn (TBT) instructions from the car take priority. After receiving one, the system will not switch to the methods below if instructions drop out during that drive. Without direct instructions, some Hyundai and Kia CAN-FD vehicles can use road data (ADASIS) sent during active route guidance. Support depends on the format of the messages the car sends.
+
+- **Ordinary roads** — Only marked 45–135° left and right turns on the selected route qualify. The system waits one second to distinguish nearby junctions. After passing the turn, it keeps the instruction for at most 35 m or 8 seconds, whichever comes first. U-turns, complex junctions and roundabouts require direct guidance.
+- **Forks** — The system needs the positions and angles of both the selected road and the alternative. The estimated direction may be wrong, so ATC uses it only within 2 km and stops using it 80 m before the fork. This cutoff does not apply to direct instructions.
+
+The system ignores predicted paths without a destination. Rerouting, ending guidance or losing fresh road data clears the previous estimate. An instruction does not guarantee a maneuver. Check the road and surrounding traffic yourself.
 
 Hyundai/Kia CAN-FD can receive compatible 24-byte TBT without a model whitelist, checking length, bus, CRC, reserved fields and freshness. Existing 32-byte camera decoding is preserved. Synthetic CAN checks passed for Ioniq 5, EV6 and EV9; reception of this message on those actual vehicles is not confirmed. EV4 current/total lane decoding and empirical distance corrections remain vehicle-specific.
 

@@ -153,7 +153,7 @@ Open **Driving → ATC · vNAVI** for 18 settings in five sections. The distance
 | Menu | Settings |
 |---|---|
 | Turns and lane changes | `AutoTurnControl` (`AutoTurnControlRightLaneChange`), `AutoTurnControlSpeedTurn`, `AutoTurnControlHighwaySpeed`, `AutoTurnControlTurnEnd`, `AtcPreLaneChange`, `AtcPreLaneChangeDistance`, `AtcCityPreLaneChangeDistance`, `AutoTurnMapChange` |
-| Stock navigation | `VehicleNaviRouteDrive`, `UseHiPass` |
+| Stock navigation | `VehicleNaviRouteDrive`, `VehicleNaviAllowWithoutLong`, `UseHiPass` |
 | Curve and ramp deceleration | `VehicleNaviCurveControl`, `VehicleNaviCurveMppControl`, `VehicleNaviRampCurveControl`, `VehicleNaviCurveSpeedFactor`, `VehicleNaviCurveCtrlEnd` |
 | Junction and merge assist | `VehicleNaviJunctionAssist` |
 | Navigation model | `MapCarHeading`, `NavModelCommand` |
@@ -282,7 +282,9 @@ Open **Driving → Speed & Decel** for camera and section limits. Open **Driving
 
 While external navigation is connected, deceleration, countdowns, and navigation speed displays use it exclusively. Stock navigation remains excluded even without an external guidance item and resumes according to its settings after disconnection or receive timeout is detected.
 
-On cars without explicit TBT, `VehicleNaviRouteDrive` can also supply clear left/right turns on a compatible ADASIS selected guidance route to ATC. Unguided predicted paths are excluded; recalculation, route cancellation and expired reception discard candidates. See the [ATC guide](lane-change.md) for supported scope and turn-classification limits.
+**vNAVI Route Driving** (`VehicleNaviRouteDrive`) is off by default. Turn it on to use the next direction from the car’s navigation or CarPlay for the map and Automatic Turn Control (ATC). Predicted routes without a destination are ignored. Some vehicles can use road data from a guided route to determine the direction when direct instructions are unavailable. See [when turns and forks qualify](lane-change.md).
+
+**When you control speed and use steering assistance only**, `VehicleNaviAllowWithoutLong` is off by default. You still get directions and handle signals, lane changes and turns yourself. Turn it on to allow help when conditions permit in ATC modes 1 and 2. Mode 3 controls speed only.
 
 Stock-navigation curve deceleration and junction acceleration assistance default to off, require supported navigation formats and valid path/road information, and yield to external navigation. See [Curves and turns](speed-deceleration.md#curve-turn) for the six settings and their conditions.
 
@@ -290,7 +292,7 @@ Stock-navigation curve deceleration and junction acceleration assistance default
 
 **Nav model command input** (`NavModelCommand`) mode 2 is experimental. Modes 0 (default) and 1 are unchanged. It requires vNAVI Route Driving, stock guidance counting down from over 25 m on an isolated street with no mapped branch, and a matching indicator. Both camera road edges must bend in the indicated direction. A right entrance beside a continuing road also qualifies when the selected stock route confirms a right branch and at least five consecutive frames show localized widening on the right and in total width relative to the approach, narrowing again ahead. Similar shoulders can still be mistaken for entrances. At 1–6 m/s and 2–12 m remaining, the model can receive one maneuver and distance hint for up to 0.4 s. It does not draw a guessed route. Driver steering input, blind spot alerts, uncertain edges or missing tiles inhibit the hint. Model response and turn completion are unverified.
 
-`VehicleNaviRouteDrive` is the **vNAVI Route Driving** switch and defaults to off. It enables stock-navigation and CarPlay turn guidance for the route map and ATC. Camera, section-limit and speed-bump control follow their own settings. `AutoTurnControlHighwaySpeed` sets the ATC turn/fork target on confirmed motorways and expressways (`0` keeps adaptive speed). `UseHiPass` defaults to off; enabling it disables forced ATC deceleration at tollgates (`TG`) so speed is left to lead following, curve control, and the driver.
+Speed cameras, section limits and speed bumps have their own slowdown settings. `AutoTurnControlHighwaySpeed` sets the target speed for turns and forks on confirmed motorways and expressways. Use `0` to adapt to conditions. `UseHiPass` is off by default. When on, ATC will not slow down solely because of a tollgate. Lead following, curve control and driver input still affect speed.
 
 `TrafficLightDetectMode` is `0` off, `1` stop detection, or `2` stop and go detection. This is model-based assistance; the driver must always verify the signal.
 
@@ -302,7 +304,7 @@ Stock-navigation curve deceleration and junction acceleration assistance default
 |---|---|---|
 | [Driving mode](cruise-gap.md#driving-mode) | `MyDrivingMode`, `MyDrivingModeAuto` | Eco, safe, normal, high-speed modes and automatic selection |
 | [Speed-based acceleration](cruise-gap.md#acceleration-table) | `CruiseMaxVals0` through `CruiseMaxVals6` | Maximum acceleration by speed band |
-| [Stopping and restarting](cruise-gap.md#stop-resume) | `StopDistanceSsikssik`, `StoppingAccel`, `VEgoStopping`, `AChangeCostStarting`, `StopGoLongAssist` | Stop position, stop entry, and restart behavior |
+| [Stopping and restarting](cruise-gap.md#stop-resume) | `StopDistanceSsikssik`, `SmoothLeadStop`, `StoppingAccel`, `VEgoStopping`, `AChangeCostStarting`, `StopGoLongAssist` | Stop position, stop entry, and restart behavior |
 | [Longitudinal tuning](cruise-gap.md#longitudinal-tuning) | `LongTuningKpV`, `LongTuningKiV`, `LongTuningKf`, `LongActuatorDelay` | Ray EV Comma Pedal applies saved gains; other Hyundai/Kia/Genesis fix/hide `100/0/100`; Toyota/Lexus fix/hide `0/0/100`; VW MEB, including ID.4, applies saved gains |
 | [Following gap](cruise-gap.md#following-gap) | `TFollowPreset`, `TFollowStep`, `DynamicTFollowLC`, `SpeedTFFactor`, `TFollowDecelBoost` | Lane-change, speed and deceleration adjustments |
 | [Following response](cruise-gap.md#lead-response) | `LeadAccelResponse` | One response for all gap levels |

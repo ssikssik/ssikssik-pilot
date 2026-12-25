@@ -153,7 +153,7 @@ ssikssik Web에는 267개 설정이 있습니다. 모든 항목은 기존 네 �
 | 메뉴 | 설정 |
 |---|---|
 | 자동 회전·차로 변경 | `AutoTurnControl` (`AutoTurnControlRightLaneChange`), `AutoTurnControlSpeedTurn`, `AutoTurnControlHighwaySpeed`, `AutoTurnControlTurnEnd`, `AtcPreLaneChange`, `AtcPreLaneChangeDistance`, `AtcCityPreLaneChangeDistance`, `AutoTurnMapChange` |
-| 순정 내비 연동 | `VehicleNaviRouteDrive`, `UseHiPass` |
+| 순정 내비 연동 | `VehicleNaviRouteDrive`, `VehicleNaviAllowWithoutLong`, `UseHiPass` |
 | 커브·램프 감속 | `VehicleNaviCurveControl`, `VehicleNaviCurveMppControl`, `VehicleNaviRampCurveControl`, `VehicleNaviCurveSpeedFactor`, `VehicleNaviCurveCtrlEnd` |
 | 분기·합류부 보조 | `VehicleNaviJunctionAssist` |
 | 내비 모델 | `MapCarHeading`, `NavModelCommand` |
@@ -282,7 +282,9 @@ GV80은 전용 NNFF v4 모델을 지원합니다. 이 모델은 평지 직진 �
 
 외부 내비 연결 중에는 감속·카운트다운·내비 속도 표시에 외부 내비만 사용합니다. 외부 내비의 안내 항목이 없어도 순정 내비는 제외하며, 연결 종료 또는 수신 시간 초과가 확인되면 순정 내비 설정을 다시 적용합니다.
 
-`VehicleNaviRouteDrive`는 명시적인 TBT가 없는 차량에서도 호환되는 ADASIS의 실제 안내 경로에 포함된 뚜렷한 좌·우회전을 ATC에 전달할 수 있습니다. 목적지 없는 예상 경로는 제외하며, 재탐색·안내 종료·수신 만료 때 후보를 버립니다. 지원 범위와 회전 판정 제한은 [ATC 상세 설명](lane-change.md)을 참고하세요.
+**vNAVI 경로주행**(`VehicleNaviRouteDrive`)은 기본으로 꺼져 있습니다. 켜면 순정 내비나 카플레이가 알려 주는 다음 방향을 지도와 자동 회전 제어(ATC)에 사용합니다. 목적지를 정하지 않고 달릴 때는 예상 경로를 쓰지 않습니다. 차가 회전 방향을 직접 알려 주지 않아도 일부 차량은 안내 경로의 도로 정보로 좌우 방향을 판단할 수 있습니다. [갈림길과 회전 안내의 적용 조건](lane-change.md)을 확인하세요.
+
+**핸들만 도움받을 때**는 `VehicleNaviAllowWithoutLong`으로 자동 동작을 따로 정합니다. 기본은 꺼짐입니다. 길안내는 계속되지만 깜빡이와 차선 변경, 회전은 직접 합니다. 켜면 ATC 1·2번에서 조건이 맞을 때 차가 도울 수 있습니다. ATC 3번은 속도만 조절합니다.
 
 순정 내비 커브 감속과 분기·합류 가속 완화는 기본 꺼짐이며, 지원되는 내비 형식과 유효한 경로·도로 정보가 필요합니다. 외부 내비가 우선합니다. 여섯 설정의 조건과 범위는 [커브·턴 상세 설명](speed-deceleration.md#curve-turn)을 참고하세요.
 
@@ -290,7 +292,7 @@ GV80은 전용 NNFF v4 모델을 지원합니다. 이 모델은 평지 직진 �
 
 **내비 모델 안내 명령**(`NavModelCommand`)의 2번은 지도에 없는 회전을 위한 실험 옵션입니다. 기본값 0과 기존 1의 동작은 유지됩니다. vNAVI 경로주행을 켜고 순정 안내를 사용할 때만 적용됩니다. 주변에 다른 도로가 없는 일반도로에서 순정 안내가 25m 밖에서부터 가까워지고, 2~12m 앞의 회전 방향과 방향지시등이 일치해야 합니다. 카메라에서 양쪽 도로 경계가 함께 휘면 해당 방향을 확인합니다. 직진 도로 옆 우측 진입로는 순정 선택 경로에 우회전 분기가 있고, 접근 전보다 오른쪽과 전체 도로 폭이 커졌다가 전방에서 다시 좁아지는 모습이 5프레임 이상 이어져야 합니다. 비슷한 모양의 갓길과 완전히 구별할 수는 없습니다. 시속 약 4~22km에서 한 번에 최대 0.4초 동안 종류와 거리만 모델에 전달합니다. 경로선을 추측해서 그리지는 않습니다. 운전자 조향 입력이나 사각지대 감지, 불명확한 경계, 지도 수신 실패 시 보조하지 않습니다. 모델이 안내를 따르거나 회전을 완료한다는 보장은 없습니다.
 
-`VehicleNaviRouteDrive`는 **vNAVI 경로주행** 스위치로 기본 꺼짐입니다. 켜면 순정 내비와 카플레이 TBT 안내를 경로 지도와 ATC에 사용합니다. 카메라·구간단속·방지턱 감속은 각 설정을 따릅니다. `AutoTurnControlHighwaySpeed`는 확인된 고속도로·자동차전용도로의 ATC 회전·분기 목표속도(`0`은 기존 적응형 로직)입니다. `UseHiPass`는 기본 꺼짐이며, 켜면 톨게이트(`TG`) 구간에서 ATC 강제 감속을 끄고 앞차·커브·운전자 속도에 맡깁니다.
+단속 카메라·구간단속·방지턱 감속은 경로주행과 별도로 설정합니다. `AutoTurnControlHighwaySpeed`는 고속도로·자동차전용도로에서 회전하거나 갈림길을 지날 때의 ATC 목표 속도입니다. `0`이면 상황에 맞춰 정합니다. `UseHiPass`는 기본으로 꺼져 있습니다. 켜면 ATC는 톨게이트라는 이유만으로 속도를 줄이지 않습니다. 앞차나 커브에 따른 감속과 운전자의 속도 조절은 그대로 유지됩니다.
 
 `TrafficLightDetectMode`는 `0` 미사용, `1` 정지만 감지, `2` 정지와 출발을 모두 감지합니다. 모델 판단에 의존하므로 운전자가 항상 직접 확인해야 합니다.
 
@@ -304,7 +306,7 @@ GV80은 전용 NNFF v4 모델을 지원합니다. 이 모델은 평지 직진 �
 |---|---|---|
 | [가속 성향·드라이브 모드](cruise-gap.md#driving-mode) | `MyDrivingMode`, `MyDrivingModeAuto` | 연비, 안전, 일반, 고속 모드와 자동 전환 |
 | [가속 성향·속도별 가속값](cruise-gap.md#acceleration-table) | `CruiseMaxVals0`, `CruiseMaxVals1`, `CruiseMaxVals2`, `CruiseMaxVals3`, `CruiseMaxVals4`, `CruiseMaxVals5`, `CruiseMaxVals6` | 속도 구간별 최대 가속 성향 |
-| [정차·재출발](cruise-gap.md#stop-resume) | `StopDistanceSsikssik`, `StoppingAccel`, `VEgoStopping`, `AChangeCostStarting`, `StopGoLongAssist` | 정지 위치, 정지 진입과 재출발 특성 |
+| [정차·재출발](cruise-gap.md#stop-resume) | `StopDistanceSsikssik`, `SmoothLeadStop`, `StoppingAccel`, `VEgoStopping`, `AChangeCostStarting`, `StopGoLongAssist` | 정지 위치, 정지 진입과 재출발 특성 |
 | [가감속 튜닝](cruise-gap.md#longitudinal-tuning) | `LongTuningKpV`, `LongTuningKiV`, `LongTuningKf`, `LongActuatorDelay` | 레이 EV 콤마페달은 저장 게인 적용; 그 외 현기차 `100/0/100`, 토요타·렉서스 `0/0/100` 고정·숨김; VW MEB(ID.4 포함)는 저장 게인 적용 |
 | [차간거리](cruise-gap.md#following-gap) | `TFollowPreset`, `TFollowStep`, `DynamicTFollowLC`, `SpeedTFFactor`, `TFollowDecelBoost` | 차로 변경, 속도와 감속에 따른 차간 보정 |
 | [추종 반응](cruise-gap.md#lead-response) | `LeadAccelResponse` | 모든 차간거리 단계의 앞차 추종 반응 |
