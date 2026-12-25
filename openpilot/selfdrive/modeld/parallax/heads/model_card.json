@@ -1,15 +1,22 @@
 {
-  "name": "V4.2.14",
-  "id": "9d7d0728e778",
-  "date": "2026-12-23",
-  "summary": "Reads the map also in parking lots and without a destination",
+  "name": "V4.2.20",
+  "id": "d3f1eaee3628",
+  "date": "2026-12-24",
+  "summary": "Trained on the corrected data, path recovery even to both sides",
   "sections": [
+    {
+      "title": "better",
+      "items": [
+        "Slow left curves: less wide",
+        "Your normal lane changes"
+      ]
+    },
     {
       "title": "watch for",
       "items": [
-        "May change lanes or turn by itself",
-        "Takes the exit from a wrong lane",
-        "Highway lane wander",
+        "Fast bends can still run wide",
+        "Moves over less than you do",
+        "May turn by itself",
         "Still does not stop for walkers"
       ]
     }

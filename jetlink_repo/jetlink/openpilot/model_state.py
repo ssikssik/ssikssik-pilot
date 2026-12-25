@@ -452,7 +452,8 @@ class JetlinkModelState:
         from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
         from openpilot.selfdrive.modeld.parallax.heads.v4 import V4Head
         from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
-        self._parallax_runner = ParallaxRunner(context=V4Context(max_bridge=1), heads=V4Head())
+        from openpilot.selfdrive.modeld.parallax.vision.sidenet import SideProcess
+        self._parallax_runner = ParallaxRunner(context=V4Context(max_bridge=1), heads=V4Head(), side_net=SideProcess())
       runner = self._parallax_runner
       if self._parallax_reset:
         runner.reset()
@@ -540,6 +541,9 @@ class JetlinkModelState:
   def close(self) -> None:
     """Let go of the link; the joining state calls this on a model it retires."""
     self.stop_ahead()
+    if self._parallax_runner is not None:
+      self._parallax_runner.close()
+      self._parallax_runner = None
     self.client.close()
 
 

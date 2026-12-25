@@ -1,8 +1,8 @@
-# Parallax V4.2.14 for ssikssik Cruise
+# Parallax V4.2.20 for ssikssik Cruise
 
 The [Korean guide](../../../../docs/carrot_parallax_guide.ko.md) covers setup, automatic sections and the onroad indicators. The two JetLink protocols run the same Parallax head in different places.
 
-[Upstream V4.2.14](https://github.com/commaai/openpilot/commit/3b8ffce9ffd4634b9474bbe4ced3de23a582bdd4) was trained with additional recent drives and driver takeovers. The map encoder now distinguishes different road images. ssikssik runs Parallax without a map. NOO v8 keeps its separate route input. The model may change lanes or turn unexpectedly and may take an exit from the wrong lane. ssikssik does not issue blinker or reverse requests. Training uses a warm start for Big features and a request loss weight of 0.1 in both stages. Assisted driving is excluded from the personal dataset. The long-standstill rule applies only to personal training. US samples account for half of the fleet data in base training. The opt-in NOO study still evaluates V4.2.7 separately. The vision ONNX, feature layout and control eligibility are unchanged. Update both devices together. The standard and NOO v8 packages require `carrot_parallax_v4214_bsd` and `carrot_springbock_noo_v8_px4214_bsd`, respectively. The 2,214 floats in the reply include 144 scene values. Watch for highway lane drift and failure to stop for pedestrians.
+The comma runs [upstream V4.2.20](https://github.com/commaai/openpilot/commit/53f65996ef). It was retrained on corrected data. CarrotPilot’s signed V2 packages still contain [V4.2.14](https://github.com/commaai/openpilot/commit/3b8ffce9ffd4634b9474bbe4ced3de23a582bdd4). Their capability names and weight hash stay in `jetlink/parallax_wire.py`, and `modelV2.parallaxHead` reports the version that ran. Upstream’s change to `curve_speed.py` is not included. ssikssik runs Parallax without a map. NOO v8 keeps its separate route input. The model may change lanes or turn unexpectedly and may take an exit from the wrong lane. ssikssik does not issue blinker or reverse requests. Training uses a warm start for Big features and a request loss weight of 0.1 in both stages. Assisted driving is excluded from the personal dataset. The long-standstill rule applies only to personal training. US samples account for half of the fleet data in base training. The opt-in NOO study still evaluates V4.2.7 separately. The vision ONNX, feature layout and control eligibility are unchanged. Update both devices together. The standard and NOO v8 packages require `carrot_parallax_v4214_bsd` and `carrot_springbock_noo_v8_px4214_bsd`, respectively. The 2,214 floats in the reply include 144 scene values. Watch for running wide in fast bends, moving over less than a driver would, unrequested turns, highway lane drift and failure to stop for pedestrians.
 
 ## Map input
 
@@ -18,13 +18,13 @@ The [source frame fix](https://github.com/commaai/openpilot/commit/0417b2f2582d4
 
 | Connection | Jetson | comma |
 |---|---|---|
-| ssikssik JetLink V3 | Runs the existing Parallax camera engine and returns 22,040 floats for `WANT_HIDDEN` | Runs V4.2.14 locally, including history, sensor inputs, control candidates and scene geometry |
+| ssikssik JetLink V3 | Runs the existing Parallax camera engine and returns 22,040 floats for `WANT_HIDDEN` | Runs V4.2.20 locally, including history, sensor inputs, control candidates and scene geometry |
 | Signed JetLink V2 | Runs the camera engine and V4.2.14 policy and returns 2,214 floats | Prepares inputs, checks freshness and publishes the action and scene |
 | Signed JetLink V2 with Springbok NOO v8 | Also runs the signed turn and curb engines | Supplies navigation inputs and computes the steering corrections |
 
 ## Model selection
 
-While parked, choose Springbok on Jetson and select `SsikssikCruiseMode` 1, 2 or 3. The effective name is **Springbok + Parallax V4.2.14**. Mode 0 stops policy requests. Restart both devices after changing the boot profile and wait for the selected model to become ready.
+While parked, choose Springbok on Jetson and select `SsikssikCruiseMode` 1, 2 or 3. The effective name is **Springbok + Parallax V4.2.20** on V3 and **Springbok + Parallax V4.2.14** on V2. Mode 0 stops policy requests. Restart both devices after changing the boot profile and wait for the selected model to become ready.
 
 V3 reuses the pinned Parallax camera ONNX and its compatible engine. Updating the local head alone requires no Jetson server replacement or engine rebuild. Ordinary Springbok uses a different graph without the necessary intermediate features. The V2 NOO v8 entry requires its own signed release. The opt-in V3 path requires JetlinkOrinNooV8, Springbok and a host that echoes the exact camera SHA under ssikssik_noo_v8 after checking the helper. V3 carries 64 float controls and 65,536 map bytes. Its reply carries the unmodified 22,040 camera outputs followed by 166 corrected lateral channels. Only the local model parser and NOO readouts see the corrected channels. The Parallax head keeps the original row. A failed or late response invalidates the session.
 
@@ -35,11 +35,17 @@ V2 verifies the selected release at boot. The pins in [parallax.json](../model_c
 
 ## Inputs and outputs
 
-The head reads the previous real camera frame, blinker and blind spot history, side strips and optional audio. V4.2.14 masks normalized motion inputs, while speed and curvature still participate in input checks. It ignores Big's plan and lane columns. Sixteen historical grids are sampled every eight frames relative to the source frame. A missing grid is masked. The PCA projection in `heads/parallax_v4.npz` is column-major. Shared occupancy statistics come from `heads/parallax_v2.npz`.
+The head reads the previous real camera frame, blinker and blind spot history, side strips and optional audio. The head masks normalized motion inputs, while speed and curvature still participate in input checks. It ignores Big's plan and lane columns. Sixteen historical grids are sampled every eight frames relative to the source frame. A missing grid is masked. The PCA projection in `heads/parallax_v4.npz` is column-major. Shared occupancy statistics come from `heads/parallax_v2.npz`.
 
 The comma extracts two calibrated 80×80 wide-camera luma strips and up to 1.6 seconds of masked log-mel features. V3 processes them locally. V2 sends the features and side strips with the motion sample over USB. This path sends no raw audio or driver-camera frames. Missing or fully masked audio contributes zero. Set `CARROT_PARALLAX_AUDIO=0` before modeld starts to disable the microphone input.
 
 The standard V2 request adds 8,475 motion and sensor floats to the 12 controls. NOO v8 extends that request with speed, route, commands and optional packed map pixels. The compact reply contains 2,066 stock floats, four action fields (mode, acceleration, curvature and stop) and 144 display values for lane lines, road edges and leads, with no horn probabilities. The display fields are published separately in `modelV2.parallaxScene`. Planners retain the stock geometry. The head's time and distance plans, blinker and reverse predictions stay local to the policy.
+
+## Side net
+
+V4.2.20 adds a net for the newest side view. It reads three pictures of each strip, from the frame, 0.5 s before and 0.2 s before. Upstream runs it on the comma GPU. Here driver monitoring and the camera warp keep the GPU, so `vision/sidenet.py` runs NumPy in a separate process on cores 0–3 with ordinary priority. The Rust build runs it in a worker thread of `jetlinkd-rs` with the same placement. The answer for one frame is read in the next, which is the frame the head forecasts from. A late answer is reused for up to four frames. After that the head runs without a side view. A failed Python process is started again once.
+
+The strips are resampled with the integer steps used in training. The answer time on a comma has not been measured.
 
 ## Eligibility and offline checks
 

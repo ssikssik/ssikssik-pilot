@@ -13,8 +13,8 @@ const EN = {
   host_running: "Jetlink host running", app_pick: "Sent to Jetlink host",
   noo: "NOO supported", no_noo: "NOO not supported", shared: "N16 models, LS2 Nav and the internal K-model Nav accept navigation inputs. LS2 Nav requires a Jetson server with N16 support. NOO v8 needs a signed JetLink V2 host. V3 keeps the Orin selection. eGPU runs standard Springbok.",
   px_changes: "Training changes",
-  px_summary: "The model was trained with additional recent drives and driver takeovers. ssikssik runs Parallax without a map. NOO v8 keeps its separate route input. Steering and speed predictions may change.",
-  px_watch: "Watch for · The model may change lanes or turn unexpectedly and may take an exit from the wrong lane. It may drift on highways and does not reliably stop for pedestrians.",
+  px_summary: "The model was retrained on corrected data. It should run less wide in slow left curves and change lanes more like a driver. ssikssik runs Parallax without a map. NOO v8 keeps its separate route input. Steering and speed predictions may change. Signed JetLink V2 packages keep V4.2.14.",
+  px_watch: "Watch for · It can still run wide in fast bends, moves over less than a driver would and may turn by itself. It may drift on highways and does not reliably stop for pedestrians.",
   v8_warning: "⚠ Caution", v8_confirm: "Experimental Jetson choice for signed JetLink V2 hosts. For V3, choose Springbok in Jetson models and enable the V3 option under ssikssik Cruise. eGPU runs standard Springbok. Steering and speed changes are unverified on the road. Change only while parked.",
   orin_v8_active: "NOO v8 running",
   orin_v8_requested: "NOO v8 requested",
@@ -297,7 +297,7 @@ export function renderLibrary(library, force = false, host = null) {
   if (orinParallax || [library.selected, library.effective].some(id => id === V8_ID || id === "springbock")) {
     const card = part("details", "model-parallax");
     card.open = opened.has(card.className);
-    card.append(text("summary", "Jetson Parallax V4.2.14 · 9d7d0728e778 · " + t("px_changes")),
+    card.append(text("summary", "Jetson Parallax V4.2.20 · d3f1eaee3628 · " + t("px_changes")),
       text("p", t("px_summary")));
     editor.append(card, text("p", t("px_watch")));
   }

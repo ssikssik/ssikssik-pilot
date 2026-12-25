@@ -12,22 +12,32 @@ from jetlink import parallax_wire as px
 from openpilot.cereal import log
 from openpilot.common import big_model_catalog as catalog
 from openpilot.selfdrive.controls.lib.carrot_cruise import candidate, longitudinal_targets
+from openpilot.selfdrive.modeld import parallax
 from openpilot.selfdrive.modeld.parallax import PARALLAX_SHA, policy
 from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
+from openpilot.selfdrive.modeld.parallax.heads import v4
 from openpilot.selfdrive.modeld.parallax.heads.v4 import V4Head
 from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 
 
-def test_parallax_release_identity():
-  from openpilot.selfdrive.modeld.parallax.heads import v4
+@pytest.fixture(autouse=True)
+def host_with_this_head(monkeypatch, request):
+  """HostPolicy refuses a head other than the one its capability names. These tests run it on this tree's head."""
+  if request.node.name != 'test_parallax_release_identity':
+    monkeypatch.setattr(px, 'WEIGHTS_SHA', hashlib.sha256(v4.WEIGHTS.read_bytes()).hexdigest())
 
+
+def test_parallax_release_identity():
   digest = hashlib.sha256(v4.WEIGHTS.read_bytes()).hexdigest()
   card = json.loads(v4.WEIGHTS.with_name('model_card.json').read_text())
-  assert digest == json.loads(v4.MANIFEST.read_text())['sha256'] == px.WEIGHTS_SHA
+  assert digest == json.loads(v4.MANIFEST.read_text())['sha256']
   assert card['id'] == digest[:12]
   assert card['name'] == V4Head.name
-  version = card['name'][1:].replace('.', '')
+  # The comma runs the head of this tree. CarrotPilot's signed packages keep their own version until new ones are published.
+  assert parallax.HEAD == card['name'] == 'V4.2.20'
+  assert parallax.SIGNED_HEAD == px.HEAD == 'V4.2.14' and px.WEIGHTS_SHA == '9d7d0728e778b81c0b0a1ace2e61c86081c672a3d770d14cda9a0bacfca98fe6'
+  version = px.HEAD[1:].replace('.', '')
   assert px.STANDARD_CAPABILITY == f'carrot_parallax_v{version}_bsd'
   assert px.NOO_CAPABILITY == f'carrot_springbock_noo_v8_px{version}_bsd'
 
@@ -321,14 +331,14 @@ def test_sensor_history_and_reply():
   host = px.HostPolicy(spec)
   reference = ParallaxRunner(context=V4Context(max_bridge=1), heads=V4Head())
   card = json.loads((Path(__file__).parents[1] / 'parallax/heads/model_card.json').read_text())
-  assert card['id'] == px.WEIGHTS_SHA[:12] and card['name'] == host.runner.heads.name
+  assert card['id'] == hashlib.sha256(v4.WEIGHTS.read_bytes()).hexdigest()[:12] and card['name'] == host.runner.heads.name
   assert 0 < len(card['summary']) <= 90
   titles = [section['title'] for section in card['sections']]
   assert 'watch for' in titles and set(titles) <= {'better', 'worse', 'watch for'} and len(titles) == len(set(titles))
   for section in card['sections']:
     assert 1 <= len(section['items']) <= 4 and all(0 < len(line) <= 34 for line in section['items'])
   assert not host.runner.heads.motion_mask.any() and host.runner.context.lamp_width == 160
-  assert host.runner.heads.name == 'V4.2.14' and host.runner.heads.has_read
+  assert host.runner.heads.name == 'V4.2.20' and host.runner.heads.has_read
   assert host.runner.heads.has_nav and host.runner.nav is None
   assert host.runner.heads.has_audio and host.runner.heads.side is not None
   rng = np.random.default_rng(43)

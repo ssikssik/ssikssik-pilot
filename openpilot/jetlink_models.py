@@ -10,9 +10,9 @@ from openpilot.jetlink_adapter import MODEL_KEY, NEXT_MODEL_KEY, USB_KEY, park
 
 FAIRY = "be6030a8b0c6a5a0d8b77675c6f1bd652ccfc32c818fbb914b2bc4a8799345b7"
 SPRINGBOCK = "833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432"
-# V4.2.14 runs on the comma. The V3 camera graph and its cached engine stay on the v3.5 pin.
+# V4.2.20 runs on the comma. The V3 camera graph and its cached engine stay on the v3.5 pin.
 PARALLAX_URL = "https://upload.shind0.synology.me/models/carrot-parallax-v35-74830595ed4276e9/big_driving_supercombo.onnx"
-PARALLAX_ENTRY = ("Springbok + Parallax V4.2.14", PARALLAX_BYTES, PARALLAX_URL)
+PARALLAX_ENTRY = ("Springbok + Parallax V4.2.20", PARALLAX_BYTES, PARALLAX_URL)
 ETCW = "613f7910e59f3053c98a8656da8fe65b0a82d203f744e9926f2033b31c662d4a"
 ETCW_URL = ("https://huggingface.co/datasets/sunnypilot/sunnypilot_models_v1/resolve/main/models/onnx/"
             "ETCW%20Driving%20%28November%2021%2C%202026%29/big_driving_supercombo.onnx")

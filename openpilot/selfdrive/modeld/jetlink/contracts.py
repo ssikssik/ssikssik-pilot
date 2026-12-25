@@ -96,7 +96,7 @@ def validate_model_spec(spec):
 def model_name(spec):
   from openpilot.selfdrive.modeld.parallax import PARALLAX_SHA
   if spec.sha256 == PARALLAX_SHA:
-    return 'Springbok NOO v8 / Parallax V4.2.14' if px.V8 else 'Springbok + Parallax V4.2.14'
+    return f'Springbok NOO v8 / Parallax {px.HEAD}' if px.V8 else f'Springbok + Parallax {px.HEAD}'
   from openpilot.common import jetson_pick
   orin_label = jetson_pick.model_label(spec.sha256)
   if orin_label is not None and spec.sha256 == jetson_pick.KR_V8_SHA:
