@@ -18,6 +18,15 @@ from jetlink.transport.base import Transport, Message, LinkError
 from openpilot.selfdrive.modeld.jetlink import link
 
 
+@pytest.fixture(autouse=True)
+def host_with_this_head(monkeypatch):
+  """HostPolicy refuses a head other than the one its capability names. These tests run it on this tree's head."""
+  import hashlib
+  from jetlink import parallax_wire as px
+  from openpilot.selfdrive.modeld.parallax.heads.v4 import WEIGHTS
+  monkeypatch.setattr(px, 'WEIGHTS_SHA', hashlib.sha256(WEIGHTS.read_bytes()).hexdigest())
+
+
 class Loopback(Transport):
   protocol_version = 2
 
