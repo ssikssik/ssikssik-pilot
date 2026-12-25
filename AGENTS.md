@@ -9,6 +9,13 @@ Rust 브랜치에서 작업하는 모든 세션은 파일을 수정하기 전에
 
 # Repository memory
 
+## Branch sync rule (`main` -> `ssikssik-rust`)
+
+- 공용 코드(파이썬, DBC, 문서, 웹 등 `rust/` 밖의 공통 변경)는 `main`에만 한 번 커밋한다.
+- `ssikssik-rust`에 반영할 때는 체리픽이나 이중 커밋을 하지 않고 `git merge origin/main`으로 병합해 `main`의 커밋 해시를 그대로 유지한다.
+- Rust 구현(`rust/`)이나 Rust 전용 변경이 함께 필요한 작업은 `main` 병합 직후 `ssikssik-rust`의 후속 커밋으로 추가한다.
+- 충돌이 나면 의도된 차이(`rust/`, 모델 파일, Rust 전용 웹 UI·런타임·워크플로우 등)를 보존하고, 기능별 테스트와 `git diff --check`를 통과한 뒤 변경한 파일만 지정해 커밋·푸시한다.
+
 ## Public update log
 
 - Before publishing to `carrot-wip`, review the release against the last public version. For substantial user-facing changes, update the root `CHANGELOG.md` in the same release. Keep the README link working.
