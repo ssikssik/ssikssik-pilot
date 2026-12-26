@@ -250,7 +250,10 @@ void process_can(uint8_t can_number) {
 
     if ((FDCANx->TXFQS & FDCAN_TXFQS_TFQF) == 0U) {
       CANPacket_t to_send;
-      if (can_pop(can_queues[bus_number], &to_send)) {
+      #ifdef PANDA
+      can_tx_slot_free(bus_number);
+      #endif
+      if (can_tx_pop(bus_number, &to_send)) {
         if (can_check_checksum(&to_send)) {
           can_health[can_number].total_tx_cnt += 1U;
 
@@ -277,6 +280,9 @@ void process_can(uint8_t can_number) {
           }
 
           FDCANx->TXBAR = (1UL << tx_index);
+          #ifdef PANDA
+          can_tx_requested(bus_number, to_send.addr);
+          #endif
 
           // Send back to USB
           CANPacket_t to_push;
