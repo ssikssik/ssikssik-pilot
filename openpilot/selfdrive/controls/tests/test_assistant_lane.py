@@ -279,6 +279,24 @@ def test_native_indicator_requires_enabled_vehicle_interface():
   assert native_indicator(cp) is None
 
 
+@pytest.mark.parametrize('side', ['left', 'right'])
+@pytest.mark.parametrize('route', ['', 'ordinary', 'native'])
+def test_wait_alert_does_not_request_a_blinker_before_the_control_direction(side, route):
+  from openpilot.selfdrive.car.voice_indicator import set_lane_change_blinkers
+
+  meta = log.ModelDataV2.new_message().meta
+  meta.laneChangeState = 'preLaneChange'
+  meta.laneChangeAlertDirection = side
+  meta.assistantLaneSignalRoute = route
+  meta.assistantLaneSignalId = 'n'*43 if route == 'native' else ''
+  cc = car.CarControl.new_message(latActive=True)
+  set_lane_change_blinkers(cc, meta)
+  assert not cc.leftBlinker and not cc.rightBlinker
+  meta.laneChangeDirection = side
+  set_lane_change_blinkers(cc, meta)
+  assert (cc.leftBlinker, cc.rightBlinker) == (side == 'left', side == 'right')
+
+
 @pytest.mark.parametrize('route,armed,active,sends', [
   ('', False, True, True), ('ordinary', False, True, True), ('v'*43, True, True, False),
   ('native', False, True, False), ('native', True, False, False), ('native', True, True, True)])
