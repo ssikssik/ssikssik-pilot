@@ -46,7 +46,8 @@ def _unavailable_vehicle_settings(cp, brand: str, fingerprint: str, angle_contro
     return frozenset()
   if brand != "hyundai":
     # Other brands can set a minimum steering speed dynamically in their interface.
-    return frozenset({"IsLdwsCar", "MaxAngleFrames", "CommaPedalEnabled", "Ioniq9ClusterTest", "PalisadeBlinkerTest"})
+    return frozenset({"IsLdwsCar", "MaxAngleFrames", "CommaPedalEnabled", "Ioniq9ClusterTest", "PalisadeBlinkerTest",
+                      "CanfdReverseBvmSide"})
 
   model = CAR.__members__.get(fingerprint)
   if model is None:
@@ -59,6 +60,8 @@ def _unavailable_vehicle_settings(cp, brand: str, fingerprint: str, angle_contro
     hidden.add("DisableMinSteerSpeed")
   if canfd:
     hidden.add("IsLdwsCar")
+  else:
+    hidden.add("CanfdReverseBvmSide")
   if angle_control:
     hidden.add("MaxAngleFrames")
   # A supported adapter must be selectable before the pedal is enabled.

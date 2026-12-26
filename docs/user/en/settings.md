@@ -129,7 +129,7 @@ Ignoring `x0.01`, `x0.001`, `cm`, `km/h`, or `%` can make a value appear one hun
 
 ## Settings map
 
-ssikssik Web lists 267 settings. All settings are organized in the four existing categories. The visible settings depend on the vehicle and device.
+ssikssik Web lists 277 settings. All settings are organized in the four existing categories. The visible settings depend on the vehicle and device.
 
 After identification, Tesla settings and EV4 shudder damping appear only on the corresponding vehicles. Vehicles with angle control hide the entire **Advanced Torque** menu and its entries in search results and favorites. Custom torque coefficients appear on vehicles that use or can switch to torque control. These settings stay visible while identification is pending. Hiding them preserves saved values.
 
@@ -140,8 +140,8 @@ On an angle-controlled EV4, the web settings hide the minimum steering speed ove
 | Category | Settings | Contents |
 |---|---:|---|
 | Driving | 165 | Startup, buttons, steering, speed and deceleration, cruise and following gap |
-| Vehicle & Hardware | 39 | Vehicle, CAN FD, indicators, radar, driver monitoring and device hardware |
-| Display | 30 | Information, brightness, driving view and external HUD |
+| Vehicle & Hardware | 40 | Vehicle, CAN FD, indicators, radar, driver monitoring and device hardware |
+| Display | 39 | Information, brightness, driving view and external HUD |
 | System | 33 | Recording, power, camera, navigation, sound, software and developer settings |
 
 Open **Settings → Device → Device Info** to manage Jetlink USB and the selected Jetson model. Open **Settings → Device → Network** for [Jetson Wi-Fi sharing](ssikssik-web.md#jetson-wi-fi-sharing). USB and model selection are available while parked. On C4, open **Settings → Device → Jetlink**. The Jetson picker shows whether each model supports NOO.
@@ -374,6 +374,12 @@ Three physical CANCEL presses within three seconds pause monitoring for this ign
 See [Radar tracks and corner radar](radar.md) before changing radar modes.
 
 **Cluster CAN Direct Send** (`HyundaiCanfdClusterDirectTx`) compares the original direct-send method on Hyundai/Kia/Genesis CAN-FD CameraSCC vehicles with intermittent cluster warnings. It defaults to OFF for every vehicle; enable it manually on an affected vehicle. Reboot the device after changing it. Updated Panda firmware supporting this setting is required. Resolution of vehicle warnings has not been validated.
+
+### Cluster side view in reverse
+
+This feature requires a supported Hyundai, Kia or Genesis CAN-FD vehicle with a factory Blind-Spot View Monitor (BVM). While parked, open **Vehicle & Hardware → CANFD·HDA → Cluster side view in reverse** (`CanfdReverseBvmSide`) and select `0` Off (default), `1` Left or `2` Right.
+
+In reverse (R), the system requests the selected view on the factory instrument cluster without turning on an indicator. It skips requests if the factory view is active or the signal is unreliable. Requests stop immediately when you leave R. The vehicle determines when the normal display returns. Turn the setting off if the image flickers or the wrong view appears.
 
 ### Indicators
 

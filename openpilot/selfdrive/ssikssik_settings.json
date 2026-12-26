@@ -496,6 +496,7 @@
           "params": [
             "CanfdHDA2",
             "HyundaiCanfdClusterDirectTx",
+            "CanfdReverseBvmSide",
             "HDPuse",
             "CcncLaneTypeDetection"
           ]
@@ -4038,6 +4039,28 @@
           "普通 10Hz (CPU 约25%)",
           "最高 20Hz (CPU 约50%)"
         ]
+      }
+    },
+    {
+      "group": "시작",
+      "name": "CanfdReverseBvmSide",
+      "title": "후진 시 계기판 사이드뷰",
+      "descr": "후진(R)할 때 계기판에 띄울 사이드미러 카메라를 선택함. R에서 빼면 표시 요청을 멈춤.\n0: 끔 (기본)\n1: 왼쪽\n2: 오른쪽\n순정 사각지대 카메라(BVM)가 있는 일부 현대·기아·제네시스 CAN-FD 차량용. 순정 화면이 이미 켜져 있으면 그대로 유지함.",
+      "egroup": "START",
+      "etitle": "Cluster side view in reverse",
+      "edescr": "Choose which side camera to show in the instrument cluster in reverse (R). Requests stop when you leave R.\n0: Off (default)\n1: Left\n2: Right\nRequires a supported Hyundai, Kia or Genesis CAN-FD vehicle with a factory Blind-Spot View Monitor (BVM). An active factory view takes priority.",
+      "cgroup": "启动设置",
+      "ctitle": "倒车时仪表侧视画面",
+      "cdescr": "选择挂入倒挡（R）时在仪表上显示哪一侧的摄像头画面。退出倒挡后停止请求。\n0: 关闭（默认）\n1: 左侧\n2: 右侧\n仅适用于配备原厂盲区影像（BVM）的部分现代、起亚和捷尼赛思 CAN-FD 车型。优先保留已开启的原厂画面。",
+      "min": 0,
+      "max": 2,
+      "default": 0,
+      "unit": 1,
+      "control": "segmented",
+      "options": {
+        "ko": ["끔", "왼쪽", "오른쪽"],
+        "en": ["Off", "Left", "Right"],
+        "zh": ["关闭", "左侧", "右侧"]
       }
     },
     {

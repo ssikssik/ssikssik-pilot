@@ -337,6 +337,29 @@ def test_blind_spot_camera_overrides_retired(settings):
   assert "LAB_BVM" not in json.dumps(settings)
 
 
+def test_reverse_bvm_uses_a_fresh_opt_in(settings):
+  _, by_name, _ = group_index(settings)
+  name = "CanfdReverseBvmSide"
+  item = by_name[name]
+  assert (item["min"], item["max"], item["default"], item["unit"]) == (0, 2, 0, 1)
+  assert item["options"] == {"ko": ["끔", "왼쪽", "오른쪽"], "en": ["Off", "Left", "Right"], "zh": ["关闭", "左侧", "右侧"]}
+  assert '{"CanfdReverseBvmSide", {PERSISTENT, INT, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+  assert [(cat["id"], group["id"]) for cat in settings["menu"] for group in cat["groups"]
+          if name in group.get("params", [])] == [("VEHICLE", "VEH_CANFD")]
+
+
+@pytest.mark.parametrize("brand,model,shown", [
+  ("hyundai", "KIA_K8_HEV_PE", True), ("hyundai", "KIA_EV4", True),
+  ("hyundai", "HYUNDAI_PALISADE", False), ("tesla", "TESLA_MODEL_Y", False),
+])
+def test_reverse_bvm_catalog_follows_vehicle(brand, model, shown):
+  from openpilot.cereal import car
+  cp = car.CarParams.new_message(brand=brand, carFingerprint=model)
+  context = current_vehicle_settings_context({"CarParamsPersistent": cp.to_bytes()})
+  assert context.brand == brand
+  assert ("CanfdReverseBvmSide" not in context.hidden_settings) == shown
+
+
 def test_web_driving_and_developer_settings(settings):
   _, by_name, _ = group_index(settings)
   menu = build_menu_categories(settings, by_name)
