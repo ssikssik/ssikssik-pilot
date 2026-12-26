@@ -53,14 +53,14 @@ class Sensors:
         self.audio.reset()
     return None
 
-  def strips(self, buf, intrinsics, rpy):
+  def strips(self, buf, intrinsics, rpy, *, wide=False):
     try:
       from .vision.side import SideStrips
       if self.side is None or not np.array_equal(self.side.intrinsics, intrinsics):
         self.side = SideStrips(intrinsics)
       self.side.calibrate(rpy)
       luma = np.frombuffer(buf.data, np.uint8, count=buf.stride * buf.height).reshape(buf.height, buf.stride)[:, :buf.width]
-      return self.side.extract(luma)
+      return self.side.extract(luma, wide=wide)
     except Exception:
       # Do not use stale side pixels or take down the normal model.
       if time.monotonic() >= self.next_log:
@@ -69,7 +69,7 @@ class Sensors:
       return None
 
   def local(self, req, buf, intrinsics, rpy, audio):
-    strips = self.strips(buf, intrinsics, rpy)
+    strips = self.strips(buf, intrinsics, rpy, wide=True)
     if strips is None:
       return None
     if audio is not None:

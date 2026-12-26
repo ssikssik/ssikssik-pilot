@@ -2,6 +2,12 @@
 
 공개 브랜치 [`carrot-wip`](https://github.com/ajouatom/openpilot/commits/carrot-wip/)에서 사용자가 체감할 만한 변경을 최신순으로 정리합니다. 날짜는 한국 시간 기준입니다.
 
+## 2026년 12월 26일
+
+### JetLink V3 Parallax V4.2.25
+
+콤마에서 실행하는 [Parallax](docs/user/ko/cruise-gap.md#carrot-cruise)를 갱신했습니다. 수동 주행 데이터 2.4시간을 추가해 학습했습니다. JetLink V3에서는 전방 광각 영상을 더 넓게 읽으며 운전자 카메라 영상은 사용하지 않습니다. 이면도로에서 왼쪽 차선을 더 자주 넘을 수 있고 회전교차로에서 경로를 잘못 잡을 수 있습니다. 콤마 업데이트 후 재부팅하면 적용됩니다. 젯슨 서버와 카메라 엔진은 그대로 사용하며 서명된 V2 패키지는 V4.2.14를 유지합니다. 실차에서는 아직 확인하지 않았습니다.
+
 ## 2026년 12월 25일
 
 ### Jetson Parallax V4.2.20

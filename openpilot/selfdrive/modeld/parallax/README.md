@@ -1,8 +1,8 @@
-# Parallax V4.2.20 for ssikssik Cruise
+# Parallax V4.2.25 for ssikssik Cruise
 
 The [Korean guide](../../../../docs/carrot_parallax_guide.ko.md) covers setup, automatic sections and the onroad indicators. The two JetLink protocols run the same Parallax head in different places.
 
-The comma runs [upstream V4.2.20](https://github.com/commaai/openpilot/commit/53f65996ef). It was retrained on corrected data. CarrotPilot’s signed V2 packages still contain [V4.2.14](https://github.com/commaai/openpilot/commit/3b8ffce9ffd4634b9474bbe4ced3de23a582bdd4). Their capability names and weight hash stay in `jetlink/parallax_wire.py`, and `modelV2.parallaxHead` reports the version that ran. Upstream’s change to `curve_speed.py` is not included. ssikssik runs Parallax without a map. NOO v8 keeps its separate route input. The model may change lanes or turn unexpectedly and may take an exit from the wrong lane. ssikssik does not issue blinker or reverse requests. Training uses a warm start for Big features and a request loss weight of 0.1 in both stages. Assisted driving is excluded from the personal dataset. The long-standstill rule applies only to personal training. US samples account for half of the fleet data in base training. The opt-in NOO study still evaluates V4.2.7 separately. The vision ONNX, feature layout and control eligibility are unchanged. Update both devices together. The standard and NOO v8 packages require `carrot_parallax_v4214_bsd` and `carrot_springbock_noo_v8_px4214_bsd`, respectively. The 2,214 floats in the reply include 144 scene values. Watch for running wide in fast bends, moving over less than a driver would, unrequested turns, highway lane drift and failure to stop for pedestrians.
+The comma runs [upstream V4.2.25](https://github.com/commaai/openpilot/commit/464075a674). Training includes 2.4 more hours of manual driving. JetLink V3 reads a wider view of the road without using driver camera images. The model may cross the left line more often on back roads and take the wrong path at roundabouts. CarrotPilot’s signed V2 packages still contain [V4.2.14](https://github.com/commaai/openpilot/commit/3b8ffce9ffd4634b9474bbe4ced3de23a582bdd4). Their capability names and weight hash stay in `jetlink/parallax_wire.py`, and `modelV2.parallaxHead` reports the version that ran. Upstream’s change to `curve_speed.py` is not included. ssikssik runs Parallax without a map. NOO v8 keeps its separate route input. The model may change lanes or turn unexpectedly and may take an exit from the wrong lane. ssikssik does not issue blinker or reverse requests. Training uses a warm start for Big features and a request loss weight of 0.1 in both stages. Assisted driving is excluded from the personal dataset. The long-standstill rule applies only to personal training. US samples account for half of the fleet data in base training. The opt-in NOO study still evaluates V4.2.7 separately. The vision ONNX, feature layout and control eligibility are unchanged. Update both devices together. The standard and NOO v8 packages require `carrot_parallax_v4214_bsd` and `carrot_springbock_noo_v8_px4214_bsd`, respectively. The 2,214 floats in the reply include 144 scene values. Watch for running wide in fast bends, moving over less than a driver would, unrequested turns, highway lane drift and failure to stop for pedestrians.
 
 ## Map input
 
@@ -10,7 +10,7 @@ The upstream Navigation Alpha encoder uses the car’s GPS position and course, 
 
 ## Policy source
 
-Use the [commaai/openpilot parallax-v3 branch](https://github.com/commaai/openpilot/tree/parallax-v3/openpilot/selfdrive/modeld/parallax/heads) for policy updates. Pin a reviewed commit and copy `parallax_v4.npz`, `parallax_v4.json` and `model_card.json` from that same commit. Check the upstream head and context changes before updating the Python and Rust paths. Regenerate the Rust test vectors with the NumPy head, and test the V2 handshake separately from local V3 inference.
+Use the [commaai/openpilot parallax branch](https://github.com/commaai/openpilot/tree/parallax/openpilot/selfdrive/modeld/parallax/heads) for policy updates. Pin a reviewed commit and copy `parallax_v4.npz`, `parallax_v4.json` and `model_card.json` from that same commit. Check the upstream head and context changes before updating the Python and Rust paths. Regenerate the Rust test vectors with the NumPy head, and test the V2 handshake separately from local V3 inference.
 
 ## Missing camera frames
 
@@ -18,20 +18,20 @@ The [source frame fix](https://github.com/commaai/openpilot/commit/0417b2f2582d4
 
 | Connection | Jetson | comma |
 |---|---|---|
-| ssikssik JetLink V3 | Runs the existing Parallax camera engine and returns 22,040 floats for `WANT_HIDDEN` | Runs V4.2.20 locally, including history, sensor inputs, control candidates and scene geometry |
+| ssikssik JetLink V3 | Runs the existing Parallax camera engine and returns 22,040 floats for `WANT_HIDDEN` | Runs V4.2.25 locally, including history, sensor inputs, control candidates and scene geometry |
 | Signed JetLink V2 | Runs the camera engine and V4.2.14 policy and returns 2,214 floats | Prepares inputs, checks freshness and publishes the action and scene |
 | Signed JetLink V2 with Springbok NOO v8 | Also runs the signed turn and curb engines | Supplies navigation inputs and computes the steering corrections |
 
 ## Model selection
 
-While parked, choose Springbok on Jetson and select `SsikssikCruiseMode` 1, 2 or 3. The effective name is **Springbok + Parallax V4.2.20** on V3 and **Springbok + Parallax V4.2.14** on V2. Mode 0 stops policy requests. Restart both devices after changing the boot profile and wait for the selected model to become ready.
+While parked, choose Springbok on Jetson and select `SsikssikCruiseMode` 1, 2 or 3. The effective name is **Springbok + Parallax V4.2.25** on V3 and **Springbok + Parallax V4.2.14** on V2. Mode 0 stops policy requests. Restart both devices after changing the boot profile and wait for the selected model to become ready.
 
 V3 reuses the pinned Parallax camera ONNX and its compatible engine. Updating the local head alone requires no Jetson server replacement or engine rebuild. Ordinary Springbok uses a different graph without the necessary intermediate features. The V2 NOO v8 entry requires its own signed release. The opt-in V3 path requires JetlinkOrinNooV8, Springbok and a host that echoes the exact camera SHA under ssikssik_noo_v8 after checking the helper. V3 carries 64 float controls and 65,536 map bytes. Its reply carries the unmodified 22,040 camera outputs followed by 166 corrected lateral channels. Only the local model parser and NOO readouts see the corrected channels. The Parallax head keeps the original row. A failed or late response invalidates the session.
 
 V2 verifies the selected release at boot. The pins in [parallax.json](../model_catalog/parallax.json) describe the camera graph. A matching camera hash alone cannot identify the policy. Both peers must negotiate the appropriate capability.
 
-- Standard Parallax uses `carrot_parallax_v427_bsd`.
-- Springbok NOO v8 uses `carrot_springbock_noo_v8_px427_bsd` and requires the matching signed server bundle.
+- Standard Parallax uses `carrot_parallax_v4214_bsd`.
+- Springbok NOO v8 uses `carrot_springbock_noo_v8_px4214_bsd` and requires the matching signed server bundle.
 
 ## Inputs and outputs
 
@@ -43,13 +43,13 @@ The standard V2 request adds 8,475 motion and sensor floats to the 12 controls. 
 
 ## Side net
 
-V4.2.20 adds a net for the newest side view. It reads three pictures of each strip, from the frame, 0.5 s before and 0.2 s before. Upstream runs it on the comma GPU. Here driver monitoring and the camera warp keep the GPU, so `vision/sidenet.py` runs NumPy in a separate process on cores 0–3 with ordinary priority. The Rust build runs it in a worker thread of `jetlinkd-rs` with the same placement. The answer for one frame is read in the next, which is the frame the head forecasts from. A late answer is reused for up to four frames. After that the head runs without a side view. A failed Python process is started again once.
+V4.2.25 reads a calibrated 80×304 wide road picture at the source frame, 0.5 s earlier and 0.2 s earlier. Missing earlier pictures are black. Older slots still use the two strips. The local head uses the upstream missing-camera path for the optional cabin input. No cabin stream is opened for Parallax. Upstream runs it on the comma GPU. Here driver monitoring and the camera warp keep the GPU, so `vision/sidenet.py` runs NumPy in a separate process on cores 0–3 with ordinary priority. The Rust build runs it in a worker thread of `jetlinkd-rs` with the same placement. The answer for one frame is read in the next, which is the frame the head forecasts from. A late answer is reused for up to four frames. After that the head runs without a side view. A failed Python process is started again once.
 
 The strips are resampled with the integer steps used in training. The answer time on a comma has not been measured.
 
 ## Eligibility and offline checks
 
-A valid passive sample advances history without emitting a control candidate. Missing or stale input resets the stream. The first forecast needs 31 observations. A single skipped frame can be bridged without replaying its command. Results outside the 50 ms inference budget are discarded.
+A valid passive sample advances history without emitting a control candidate. Missing or stale input resets the stream. The first forecast needs 31 observations. A single skipped frame can be bridged without replaying its command. The existing JetLink deadlines still apply.
 
 In mode 3, the selected section is echoed in the action. Controls reject stale or mismatched sections. Turns, signal stops and eligible crossings can request steering. Curves and stationary leads allow only a bounded reduction of the normal longitudinal controller output. They cannot request steering or a stop.
 

@@ -35,7 +35,7 @@ def test_parallax_release_identity():
   assert card['id'] == digest[:12]
   assert card['name'] == V4Head.name
   # The comma runs the head of this tree. CarrotPilot's signed packages keep their own version until new ones are published.
-  assert parallax.HEAD == card['name'] == 'V4.2.20'
+  assert parallax.HEAD == card['name'] == 'V4.2.25'
   assert parallax.SIGNED_HEAD == px.HEAD == 'V4.2.14' and px.WEIGHTS_SHA == '9d7d0728e778b81c0b0a1ace2e61c86081c672a3d770d14cda9a0bacfca98fe6'
   version = px.HEAD[1:].replace('.', '')
   assert px.STANDARD_CAPABILITY == f'carrot_parallax_v{version}_bsd'
@@ -338,7 +338,7 @@ def test_sensor_history_and_reply():
   for section in card['sections']:
     assert 1 <= len(section['items']) <= 4 and all(0 < len(line) <= 34 for line in section['items'])
   assert not host.runner.heads.motion_mask.any() and host.runner.context.lamp_width == 160
-  assert host.runner.heads.name == 'V4.2.20' and host.runner.heads.has_read
+  assert host.runner.heads.name == 'V4.2.25' and host.runner.heads.has_read
   assert host.runner.heads.has_nav and host.runner.nav is None
   assert host.runner.heads.has_audio and host.runner.heads.side is not None
   rng = np.random.default_rng(43)
@@ -361,7 +361,8 @@ def test_sensor_history_and_reply():
     if i < 35:
       assert not actual[px.PREFIX:].any()
     else:
-      assert host.runner.heads.side_used
+      # V2 test packets have no wide image. The V3 head must mask this input.
+      assert not host.runner.heads.side_used
       expected_scene = np.concatenate([expected.scene[key].reshape(count) for key, count in px.SCENE_FIELDS])
       np.testing.assert_allclose(actual[px.ACTION_END:], expected_scene, atol=1e-6)
       np.testing.assert_allclose(actual[px.PREFIX:px.ACTION_END], [2., expected.acceleration, expected.curvature, expected.should_stop], atol=1e-6)
