@@ -87,7 +87,7 @@ def test_abort_if_ignition_or_missing_ack(monkeypatch):
 def test_http(monkeypatch, tmp_path):
   monkeypatch.setattr(sms, "PARAMS", tmp_path)
   calls = []
-  monkeypatch.setattr(sms, "operate", lambda pdu: calls.append(pdu) or {"pdus": []})
+  monkeypatch.setattr(sms, "operate", lambda pdu, **kwargs: calls.append(pdu) or {"pdus": []})
 
   async def run():
     app = web.Application()
@@ -188,7 +188,9 @@ def test_forward_new_only_restore_and_ambiguity(tmp_path, monkeypatch):
 
 def test_forward_api(monkeypatch, tmp_path):
   monkeypatch.setattr(sms.sms_forward, "STATE", tmp_path / "sms_forward.json")
-  monkeypatch.setattr(sms, "parked", lambda: True)
+  monkeypatch.setattr(sms, "PARAMS", tmp_path)
+  (tmp_path / "IsOffroad").write_text("1")
+  (tmp_path / "IsOnroad").write_text("0")
   monkeypatch.setattr(sms, "operate", lambda pdu: {"pdus": []})
 
   async def run():
@@ -205,7 +207,7 @@ def test_forward_api(monkeypatch, tmp_path):
       assert response.status == 200
       info = await response.json()
       assert info["forward"]["ending"] == "5678" and "number" not in info["forward"]
-      assert (await (await client.post("/api/sms/status", headers=headers)).json()) == info
+      assert (await (await client.post("/api/sms/status", headers=headers)).json()) == {"readOnly": False, **info}
       assert (await client.post(url, json={"number": "", "sender": ""}, headers=headers)).status == 200
       assert sms.sms_forward.info() == {}
   asyncio.run(run())
@@ -218,30 +220,82 @@ def test_sim_number_only_reads_cnum():
   assert sms.subscriber(["OK", '+CNUM: "","",129', '+CNUM: "","0000000",129', '+CNUM: "","123X",145', '+CMTI: "SM",1']) == ""
 
 
-def test_onroad_rule_and_parked_api(tmp_path, monkeypatch):
+def test_onroad_inbox_and_parked_controls(tmp_path, monkeypatch):
   monkeypatch.setattr(sms, "PARAMS", tmp_path)
   monkeypatch.setattr(sms.sms_forward, "STATE", tmp_path / "sms_forward.json")
-  assert not sms.relay_allowed()
+  assert not sms.state_known()
   (tmp_path / "IsOffroad").write_text("0")
   (tmp_path / "IsOnroad").write_text("1")
-  assert sms.relay_allowed() and not sms.parked()
+  assert sms.state_known() and not sms.parked()
   monkeypatch.setattr(sms, "sim_number", lambda: {"number": "+821012345678"})
+  pdu = notice("테스트")
+  calls = []
+
+  def inbox(pdu_to_send, *, allowed):
+    assert pdu_to_send is None and allowed()
+    calls.append(pdu_to_send)
+    return {"pdus": [pdu]}
+
+  monkeypatch.setattr(sms, "operate", inbox)
 
   async def run():
     app = web.Application()
     sms.register(app)
     async with TestClient(TestServer(app)) as client:
       headers = {"Origin": str(client.make_url("/").origin()), "X-Ssikssik-SMS": "1"}
-      for action in ("status", "inbox", "send", "forward", "number"):
+      for action in ("send", "forward", "number"):
         assert (await client.post("/api/sms/" + action, headers=headers)).status == 409
+      for action, expected in (("status", {"readOnly": True}), ("inbox", {"pdus": [pdu]})):
+        url = "/api/sms/" + action
+        assert (await client.post(url)).status == 403
+        assert (await client.post(url, headers={**headers, "Sec-Fetch-Site": "cross-site"})).status == 403
+        res = await client.post(url, headers=headers)
+        assert res.status == 200 and res.headers["Cache-Control"] == "no-store"
+        assert await res.json() == expected
+      assert calls == [None]
       (tmp_path / "IsOffroad").write_text("1")
-      assert not sms.relay_allowed()
+      assert not sms.state_known()
+      for action in ("status", "inbox"):
+        assert (await client.post("/api/sms/" + action, headers=headers)).status == 409
+      assert calls == [None]
       (tmp_path / "IsOnroad").write_text("0")
-      assert sms.relay_allowed() and sms.parked()
+      assert sms.state_known() and sms.parked()
       assert (await client.post("/api/sms/number")).status == 403
       res = await client.post("/api/sms/number", headers=headers)
       assert res.headers["Cache-Control"] == "no-store"
       assert await res.json() == {"number": "+821012345678"}
+  asyncio.run(run())
+
+
+def test_inbox_rechecks_state_before_returning_messages(tmp_path, monkeypatch):
+  monkeypatch.setattr(sms, "PARAMS", tmp_path)
+  monkeypatch.setattr(sms.sms_forward, "STATE", tmp_path / "sms_forward.json")
+  (tmp_path / "IsOffroad").write_text("1")
+  (tmp_path / "IsOnroad").write_text("0")
+
+  def read_inbox(pdu, *, allowed):
+    assert pdu is None and allowed()
+    (tmp_path / "IsOffroad").write_text("0")
+    (tmp_path / "IsOnroad").write_text("1")
+    assert allowed()
+    (tmp_path / "IsOnroad").unlink()
+    assert not allowed()
+    return {"pdus": [notice("테스트")]}
+
+  monkeypatch.setattr(sms, "operate", read_inbox)
+
+  async def run():
+    app = web.Application()
+    sms.register(app)
+    async with TestClient(TestServer(app)) as client:
+      headers = {"Origin": str(client.make_url("/").origin()), "X-Ssikssik-SMS": "1"}
+      res = await client.post("/api/sms/inbox", headers=headers)
+      assert res.status == 409 and await res.json() == {}
+      (tmp_path / "IsOnroad").write_text("1")
+      for error, status in [(BlockingIOError, 423), (OSError, 503)]:
+        with patch.object(sms, "operate", side_effect=error):
+          assert (await client.post("/api/sms/inbox", headers=headers)).status == status
+
   asyncio.run(run())
 
 
@@ -293,7 +347,7 @@ def test_queued_arrival_and_shared_lock(tmp_path, monkeypatch):
     lock.touch()
     monkeypatch.setattr(sms, "LOCK", lock)
     monkeypatch.setattr(sms, "PORT", os.ttyname(slave))
-    monkeypatch.setattr(sms, "relay_allowed", lambda: True)
+    monkeypatch.setattr(sms, "state_known", lambda: True)
     count = '+CPMS: "SM",0,20,"ME",1,255,"ME",1,255'
     os.write(master, b'\r\n+CMTI: "ME",1\r\n')
     with lock.open("rb") as owner:

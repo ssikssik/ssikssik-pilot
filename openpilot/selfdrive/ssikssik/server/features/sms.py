@@ -1,4 +1,4 @@
-"""Offroad SMS controls and independent automatic delivery. Only fixed AT commands and server-encoded SMS-SUBMIT data reach the modem."""
+"""SMS inbox, offroad controls and independent automatic delivery. Only fixed AT commands and server-encoded SMS-SUBMIT data reach the modem."""
 import asyncio
 from contextlib import contextmanager
 import fcntl
@@ -19,19 +19,21 @@ PORT = Path("/dev/modem_at0")
 HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
 
+def drive_state():
+  try:
+    flags = (PARAMS / "IsOffroad").read_bytes(), (PARAMS / "IsOnroad").read_bytes()
+  except OSError:
+    return None
+  return {(b"1", b"0"): "offroad", (b"0", b"1"): "onroad"}.get(flags)
+
+
 def parked():
-  try:
-    return (PARAMS / "IsOffroad").read_bytes() == b"1" and (PARAMS / "IsOnroad").read_bytes() == b"0"
-  except OSError:
-    return False
+  return drive_state() == "offroad"
 
 
-def relay_allowed():
-  # Manual handlers always use parked(). Only the saved rule runs onroad.
-  try:
-    return ((PARAMS / "IsOffroad").read_bytes(), (PARAMS / "IsOnroad").read_bytes()) in ((b"1", b"0"), (b"0", b"1"))
-  except OSError:
-    return False
+def state_known():
+  # Only inbox reads and the previously saved automatic rule may run onroad.
+  return drive_state() is not None
 
 
 class Rejected(OSError):
@@ -233,7 +235,7 @@ def sim_number():
 
 def indicator():
   queued = []
-  with modem(relay_allowed, queued) as fd:
+  with modem(state_known, queued) as fd:
     lines = command(fd, "AT+CPMS?")
   # Keep all three counts: read storage can be SM while arrivals go to ME.
   signature = next((line for line in lines if line.startswith("+CPMS:")), None)
@@ -248,7 +250,7 @@ class RelayWatcher:
     self.rescan = 0.0
 
   def tick(self):
-    if not sms_forward.STATE.exists() or not relay_allowed():
+    if not sms_forward.STATE.exists() or not state_known():
       self.previous = None
       return 1
     signature, notified = indicator()
@@ -256,11 +258,11 @@ class RelayWatcher:
       return 1
 
     def automatic(pdu, reserve=None):
-      return operate(pdu, reserve, allowed=relay_allowed)
+      return operate(pdu, reserve, allowed=state_known)
 
     # Do not acknowledge a change until a complete scan. Retry a busy modem.
     self.previous = None
-    if sms_forward.poll(automatic, relay_allowed):
+    if sms_forward.poll(automatic, state_known):
       return 5
     self.previous = signature
     self.rescan = time.monotonic() + 15
@@ -276,10 +278,18 @@ async def handle(request):
   if (len(hosts) != 1 or len(origins) != 1 or origins[0] not in (f"http://{hosts[0]}", f"https://{hosts[0]}")
       or request.headers.get("X-Ssikssik-SMS") != "1" or request.headers.get("Sec-Fetch-Site") == "cross-site"):
     return reply(403)
-  if not parked():
-    return reply(409)
   if request.path == "/api/sms/status":
-    return reply(200, forward=sms_forward.info())
+    state = drive_state()
+    if state is None:
+      return reply(409)
+    if state == "onroad":
+      return reply(200, readOnly=True)
+    return reply(200, readOnly=False, forward=sms_forward.info())
+
+  inbox = request.path == "/api/sms/inbox"
+  allowed = state_known if inbox else parked
+  if not allowed():
+    return reply(409)
   pdu = None
   configure = request.path == "/api/sms/forward"
   if configure or request.path == "/api/sms/send":
@@ -296,7 +306,9 @@ async def handle(request):
     except (ValueError, RecursionError):
       return reply(400)
   try:
-    if request.path == "/api/sms/number":
+    if inbox:
+      result = await asyncio.to_thread(operate, None, allowed=allowed)
+    elif request.path == "/api/sms/number":
       result = await asyncio.to_thread(sim_number)
     elif configure:
       result = await asyncio.to_thread(sms_forward.configure, data["sender"], data["number"], operate, parked)
@@ -311,8 +323,8 @@ async def handle(request):
   except BlockingIOError:
     return reply(423)
   except OSError:
-    return reply(503 if parked() else 409)
-  return reply(200, **result) if pdu is not None or parked() else reply(409)
+    return reply(503 if allowed() else 409)
+  return reply(200, **result) if pdu is not None or allowed() else reply(409)
 
 
 async def forward_context(app):

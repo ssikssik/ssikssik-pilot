@@ -180,7 +180,9 @@ notice for physical validation limits of each installation path.
 
 ### SMS messages
 
-Turn the ignition off and open **Tools → Device → SMS messages**. Refresh to check the modem and SIM again. Reading the inbox may mark messages as read.
+Open **Tools → Device → SMS messages** to view messages stored on the modem and SIM, newest first. The inbox is available with the ignition on, including while the vehicle is moving. Choose **Refresh** to check for new messages. Viewing the inbox may mark messages as read. Drivers should park safely before reading messages.
+
+With the ignition on, the inbox is read-only. Turn the ignition off to compose or reply, check the SIM phone number or edit forwarding settings. Turning the ignition on while editing clears unsaved input and returns you to the inbox.
 
 Choose **New message** or **Reply** and confirm the number and text. Each send is one SMS of up to 70 UTF-16 code units. Carrier charges may apply. Network acceptance does not confirm delivery. The app does not retry an uncertain send automatically.
 
@@ -193,7 +195,6 @@ Select **Show SIM phone number** to display your line number for 15 seconds. Tap
 Open **SMS messages → Forward data alerts**. Check the sender number shown in the carrier message (initial value 114), enter a Korean mobile number starting with 010 and choose **Save and enable**. Forwarding starts disabled. Saving or changing a rule excludes existing messages. **Turn off forwarding** clears the numbers and processing history.
 
 - While the device is powered, automatic forwarding continues on the road and with the web page closed. It checks storage counts about once a second, processing changes immediately and rescanning about every 15 seconds even if counts stay constant. A busy modem or poor service can delay forwarding. Polling may mark other messages as read.
-- Inbox access, SIM number lookup, manual sending and rule changes still require ignition off.
 - Matching uses the specified sender and Korean keywords for usage, remaining data or depletion, excluding verification and payment terms. Keyword matching can miss or misclassify notices. MMS, incomplete messages and concatenations over ten parts are excluded.
 - Original text is forwarded unchanged. Long alerts can incur multiple SMS charges. Settings show the last four digits and the latest submission status. Uncertain submissions are never automatically retried. Anyone with web access can change the destination.
 
