@@ -324,6 +324,16 @@ impl HostPolicy {
     }
 
     pub fn reply(&mut self, row: &[f32], sample: &[f32], traffic: &[f32]) -> [f32; REPLY_FLOATS] {
+        self.reply_wide(row, sample, traffic, &[])
+    }
+
+    pub(crate) fn reply_wide(
+        &mut self,
+        row: &[f32],
+        sample: &[f32],
+        traffic: &[f32],
+        wide: &[f32],
+    ) -> [f32; REPLY_FLOATS] {
         let mut result = [0.0_f32; REPLY_FLOATS];
         if row.len() >= PREFIX_FLOATS {
             result[..PREFIX_FLOATS].copy_from_slice(&row[..PREFIX_FLOATS]);
@@ -367,8 +377,10 @@ impl HostPolicy {
             let mel = &sample[6411..8459];
             let mask = &sample[8459..];
             if !matches!(sample[10], 0.0 | 1.0)
+                || (!wide.is_empty() && wide.len() != super::WIDE_WORDS)
                 || pixels
                     .iter()
+                    .chain(wide)
                     .any(|&x| !valid_limb(x) || (sample[10] == 0. && x != 0.))
                 || mask.iter().zip(mel.chunks_exact(128)).any(|(&ok, row)| {
                     !matches!(ok, 0. | 1.) || (ok == 0. && row.iter().any(|&x| x != 0.))
@@ -380,7 +392,7 @@ impl HostPolicy {
                 self.runner.reset();
             }
             if sample[10] == 1. {
-                self.runner.context.add_strips(frame_id, pixels)?;
+                self.runner.context.add_strips(frame_id, pixels, wide)?;
             }
             self.runner.audio.clear();
             if mode != 0.0 && mask.contains(&1.) {

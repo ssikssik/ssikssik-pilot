@@ -1,5 +1,5 @@
 //! Port of `parallax/vision/sidenet.py`: the newest history slot's own side net. Four convolutions on
-//! three pictures of each strip give the head a root term and the slot's 50 look cells.
+//! three wide pictures give the head a root term and the slot's 95 look cells.
 //!
 //! The thread that waits for the Jetson must not spend its frame on it. `Work::thread` runs it on the
 //! little cores. Frame f is sent in frame f and answered in frame f + 1, whose forecast
@@ -7,24 +7,22 @@
 use super::{
     head::{softmax_in_place, take_linear, take_norm, LayerNorm, Linear},
     npz::NpyArray,
-    side::{conv_into, read, scale_into, silu, Layer},
+    side::{conv_into, read, silu, Layer},
 };
 use std::{
     collections::HashMap,
     sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError},
 };
 
-const PICTURE: usize = 12800;
+const PICTURE: usize = super::WIDE_WORDS * 2;
 const WIDTH: usize = 64;
-const CELLS: usize = 100;
+const CELLS: usize = 10 * 38;
 pub(super) const ROOT: usize = 96;
 /// The root term, then 28 learned columns of each look cell.
-pub(super) const ANSWER: usize = ROOT + 50 * 28;
+pub(super) const ANSWER: usize = ROOT + 95 * 28;
 
 pub(super) struct Net {
     layers: [Layer; 4],
-    /// `[2 sides, channels]` after each convolution.
-    sides: [Vec<f32>; 4],
     norm: LayerNorm,
     hidden: Linear,
     position: Vec<f32>,
@@ -46,13 +44,6 @@ impl Net {
     pub(super) fn load_from_map(map: &HashMap<String, NpyArray>) -> Result<Self, String> {
         let layer =
             |index: usize, shape| Layer::load(map, &format!("side_new.enc.net.{index}"), shape);
-        let side = |index: usize, channels| {
-            read(
-                map,
-                &format!("side_new.enc.token.{index}"),
-                &[1, 2, channels, 1, 1],
-            )
-        };
         Ok(Self {
             layers: [
                 layer(0, [3, 32, 5])?,
@@ -60,11 +51,10 @@ impl Net {
                 layer(4, [48, 64, 3])?,
                 layer(6, [64, 64, 3])?,
             ],
-            sides: [side(0, 32)?, side(1, 48)?, side(2, 64)?, side(3, 64)?],
             norm: take_norm(map, "side_new.read.inp.0", WIDTH)?,
             hidden: take_linear(map, "side_new.read.inp.1", WIDTH, WIDTH, true)?,
             position: read(map, "side_new.read.where", &[1, 1, CELLS, WIDTH])?,
-            score: take_linear(map, "side_new.read.score", 4, WIDTH, true)?,
+            score: take_linear(map, "side_new.read.score", 8, WIDTH, true)?,
             out_norm: take_norm(map, "side_new.read.out.0", 640)?,
             out: take_linear(map, "side_new.read.out.1", 256, 640, true)?,
             root: take_linear(map, "side_new.root", ROOT, 256, false)?,
@@ -73,24 +63,23 @@ impl Net {
         })
     }
 
-    /// `pictures` is `[3 times, 2 sides, 80, 80]`: the frame, 10 frames before and 4 frames before.
+    /// Three 80×304 pictures, now, 0.5 seconds ago and 0.2 seconds ago.
     fn answer(&self, pictures: &[u8], buffers: &mut Buffers) -> Vec<f32> {
-        let times: Vec<&[u8]> = pictures.chunks_exact(PICTURE).collect();
-        scale_into(&times, &mut buffers.input);
+        buffers.input.resize(3 * PICTURE, 0.);
+        for (time, frame) in pictures.chunks_exact(PICTURE).enumerate() {
+            for (dst, &pixel) in buffers.input.chunks_exact_mut(3).zip(frame) {
+                dst[time] = (f32::from(pixel) - 64.) / 64.;
+            }
+        }
         let [a, b, c, cells] = &mut buffers.maps;
-        let side = |i: usize| Some(self.sides[i].as_slice());
-        conv_into::<3, 32, 5, 2>(&buffers.input, 80, &self.layers[0], side(0), true, a);
-        conv_into::<32, 48, 3, 2>(a, 40, &self.layers[1], side(1), true, b);
-        conv_into::<48, 64, 3, 2>(b, 20, &self.layers[2], side(2), true, c);
-        conv_into::<64, 64, 3, 1>(c, 10, &self.layers[3], side(3), true, cells);
-
+        conv_into::<3, 32, 5, 2>(&buffers.input, [1, 80, 304], &self.layers[0], true, a);
+        conv_into::<32, 48, 3, 2>(a, [1, 40, 152], &self.layers[1], true, b);
+        conv_into::<48, 64, 3, 2>(b, [1, 20, 76], &self.layers[2], true, c);
+        conv_into::<64, 64, 3, 1>(c, [1, 10, 38], &self.layers[3], true, cells);
         let mut summary = [0.; 640];
-        for (cells, summary) in cells
-            .chunks_exact(CELLS * WIDTH)
-            .zip(summary.chunks_exact_mut(320))
         {
             let mut values = vec![0.; CELLS * WIDTH];
-            let mut scores = [[0.; CELLS]; 4];
+            let mut scores = [[0.; CELLS]; 8];
             for (i, (cell, value)) in cells
                 .chunks_exact(WIDTH)
                 .zip(values.chunks_exact_mut(WIDTH))
@@ -103,13 +92,13 @@ impl Net {
                     *v += p;
                 }
                 silu(value);
-                let mut score = [0.; 4];
+                let mut score = [0.; 8];
                 self.score.apply_vec(value, &mut score);
                 for (row, s) in scores.iter_mut().zip(score) {
                     row[i] = s;
                 }
             }
-            let (weighted, peak) = summary.split_at_mut(4 * WIDTH);
+            let (weighted, peak) = summary.split_at_mut(8 * WIDTH);
             for (scores, dst) in scores.iter_mut().zip(weighted.chunks_exact_mut(WIDTH)) {
                 softmax_in_place(scores);
                 for (&s, value) in scores.iter().zip(values.chunks_exact(WIDTH)) {
@@ -119,8 +108,9 @@ impl Net {
                 }
             }
             peak.fill(f32::NEG_INFINITY);
-            for value in values.chunks_exact(WIDTH) {
-                for (p, v) in peak.iter_mut().zip(value) {
+            for (i, value) in values.chunks_exact(WIDTH).enumerate() {
+                let half = (i % 38) / 19;
+                for (p, v) in peak[half * WIDTH..].iter_mut().zip(value) {
                     *p = p.max(*v);
                 }
             }
@@ -134,12 +124,12 @@ impl Net {
         let (root, look) = answer.split_at_mut(ROOT);
         self.root.apply_vec(&hidden, root);
 
-        // The look cells are the 2x2 means of the 10x10 map of each side.
+        // The look cells are the 2x2 means of the 10x38 map.
         for (i, dst) in look.chunks_exact_mut(28).enumerate() {
-            let (side, row, col) = (i / 25, i / 5 % 5, i % 5);
+            let (row, col) = (i / 19, i % 19);
             let mut mean = [0.; WIDTH];
             for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-                let first = (side * CELLS + (2 * row + dy) * 10 + 2 * col + dx) * WIDTH;
+                let first = ((2 * row + dy) * 38 + 2 * col + dx) * WIDTH;
                 for (m, v) in mean.iter_mut().zip(&cells[first..first + WIDTH]) {
                     *m += v / 4.;
                 }
@@ -279,28 +269,43 @@ mod tests {
     }
 
     #[test]
-    fn answer_matches_numpy_v4220() {
+    fn answer_matches_numpy_v4225() {
         let answer = compute((7, pictures(0)), &mut Buffers::default()).unwrap();
         assert_eq!((answer.frame, answer.look.len()), (7, ANSWER));
         // vision/sidenet.py SideNet on the same pictures, every 88th value.
         let expected = [
-            -0.677314758,
-            -0.438872755,
-            -1.21832275,
-            -0.204634935,
-            2.12157822,
-            -0.353868335,
-            -0.245044351,
-            -1.54218972,
-            -1.78365695,
-            -0.754110157,
-            -0.275419444,
-            1.13617086,
-            -0.656851053,
-            0.29834795,
-            -0.473950207,
-            -0.26759848,
-            0.286030859,
+            -2.03714514,
+            -0.501422346,
+            -0.403652281,
+            -0.0997491479,
+            0.517769456,
+            -0.353650481,
+            -0.11779806,
+            -0.313014299,
+            -0.23828575,
+            -0.257971823,
+            0.000193700194,
+            0.834029257,
+            -0.351485074,
+            -0.221492678,
+            -0.344578385,
+            -0.165367037,
+            -0.336709589,
+            -0.114593759,
+            0.61210531,
+            -0.362294137,
+            -0.21119982,
+            -0.269051254,
+            -0.254669666,
+            -0.344409406,
+            0.100011699,
+            0.46644032,
+            -0.160458416,
+            -0.228479713,
+            -0.166928947,
+            -0.176810026,
+            -0.151773021,
+            -0.0677809268,
         ];
         for (i, (value, reference)) in answer.look.iter().step_by(88).zip(expected).enumerate() {
             assert!((value - reference).abs() < 2e-4, "{i}: {value} {reference}");

@@ -368,6 +368,7 @@ pub struct Context {
     snap: PoseBank,
     frames: HashMap<i64, PreparedSlot>,
     strips: HashMap<u64, Vec<u8>>,
+    wides: HashMap<u64, Vec<u8>>,
     edge_tokens: std::collections::BTreeMap<u64, Vec<f32>>,
     side_scratch: super::side::Scratch,
     /// Source frame and its tokens, encoded by `prepare_strips` ahead of `add_strips`.
@@ -405,6 +406,7 @@ impl Context {
             snap: PoseBank::training(TTL),
             frames: HashMap::new(),
             strips: HashMap::new(),
+            wides: HashMap::new(),
             edge_tokens: Default::default(),
             side_scratch: super::side::Scratch::default(),
             prepared: None,
@@ -435,6 +437,7 @@ impl Context {
         self.snap = PoseBank::training(TTL);
         self.frames.clear();
         self.strips.clear();
+        self.wides.clear();
         self.edge_tokens.clear();
         self.side_scratch = super::side::Scratch::default();
         self.prepared = None;
@@ -582,7 +585,12 @@ impl Context {
         self.prepared = self.encode_source(frame).ok().flatten();
     }
 
-    pub(super) fn add_strips(&mut self, frame: u64, pixels: &[f32]) -> Result<(), String> {
+    pub(super) fn add_strips(
+        &mut self,
+        frame: u64,
+        pixels: &[f32],
+        wide: &[f32],
+    ) -> Result<(), String> {
         let prepared = self.prepared.take();
         let encoded = match prepared {
             Some((source, tokens)) if source.checked_add(1) == Some(frame) => {
@@ -605,6 +613,16 @@ impl Context {
             self.side_answers
                 .retain(|&id, _| id >= answer.frame.saturating_sub(24));
         }
+        self.wides.retain(|&id, _| id >= frame.saturating_sub(10));
+        if wide.is_empty() {
+            return Ok(());
+        }
+        self.wides.insert(
+            frame,
+            wide.iter()
+                .flat_map(|&v| (v as u16).to_le_bytes())
+                .collect(),
+        );
         if self.side_work.free() {
             let pictures = self.side_pictures(frame);
             self.side_work.enqueue(frame, pictures)?;
@@ -612,17 +630,16 @@ impl Context {
         Ok(())
     }
 
-    /// The frame, 0.5 s before and 0.2 s before. As in training, a missing first one repeats the
-    /// frame and a missing second one is black.
+    /// The wide net was trained with black pictures for both missing lookbacks.
     fn side_pictures(&self, frame: u64) -> Vec<u8> {
-        let at = |back| frame.checked_sub(back).and_then(|id| self.strips.get(&id));
-        let now = &self.strips[&frame];
-        let mut pictures = Vec::with_capacity(3 * now.len());
-        pictures.extend_from_slice(now);
-        pictures.extend_from_slice(at(10).unwrap_or(now));
-        match at(4) {
-            Some(recent) => pictures.extend_from_slice(recent),
-            None => pictures.resize(3 * now.len(), 0),
+        let mut pictures = vec![0; 3 * super::WIDE_WORDS * 2];
+        for (dst, back) in pictures
+            .chunks_exact_mut(super::WIDE_WORDS * 2)
+            .zip([0, 10, 4])
+        {
+            if let Some(picture) = frame.checked_sub(back).and_then(|id| self.wides.get(&id)) {
+                dst.copy_from_slice(picture);
+            }
         }
         pictures
     }

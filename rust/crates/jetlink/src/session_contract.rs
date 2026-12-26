@@ -71,8 +71,16 @@ impl SessionContract {
     pub fn raw(&self) -> &Value {
         &self.raw
     }
+    /// The wide picture follows the existing motion and optional map only on local V3 IPC.
+    pub(crate) fn wide_words(&self) -> usize {
+        if self.version == Version::V3 && self.spec.is_parallax() {
+            crate::parallax::WIDE_WORDS
+        } else {
+            0
+        }
+    }
     pub fn packed_count(&self) -> usize {
-        self.packed
+        self.packed + self.wide_words()
     }
     pub fn wire_packed_count(&self) -> Result<usize, Error> {
         if self.orin_noo_v8() {
@@ -91,7 +99,7 @@ impl SessionContract {
     }
     pub fn check_input(&self, warped: &[u8], packed: &[f32]) -> Result<(), Error> {
         if warped.len() != contract::WARPED_BYTES
-            || packed.len() != self.packed
+            || packed.len() != self.packed_count()
             || !packed.iter().all(|v| v.is_finite())
         {
             return Err(Error::Contract("session input shape/finite"));

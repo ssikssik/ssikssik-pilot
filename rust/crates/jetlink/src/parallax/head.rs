@@ -1,4 +1,4 @@
-//! Port of `openpilot/selfdrive/modeld/parallax/heads/v4.py` (V4.2.20).
+//! Port of `openpilot/selfdrive/modeld/parallax/heads/v4.py` (V4.2.25).
 use super::{
     npz::{NpyArray, NpyData},
     panel::{add_scaled, Panels},
@@ -8,7 +8,7 @@ use std::collections::HashMap;
 const GEOMETRY_BYTES: &[u8] =
     include_bytes!("../../../../../openpilot/selfdrive/modeld/parallax/heads/parallax_v2.npz");
 const GEOMETRY_SHA: &str = "45b9986ce9d3df0a8e7a30869aa7e43d773edf1fc9d20ad4bc8162df7f0adbf2";
-pub const WEIGHTS_SHA256: &str = "d3f1eaee36282a3ae76691a02a3da3a64404a24191801ade2dcf59186b4c5d39";
+pub const WEIGHTS_SHA256: &str = "4e49f4939dae55b89e26fe1405ece6fd6cab50d66d7602eb0c2592d4e1f7a5ce";
 pub const WEIGHTS_BYTES: &[u8] =
     include_bytes!("../../../../../openpilot/selfdrive/modeld/parallax/heads/parallax_v4.npz");
 pub const EXPECTED_SCALE: [f32; 6] = [1.0, 5.0, 1.0, 2.0, 2.0, 10.0];
@@ -428,9 +428,9 @@ pub(super) fn load_weights_from_map(map: &HashMap<String, NpyArray>) -> Result<W
         read_bias: take_f32(map, "read_score.bias", &[1, 4])?
             .try_into()
             .map_err(|_| "invalid length for read_score.bias".to_owned())?,
-        read_where: take_f32(map, "read_where", &[1, 4, 8, 178])?,
-        read_norm: take_norm(map, "read_out.0", 252)?,
-        read_out: take_linear(map, "read_out.2", MOTION_DIM, 252, false)?,
+        read_where: take_f32(map, "read_where", &[1, 4, 8, 343])?,
+        read_norm: take_norm(map, "read_out.0", 324)?,
+        read_out: take_linear(map, "read_out.2", MOTION_DIM, 324, false)?,
         lane_mean: take_fixed(map, "lane_mean")?,
         lane_std: take_fixed(map, "lane_std")?,
         gridout: take_linear(map, "gridout", MOTION_DIM, 256, false)?,
@@ -837,28 +837,44 @@ impl Head {
         // Omit masked cells entirely. The softmax denominator then contains
         // precisely the available Big and side-view cells.
         // Keep original slot indices for read_where even when history has gaps.
-        let mut spatial = Vec::with_capacity(8 * 178);
-        let mut places = Vec::with_capacity(8 * 178);
-        let mut read = [0f32; 252];
+        // Upstream order: all forward slots, the newest wide picture, then older strips.
+        // Cabin inputs are absent. Their two max-pooling groups stay zero.
+        let mut spatial = Vec::with_capacity(8 * 128 + 95 + 7 * 50);
+        let mut places = Vec::with_capacity(spatial.capacity());
+        let mut read = [0f32; 324];
         read[144..].fill(f32::NEG_INFINITY);
-        for (slot, extra) in edges.iter().enumerate() {
-            if !inputs.history[slot] {
-                continue;
-            }
-            if !matches!(extra.len(), 0 | 50) {
-                return Err("invalid Parallax side cell count".into());
-            }
-            for (pos, cell) in inputs.cells[slot].iter().chain(extra).enumerate() {
-                spatial.push(*cell);
-                places.push(slot * 178 + pos);
-                if slot < 2 {
-                    let group = match pos {
-                        0..=127 => 0,
-                        128..=152 => 1,
-                        _ => 2,
-                    };
-                    for (dst, x) in read[144 + group * 36..].iter_mut().zip(cell) {
-                        *dst = dst.max(*x);
+        for side in [false, true] {
+            for (slot, extra) in edges.iter().enumerate() {
+                if !inputs.history[slot] {
+                    continue;
+                }
+                if !extra.is_empty() && extra.len() != if slot == 0 { 95 } else { 50 } {
+                    return Err("invalid Parallax side cell count".into());
+                }
+                let rows: &[[f32; 36]] = if side { extra } else { &inputs.cells[slot] };
+                for (pos, cell) in rows.iter().enumerate() {
+                    spatial.push(*cell);
+                    places.push(slot * 343 + if side { 128 } else { 0 } + pos);
+                    if slot < 2 {
+                        let groups = if !side {
+                            0..=0
+                        } else if slot == 0 {
+                            // The centre column contributes to both halves.
+                            match pos % 19 {
+                                0..=8 => 1..=1,
+                                9 => 1..=2,
+                                _ => 2..=2,
+                            }
+                        } else if pos < 25 {
+                            1..=1
+                        } else {
+                            2..=2
+                        };
+                        for group in groups {
+                            for (dst, x) in read[144 + group * 36..].iter_mut().zip(cell) {
+                                *dst = dst.max(*x);
+                            }
+                        }
                     }
                 }
             }
@@ -874,7 +890,7 @@ impl Head {
             cells.apply(row, &mut scores);
             for (score, place) in scores.iter_mut().zip(&places) {
                 *score =
-                    (*score + self.w.read_bias[h] + self.w.read_where[h * 8 * 178 + place]) * 4.;
+                    (*score + self.w.read_bias[h] + self.w.read_where[h * 8 * 343 + place]) * 4.;
             }
             softmax_in_place(&mut scores);
             read[h * 36..(h + 1) * 36].copy_from_slice(&add_scaled(
@@ -883,7 +899,7 @@ impl Head {
                 spatial.as_flattened(),
             ));
         }
-        let mut unit = [0.; 252];
+        let mut unit = [0.; 324];
         self.w.read_norm.apply_vec(&read, &mut unit);
         let mut content = [0.; MOTION_DIM];
         self.w.read_out.apply_vec(&unit, &mut content);

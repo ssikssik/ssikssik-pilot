@@ -1542,6 +1542,8 @@ impl<T: Transport> Client<T> {
             return Err(Error::Contract("frame order"));
         }
         self.session_contract().check_input(warped, packed)?;
+        // Split before any V2/V3 payload or NOO map processing. Wide pixels stay on comma.
+        let (packed, wide) = packed.split_at(packed.len() - self.session_contract().wide_words());
         if reset {
             if let Some(host) = &mut self.parallax_host {
                 host.reset();
@@ -1732,7 +1734,12 @@ impl<T: Transport> Client<T> {
                 .parallax_host
                 .as_mut()
                 .ok_or(Error::Contract("Parallax host missing"))?;
-            let mut reply = host.reply(raw_row, &packed[12..crate::noo_v8::SPEED], &packed[8..10]);
+            let mut reply = host.reply_wide(
+                raw_row,
+                &packed[12..crate::noo_v8::SPEED],
+                &packed[8..10],
+                wide,
+            );
             if orin_noo {
                 if let Err(err) = crate::noo_v8::merge_v3(&mut reply, lateral) {
                     host.reset();
@@ -3945,7 +3952,10 @@ mod tests {
             }
             result.unwrap();
             assert!(client.session_contract().orin_noo_v8());
-            assert_eq!(client.session_contract().packed_count(), PACKED);
+            assert_eq!(
+                client.session_contract().packed_count(),
+                PACKED + crate::parallax::WIDE_WORDS
+            );
             let warmup = &client.transport.sent[2];
             let controls = 32 + 8 + contract::WARPED_BYTES;
             let pixels = controls + 64 * 4;
@@ -3960,7 +3970,7 @@ mod tests {
             for (i, v) in row[FULL_OUTPUTS..].iter_mut().enumerate() {
                 *v = 1. + i as f32;
             }
-            let mut packed = vec![0.; PACKED];
+            let mut packed = vec![0.; PACKED + crate::parallax::WIDE_WORDS];
             for i in 0..31 {
                 crate::noo_v8::warmup_input(&mut packed, i);
                 packed[SPEED] = 6.;
@@ -3985,8 +3995,12 @@ mod tests {
                 assert_eq!(wire::word(packet, controls + 16 * 4), 77f32.to_bits());
                 assert_eq!(wire::word(packet, controls + 27 * 4), 1f32.to_bits());
                 assert_eq!(&packet[pixels..pixels + 2], &[0xab, 0x12]);
-                let expected =
-                    independent.reply(&row[..FULL_OUTPUTS], &packed[12..SPEED], &packed[8..10]);
+                let expected = independent.reply_wide(
+                    &row[..FULL_OUTPUTS],
+                    &packed[12..SPEED],
+                    &packed[8..10],
+                    &packed[PACKED..],
+                );
                 assert_eq!(&out[PREFIX_FLOATS..], &expected[PREFIX_FLOATS..]);
                 if i == 30 {
                     assert_eq!(out[PREFIX_FLOATS], 2.);
@@ -4063,7 +4077,10 @@ mod tests {
         assert!(!client.parallax_v2);
         assert!(client.parallax_host.is_some());
         assert!(client.omitted_hidden().is_none());
-        assert_eq!(client.session_contract().packed_count(), 8487);
+        assert_eq!(
+            client.session_contract().packed_count(),
+            8487 + crate::parallax::WIDE_WORDS
+        );
         assert_eq!(client.session_contract().wire_packed_count().unwrap(), 12);
         assert_eq!(
             client.session_contract().local_output_count().unwrap(),
@@ -4112,10 +4129,11 @@ mod tests {
                 .push_back(reply(seq, i, 0, &raw_row));
             let ts = 20_000_000_000_u64 + u64::from(i) * 50_000_000;
             let motion = crate::parallax::encode_motion(2, 13.0, 0.0, false, false, i, ts);
-            let mut packed = [0.0_f32; 8487];
+            let mut packed = vec![0.0_f32; 8487 + crate::parallax::WIDE_WORDS];
             packed[8] = 1.0; // LHD
-            packed[12..].copy_from_slice(&motion);
+            packed[12..8487].copy_from_slice(&motion);
             packed[12 + 10] = 1.0; // side strips
+            packed[8487..].fill((i + 17) as f32);
             for (j, v) in packed[12 + 11..12 + 6411].iter_mut().enumerate() {
                 *v = ((j as u32 * 131 + i * 977) % 65536) as f32;
             }
@@ -4128,7 +4146,12 @@ mod tests {
                     i == 0,
                 )
                 .unwrap();
-            let expected = independent.reply(&raw_row, &packed[12..], &packed[8..10]);
+            let expected = independent.reply_wide(
+                &raw_row,
+                &packed[12..8487],
+                &packed[8..10],
+                &packed[8487..],
+            );
             assert_eq!(&out[..], &expected[..]);
             assert_eq!(out.len(), crate::parallax::REPLY_FLOATS);
             assert_eq!(
@@ -4159,9 +4182,9 @@ mod tests {
         );
 
         // The side view is encoded before the answer is read: here none comes.
-        let mut packed = [0.0_f32; 8487];
+        let mut packed = vec![0.0_f32; 8487 + crate::parallax::WIDE_WORDS];
         packed[8] = 1.0;
-        packed[12..].copy_from_slice(&crate::parallax::encode_motion(
+        packed[12..8487].copy_from_slice(&crate::parallax::encode_motion(
             2,
             13.0,
             0.0,
@@ -4197,9 +4220,9 @@ mod tests {
             .is_none());
 
         // Non-finite V3 reply fails and resets parallax_host.
-        let mut packed = [0.0_f32; 8487];
+        let mut packed = vec![0.0_f32; 8487 + crate::parallax::WIDE_WORDS];
         packed[8] = 1.0;
-        packed[12..].copy_from_slice(&crate::parallax::encode_motion(
+        packed[12..8487].copy_from_slice(&crate::parallax::encode_motion(
             2,
             13.0,
             0.0,
@@ -4594,11 +4617,14 @@ mod tests {
 
         let mut proxy = rpc::ProxyClient::connect(&sock).unwrap();
         assert!(proxy.session.spec.is_parallax());
-        assert_eq!(proxy.session.packed_count(), 8487);
+        assert_eq!(
+            proxy.session.packed_count(),
+            8487 + crate::parallax::WIDE_WORDS
+        );
         let warped = vec![1_u8; contract::WARPED_BYTES];
-        let mut packed = [0.0_f32; 8487];
+        let mut packed = vec![0.0_f32; 8487 + crate::parallax::WIDE_WORDS];
         packed[8] = 1.0;
-        packed[12..].copy_from_slice(&crate::parallax::encode_motion(
+        packed[12..8487].copy_from_slice(&crate::parallax::encode_motion(
             2,
             12.0,
             0.0,
@@ -4645,8 +4671,11 @@ mod tests {
         }
         let mut proxy = rpc::ProxyClient::connect(&sock).unwrap();
         assert!(proxy.session.orin_noo_v8());
-        assert_eq!(proxy.session.packed_count(), crate::noo_v8::PACKED);
-        let mut packed = vec![0.; crate::noo_v8::PACKED];
+        assert_eq!(
+            proxy.session.packed_count(),
+            crate::noo_v8::PACKED + crate::parallax::WIDE_WORDS
+        );
+        let mut packed = vec![0.; crate::noo_v8::PACKED + crate::parallax::WIDE_WORDS];
         crate::noo_v8::warmup_input(&mut packed, 7);
         packed[crate::noo_v8::SPEED + 4] = 1.;
         packed[crate::noo_v8::PIXELS] = 123.;

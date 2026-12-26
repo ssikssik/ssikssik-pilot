@@ -164,7 +164,7 @@ pub(super) fn v4_scene(
     model: model_data_v2::Reader<'_>,
 ) -> Option<model_data_v2::parallax_scene::Reader<'_>> {
     match model.get_parallax_head().ok()?.to_str().ok()? {
-        "V4.0.7" | "V4.1.0" | "V4.1.1" | "V4.1.2" | "V4.1.3" | "V4.2.0" | "V4.2.1" | "V4.2.2" | "V4.2.5" | "V4.2.6" | "V4.2.7" | "V4.2.8" | "V4.2.9" | "V4.2.10" | "V4.2.11" | "V4.2.12" | "V4.2.13" | "V4.2.14" | "V4.2.20" => model.get_parallax_scene().ok(),
+        "V4.0.7" | "V4.1.0" | "V4.1.1" | "V4.1.2" | "V4.1.3" | "V4.2.0" | "V4.2.1" | "V4.2.2" | "V4.2.5" | "V4.2.6" | "V4.2.7" | "V4.2.8" | "V4.2.9" | "V4.2.10" | "V4.2.11" | "V4.2.12" | "V4.2.13" | "V4.2.14" | "V4.2.20" | "V4.2.25" => model.get_parallax_scene().ok(),
         _ => None,
     }
 }
@@ -205,7 +205,7 @@ fn parallax_scene_preserves_camera_depth_height_and_outside_samples() {
         model.set_parallax_head(if case == "other_head" {
             "V3.9"
         } else {
-            "V4.1.3"
+            "V4.2.25"
         });
         let mut lanes = model.reborrow().init_lane_lines(4);
         for i in 0..4 {

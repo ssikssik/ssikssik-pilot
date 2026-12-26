@@ -126,6 +126,8 @@ pub struct FrameInput {
     pub noo_map: Option<(u64, u64, Vec<u8>)>,
     /// Parallax motion sample. Passive history carries mode zero and a timestamp. Invalid inputs clear the sample.
     pub parallax_motion: Option<[f32; crate::parallax::MOTION_FLOATS]>,
+    /// Local V3 wide camera words, kept separate from the signed V2 packet.
+    pub parallax_wide: Vec<f32>,
 }
 /// How long modeld waits for the peer's answer to one frame: carrot's local
 /// client timeout (link.py `timeout=.15`). A frame slower than 50 ms is late,
@@ -247,6 +249,7 @@ pub struct Runtime {
     navigation_model: bool,
     /// The connected graph is the pinned Parallax export.
     parallax_model: bool,
+    local_wide: bool,
     speed: SpeedGate,
     /// Stage times of the peer frame collected since the last `begin`.
     last_stages: Option<Stages>,
@@ -313,6 +316,7 @@ impl Runtime {
             shadow_streak: 0,
             navigation_model: false,
             parallax_model: false,
+            local_wide: false,
             speed: SpeedGate::default(),
             last_stages: None,
             frame: 0,
@@ -390,6 +394,7 @@ impl Runtime {
         self.status.validated = false;
         self.navigation_model = false;
         self.parallax_model = false;
+        self.local_wide = false;
         self.status.decision = self.transition.update(false, self.controls, Outcome::Lost);
         self.cancel();
         self.model = None;
@@ -465,6 +470,7 @@ impl Runtime {
                 self.navigation_model =
                     model.client.session.spec.navigation() || model.client.session.noo_v8;
                 self.parallax_model = model.client.session.spec.is_parallax();
+                self.local_wide = model.client.session.wide_words() != 0;
                 self.speed.clear();
                 match model.client.cancel_handle() {
                     Ok(handle) => self.cancel = Some(handle),
@@ -546,6 +552,10 @@ impl Runtime {
             || self.selected_sha == crate::parallax::PARALLAX_SHA
             || matches!(&self.peer, Peer::Selected(sha) if sha == crate::parallax::PARALLAX_SHA)
     }
+    pub fn local_wide_requested(&self) -> bool {
+        // The model itself may be in flight on the worker thread.
+        self.local_wide
+    }
     pub fn selected_sha(&self) -> &str {
         &self.selected_sha
     }
@@ -565,6 +575,7 @@ impl Runtime {
             noo_motion,
             noo_map,
             parallax_motion,
+            parallax_wide,
         } = input;
         self.started = Instant::now();
         self.last_stages = None;
@@ -666,6 +677,14 @@ impl Runtime {
             None
         };
         let prepared = warp(&mut model.warped).and_then(|()| {
+            let words = model.client.session.wide_words();
+            // A session may first connect during begin(), after the camera was sampled.
+            // Skip that policy sample rather than claiming a black, present image.
+            let parallax_motion = if words != 0 && parallax_wide.len() != words {
+                None
+            } else {
+                parallax_motion
+            };
             let mut packed = model.adapter.prepare_session(
                 &model.warped,
                 desire,
@@ -676,7 +695,7 @@ impl Runtime {
                 if model.noo.is_some() {
                     crate::noo_v8::SPEED
                 } else {
-                    model.client.session.packed_count()
+                    model.client.session.packed_count() - words
                 },
             )?;
             if let Some(noo) = &mut model.noo {
@@ -691,6 +710,13 @@ impl Runtime {
                     None => None,
                 };
                 noo.pack(&mut packed, noo_motion, &navigation, map)?;
+            }
+            if words != 0 {
+                if parallax_motion.is_some() && parallax_wide.len() == words {
+                    packed.extend_from_slice(&parallax_wide);
+                } else {
+                    packed.resize(packed.len() + words, 0.);
+                }
             }
             Ok(packed)
         });
@@ -1157,6 +1183,7 @@ mod tests {
             noo_motion: None,
             noo_map: None,
             parallax_motion: None,
+            parallax_wide: Vec::new(),
         }
     }
 

@@ -507,6 +507,7 @@ pub fn run(
             main_sof: frame.metadata.timestamp_sof,
             extra_sof: extra_frame.metadata.timestamp_sof,
         };
+        let mut parallax_wide = Vec::new();
         let mut parallax_motion = if px_selected {
             parallax::request(
                 px_mode,
@@ -520,8 +521,12 @@ pub fn run(
                 let mut angles = rpy?;
                 angles[2] = (angles[2] - state.settings.camera_yaw_trim.to_radians()) as f32 as f64;
                 let layout = &extra_frame.buffer.layout;
+                if external.local_wide_requested() {
+                    parallax_wide.resize(openpilot_jetlink::parallax::WIDE_WORDS, 0.);
+                }
                 px_strips.fill(
                     &mut sample,
+                    &mut parallax_wide,
                     extra_frame.buffer.bytes(),
                     [layout.width, layout.height, layout.stride],
                     angles,
@@ -566,6 +571,7 @@ pub fn run(
                     navigation,
                 ),
                 parallax_motion,
+                parallax_wide,
                 noo_map: nav_source
                     .filter(|_| noo_v8)
                     .and_then(|input| input.noo_map()),

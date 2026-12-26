@@ -1,4 +1,4 @@
-//! Parallax V4.2.20 masked acoustic attention (parallax/audio.py::read).
+//! Parallax V4.2.25 masked acoustic attention (parallax/audio.py::read).
 use super::head::{silu, softmax_in_place, take_f32, take_linear, Linear};
 use super::npz::NpyArray;
 use std::collections::HashMap;
@@ -103,7 +103,7 @@ pub fn read(ask: &[f32; 32], audio: &[f32]) -> Result<[f32; 96], String> {
 mod tests {
     use super::*;
     #[test]
-    fn audio_matches_numpy_v4220_with_mask_and_null_key() {
+    fn audio_matches_numpy_v4225_with_mask_and_null_key() {
         let ask = std::array::from_fn(|i| (i as f32 - 16.) / 8.);
         let mut input = [0f32; 2064];
         for (i, v) in input[..2048].iter_mut().enumerate() {
@@ -114,33 +114,33 @@ mod tests {
             (
                 false,
                 [
-                    -1.69276404,
-                    1.42920721,
-                    -0.0611716211,
-                    1.43164504,
-                    -0.539256811,
-                    0.416270465,
-                    0.711845517,
-                    -1.05481458,
-                    -3.65994215,
-                    -0.617064238,
-                    2.70974684,
+                    -0.104744673,
+                    -0.483460605,
+                    0.0437572002,
+                    0.0664109513,
+                    -0.499684542,
+                    0.979740381,
+                    0.175985992,
+                    1.07866883,
+                    -1.30394411,
+                    -0.0179189313,
+                    0.389738202,
                 ],
             ),
             (
                 true,
                 [
-                    -1.88851047,
-                    1.58272934,
-                    -0.0657845438,
-                    1.58669066,
-                    -0.600843191,
-                    0.469901383,
-                    0.800680876,
-                    -1.18702006,
-                    -4.0757575,
-                    -0.692944765,
-                    3.02450848,
+                    -0.142449304,
+                    -0.519359052,
+                    0.0710597336,
+                    0.0605767183,
+                    -0.55817163,
+                    1.1210587,
+                    0.208938256,
+                    1.21850002,
+                    -1.4780302,
+                    -0.0288685095,
+                    0.446439803,
                 ],
             ),
         ] {

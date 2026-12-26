@@ -1,4 +1,4 @@
-//! V4.2.20 side-strip encoder and geometry, matching heads/edge.py and heads/v4.py.
+//! V4.2.25 side-strip encoder and geometry, matching heads/edge.py and heads/v4.py.
 use super::head::take_f32;
 use super::npz::NpyArray;
 use super::panel::add_scaled;
@@ -93,32 +93,30 @@ pub(super) fn encoder() -> Result<&'static Encoder, String> {
     super::assets().map(|assets| &assets.side)
 }
 
-/// `token` is added after the bias, one row of `OUT` values per side.
+/// Shape is [pictures, height, width]. Input channels are contiguous.
 pub(super) fn conv_into<const IN: usize, const OUT: usize, const K: usize, const STRIDE: usize>(
     input: &[f32],
-    size: usize,
+    [pictures, height, width]: [usize; 3],
     layer: &Layer,
-    token: Option<&[f32]>,
     activate: bool,
     result: &mut Vec<f32>,
 ) {
-    let width = size / STRIDE;
-    let need = 2 * width * width * OUT;
+    let need = pictures * (height / STRIDE) * (width / STRIDE) * OUT;
     result.clear();
     result.reserve(need);
-    for side in 0..2 {
-        for y in 0..width {
-            for x in 0..width {
+    for side in 0..pictures {
+        for y in 0..height / STRIDE {
+            for x in 0..width / STRIDE {
                 let mut acc = [0.0f32; OUT];
                 for ky in 0..K {
                     let iy = (STRIDE * y + ky).wrapping_sub(K / 2);
-                    if iy >= size {
+                    if iy >= height {
                         continue;
                     }
                     // The taps inside the image are contiguous in both input and weights.
                     let first = (K / 2).saturating_sub(STRIDE * x);
-                    let end = K.min(size + K / 2 - STRIDE * x);
-                    let start = ((side * size + iy) * size + STRIDE * x + first - K / 2) * IN;
+                    let end = K.min(width + K / 2 - STRIDE * x);
+                    let start = ((side * height + iy) * width + STRIDE * x + first - K / 2) * IN;
                     acc = add_scaled(
                         acc,
                         &input[start..start + (end - first) * IN],
@@ -127,11 +125,6 @@ pub(super) fn conv_into<const IN: usize, const OUT: usize, const K: usize, const
                 }
                 for (v, b) in acc.iter_mut().zip(&layer.bias) {
                     *v += b;
-                }
-                if let Some(token) = token {
-                    for (v, t) in acc.iter_mut().zip(&token[side * OUT..]) {
-                        *v += t;
-                    }
                 }
                 result.extend_from_slice(&acc);
             }
@@ -205,16 +198,33 @@ pub(super) fn encode_into(
     scale_into(&[now, previous], &mut scratch.input);
     conv_into::<2, 16, 5, 2>(
         &scratch.input,
-        80,
+        [2, 80, 80],
         &model.layers[0],
-        None,
         true,
         &mut scratch.a,
     );
-    conv_into::<16, 32, 3, 2>(&scratch.a, 40, &model.layers[1], None, true, &mut scratch.b);
-    conv_into::<32, 32, 3, 2>(&scratch.b, 20, &model.layers[2], None, true, &mut scratch.c);
+    conv_into::<16, 32, 3, 2>(
+        &scratch.a,
+        [2, 40, 40],
+        &model.layers[1],
+        true,
+        &mut scratch.b,
+    );
+    conv_into::<32, 32, 3, 2>(
+        &scratch.b,
+        [2, 20, 20],
+        &model.layers[2],
+        true,
+        &mut scratch.c,
+    );
     let mut tokens = Vec::new();
-    conv_into::<32, 32, 3, 2>(&scratch.c, 10, &model.layers[3], None, false, &mut tokens);
+    conv_into::<32, 32, 3, 2>(
+        &scratch.c,
+        [2, 10, 10],
+        &model.layers[3],
+        false,
+        &mut tokens,
+    );
     for (v, b) in tokens.iter_mut().zip(&model.position) {
         *v += b;
     }
@@ -235,7 +245,7 @@ pub fn cells(tokens: &[f32], slot: usize, delta: [f64; 4]) -> Result<Vec<[f32; 3
         return Err("invalid side cells".into());
     }
     let model = encoder()?;
-    let mut result = geometry(delta);
+    let mut result = geometry(delta, false);
     for (row, token) in result.iter_mut().zip(tokens.chunks_exact(32)) {
         for (j, w) in model.projection.chunks_exact(32).enumerate() {
             row[j] = w.iter().zip(token).map(|(x, y)| x * y).sum::<f32>()
@@ -248,10 +258,10 @@ pub fn cells(tokens: &[f32], slot: usize, delta: [f64; 4]) -> Result<Vec<[f32; 3
 
 /// The newest slot reads the 28 learned columns of its own net (`sidenet`).
 pub(super) fn newest_cells(learned: &[f32], delta: [f64; 4]) -> Result<Vec<[f32; 36]>, String> {
-    if learned.len() != 50 * 28 || !delta.iter().all(|v| v.is_finite()) {
+    if learned.len() != 95 * 28 || !delta.iter().all(|v| v.is_finite()) {
         return Err("invalid side cells".into());
     }
-    let mut result = geometry(delta);
+    let mut result = geometry(delta, true);
     for (row, learned) in result.iter_mut().zip(learned.chunks_exact(28)) {
         row[..28].copy_from_slice(learned);
     }
@@ -266,16 +276,24 @@ fn checked(cells: Vec<[f32; 36]>) -> Result<Vec<[f32; 36]>, String> {
     }
 }
 
-fn geometry([dx, dy, yaw, age]: [f64; 4]) -> Vec<[f32; 36]> {
-    let mut result = vec![[0f32; 36]; 50];
+fn geometry([dx, dy, yaw, age]: [f64; 4], wide: bool) -> Vec<[f32; 36]> {
+    let mut result = vec![[0f32; 36]; if wide { 95 } else { 50 }];
     for (i, row) in result.iter_mut().enumerate() {
         let angle = (31. + 6. * (i % 5) as f64).to_radians();
-        let bearing = yaw + if i < 25 { -angle } else { angle };
+        let bearing = yaw
+            + if wide {
+                let fl = 40. / 15f64.to_radians().tan();
+                f64::from(((i % 19) as f64 * 16. / fl - 144. / fl) as f32)
+            } else if i < 25 {
+                -angle
+            } else {
+                angle
+            };
         row[28..].copy_from_slice(
             &[
                 dx / 40.,
                 dy / 15.,
-                (i / 5 % 5) as f64 / 2. - 1.,
+                (if wide { i / 19 } else { i / 5 % 5 }) as f64 / 2. - 1.,
                 bearing.sin() * 3.5,
                 bearing.cos(),
                 age.max(0.).ln_1p() / 3.,
@@ -307,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn side_tokens_and_cells_match_numpy_v4220() {
+    fn side_tokens_and_cells_match_numpy_v4225() {
         let frames: Vec<u8> = (0..25600)
             .map(|i| ((i * 13 + i / 23 + 17 * (i / 6400)) % 256) as u8)
             .collect();
@@ -321,9 +339,9 @@ mod tests {
                 0,
                 [1.81220376, -1.1219734, 1.83001256],
                 [
-                    -1.15761924,
-                    -2.23274136,
-                    -8.14879417,
+                    -0.684202135,
+                    -0.884212077,
+                    -8.14626503,
                     -1.0,
                     -0.835535407,
                     0.971087337,
@@ -333,9 +351,9 @@ mod tests {
                 24,
                 [4.22921658, -2.37876487, -1.0791105],
                 [
-                    -5.03515959,
-                    -0.753974795,
-                    -9.9354763,
+                    -0.550060689,
+                    -4.28974199,
+                    -16.4375324,
                     1.0,
                     -2.14571834,
                     0.790034473,
@@ -345,9 +363,9 @@ mod tests {
                 25,
                 [2.2583642, -2.93545628, -1.62867403],
                 [
-                    -1.36524999,
-                    0.348294139,
-                    -7.81745434,
+                    -0.82399255,
+                    -0.278792441,
+                    -5.56326246,
                     -1.0,
                     2.60870719,
                     0.666679025,
@@ -357,9 +375,9 @@ mod tests {
                 49,
                 [7.2901206, 3.13856626, 3.9806211],
                 [
-                    -5.31234646,
-                    0.353604317,
-                    -10.7103004,
+                    -1.12548792,
+                    -3.31533432,
+                    -17.284586,
                     1.0,
                     3.33224249,
                     0.305882514,
