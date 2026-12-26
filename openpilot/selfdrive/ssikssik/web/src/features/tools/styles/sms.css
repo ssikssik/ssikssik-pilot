@@ -26,7 +26,7 @@
 .sms-inbox [hidden] { display: none; }
 .sms-inbox nav:not([hidden]) { display: flex; justify-content: space-between; gap: 12px; }
 .sms-inbox form:not([hidden]) { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 10px; }
-.sms-inbox form [type=submit], .sms-inbox nav button:last-child { background: var(--md-primary); color: var(--md-on-primary); }
+.sms-inbox form [type=submit], .sms-inbox nav > .btn:nth-child(2) { background: var(--md-primary); color: var(--md-on-primary); }
 .sms-inbox label, .sms-inbox small { grid-column: 1 / -1; }
 .sms-inbox input, .sms-inbox textarea {
   display: block; box-sizing: border-box; margin-top: 6px; width: 100%; padding: 10px; font: inherit;
@@ -46,3 +46,8 @@
 .sms-inbox article button { background: none; color: var(--md-primary); min-height: 42px; border: none; padding: 6px 0; font-weight: 600; }
 .sms-inbox > small { margin-top: 14px; }
 .sms-inbox button:disabled { opacity: .55; }
+.sms-inbox nav:not([hidden]) { flex-wrap: wrap; }
+.sms-inbox nav .sms-relay { flex: 1 0 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
+.sms-inbox nav form { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.sms-inbox nav form .btn { padding: 8px; white-space: normal; height: auto; }
+.sms-inbox nav form button:last-child { grid-column: 1 / -1; color: var(--md-error); }

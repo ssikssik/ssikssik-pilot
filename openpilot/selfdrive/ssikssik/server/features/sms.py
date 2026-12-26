@@ -10,6 +10,8 @@ import time
 
 from aiohttp import web
 
+from openpilot.selfdrive.ssikssik.server.services import sms_forward
+
 PARAMS = Path("/data/params/d")
 LOCK = Path("/dev/shm/modem.lock")
 PORT = Path("/dev/modem_at0")
@@ -128,7 +130,7 @@ def encode(number, text):
 _recent = {}
 
 
-def submit(fd, pdu):
+def submit(fd, pdu, reserve=None):
   if "+CMGF: 0" not in command(fd, "AT+CMGF?"):
     raise OSError
   # Protected by the modem lock, including the interval after an ambiguous network timeout.
@@ -143,6 +145,10 @@ def submit(fd, pdu):
     exchange(fd, f"AT+CMGS={len(pdu) // 2 - 1}\r".encode(), 5, prompt=True)
     if not parked():
       raise PermissionError
+    if reserve is not None:
+      reserve()
+      if not parked():
+        raise PermissionError
     _recent[key] = time.monotonic()
     try:
       lines = exchange(fd, pdu.encode() + b"\x1a", 120)
@@ -163,7 +169,7 @@ def submit(fd, pdu):
   return {}
 
 
-def operate(pdu):
+def operate(pdu, reserve=None):
   with LOCK.open("rb") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     if not parked():
@@ -173,7 +179,7 @@ def operate(pdu):
       if select.select([fd], [], [], 0)[0]:
         raise BlockingIOError
       if pdu is not None:
-        return submit(fd, pdu)
+        return submit(fd, pdu, reserve)
       return {"pdus": snapshot(lambda cmd: command(fd, cmd))}
     finally:
       os.close(fd)
@@ -191,20 +197,27 @@ async def handle(request):
   if not parked():
     return reply(409)
   if request.path == "/api/sms/status":
-    return reply(200)
+    return reply(200, forward=sms_forward.info())
   pdu = None
-  if request.path == "/api/sms/send":
+  configure = request.path == "/api/sms/forward"
+  if configure or request.path == "/api/sms/send":
     if request.content_type != "application/json" or not 0 < (request.content_length or 0) <= 1024 or "Content-Encoding" in request.headers:
       return reply(400)
     try:
       data = json.loads((await request.read()).decode())
-      if not isinstance(data, dict) or data.keys() != {"number", "text"}:
+      if not isinstance(data, dict) or data.keys() != {"number", "sender" if configure else "text"}:
         return reply(400)
-      pdu = encode(data["number"], data["text"])
+      if not configure:
+        pdu = encode(data["number"], data["text"])
+      elif not (data["number"] == data["sender"] == "" or sms_forward.valid(data["sender"], data["number"])):
+        return reply(400)
     except (ValueError, RecursionError):
       return reply(400)
   try:
-    result = await asyncio.to_thread(operate, pdu)
+    if configure:
+      result = await asyncio.to_thread(sms_forward.configure, data["sender"], data["number"], operate, parked)
+    else:
+      result = await asyncio.to_thread(operate, pdu)
   except Duplicate:
     return reply(429)
   except Unconfirmed:
@@ -218,7 +231,30 @@ async def handle(request):
   return reply(200, **result) if pdu is not None or parked() else reply(409)
 
 
+async def forward_context(app):
+  async def worker():
+    delay = 10
+    while True:
+      await asyncio.sleep(delay)
+      delay = 60
+      try:
+        if await asyncio.to_thread(sms_forward.poll, operate, parked):
+          delay = 6
+      except (OSError, ValueError, IndexError, KeyError, TypeError):
+        # No raw modem replies, numbers or content in logs. Recheck on the next cycle.
+        pass
+
+  task = asyncio.create_task(worker())
+  try:
+    yield
+  finally:
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
 def register(app):
+  app.cleanup_ctx.append(forward_context)
+  app.router.add_post("/api/sms/forward", handle)
   app.router.add_post("/api/sms/status", handle)
   app.router.add_post("/api/sms/inbox", handle)
   app.router.add_post("/api/sms/send", handle)
