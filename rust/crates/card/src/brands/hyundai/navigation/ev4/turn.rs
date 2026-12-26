@@ -11,11 +11,20 @@ pub(in crate::brands::hyundai) struct Turn {
     confirm_after: u64,
     fork_distance_pending: bool,
     turn_distance_unconfirmed: bool,
+    sharp_right: Option<SharpRight>,
     exit_wait: Option<(u64, u32)>,
     zero_since: Option<(u64, f64)>,
     roundabout_expired: bool,
     last_roundabout_sign: u64,
     adasis: NaviTurn,
+}
+
+#[derive(Clone, Copy)]
+struct SharpRight {
+    meters: u32,
+    changed: u64,
+    odometer: f64,
+    confirmed: bool,
 }
 
 fn maneuver(icon: u8, dir: u8, carplay: bool, link: u8, ev4: bool) -> Option<i8> {
@@ -119,6 +128,7 @@ impl Turn {
         self.carplay_key = None;
         self.fork_distance_pending = false;
         self.turn_distance_unconfirmed = false;
+        self.sharp_right = None;
         self.exit_wait = None;
         self.zero_since = None;
         self.roundabout_expired = false;
@@ -187,6 +197,63 @@ impl Turn {
             None
         };
         self.update_tbt_from_parser(&inputs.pt, true, link, sign, odom, out)
+    }
+
+    // Projected 0x44 is ambiguous. Only a short, decreasing surface-road
+    // countdown may establish it. Repeated frames never refresh the deadline.
+    fn sharp_right_distance(
+        &mut self,
+        raw: u32,
+        stamp: u64,
+        now: u64,
+        odom: f64,
+        link: u8,
+    ) -> Option<u32> {
+        const FINAL_M: u32 = 10;
+        let sample = SharpRight {
+            meters: raw,
+            changed: stamp,
+            odometer: odom,
+            confirmed: false,
+        };
+        if let Some(prev) = self.sharp_right.take() {
+            let travel = odom - prev.odometer;
+            let age = now.checked_sub(prev.changed)?;
+            // At the apex the HU can jump from 2 back to 10 m and lose the
+            // road classification. Keep only the original, bounded display anchor.
+            if prev.confirmed
+                && raw.max(prev.meters) <= FINAL_M
+                && age <= 8_000_000_000
+                && (0.0..=35.0).contains(&travel)
+                && (link == 0 || raw >= prev.meters)
+            {
+                self.sharp_right = Some(prev);
+                return Some(prev.meters);
+            }
+            if link == 5
+                && age <= 2_000_000_000
+                && (0.0..=f64::from(prev.meters + FINAL_M)).contains(&travel)
+            {
+                if raw == prev.meters {
+                    self.sharp_right = Some(prev);
+                    return prev.confirmed.then_some(raw);
+                }
+                if stamp > prev.changed
+                    && travel > 0.
+                    && raw < prev.meters
+                    && (f64::from(prev.meters - raw) - travel).abs() <= f64::from(FINAL_M)
+                    && (prev.confirmed || (travel >= 1. && raw > FINAL_M))
+                {
+                    self.sharp_right = Some(SharpRight {
+                        confirmed: true,
+                        ..sample
+                    });
+                    return Some(raw);
+                }
+            }
+        }
+        self.sharp_right = (link == 5 && raw > FINAL_M).then_some(sample);
+        None
     }
 
     /// Decode explicit 24-byte `0x2A3` TBT frames from any parser carrying
@@ -272,7 +339,7 @@ impl Turn {
         // Explicit TBT owns even unknown/cancel/pending icons.
         out.set_vehicle_navi_turn_source(1);
 
-        let dist = if matches!(icon, 0 | 2 | 3 | 8 | 9) {
+        let mut dist = if matches!(icon, 0 | 2 | 3 | 8 | 9) {
             None
         } else {
             distance(raw, scale, get(&v, "TBT_DIST_DECIMAL")? as u8)
@@ -294,6 +361,27 @@ impl Turn {
         {
             turn = None;
         }
+        if sign == Some(true) {
+            self.last_roundabout_sign = now;
+        }
+        if !fresh {
+            self.sharp_right = None;
+        }
+        if allow_stock_roundabout
+            && key == Some((0x44, raw))
+            && !pending
+            && matches!(road, Some(0 | 5))
+            && sign == Some(false)
+            && (self.last_roundabout_sign == 0
+                || now.saturating_sub(self.last_roundabout_sign) > 2_000_000_000)
+        {
+            if let Some(meters) = self.sharp_right_distance(raw, stamp, now, odom, link) {
+                turn = Some(12); // Guidance and approach speed only. Never an ATC direction.
+                dist = Some(meters);
+            }
+        } else {
+            self.sharp_right = None;
+        }
         let decoded = dist.zip(turn);
         if pending || decoded.is_none() {
             self.anchor = None;
@@ -306,11 +394,9 @@ impl Turn {
         }
         let (dist, mut turn) = decoded.unwrap();
         out.set_vehicle_navi_turn_distance_unconfirmed(
-            self.carplay_key.is_some() && self.turn_distance_unconfirmed,
+            (self.carplay_key.is_some() && self.turn_distance_unconfirmed)
+                || (turn == 12 && (link == 0 || raw != dist)),
         );
-        if sign == Some(true) {
-            self.last_roundabout_sign = now;
-        }
         let wait = self.exit_wait.take();
         let prev = self.anchor.filter(|a| a.3 == carplay);
         if !carplay && icon == 0x43 && dist <= 60 {
@@ -916,6 +1002,89 @@ mod tests {
             assert_eq!(maneuver(0x44, 9, true, link, false), Some(10));
             assert_eq!(maneuver(0x46, 15, true, link, true), Some(1));
         }
+    }
+
+    #[test]
+    fn carplay_sharp_right_requires_progress_and_never_owns_the_next_turn() {
+        let mut inputs = ev4_inputs();
+        let mut turn = Turn::default();
+        let mut step = |ms: u64, icon, meters, road, signed, odo| {
+            inputs
+                .update(&[Packet {
+                    mono_time: ms * 1_000_000,
+                    frames: vec![tbt_frame(icon, meters, 0, true)],
+                }])
+                .unwrap();
+            let mut msg = Builder::new_default();
+            let mut ret = msg.init_root::<car_state::Builder>();
+            turn.update_tbt_from_parser(&inputs.pt, true, road, signed, odo, ret.reborrow())
+                .unwrap();
+            let r = ret.into_reader();
+            assert_eq!(r.get_vehicle_navi_turn_source(), 1);
+            (
+                r.get_vehicle_navi_turn_info(),
+                r.get_vehicle_navi_turn_distance(),
+                r.get_vehicle_navi_turn_distance_unconfirmed(),
+            )
+        };
+        let city = Some(5);
+        let clear = Some(false);
+        assert_eq!(step(1000, 0x42, 0, city, clear, 0.).0, 2);
+        assert_eq!(step(1100, 0x44, 0, city, clear, 0.).0, -1);
+        assert_eq!(step(1200, 0x44, 94, city, clear, 0.).0, -1);
+        assert_eq!(step(1500, 0x44, 94, city, clear, 2.).0, -1);
+        assert_eq!(step(2200, 0x44, 88, city, clear, 7.), (12, 88., false));
+        assert_eq!(step(2400, 0x44, 88, city, clear, 9.).1, 86.);
+        for (index, m) in [80, 70, 63, 53, 42, 32, 22, 12, 7, 2]
+            .into_iter()
+            .enumerate()
+        {
+            let now = 3200 + index as u64 * 1000;
+            assert_eq!(
+                step(now, 0x44, m, city, clear, 95. - f64::from(m)),
+                (12, f32::from(m), false)
+            );
+        }
+        assert_eq!(step(13200, 0x44, 10, city, clear, 96.), (12, 0., true));
+        assert_eq!(step(14200, 0x44, 10, Some(0), clear, 100.), (12, 0., true));
+        assert_eq!(step(14300, 0x42, 10, Some(0), clear, 100.).0, -1);
+        assert_eq!(
+            step(14330, 0x42, 572, Some(0), clear, 100.),
+            (2, 572., false)
+        );
+
+        assert_eq!(step(16000, 0x44, 94, city, clear, 100.).0, -1);
+        assert_eq!(step(17000, 0x44, 88, city, clear, 106.).0, 12);
+        assert_eq!(step(17200, 0x44, 88, Some(6), clear, 107.).0, 10);
+        assert_eq!(step(17400, 0x44, 86, city, clear, 108.).0, -1);
+        assert_eq!(step(17500, 0x44, 85, city, Some(true), 109.).0, -1);
+        assert_eq!(step(18400, 0x44, 80, city, clear, 114.).0, -1);
+        assert_eq!(step(18500, 0x44, 79, city, clear, 115.).0, -1);
+        assert_eq!(step(20000, 0x44, 70, city, clear, 124.).0, -1);
+        assert_eq!(step(20500, 0x44, 65, city, None, 129.).0, -1);
+        assert_eq!(step(21000, 0x44, 60, city, clear, 134.).0, -1);
+        assert_eq!(step(21500, 0x44, 55, None, clear, 139.).0, -1);
+        assert_eq!(step(22000, 0x44, 50, city, clear, 144.).0, -1);
+        assert_eq!(step(24100, 0x44, 30, city, clear, 164.).0, -1);
+        assert_eq!(step(24200, 0x44, 3, city, clear, 165.).0, -1);
+    }
+
+    #[test]
+    fn sharp_right_needs_real_travel_and_a_bounded_live_tail() {
+        let mut turn = Turn::default();
+        let mut step = |meters, sec: u64, now: u64, odom, link| {
+            turn.sharp_right_distance(meters, sec * 1_000_000_000, now * 1_000_000_000, odom, link)
+        };
+        assert_eq!(step(40, 1, 1, 0., 5), None);
+        assert_eq!(step(39, 2, 2, 0.02, 5), None);
+        assert_eq!(step(16, 3, 3, 1., 5), None);
+        assert_eq!(step(12, 4, 4, 5., 5), Some(12));
+        assert_eq!(step(2, 5, 5, 15., 5), Some(2));
+        for sec in 6..=13 {
+            assert_eq!(step(10, sec, sec, 20., 0), Some(2));
+        }
+        assert_eq!(step(10, 13, 14, 20., 0), None);
+        assert_eq!(step(10, 15, 15, 20., 5), None);
     }
 
     #[test]

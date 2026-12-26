@@ -763,6 +763,21 @@ fn short_guidance_uses_the_full_type_sizes_without_moving_the_lane_row() {
 }
 
 #[test]
+fn sharp_right_points_down_and_right_inside_the_top_row() {
+    assert_eq!(arrow("notification", ""), Arrow::Symbol("i"));
+    for kind in ["notification", "turn"] {
+        let Arrow::Shape(points) = arrow(kind, "sharp right") else {
+            panic!()
+        };
+        let ((x, y), (tip_x, tip_y)) = (points[3], points[4]);
+        assert!(tip_x > x && ((tip_y - y) / (tip_x - x) - 0.58).abs() < 0.05);
+        assert!(points
+            .iter()
+            .all(|(x, y)| x.abs() <= 18.5 && y.abs() <= 19.5));
+    }
+}
+
+#[test]
 fn caption_and_arrow_follow_the_maneuver() {
     // The translated caption, which the tests' measure would elide if long.
     let asked = std::cell::RefCell::new(Vec::new());

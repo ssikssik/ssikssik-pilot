@@ -84,7 +84,12 @@ pub fn carrot(
     carrot.set_atc_recommended_lane_mask(decision.atc_recommended_lane_mask);
     carrot.set_v_turn_speed(integer(decision.vturn_speed)?);
     carrot.set_sz_pos_road_name(format!("{} {}", state.nav.road_name, decision.debug_text).trim());
-    carrot.set_sz_t_b_t_main_text(state.nav.main_text.as_str());
+    let main_text = state
+        .vehicle_navi_guidance
+        .as_ref()
+        .filter(|g| g.nav_type == "notification")
+        .map_or(state.nav.main_text.as_str(), |g| g.label.as_str());
+    carrot.set_sz_t_b_t_main_text(main_text);
     carrot.set_desired_speed(integer(decision.desired_speed)?);
     let mut decel_candidates = carrot
         .reborrow()
@@ -285,11 +290,16 @@ pub fn instruction(
         instruction.set_maneuver_type(guidance.nav_type);
         instruction.set_maneuver_modifier(guidance.modifier);
         instruction.set_maneuver_primary_text(guidance.label.as_str());
-        let mut maneuvers = instruction.init_all_maneuvers(1);
-        let mut item = maneuvers.reborrow().get(0);
-        item.set_distance(dist);
-        item.set_type(guidance.nav_type);
-        item.set_modifier(guidance.modifier);
+        // Keep speed-only notices out of the driving model's maneuver list.
+        if guidance.nav_type == "notification" {
+            instruction.init_all_maneuvers(0);
+        } else {
+            let mut maneuvers = instruction.init_all_maneuvers(1);
+            let mut item = maneuvers.reborrow().get(0);
+            item.set_distance(dist);
+            item.set_type(guidance.nav_type);
+            item.set_modifier(guidance.modifier);
+        }
     } else if let Some(fallback) = fallback.filter(|_| !external_route_connected(state)) {
         // carrot_serv.py: with no Carrot route app connected, navd's (Mapbox)
         // instruction is republished, valid, so a destination set on Carrot
@@ -595,6 +605,37 @@ mod tests {
         assert_eq!(n3.get_maneuver_modifier()?.to_str().unwrap(), "right");
         assert_eq!(n3.get_maneuver_primary_text()?.to_str().unwrap(), "Roundabout exit");
         assert_eq!(n3.get_all_maneuvers()?.len(), 1);
+        state.vehicle_navi_guidance = Some(VehicleNaviGuidance {
+            nav_type: "notification",
+            modifier: "sharp right",
+            distance: 22.,
+            label: "4시 방향 우회전".into(),
+        });
+        let bytes = instruction(&state, &decision, None, 950)?;
+        let msg = capnp::serialize::read_message(&mut bytes.as_slice(), Default::default())?;
+        let e = msg.get_root::<event::Reader<'_>>()?;
+        assert!(e.get_valid());
+        let event::Which::NavInstructionCarrot(Ok(n)) = e.which()? else {
+            panic!()
+        };
+        assert_eq!(
+            n.get_maneuver_primary_text()?.to_str().unwrap(),
+            "4시 방향 우회전"
+        );
+        assert_eq!(n.get_maneuver_type()?.to_str().unwrap(), "notification");
+        assert_eq!(n.get_maneuver_modifier()?.to_str().unwrap(), "sharp right");
+        assert_eq!(n.get_maneuver_distance(), 22.);
+        assert_eq!(n.get_all_maneuvers()?.len(), 0);
+        let bytes = carrot(&state, &decision, "", 950, "")?;
+        let msg = capnp::serialize::read_message(&mut bytes.as_slice(), Default::default())?;
+        let event::Which::CarrotMan(Ok(cm)) = msg.get_root::<event::Reader<'_>>()?.which()? else {
+            panic!()
+        };
+        assert_eq!(
+            cm.get_sz_t_b_t_main_text()?.to_str().unwrap(),
+            "4시 방향 우회전"
+        );
+        assert_eq!(cm.get_x_turn_info(), -1);
         Ok(())
     }
 }

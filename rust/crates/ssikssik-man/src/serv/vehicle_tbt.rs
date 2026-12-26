@@ -470,6 +470,19 @@ impl CarrotServ {
         let turn_dist = car.vehicle_navi_turn_distance;
         let display_type = car.vehicle_navi_turn_display_type;
         let horizon_turn = car.vehicle_navi_turn_source == 2;
+        let sharp_right = turn_info == 12
+            && display_type == 0x44
+            && car.vehicle_navi_turn_source == 1
+            && car.can_valid
+            && !car.car_state_invalid
+            && !car.can_timeout
+            && car.vehicle_navi_available
+            && !car.navi_roundabout
+            && !car.navi_motorway
+            && !car.vehicle_navi_mainline
+            && !car.vehicle_navi_controlled_access_road
+            && !car.vehicle_navi_curve_road_allowed
+            && (0.0..=100.0).contains(&turn_dist);
         if horizon_turn {
             // ADASIS owns its bounded intersection hold and route-reset lifecycle.
             // Never extend an old explicit TBT across this source transition.
@@ -482,7 +495,9 @@ impl CarrotServ {
                 && turn_dist <= 60.0;
             let advanced_same_route = !is_cancel_display_type(display_type)
                 && (turn_info != hold.turn_info || turn_dist > 45.0_f64.max(hold.dist_m + 40.0));
-            if advanced_same_route && !stock_roundabout_near {
+            // Retire a spent turn, but never acquire a new city hold for the notice.
+            let sharp_ready = sharp_right && (hold.dist_m <= 0. || turn_dist <= 60.);
+            if advanced_same_route && !stock_roundabout_near && !sharp_ready {
                 hold.dist_m -= delta_dist.max(0.0);
                 if hold.dist_m > -35.0 && now < hold.expires {
                     self.nav.turn_info = hold.turn_info;
@@ -561,6 +576,19 @@ impl CarrotServ {
                         label: label.to_owned(),
                     });
                 }
+            } else if sharp_right {
+                // A notification also leaves the K model's single-maneuver input neutral.
+                self.vehicle_navi_guidance = Some(VehicleNaviGuidance {
+                    nav_type: "notification",
+                    modifier: "sharp right",
+                    distance: turn_dist,
+                    label: match self.settings.language.as_str() {
+                        "ko" => "4시 방향 우회전",
+                        "zh" => "4点钟方向右转",
+                        _ => "Sharp right",
+                    }
+                    .into(),
+                });
             }
         }
     }
