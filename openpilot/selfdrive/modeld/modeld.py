@@ -20,6 +20,7 @@ from openpilot.common.oem_bsd import has_oem_rear_bsm, requires_live_rear_bsm
 from openpilot.common.stopping_params import get_stopping_speed
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import config_realtime_process, DT_MDL
+from openpilot.common.time_helpers import boottime_ns
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.common.transformations.model import get_warp_matrix, wide_model_input_warp
@@ -791,12 +792,13 @@ def main(demo=False):
         turn_hold_allowed = (all(sm.valid[k] and sm.alive[k] and 0 <= indicator_now-sm.recv_time[k] < .35
                                  for k in ('selfdriveState', 'carrotMan')) and
                              (sm['selfdriveState'].active or params.get_bool("AlwaysLateral")))
+      assistant_valid = (indicator_valid and sm.valid['radarState'] and sm.alive['radarState'] and
+                         0 <= indicator_now-sm.recv_time['radarState'] < .35)
       DH.update(sm['carState'], modelv2_send.modelV2, sm['carControl'].latActive, lane_change_prob, sm['carrotMan'], sm['radarState'],
                 commanded_lamps=int(sm['carControl'].leftBlinker) | (int(sm['carControl'].rightBlinker) << 1),
                 indicator_valid=indicator_valid, indicator_curvature=sm['carControl'].actuators.curvature,
                 indicator_yaw_rate=indicator_yaw_rate,
-                assistant_valid=indicator_valid and sm.valid['radarState'] and sm.alive['radarState'] and
-                0 <= indicator_now-sm.recv_time['radarState'] < .35,
+                assistant_valid=assistant_valid,
                 atc_valid=indicator_valid and all(sm.valid[k] and sm.alive[k] and
                   0 <= indicator_now-sm.recv_time[k] < .35 for k in ('carrotMan', 'radarState')),
                 turn_hold_allowed=turn_hold_allowed, turn_pose=turn_pose)
@@ -804,6 +806,8 @@ def main(demo=False):
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       modelv2_send.modelV2.meta.atcLaneChange = DH.atc_lane_change
       modelv2_send.modelV2.meta.ev4PassDiagnostic = DH.ev4_pass_diagnostic
+      if DH.ev4_lane_checks:
+        DH.publish_ev4_lane_decision(modelv2_send.modelV2.meta, sm, boottime_ns(), assistant_valid)
       modelv2_send.modelV2.meta.autoOvertakeDirection = DH.auto_overtake_direction
       modelv2_send.modelV2.meta.keepRightLaneChange = DH.keep_right_lane_change
       position = DH.lane_position

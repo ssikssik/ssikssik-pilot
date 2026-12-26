@@ -59,6 +59,7 @@ def publisher_fixture(source=None):
                            **{field: None for field in LEAD_FIELDS.values()})
   radar.load_shed = SimpleNamespace(active=False, update=lambda now: False)
   radar.ev4_corner = False
+  radar.return_tracker = None
   radar.controller = SimpleNamespace(update=lambda **kwargs: output)
   radar.radar_state = log.RadarState.new_message()
   radar.radar_state_valid = False

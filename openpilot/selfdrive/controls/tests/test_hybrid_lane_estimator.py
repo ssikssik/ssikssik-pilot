@@ -323,8 +323,8 @@ def test_city_pre_lane_and_last_lane_arming_use_hybrid_sensor_position(monkeypat
   now = [10.0]
   monkeypatch.setattr('openpilot.selfdrive.controls.lib.desire_helper.time.monotonic', lambda: now[0])
 
-  def make_helper():
-    h = DesireHelper(has_rear_bsm=True)
+  def make_helper(*, ev4=False):
+    h = DesireHelper(has_rear_bsm=True, fingerprint="KIA_EV4" if ev4 else "")
     h._update_params_periodic = lambda: None
     h._check_desire_state = lambda *args: None
     h.atcPreLaneChange = True
@@ -332,8 +332,8 @@ def test_city_pre_lane_and_last_lane_arming_use_hybrid_sensor_position(monkeypat
     h.atcPreLaneChangeDistance = 2000
     return h
 
-  def run_city(mapped_count, left_edge, right_edge, left_line, right_line):
-    h = make_helper()
+  def run_city(mapped_count, left_edge, right_edge, left_line, right_line, *, ev4=False, outer=1.0, direct=False, probs=None):
+    h = make_helper(ev4=ev4)
     cs = car.CarState.new_message(
         canValid=True, gearShifter='drive', vEgo=15.0,
         tbtRearInputsAvailable=True, tbtRightRearBlocked=False,
@@ -343,10 +343,10 @@ def test_city_pre_lane_and_last_lane_arming_use_hybrid_sensor_position(monkeypat
     md = log.ModelDataV2.new_message()
     md.laneLines = [{'x': list(range(33)), 'y': [y] * 33} for y in (-5.4, -1.8, 1.8, 5.4)]
     md.roadEdges = [{'x': list(range(33)), 'y': [y] * 33} for y in (left_edge, right_edge)]
-    md.laneLineProbs = [1.0] * 4
+    md.laneLineProbs = probs or [1.0, 1.0, 0.911, outer]
     md.meta.desireState = [0.0] * 8
     radar = log.RadarState.new_message()
-    nav = NS(atcType='turn right prepare', xTurnInfo=2, xDistToTurn=250.0,
+    nav = NS(atcType='atc right' if direct else 'turn right prepare', xTurnInfo=2, xDistToTurn=250.0,
              carrotCmdIndex=0, carrotCmd='', carrotArg='')
     for _ in range(35):
       now[0] += 0.05
@@ -360,6 +360,17 @@ def test_city_pre_lane_and_last_lane_arming_use_hybrid_sensor_position(monkeypat
   started, h_ok = run_city(3, -1.8, 8.8, 21, 15)
   assert started and h_ok.city_pre_lane_start == 1
   assert h_ok.lane_position.source == 'sensor' and h_ok.lane_position.confidence >= 0.75
+
+  # The dashed divider can border a parking strip. A plausible width and lane
+  # count alone do not establish a continuous outer boundary.
+  assert not run_city(3, -1.8, 8.8, 21, 10, ev4=True, outer=0.035)[0]
+  assert run_city(3, -1.8, 8.8, 21, 10, ev4=True)[0]
+  assert run_city(3, -1.8, 8.8, 21, 10, outer=0.035)[0]
+
+  # Direct city guidance can survive a crossing where all modeled lines vanish.
+  weak = [0.01, 0.09, 0.315, 0.075]
+  assert run_city(3, -1.8, 8.8, 21, 10, ev4=True, direct=True, probs=[.1, .75, .315, .075])[0]
+  assert not run_city(3, -1.8, 8.8, 21, 10, ev4=True, direct=True, probs=weak)[0]
 
   # Unanchored vision roadEdges only (mapped=0, dashed both sides, conf=0.65 < 0.75) -> stays off on city streets.
   started_unanchored, h_un = run_city(0, -5.2, 5.2, 10, 15)

@@ -594,7 +594,7 @@ def test_ev4_receding_249_requires_active_display():
   assert not h._auto_overtake_left_safe(car, _model(), radar)
 
 
-@pytest.mark.parametrize("direction,mask", [("pass", 1), ("return", 2)])
+@pytest.mark.parametrize("direction,mask", [("pass", 1), ("return", 2), ("keep", 2)])
 @pytest.mark.parametrize("case", ["clear", "opposite", "saturated", "near", "lost", "bsd"])
 def test_hda_off_object_observation(direction, mask, case):
   h, car, radar = _queue(direction)
@@ -611,6 +611,26 @@ def test_hda_off_object_observation(direction, mask, case):
       assert h.lane_change_state != State.laneChangeStarting
   if case == "clear":
     assert h.lane_change_state == State.laneChangeStarting
+
+
+@pytest.mark.parametrize("mask", [0, 1, 4, 6])
+def test_keep_right_requires_continuous_right_rear_evidence(mask):
+  h, car, radar = _helper(), _car(lane=1), _radar()
+  h.keepRightLaneTime = 15
+  h.keep_right_lane1_timer = 15.
+  h.keep_right_clear_timer = 3.
+  car.rightRearLongDist = 0.
+  car.ev4RearDisplayActive = False
+  car.ev4RearObjectClear = mask
+  for _ in range(30):
+    _step(h, car, radar)
+    assert h.lane_change_state == State.off and not h.keep_right_in_progress
+  assert h.keep_right_clear_timer == 0.
+  car.ev4RearObjectClear = 2
+  car.tbtRearInputsAvailable = False
+  assert not h._auto_overtake_return_right_safe(car, _model(), radar)
+  car.tbtRearInputsAvailable = True
+  assert h._auto_overtake_return_right_safe(car, _model(), radar)
 
 
 def test_object_observation_interruption_restarts_pass_wait():
@@ -652,3 +672,90 @@ def test_ev4_startup_observation_is_independent_of_control():
     _step(h, car, radar)
     assert h.lane_change_state == State.preLaneChange
     assert h.ev4_pass_diagnostic == 6
+
+
+def test_city_crossing_rearms_only_the_side_with_a_stable_divider():
+  h, model = _helper(), _model()
+  model.laneLineProbs = [.075, .315, .09, .01]
+  for i in range(4):
+    h._observe_city_boundaries(model, 10. + i * .05, True)
+  assert h.city_recovery == [4, 4]
+  model.laneLineProbs = [.9, .52, .1, .8]
+  h._observe_city_boundaries(model, 10.20, True)
+  assert h.city_recovery == [3, 4]
+  model.laneLineProbs[1] = .45
+  model.laneLineProbs[2] = .5
+  h._observe_city_boundaries(model, 10.25, True)
+  assert h.city_recovery == [4, 3]
+  for i in range(4):
+    h._observe_city_boundaries(model, 10.40 + i * .05, True)
+    assert h.city_recovery == [4, 3 - i]
+
+
+def test_inferred_city_boundary_history_requires_consecutive_valid_pairs():
+  h, model = _helper(), _model()
+  model.laneLineProbs = [.5, .9, .911, .035]
+  for i in range(4):
+    h._observe_city_boundaries(model, 10. + i * .05, True)
+  assert h.city_boundary_frames == [4, 0]
+  model.laneLineProbs = [.5] * 4
+  h._observe_city_boundaries(model, 10.26, True)
+  assert h.city_boundary_frames == [1, 1]
+  model.laneLineProbs[2] = float("nan")
+  h._observe_city_boundaries(model, 10.31, True)
+  assert h.city_boundary_frames == [2, 0]
+  h._observe_city_boundaries(model, 10.26, True)
+  assert h.city_boundary_frames == [1, 0]
+  h._observe_city_boundaries(model, 10.31, False)
+  assert h.city_boundary_frames == [0, 0]
+  model.laneLineProbs = [.99] * 3
+  h._observe_city_boundaries(model, 10.36, True)
+  assert h.city_boundary_frames == [0, 0]
+
+
+@pytest.mark.parametrize("kind", ["return", "keep"])
+def test_ev4_confirmed_far_right_lead_rechecks_queued_automatic_moves(kind):
+  h, car, radar = _queue(kind)
+  car.vEgo = 105.6 / 3.6
+  lead = SimpleNamespace(radar=True, status=True, radarTrackId=34, dRel=137.1, yRel=8.35, vRel=-18.5 / 3.6, dPath=-2.97)
+  radar.ev4ReturnLead = lead
+  assert not h._auto_overtake_return_right_safe(car, _model(), radar)
+  _step(h, car, radar)
+  assert h.lane_change_state == State.off
+  assert not h.auto_overtake_direction and not h.keep_right_lane_change
+
+
+@pytest.mark.parametrize("changes", [{"vRel": -1.1}, {"vRel": 1.}, {"status": False}, {"radar": False},
+                                    {"radarTrackId": -1}, {"dPath": 3.}, {"dRel": 181.}, {"vRel": float("nan")}])
+def test_ev4_return_observation_never_grants_or_spuriously_blocks(changes):
+  h, car, radar = _helper(), _car(lane=1), _radar()
+  radar.ev4ReturnLead = SimpleNamespace(**dict({"status": True, "radar": True, "radarTrackId": 34, "dRel": 137., "vRel": -6., "dPath": -3.}, **changes))
+  assert h._auto_overtake_return_right_safe(car, _model(), radar)
+  car.rightBlindspot = True
+  assert not h._auto_overtake_return_right_safe(car, _model(), radar)
+
+
+def test_ev4_sample_keeps_lamp_sources_settings_and_right_candidate_separate():
+  from openpilot.cereal import car
+
+  class Inputs(dict):
+    logMonoTime = {"carState": 123, "radarState": 125}
+
+  h = _helper()
+  cs = car.CarState.new_message(vEgo=29., canValid=True, tbtRearInputsAvailable=True, ev4RearObjectClear=2)
+  cs.blinkerLever, cs.ev4RearDiagnostic, cs.ev4RearObservationMonoTime = 1, 4, 80
+  ctrl = car.CarControl.new_message(rightBlinker=True)
+  radar = log.RadarState.new_message()
+  radar.ev4ReturnLead = {"status": True, "radar": True, "radarTrackId": 34, "dRel": 137., "vRel": -5.2, "dPath": -3.}
+  sm = Inputs(carState=cs, carControl=ctrl, radarState=radar)
+  meta = log.ModelDataV2.new_message().meta
+  h.publish_ev4_lane_decision(meta, sm, 2_000_000_000, True)
+  d = meta.ev4LaneDecision
+  assert d.sampleMonoTime == 2_000_000_000 and d.carStateMonoTime == 123 and d.radarStateMonoTime == 125
+  assert d.commandedLamps == 2 and d.driverBlinker == d.remoteLane == 0 and d.rearObjectClear == 2
+  assert (d.blinkerLever, d.rearDisplayActive, d.rearDiagnostic, d.rearObservationMonoTime) == (1, False, 4, 80)
+  assert d.wouldRepass and d.leadId == -1 and d.returnLeadId == 34 and d.inputValid and d.cooldownSec == 5
+  h.ev4_lane_checks = False
+  other = log.ModelDataV2.new_message().meta
+  h.publish_ev4_lane_decision(other, sm, 2_000_000_000, True)
+  assert not other._has("ev4LaneDecision")

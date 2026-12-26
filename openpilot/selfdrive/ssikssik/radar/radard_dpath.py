@@ -12,8 +12,10 @@ from openpilot.common.realtime import Priority, config_realtime_process
 from openpilot.common.runtime_diagnostics import RuntimeDiagnostics
 from openpilot.selfdrive.ssikssik.radar_motion.native import BACKEND as MOTION_BACKEND
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.time_helpers import boottime_ns
 from opendbc.car.hyundai.values import CAR, HyundaiExtFlags
 from openpilot.selfdrive.ssikssik.radar import effective_radar_track_mode
+from openpilot.selfdrive.ssikssik.radar.ev4_return import ReturnTracker
 from openpilot.selfdrive.ssikssik.radar_motion.coordinates import device_yaw_to_radar
 from openpilot.selfdrive.ssikssik.radar_motion.timing import front_radar_distance_delay_s
 from openpilot.selfdrive.ssikssik.radar_motion import (
@@ -110,6 +112,7 @@ class DPathRadarD:
       params.get_int("EnableRadarTracks"),
     )
     prefer_corner = corner_radar_enabled(CP, params.get_int("EnableCornerRadar"))
+    self.return_tracker = ReturnTracker() if CP.carFingerprint == CAR.KIA_EV4 else None
     self.ev4_corner = prefer_corner and CP.carFingerprint == CAR.KIA_EV4 and bool(CP.extFlags & HyundaiExtFlags.CORNER_RADAR_OBJECTS_235)
     self.controller = DPathRadarController(
       prefer_corner_radar=prefer_corner,
@@ -161,6 +164,14 @@ class DPathRadarD:
     self.radar_state.leadCutInRisk = output.lead_cutin_risk or empty_lead()
     self.radar_state.leadsLeft2 = output.leads_left2
     self.radar_state.leadsRight2 = output.leads_right2
+    if self.return_tracker is not None:
+      err = rr.errors
+      valid = self.radar_state_valid and sm["carState"].canValid and not (
+        err.canError or err.wrongConfig or err.radarFault or err.radarUnavailableTemporary)
+      lead = self.return_tracker.update(boottime_ns(), sm.logMonoTime["liveTracks"], sm.logMonoTime["modelV2"],
+                                        sm.logMonoTime["carState"], valid, sm["carState"].vEgo, sm["modelV2"], rr.points)
+      if lead is not None:
+        self.radar_state.ev4ReturnLead = lead
 
   def publish(self, pm: messaging.PubMaster) -> None:
     radar_msg = messaging.new_message("radarState")

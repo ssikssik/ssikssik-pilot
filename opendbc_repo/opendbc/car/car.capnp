@@ -372,6 +372,8 @@ struct CarState {
   # Observation only, never a gap mask. HDA-off left pass, 0 unavailable, 1 stale,
   # 2 ECAN corner, 3 OEM BSD, 4 tracking/occupancy, 5 waiting for alignment only, 6 aligned clear.
   ev4RearDiagnostic @179 :UInt8;
+  # Oldest of the fresh EV4 HDA-off object list, corner and BSD samples. Diagnostic only, 0 unavailable.
+  ev4RearObservationMonoTime @180 :UInt64;
 
   struct StockHudLanes {
     receivedMonoTime @0 :UInt64;

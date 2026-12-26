@@ -753,6 +753,8 @@ struct RadarState @0x9a185389d6fdd05f {
   leadsCutIn @21 : List(LeadData);
   leadCutInRisk @22 : LeadData;
   closingMerge @23 :Bool;
+  # Confirmed right-lane front radar track, for EV4 automatic return veto only.
+  ev4ReturnLead @24 :LeadData;
 
   struct LeadData {
     dRel @0 :Float32;
@@ -1245,6 +1247,42 @@ struct ModelDataV2 {
     # 3 gap blocked, 4 timing, 5 candidate if aligned, 6 actual policy candidate.
     ev4PassDiagnostic @46 :UInt8;
     keepRightLaneChange @45 :Bool; # Display only: timed lane 1 to lane 2 return, latched at steering start.
+    ev4LaneDecision @47 :Ev4LaneDecision; # Optional diagnostic snapshot. Never used for admission.
+
+    struct Ev4LaneDecision {
+      carStateMonoTime @0 :UInt64;
+      radarStateMonoTime @1 :UInt64;
+      sampleMonoTime @2 :UInt64;
+      inputValid @3 :Bool;
+      rearInputsAvailable @4 :Bool;
+      rearObjectClear @5 :UInt8;
+      driverBlinker @6 :UInt8; # Effective input, not proof of a physical stalk press.
+      commandedLamps @7 :UInt8;
+      remoteLane @8 :UInt8;
+      leadId @9 :Int32 = -1;
+      returnLeadId @10 :Int32 = -1;
+      wouldRepass @11 :Bool; # Observed projection alone, even when no move was requested.
+      crossed @12 :Bool;
+      cancelReason @13 :UInt8; # 0 none, 1 risk, 2 countersteer, 3 ATC, 4 lateral off, 5 timeout.
+      passEnabled @14 :Bool;
+      returnEnabled @15 :Bool;
+      minSpeedKph @16 :UInt8;
+      dropPercent @17 :UInt8;
+      maxDropPercent @18 :UInt8; # Configured value, before the EV4 cap.
+      fastDiffKph @19 :UInt8;
+      slowTimeSec @20 :UInt8;
+      cooldownSec @21 :UInt8;
+      keepRightSec @22 :UInt8;
+      cooldownRemainingSec @23 :Float32;
+      returnPending @24 :Bool;
+      cityNoLineFrames @25 :UInt8;
+      cityRecoveryMask @26 :UInt8; # Waiting for the divider after a crossing, left=1, right=2.
+      # Copy the actual samples. A separate carState in a qlog or live observer may be newer.
+      blinkerLever @27 :UInt8;
+      rearDisplayActive @28 :Bool;
+      rearDiagnostic @29 :UInt8;
+      rearObservationMonoTime @30 :UInt64;
+    }
 
 
     deprecated :group {
