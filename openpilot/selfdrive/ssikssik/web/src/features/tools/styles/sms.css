@@ -47,7 +47,7 @@
 .sms-inbox > small { margin-top: 14px; }
 .sms-inbox button:disabled { opacity: .55; }
 .sms-inbox nav:not([hidden]) { flex-wrap: wrap; }
-.sms-inbox nav .sms-relay { flex: 1 0 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
+.sms-inbox nav .sms-relay, .sms-inbox nav .sms-sim { flex: 1 0 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
 .sms-inbox nav form { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .sms-inbox nav form .btn { padding: 8px; white-space: normal; height: auto; }
 .sms-inbox nav form button:last-child { grid-column: 1 / -1; color: var(--md-error); }

@@ -1,5 +1,6 @@
-"""Offroad SMS. Only fixed AT commands and server-encoded SMS-SUBMIT data reach the modem."""
+"""Offroad SMS controls and independent automatic delivery. Only fixed AT commands and server-encoded SMS-SUBMIT data reach the modem."""
 import asyncio
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -21,6 +22,14 @@ HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 def parked():
   try:
     return (PARAMS / "IsOffroad").read_bytes() == b"1" and (PARAMS / "IsOnroad").read_bytes() == b"0"
+  except OSError:
+    return False
+
+
+def relay_allowed():
+  # Manual handlers always use parked(). Only the saved rule runs onroad.
+  try:
+    return ((PARAMS / "IsOffroad").read_bytes(), (PARAMS / "IsOnroad").read_bytes()) in ((b"1", b"0"), (b"0", b"1"))
   except OSError:
     return False
 
@@ -81,7 +90,8 @@ def received(lines):
         yield body
 
 
-def snapshot(at):
+def snapshot(at, allowed=None):
+  allowed = allowed or parked
   if "+CMGF: 0" not in at("AT+CMGF?"):
     raise OSError
   original, count = storage(at)
@@ -89,7 +99,7 @@ def snapshot(at):
   changed = False
   try:
     for name in (original, "SM" if original == "ME" else "ME"):
-      if not parked():
+      if not allowed():
         raise PermissionError
       if name != original:
         changed = True
@@ -130,7 +140,8 @@ def encode(number, text):
 _recent = {}
 
 
-def submit(fd, pdu, reserve=None):
+def submit(fd, pdu, reserve=None, allowed=None):
+  allowed = allowed or parked
   if "+CMGF: 0" not in command(fd, "AT+CMGF?"):
     raise OSError
   # Protected by the modem lock, including the interval after an ambiguous network timeout.
@@ -143,11 +154,11 @@ def submit(fd, pdu, reserve=None):
     raise Duplicate
   try:
     exchange(fd, f"AT+CMGS={len(pdu) // 2 - 1}\r".encode(), 5, prompt=True)
-    if not parked():
+    if not allowed():
       raise PermissionError
     if reserve is not None:
       reserve()
-      if not parked():
+      if not allowed():
         raise PermissionError
     _recent[key] = time.monotonic()
     try:
@@ -169,20 +180,91 @@ def submit(fd, pdu, reserve=None):
   return {}
 
 
-def operate(pdu, reserve=None):
+@contextmanager
+def modem(allowed, notifications=None):
   with LOCK.open("rb") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    if not parked():
+    if not allowed():
       raise PermissionError
     fd = os.open(PORT, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
       if select.select([fd], [], [], 0)[0]:
-        raise BlockingIOError
-      if pdu is not None:
-        return submit(fd, pdu, reserve)
-      return {"pdus": snapshot(lambda cmd: command(fd, cmd))}
+        if notifications is None:
+          raise BlockingIOError
+        # A pending arrival indication must not leave the watcher permanently busy.
+        pending = os.read(fd, 4096)
+        if not pending.endswith(b"\n"):
+          raise BlockingIOError
+        for line in pending.splitlines():
+          if line.startswith(b"+CMTI:"):
+            notifications.append(line)
+          elif line and not line.startswith((b"+CREG:", b"+CGREG:", b"+CEREG:")):
+            raise BlockingIOError
+      yield fd
     finally:
       os.close(fd)
+
+
+def operate(pdu, reserve=None, *, allowed=None):
+  allowed = allowed or parked
+  with modem(allowed) as fd:
+    if pdu is not None:
+      return submit(fd, pdu, reserve, allowed)
+    return {"pdus": snapshot(lambda cmd: command(fd, cmd), allowed)}
+
+
+def subscriber(lines):
+  for line in lines:
+    match = re.fullmatch(r'\+CNUM:\s*(?:"[^"]*"|[^,"]*)?,\s*"(\+?[0-9]{3,15})"\s*,\s*([0-9]{1,3})(?:,.*)?', line)
+    if match and match[1].strip("+0"):
+      number = match[1]
+      return "+" + number if match[2] == "145" and not number.startswith("+") else number
+  return ""
+
+
+def sim_number():
+  with modem(parked) as fd:
+    try:
+      number = subscriber(command(fd, "AT+CNUM"))
+    except Rejected:
+      number = ""
+  return {"number": number}
+
+
+def indicator():
+  queued = []
+  with modem(relay_allowed, queued) as fd:
+    lines = command(fd, "AT+CPMS?")
+  # Keep all three counts: read storage can be SM while arrivals go to ME.
+  signature = next((line for line in lines if line.startswith("+CPMS:")), None)
+  if not signature:
+    raise OSError
+  return signature, bool(queued) or any(line.startswith("+CMTI:") for line in lines)
+
+
+class RelayWatcher:
+  def __init__(self):
+    self.previous = None
+    self.rescan = 0.0
+
+  def tick(self):
+    if not sms_forward.STATE.exists() or not relay_allowed():
+      self.previous = None
+      return 1
+    signature, notified = indicator()
+    if not notified and signature == self.previous and time.monotonic() < self.rescan:
+      return 1
+
+    def automatic(pdu, reserve=None):
+      return operate(pdu, reserve, allowed=relay_allowed)
+
+    # Do not acknowledge a change until a complete scan. Retry a busy modem.
+    self.previous = None
+    if sms_forward.poll(automatic, relay_allowed):
+      return 5
+    self.previous = signature
+    self.rescan = time.monotonic() + 15
+    return 1
 
 
 async def handle(request):
@@ -214,7 +296,9 @@ async def handle(request):
     except (ValueError, RecursionError):
       return reply(400)
   try:
-    if configure:
+    if request.path == "/api/sms/number":
+      result = await asyncio.to_thread(sim_number)
+    elif configure:
       result = await asyncio.to_thread(sms_forward.configure, data["sender"], data["number"], operate, parked)
     else:
       result = await asyncio.to_thread(operate, pdu)
@@ -233,16 +317,15 @@ async def handle(request):
 
 async def forward_context(app):
   async def worker():
-    delay = 10
+    watcher = RelayWatcher()
     while True:
-      await asyncio.sleep(delay)
-      delay = 60
       try:
-        if await asyncio.to_thread(sms_forward.poll, operate, parked):
-          delay = 6
+        delay = await asyncio.to_thread(watcher.tick)
+      except BlockingIOError:
+        delay = 0.25
       except (OSError, ValueError, IndexError, KeyError, TypeError):
-        # No raw modem replies, numbers or content in logs. Recheck on the next cycle.
-        pass
+        delay = 2
+      await asyncio.sleep(delay)
 
   task = asyncio.create_task(worker())
   try:
@@ -254,6 +337,7 @@ async def forward_context(app):
 
 def register(app):
   app.cleanup_ctx.append(forward_context)
+  app.router.add_post("/api/sms/number", handle)
   app.router.add_post("/api/sms/forward", handle)
   app.router.add_post("/api/sms/status", handle)
   app.router.add_post("/api/sms/inbox", handle)

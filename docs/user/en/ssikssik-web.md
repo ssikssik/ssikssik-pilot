@@ -186,11 +186,14 @@ Choose **New message** or **Reply** and confirm the number and text. Each send i
 
 Anyone with web access can read SMS including verification codes and send messages without a separate sign-in. Restrict access to trusted devices. Closing the dialog or hiding the page clears its contents.
 
+Select **Show SIM phone number** to display your line number for 15 seconds. Tap again to hide it immediately. If the SIM has no number or the modem does not support the query, the screen shows that the number is unavailable. The lookup does not save the number in settings.
+
 #### Forward data alerts
 
 Open **SMS messages → Forward data alerts**. Check the sender number shown in the carrier message (initial value 114), enter a Korean mobile number starting with 010 and choose **Save and enable**. Forwarding starts disabled. Saving or changing a rule excludes existing messages. **Turn off forwarding** clears the numbers and processing history.
 
-- With the device powered and ignition off, the server checks the inbox about once a minute even when the web page is closed. Messages received on the road must still be on the SIM or modem at the next check. Polling may mark other messages as read.
+- While the device is powered, automatic forwarding continues on the road and with the web page closed. It checks storage counts about once a second, processing changes immediately and rescanning about every 15 seconds even if counts stay constant. A busy modem or poor service can delay forwarding. Polling may mark other messages as read.
+- Inbox access, SIM number lookup, manual sending and rule changes still require ignition off.
 - Matching uses the specified sender and Korean keywords for usage, remaining data or depletion, excluding verification and payment terms. Keyword matching can miss or misclassify notices. MMS, incomplete messages and concatenations over ten parts are excluded.
 - Original text is forwarded unchanged. Long alerts can incur multiple SMS charges. Settings show the last four digits and the latest submission status. Uncertain submissions are never automatically retried. Anyone with web access can change the destination.
 
