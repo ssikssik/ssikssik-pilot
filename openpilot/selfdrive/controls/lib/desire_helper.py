@@ -331,6 +331,7 @@ class DesireHelper:
     self.ev4_auto_lane_hold = 0.0
     self.ev4_traffic = EV4OvertakeTraffic()
     self.overtake_start_lane = (0, 0)
+    self.ev4_pass_interrupted = False
     self.auto_overtake_fast_track_id = -1
     self.auto_overtake_fast_triggered = False
     self.auto_overtake_cooldown = 0.0
@@ -1285,6 +1286,13 @@ class DesireHelper:
       self.auto_overtake_return_wait_timer = 0.
     if traffic.cancel_side and (driver_request or self.ev4_auto_lane_hold == 0.):
       traffic.record_cancellation(BLINKER_NONE)
+    lost_input = not inputs_valid or not cs.canValid or radar is None
+    if lost_input:
+      # Keep an executing maneuver and its cooldown, never a future return across an input gap.
+      self.auto_overtake_return_pending = False
+      self.auto_overtake_return_wait_timer = self.auto_overtake_return_clear_timer = 0.
+      if executing and left:
+        self.ev4_pass_interrupted = True
     if executing:
       return
 
@@ -1297,7 +1305,7 @@ class DesireHelper:
         self.keep_right_cooldown = 0.
       self.ev4_auto_lane_hold = 0.
       traffic.record_cancellation(BLINKER_NONE)
-    if not inputs_valid or not cs.canValid or radar is None or not getattr(getattr(cs, "cruiseState", None), "enabled", False) or driver_active:
+    if lost_input or not getattr(getattr(cs, "cruiseState", None), "enabled", False) or driver_active:
       self.ev4_auto_lane_hold = max(self.ev4_auto_lane_hold, DT_MDL)
     if self.ev4_auto_lane_hold > 0. and (left or right):
       # A queued pulse must not survive as an unowned lane request or re-arm a cancelled return.
@@ -2502,6 +2510,7 @@ class DesireHelper:
 
     prev_lane_change_state = self.lane_change_state
     overtake_completed = False
+    second_lane_right_admitted = False
     lever_decided_turn = False
 
     # per-side compute (좌/우 모두)
@@ -3378,6 +3387,7 @@ class DesireHelper:
               if can_start:
                 if self.second_lane_queued:
                   origin, count = self.second_lane_origin
+                  second_lane_right_admitted = origin == 1
                   self.second_lane_expected = (origin - 1 if origin > 2 else 2, count)
                   self.second_lane_origin = self.second_lane_clear = None
                   self.second_lane_queued = False
@@ -3395,6 +3405,7 @@ class DesireHelper:
                   self.ssikssik_lane_change_count = 0
                 if self.auto_overtake_in_progress:
                   self.overtake_start_lane = self._navi_lane_position(carstate)
+                  self.ev4_pass_interrupted = False
                   self.auto_overtake_fast_track_id = -1
                 # Publish ownership on the same model frame as the start so a lamp echo cannot request another change.
                 if self.kick_model and not driver_enabled and not (carstate.leftBlinker or carstate.rightBlinker):
@@ -3428,7 +3439,7 @@ class DesireHelper:
                 start_lane, start_count = self.overtake_start_lane
                 lane, count = self._navi_lane_position(carstate)
                 moved_left = count == start_count and lane > 0 and lane == start_lane - 1
-                overtake_completed = (crossed or moved_left) and not carstate.steeringPressed
+                overtake_completed = (crossed or moved_left) and not carstate.steeringPressed and not self.ev4_pass_interrupted
               self.lane_estimator.notify_lane_change_completed("left")
             elif finished_dir == LaneChangeDirection.right:
               self.lane_estimator.notify_lane_change_completed("right")
@@ -3568,7 +3579,7 @@ class DesireHelper:
           self.auto_overtake_direction = LaneChangeDirection.left
         elif self.auto_overtake_return_in_progress and self.lane_change_direction == LaneChangeDirection.right:
           self.auto_overtake_direction = LaneChangeDirection.right
-        elif self.keep_right_in_progress and self.lane_change_direction == LaneChangeDirection.right:
+        elif (self.keep_right_in_progress or second_lane_right_admitted) and self.lane_change_direction == LaneChangeDirection.right:
           self.keep_right_lane_change = True
       self.atc_lane_change = bool(
         not assistant_direction and not self._auto_app_direction and self.ssikssik_lane_change_count == 0 and

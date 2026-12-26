@@ -146,6 +146,41 @@ def test_ev4_rechecks_speed_drop_only_before_starting_a_pass(direction):
     assert h.lane_change_direction == log.LaneChangeDirection.right
 
 
+@pytest.mark.parametrize("loss", ["invalid", "can", "missing"])
+def test_ev4_pending_return_does_not_survive_a_missing_input(loss):
+  h, car, radar = _helper(), _car(lane=1), _radar()
+  h.auto_overtake_return_pending = True
+  h.auto_overtake_return_wait_timer = 13.65
+  h.auto_overtake_return_clear_timer = 2.95
+  car.canValid = loss != "can"
+  _step(h, car, None if loss == "missing" else radar, valid=loss != "invalid")
+  assert not h.auto_overtake_return_pending
+  assert h.auto_overtake_return_wait_timer == h.auto_overtake_return_clear_timer == 0.
+  car.canValid = True
+  radar.leadOne.status = False
+  for _ in range(140):
+    _step(h, car, radar)
+    assert not h.auto_overtake_return_in_progress and h.lane_change_state == State.off
+
+
+@pytest.mark.parametrize("loss", ["starting", "finishing", "none"])
+def test_ev4_interrupted_pass_finishes_with_cooldown_but_cannot_arm_return(loss):
+  h, car, radar = _queue("pass")
+  # A prior interruption must not disqualify a newly admitted, fully observed pass.
+  h.ev4_pass_interrupted = True
+  _step(h, car, radar)
+  assert h.lane_change_state == State.laneChangeStarting and not h.ev4_pass_interrupted
+  _step(h, car, radar, valid=loss != "starting")
+  assert h.lane_change_state == State.laneChangeStarting
+  h.lane_change_state = State.laneChangeFinishing
+  h.lane_change_ll_prob = .995
+  car.vehicleNaviCurrentLane = 1
+  _step(h, car, radar, valid=loss != "finishing")
+  assert h.lane_change_state not in (State.laneChangeStarting, State.laneChangeFinishing)
+  assert h.auto_overtake_cooldown == h.autoOvertakeCooldown
+  assert h.auto_overtake_return_pending == (loss == "none")
+
+
 def test_ev4_drop_after_pass_started_does_not_interrupt_active_change():
   h, car, radar = _queue("pass")
   _step(h, car, radar)
