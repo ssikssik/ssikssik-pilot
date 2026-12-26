@@ -1,5 +1,6 @@
 """EV4 자동추월과 복귀를 관찰합니다. 인수 없이 실행하면 실시간으로, 로그 경로를 주면 기록에서 상태 변화를 읽습니다."""
 import argparse
+import sys
 
 REAR = ("후방 진단 없음", "수신 대기 또는 불완전", "왼쪽 0x36A 감지", "왼쪽 순정 BSD 감지",
         "물체 추적 또는 빈 공간 확인 중", "최초 교차 감지 대기", "왼쪽 후방 조건 충족")
@@ -64,17 +65,25 @@ def recorded(path):
 
   with open(path, "rb") as fd, zstandard.ZstdDecompressor().stream_reader(fd) as stream:
     data = stream.read()
+  if not data:
+    raise EOFError("읽을 수 있는 메시지가 없습니다")
   start = stamp = car = None
+  open_segment = False
   for event in log.Event.read_multiple_bytes(data):
     t = event.logMonoTime
     if start is None:
       start = t
-    if event.which() == "carState":
+    if event.which() == "sentinel":
+      # A short zstd stream may end exactly between two complete Cap'n Proto events.
+      open_segment = event.sentinel.type in ("startOfRoute", "startOfSegment")
+    elif event.which() == "carState":
       stamp, car = t, event.carState if event.valid else None
     elif event.which() == "modelV2":
       meta = event.modelV2.meta
       latest = car if stamp is not None and 0 <= t - stamp <= 200_000_000 else None
       yield (t - start) * 1e-9, describe(latest, meta) if event.valid else "유효한 동시 입력 대기"
+  if open_segment:
+    raise EOFError("시작 표시는 있지만 구간 종료 표시가 없습니다")
 
 
 def live():
@@ -95,26 +104,50 @@ def transition_key(message):
   return tuple(part if not part.startswith("후방 신호 경과 ") else "후방 신호 시간 있음" for part in message.split(" | "))
 
 
+def print_changes(rows):
+  previous = None
+  for elapsed, message in rows:
+    key = transition_key(message)
+    if previous != key:
+      print(f"+{elapsed:8.2f}s  {message}", flush=True)
+      previous = key
+  if previous is None:
+    print("모델 기록 없음")
+
+
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("logs", nargs="*", help="rlog.zst 또는 qlog.zst")
   paths = parser.parse_args().logs
   print("EV4 추월·복귀 진단 | 실제 시작은 차로 변경 상태와 출처를 함께 확인하세요.")
-  for path in paths or [None]:
-    if path:
-      print(path)
-    previous = None
-    for elapsed, message in (recorded(path) if path else live()):
-      key = transition_key(message)
-      if previous != key:
-        print(f"+{elapsed:8.2f}s  {message}", flush=True)
-        previous = key
-    if previous is None:
-      print("모델 기록 없음")
+  if not paths:
+    print_changes(live())
+    return 0
+
+  import capnp
+  import zstandard
+
+  failed = False
+  for path in paths:
+    print(path, flush=True)
+    try:
+      print_changes(recorded(path))
+    except BrokenPipeError:
+      raise
+    except (EOFError, OSError, capnp.KjException, zstandard.ZstdError) as exc:
+      failed = True
+      if isinstance(exc, capnp.KjException):
+        reason = "메시지가 잘렸거나 손상됐습니다"
+      elif isinstance(exc, zstandard.ZstdError):
+        reason = "압축 데이터를 읽을 수 없습니다"
+      else:
+        reason = str(exc)
+      print(f"경고 | {path} | {reason} | 이 파일의 결과가 불완전할 수 있습니다.", file=sys.stderr)
+  return int(failed)
 
 
 if __name__ == "__main__":
   try:
-    main()
+    sys.exit(main())
   except KeyboardInterrupt:
     pass
