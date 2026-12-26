@@ -1,6 +1,8 @@
 """EV4 자동추월과 복귀를 관찰합니다. 인수 없이 실행하면 실시간으로, 로그 경로를 주면 기록에서 상태 변화를 읽습니다."""
 import argparse
 import sys
+from bisect import bisect_right
+from operator import itemgetter
 
 REAR = ("후방 진단 없음", "수신 대기 또는 불완전", "왼쪽 0x36A 감지", "왼쪽 순정 BSD 감지",
         "물체 추적 또는 빈 공간 확인 중", "최초 교차 감지 대기", "왼쪽 후방 조건 충족")
@@ -9,29 +11,40 @@ PASS = ("추월 진단 없음", "추월 평가 대기 또는 제한", "앞차 �
 CANCEL = ("", "주변 위험", "반대 조향", "내비 취소", "횡제어 해제", "시간 초과")
 
 
-def describe(car, meta):
-  d = meta.ev4LaneDecision if meta._has("ev4LaneDecision") else None
-  # A conflated live carState can be newer than the input the model used.
-  if d is None and car is None:
-    return "유효한 동시 입력 대기"
-  rear = int(d.rearDiagnostic if d is not None else car.ev4RearDiagnostic)
-  display = d.rearDisplayActive if d is not None else car.ev4RearDisplayActive
+def diagnostic_label(car, meta, decision):
   passing = int(meta.ev4PassDiagnostic)
-  if not 0 <= rear < len(REAR) or not 0 <= passing < len(PASS):
+  if not 0 <= passing < len(PASS):
+    return "알 수 없는 진단 코드"
+  if decision is None and car is None:
+    return f"후방 상태 미확인 | {PASS[passing]}"
+  rear = int(decision.rearDiagnostic if decision is not None else car.ev4RearDiagnostic)
+  display = decision.rearDisplayActive if decision is not None else car.ev4RearDisplayActive
+  if not 0 <= rear < len(REAR):
     return "알 수 없는 진단 코드"
   source = "순정 후방 표시 활성" if display else REAR[rear]
-  label = f"{source} | {PASS[passing]}" if passing or rear else "진단 기록 없음"
-  if d is None:
+  return f"{source} | {PASS[passing]}" if passing or rear or display else "진단 기록 없음"
+
+
+def describe(car, meta):
+  d = meta.ev4LaneDecision if meta._has("ev4LaneDecision") else None
+  label = diagnostic_label(car, meta, d)
+  # Older logs already stored the maneuver and origin on modelV2. Neither
+  # needs a contemporaneous carState or the newer detailed input snapshot.
+  if d is None and not meta.laneChangeState.raw:
     return label
   parts = [label, f"상태 {meta.laneChangeState} {meta.laneChangeDirection}"]
-  if not d.inputValid:
+  if d is not None and not d.inputValid:
     parts.append("입력 유효성 미충족")
-  if meta.autoOvertakeDirection.raw:
+  if meta.autoOvertakeDirection.raw in (1, 2):
     parts.append("자동추월" if meta.autoOvertakeDirection.raw == 1 else "자동복귀")
   elif meta.keepRightLaneChange:
     parts.append("우측 유지")
   elif meta.atcLaneChange:
     parts.append("내비 변경")
+  elif meta.laneChangeState.raw in (2, 3):
+    parts.append("출처 미확정")
+  if d is None:
+    return " | ".join(parts)
   if d.crossed:
     parts.append("차선 통과 감지")
   if d.cancelReason:
@@ -59,7 +72,14 @@ def describe(car, meta):
   return " | ".join(parts)
 
 
+def legacy_sample_time(t, model):
+  if model.meta._has("ev4LaneDecision") or not 0 <= model.modelExecutionTime <= .15:
+    return None
+  return t - round(model.modelExecutionTime * 1e9)
+
+
 def recorded(path):
+  import capnp
   import zstandard
   from openpilot.cereal import log
 
@@ -67,23 +87,57 @@ def recorded(path):
     data = stream.read()
   if not data:
     raise EOFError("읽을 수 있는 메시지가 없습니다")
-  start = stamp = car = None
+  start = error = None
+  cars, models = [], []
   open_segment = False
-  for event in log.Event.read_multiple_bytes(data):
-    t = event.logMonoTime
-    if start is None:
-      start = t
-    if event.which() == "sentinel":
-      # A short zstd stream may end exactly between two complete Cap'n Proto events.
-      open_segment = event.sentinel.type in ("startOfRoute", "startOfSegment")
-    elif event.which() == "carState":
-      stamp, car = t, event.carState if event.valid else None
-    elif event.which() == "modelV2":
-      meta = event.modelV2.meta
-      latest = car if stamp is not None and 0 <= t - stamp <= 200_000_000 else None
-      yield (t - start) * 1e-9, describe(latest, meta) if event.valid else "유효한 동시 입력 대기"
+  try:
+    for event in log.Event.read_multiple_bytes(data):
+      t, kind = event.logMonoTime, event.which()
+      # initData in each file can carry the original route timestamp.
+      if start is None and kind != "initData":
+        start = t
+      if kind == "sentinel":
+        open_segment = event.sentinel.type in ("startOfRoute", "startOfSegment")
+      elif kind == "carState":
+        cars.append((t, event.carState if event.valid else None))
+      elif kind == "modelV2":
+        models.append((t, event.modelV2 if event.valid else None))
+  except capnp.KjException as exc:
+    error = exc  # Still emit every complete model message before the bad tail.
+
+  # The logger can drain a batch of newer carState messages before an older
+  # modelV2. Pair by time, without skipping an intervening invalid observation.
+  cars.sort(key=itemgetter(0))
+  models.sort(key=itemgetter(0))
+  for t, model in models:
+    start = min(start, t)
+    elapsed = (t - start) * 1e-9
+    if model is None:
+      yield elapsed, "유효한 동시 입력 대기"
+      continue
+    car = None
+    sample = legacy_sample_time(t, model)
+    if sample is not None:
+      i = bisect_right(cars, sample, key=itemgetter(0)) - 1
+      if i >= 0 and sample - cars[i][0] <= 200_000_000:
+        car = cars[i][1]
+    yield elapsed, describe(car, model.meta)
+  if error is not None:
+    raise error
   if open_segment:
     raise EOFError("시작 표시는 있지만 구간 종료 표시가 없습니다")
+
+
+def live_status(sm, now):
+  if not (sm.all_checks(["modelV2"]) and 0 <= now - sm.recv_time["modelV2"] < .2):
+    return "유효한 동시 입력 대기"
+  model = sm["modelV2"]
+  sample = legacy_sample_time(sm.logMonoTime["modelV2"], model)
+  car = None
+  if (sample is not None and sm.all_checks(["carState"]) and 0 <= now - sm.recv_time["carState"] < .2
+      and 0 <= sample - sm.logMonoTime["carState"] <= 200_000_000):
+    car = sm["carState"]
+  return describe(car, model.meta)
 
 
 def live():
@@ -95,8 +149,7 @@ def live():
   while True:
     sm.update(250)
     now = time.monotonic()
-    valid = sm.all_checks() and all(0 <= now - sm.recv_time[k] < .2 for k in ("carState", "modelV2"))
-    yield now - start, describe(sm["carState"], sm["modelV2"].meta) if valid else "유효한 동시 입력 대기"
+    yield now - start, live_status(sm, now)
 
 
 def transition_key(message):
