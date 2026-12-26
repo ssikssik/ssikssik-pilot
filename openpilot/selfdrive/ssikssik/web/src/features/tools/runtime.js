@@ -1,3 +1,4 @@
+import { openInbox } from "./sms.js";
 import { localVoice } from "./local_voice.js";
 import { openGitHistory } from "./git_history.js";
 import { publicUpdate } from "./git_public.js";
@@ -1371,6 +1372,7 @@ function initToolsPage() {
     if (typeof openWebSettingsDialog === "function") openWebSettingsDialog();
   });
 
+  bindOnce("btnSmsInbox", openInbox);
   bindOnce("btnDeviceInfo", async () => {
     let values = toolsMetaLastValues || {};
     try {

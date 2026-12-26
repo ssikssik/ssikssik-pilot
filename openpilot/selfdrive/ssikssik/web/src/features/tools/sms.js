@@ -1,0 +1,202 @@
+import { decodeInbox } from "./sms_pdu.js";
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+export function openInbox() {
+  if (document.querySelector(".sms-inbox")) return;
+  if (window.top !== window.self) {
+    window.alert(getUIText("sms_denied", "Open directly in the device web settings."));
+    return;
+  }
+  const t = key => getUIText("sms_" + key, key);
+  const dialog = el("dialog", "", "sms-inbox");
+  const title = el("h2", t("title"));
+  title.id = "smsTitle";
+  dialog.setAttribute("aria-labelledby", title.id);
+  const header = el("header");
+  const close = el("button", getUIText("tools_preview_close", "Close"), "btn");
+  header.append(title, close);
+  const nav = el("nav");
+  const inbox = el("button", t("refresh"), "btn");
+  const compose = el("button", t("compose"), "btn");
+  nav.append(inbox, compose);
+  const status = el("p");
+  status.setAttribute("role", "status");
+  const list = el("section");
+  const form = el("form");
+  const number = el("input"), body = el("textarea"), counter = el("small");
+  number.type = "tel";
+  number.autocomplete = "off";
+  number.maxLength = 24;
+  number.placeholder = "010-0000-0000";
+  body.rows = 4;
+  body.maxLength = 70;
+  body.autocomplete = "off";
+  body.spellcheck = false;
+  for (const [field, key] of [[number, "number"], [body, "body"]]) {
+    const label = el("label", t(key));
+    field.required = true;
+    label.append(field);
+    form.append(label);
+  }
+  const submit = el("button", t("send"), "btn");
+  submit.type = "submit";
+  const cancel = el("button", t("cancel"), "btn");
+  cancel.type = "button";
+  form.append(counter, el("small", t("cost")), cancel, submit);
+  form.hidden = true;
+  dialog.append(header, nav, status, list, form, el("small", t("notice")));
+  const controller = new AbortController();
+  const { signal } = controller;
+  let timer, expiry, fetching = false, sending = false;
+  function dismiss() {
+    if (signal.aborted) return;
+    controller.abort();
+    clearTimeout(timer);
+    clearTimeout(expiry);
+    number.value = body.value = "";
+    list.replaceChildren();
+    dialog.close();
+    dialog.remove();
+  }
+  close.onclick = dismiss;
+  dialog.oncancel = e => { e.preventDefault(); dismiss(); };
+  dialog.onclose = dismiss;
+  window.addEventListener("pagehide", dismiss, { signal });
+  window.addEventListener("popstate", dismiss, { signal });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) dismiss(); }, { signal });
+
+  async function request(action, data = {}) {
+    const cancel = new AbortController();
+    const abort = () => cancel.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    const timeout = setTimeout(abort, { status: 4000, inbox: 40000, send: 132000 }[action]);
+    try {
+      const res = await fetch("/api/sms/" + action, {
+        method: "POST", cache: "no-store", mode: "same-origin", redirect: "error",
+        headers: { "X-Ssikssik-SMS": "1", "Content-Type": "application/json" },
+        body: JSON.stringify(data), signal: cancel.signal,
+      });
+      if (!res.ok) throw new Error(({ 400: "invalid", 403: "denied", 409: "park", 423: "busy",
+        429: "duplicate", 502: "rejected", 503: "failed" })[res.status] || "unknown");
+      return await res.json();
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", abort);
+    }
+  }
+  function failure(error, sent = false) {
+    if (error.message === "park") {
+      list.replaceChildren();
+      nav.hidden = form.hidden = true;
+      number.value = body.value = "";
+    }
+    const known = ["invalid", "denied", "park", "busy", "duplicate", "rejected", "failed"];
+    status.textContent = t(known.includes(error.message) ? error.message : sent ? "unknown" : "failed");
+  }
+  async function monitor() {
+    try {
+      await request("status");
+      if (!signal.aborted) timer = setTimeout(monitor, 2000);
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error.message === "park") {
+        failure(error);
+        clearTimeout(expiry);
+        expiry = setTimeout(dismiss, 5000);
+      } else dismiss();
+    }
+  }
+  function resetExpiry() {
+    clearTimeout(expiry);
+    expiry = setTimeout(dismiss, 120000);
+  }
+  function edit(recipient = "") {
+    if (sending || fetching) return;
+    form.hidden = false;
+    dialog.scrollTop = 0;
+    list.hidden = nav.hidden = true;
+    number.value = recipient;
+    body.value = "";
+    counter.textContent = "0 / 70";
+    status.textContent = "";
+    resetExpiry();
+    (recipient ? body : number).focus();
+  }
+  function returnToList() {
+    number.value = body.value = "";
+    form.hidden = true;
+    nav.hidden = list.hidden = false;
+    status.textContent = "";
+  }
+  async function load() {
+    if (fetching || sending) return;
+    fetching = inbox.disabled = compose.disabled = true;
+    list.replaceChildren();
+    status.textContent = t("loading");
+    try {
+      const { pdus } = await request("inbox");
+      if (signal.aborted || (form.hidden && nav.hidden)) return;
+      const { messages, skipped } = decodeInbox(pdus);
+      const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+      for (const m of messages) {
+        const row = el("article");
+        row.append(el("bdi", m.sender), el("time", date.format(m.time)), el("p", m.body));
+        if (m.incomplete) row.append(el("small", t("partial")));
+        if (/^\+?[0-9]{3,15}$/.test(m.sender)) {
+          const reply = el("button", t("reply"));
+          reply.onclick = () => edit(m.sender);
+          row.append(reply);
+        }
+        list.append(row);
+      }
+      status.textContent = (messages.length ? t("count").replace("{n}", messages.length) : t("empty"))
+        + (skipped ? " · " + t("skipped").replace("{n}", skipped) : "");
+      resetExpiry();
+
+    } catch (error) {
+      if (!signal.aborted) failure(error);
+    } finally {
+      fetching = inbox.disabled = compose.disabled = false;
+    }
+  }
+  inbox.onclick = load;
+  compose.onclick = () => edit();
+  cancel.onclick = returnToList;
+  form.oninput = () => { counter.textContent = body.value.length + " / 70"; resetExpiry(); };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (sending || signal.aborted) return;
+    const destination = number.value.replace(/[\s()-]/g, "");
+    const text = body.value;
+    if (!/^\+?[0-9]{3,15}$/.test(destination) || !text.trim() || text.length > 70) {
+      status.textContent = t("invalid");
+      return;
+    }
+    if (!window.confirm([t("confirm"), destination, "", text, "", t("cost")].join("\n"))) return;
+    sending = submit.disabled = cancel.disabled = number.disabled = body.disabled = true;
+    clearTimeout(expiry);
+    status.textContent = t("sending");
+    try {
+      await request("send", { number: destination, text });
+      if (signal.aborted || (form.hidden && nav.hidden)) return;
+      returnToList();
+      status.textContent = t("sent");
+    } catch (error) {
+      if (!signal.aborted) failure(error, true);
+    } finally {
+      sending = submit.disabled = cancel.disabled = number.disabled = body.disabled = false;
+      if (!signal.aborted && !(form.hidden && nav.hidden)) resetExpiry();
+    }
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+  timer = setTimeout(monitor, 2000);
+  resetExpiry();
+  load();
+}
