@@ -8,7 +8,7 @@ from openpilot.common.async_process import run_process
 from openpilot.common.time_helpers import boottime_ns
 from .git_state import write_git_pull_time
 from .git_status import clear_git_status_cache
-from .git_transfer import git_onroad, git_road_known, local_git
+from .git_transfer import DOWNLOAD_TIMEOUT, GIT_DOWNLOAD_SECONDS, STATUS_FILE, git_onroad, git_road_known, local_git
 
 REPO = "/data/openpilot"
 SCRIPT = "scripts/ssikssik_git_download.sh"
@@ -58,7 +58,10 @@ async def run(action: str, body: dict) -> dict:
   if action == "git_download":
     if not git_onroad():
       raise RuntimeError("시동 상태가 변경되었습니다. 새로고침 후 다시 시도하세요.")
-    output = await command(["nice", "-n", "15", "bash", SCRIPT, "get"], 180)
+    try:
+      output = await command(["nice", "-n", "15", "bash", SCRIPT, "get", STATUS_FILE.get()], GIT_DOWNLOAD_SECONDS)
+    except TimeoutError as exc:
+      raise RuntimeError(DOWNLOAD_TIMEOUT) from exc
     match = re.fullmatch(r"([0-9a-f]{40}) ([0-9]+)", output)
     if not match:
       raise RuntimeError("Invalid download result")

@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from openpilot.common.repo_update import child_lock_kwargs
-from .git_transfer import run_transfer
+from .git_transfer import DOWNLOAD_TIMEOUT, GIT_DOWNLOAD_SECONDS, run_transfer
 
 
 class GitConfigError(Exception):
@@ -25,6 +25,8 @@ def repair_git_config(repo_dir: str, *, remote: str | None = None, repair_upstre
   def git(*args: str, allowed: tuple[int, ...] = (0,), timeout: float = 15.0) -> str:
     if args[0] in ("ls-remote", "fetch"):
       rc, output = run_transfer(repo_dir, ["git", *args], timeout)
+      if rc == 124:
+        raise GitConfigError(DOWNLOAD_TIMEOUT if args[0] == "fetch" else "Git 저장소 응답 시간이 초과됐습니다. 네트워크를 확인해 주세요.")
       if rc:
         raise GitConfigError(output or f"git {args[0]} failed ({rc})")
       return output
@@ -107,7 +109,7 @@ def repair_git_config(repo_dir: str, *, remote: str | None = None, repair_upstre
                                         selected_remote, f"refs/heads/{target}"], 60)
         imported = rc == 0
       output = ("Using previously downloaded Git objects." if imported else
-                git("fetch", "--prune", "--no-recurse-submodules", selected_remote, refspec, timeout=180.0))
+                git("fetch", "--prune", "--no-recurse-submodules", selected_remote, refspec, timeout=GIT_DOWNLOAD_SECONDS))
       if output:
         messages.append(output)
       upstream = f"{selected_remote}/{target}"

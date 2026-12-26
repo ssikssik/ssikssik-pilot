@@ -1,3 +1,4 @@
+import { gitTransferError } from "./git_transfer.js";
 import { renderGitTransfer } from "./git_progress.js";
 import { needsPublicUpdate, publicUpdate } from "./git_public.js";
 import { translatePreview } from "./git_translation.js";
@@ -367,7 +368,7 @@ export function openGitPreview(pullUpdate, reboot, showError, downloadOnly, appl
       if (dismissed) return showError(action, error);
       update.classList.add("is-error");
       message.textContent = labels.failed;
-      detail.textContent = error.message || String(error);
+      detail.textContent = gitTransferError(error.message || String(error));
       detail.hidden = false;
       cancel.textContent = getUIText("tools_preview_close", "Close");
       pull.textContent = (pulling || downloading) ? getUIText("tools_preview_retry", "Retry")
