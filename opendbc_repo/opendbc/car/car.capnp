@@ -375,6 +375,9 @@ struct CarState {
   # Oldest of the fresh EV4 HDA-off object list, corner and BSD samples. Diagnostic only, 0 unavailable.
   ev4RearObservationMonoTime @180 :UInt64;
 
+  # Display only, paired with the explicit EV4 CarPlay 0x45 icon. No turn or speed request.
+  vehicleNaviTurnNoticeDistance @181 :Float32 = -1; # metres, -1 when absent (including older producers)
+
   struct StockHudLanes {
     receivedMonoTime @0 :UInt64;
     leftCode @1 :UInt8; # OEM 0x161 display state, not a lane paint classification

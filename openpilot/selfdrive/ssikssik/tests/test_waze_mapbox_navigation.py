@@ -127,6 +127,70 @@ def sharp_right(navigation):
 
 
 @pytest.mark.parametrize('mode', [0, 1, 2, 3])
+def test_ev4_ten_oclock_left_is_a_notice_only(sharp_right, mode):
+  serv, sm, values, update = sharp_right
+  values['AutoTurnControl'] = mode
+  serv.update_params()
+  cs = sm['carState']
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = -1, 0x45, 0.
+  assert not update()[1].valid  # An older producer has no notice field.
+  for distance in (558., 90., 22., 0.):
+    cs.vehicleNaviTurnNoticeDistance = distance
+    result, inst = update()
+    nav = inst.navInstructionCarrot
+    assert inst.valid and (nav.maneuverType, nav.maneuverModifier, nav.maneuverDistance) == ('notification', 'slight left', distance)
+    assert nav.maneuverPrimaryText == result.szTBTMainText == '10시 방향 좌회전'
+    assert len(nav.allManeuvers) == 0 and serv.vehicle_navi_tbt_hold is None
+    assert result.xTurnInfo == -1 and result.atcType == 'none' and not result.vehicleNaviAtcActive
+    assert result.desiredSource != 'hda_atc' and all(q.source != 'hda_atc' for q in result.decelerationCandidates)
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 1, 0x46, 159.
+  result, inst = update()
+  assert result.xTurnInfo == 1 and inst.navInstructionCarrot.maneuverPrimaryText == '좌회전'
+
+
+@pytest.mark.parametrize('field,value', [
+  ('vehicleNaviControlledAccessRoad', True), ('vehicleNaviCurveRoadAllowed', True), ('vehicleNaviAvailable', False),
+  ('vehicleNaviMainline', True), ('naviMotorway', True), ('naviRoundabout', True), ('canValid', False),
+  ('canTimeout', True), ('vehicleNaviTurnSource', 2), ('vehicleNaviTurnDisplayType', 0x44),
+  ('vehicleNaviTurnNoticeDistance', float('nan')), ('vehicleNaviTurnNoticeDistance', -1.), ('vehicleNaviTurnNoticeDistance', 1000.),
+])
+def test_ev4_ten_oclock_left_notice_requires_car_input(sharp_right, field, value):
+  serv, sm, _, update = sharp_right
+  serv.update_params()
+  cs = sm['carState']
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = -1, 0x45, 0.
+  cs.vehicleNaviTurnNoticeDistance = 80.
+  setattr(cs, field, value)
+  result, inst = update()
+  assert not inst.valid and result.desiredSource != 'hda_atc' and result.xTurnInfo == -1
+
+
+def test_ev4_ten_oclock_left_waits_for_prior_hold_and_yields_to_navigation_owner(sharp_right):
+  serv, sm, values, update = sharp_right
+  serv.update_params()
+  cs = sm['carState']
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 1, 0x47, 0.
+  assert update()[0].xTurnInfo == 1
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnNoticeDistance = -1, 0x45, 558.
+  assert update()[1].navInstructionCarrot.maneuverPrimaryText == '좌측 방향'
+  sm['selfdriveState'].distanceTraveled += 36.
+  result, inst = update()
+  assert result.xTurnInfo == -1 and inst.navInstructionCarrot.maneuverPrimaryText == '10시 방향 좌회전'
+  sm.alive['navInstruction'] = sm.valid['navInstruction'] = True
+  assert update()[1].navInstructionCarrot.maneuverPrimaryText == 'Mapbox right'
+  sm.alive['navInstruction'] = sm.valid['navInstruction'] = False
+  for invalid, connected in [(True, False), (False, True)]:
+    sm.valid['carState'] = not invalid
+    serv.active_count = 80 if connected else 0
+    result, inst = update()
+    assert not inst.valid and not result.szTBTMainText
+  serv.active_count = 0
+  values['VehicleNaviRouteDrive'] = 0
+  serv.update_params()
+  assert not update()[1].valid
+
+
+@pytest.mark.parametrize('mode', [0, 1, 2, 3])
 def test_ev4_sharp_right_notice_and_speed_only(sharp_right, mode):
   serv, sm, values, update = sharp_right
   values['AutoTurnControl'] = mode

@@ -1855,6 +1855,103 @@ def roundabout_frames(ev4):
   return step
 
 
+@pytest.mark.parametrize("link", [0, 5])
+def test_ev4_carplay_ten_oclock_left_progress_and_handoff(roundabout_frames, link):
+  step = roundabout_frames
+
+  def left(sec, meters, odom):
+    return step(sec, 0x45, meters, odom=odom, link=link, carplay=True)
+
+  # The first frame copies the previous slight left's last metres. The
+  # following long, metre-scale countdown starts with a fresh LinkClass 0.
+  assert step(1., 0x47, 0, link=link, carplay=True).vehicleNaviTurnInfo == 1
+  assert left(1.1, 0, 0.).vehicleNaviTurnNoticeDistance == -1.
+  assert left(1.3, 569, 0.).vehicleNaviTurnNoticeDistance == -1.
+  assert left(1.7, 569, 4.).vehicleNaviTurnNoticeDistance == -1.
+  notice = left(2.3, 558, 11.)
+  assert (notice.vehicleNaviTurnSource, notice.vehicleNaviTurnDisplayType, notice.vehicleNaviTurnInfo) == (1, 0x45, -1)
+  assert notice.vehicleNaviTurnNoticeDistance == 558. and notice.vehicleNaviAvailable
+  assert notice.vehicleNaviTurnDistance == notice.vehicleNaviTurnNextDistance == 0.
+  assert not notice.vehicleNaviTurnDistanceUnconfirmed
+  assert left(2.6, 558, 14.).vehicleNaviTurnNoticeDistance == 555.
+  for i, distance in enumerate([*range(548, 18, -10), 21, 17, 14]):
+    assert left(3.3 + i, distance, 569. - distance).vehicleNaviTurnNoticeDistance >= 0.
+  # Repeated live frames while slowing need not blank the notice.
+  assert left(60., 14, 560.).vehicleNaviTurnNoticeDistance >= 0.
+  assert left(60.3, 5, 564.).vehicleNaviTurnNoticeDistance >= 0.
+  assert left(61.3, 2, 567.).vehicleNaviTurnNoticeDistance == 2.
+  assert left(61.5, 5, 568.).vehicleNaviTurnNoticeDistance == 1.
+  pending = step(61.6, 0x46, 5, link=link, carplay=True, odom=568.)
+  assert pending.vehicleNaviTurnInfo == -1 and pending.vehicleNaviTurnNoticeDistance == -1.
+  normal = step(61.7, 0x46, 159, link=link, carplay=True, odom=569.)
+  assert (normal.vehicleNaviTurnInfo, normal.vehicleNaviTurnDistance) == (1, 159.)
+  assert normal.vehicleNaviTurnNoticeDistance == -1.
+
+
+@pytest.mark.parametrize("change", [
+  dict(icon=0x44), dict(carplay=False), dict(link=1), dict(link=2), dict(link=3), dict(link=4), dict(link=7),
+  dict(sign=24), dict(sign=None), dict(distance=0), dict(distance=5), dict(distance=9999), dict(distance=85),
+  dict(distance=160), dict(distance=142), dict(odom=0.), dict(odom=1.), dict(odom=40.), dict(time_s=3.1),
+])
+def test_ev4_ten_oclock_left_rejects_unverified_inputs(roundabout_frames, change):
+  step = roundabout_frames
+  step(1., 0x45, 142, link=0, carplay=True)
+  out = step(**(dict(time_s=2., icon=0x45, distance=134, odom=8., carplay=True, link=0) | change))
+  assert out.vehicleNaviTurnNoticeDistance == -1. and out.vehicleNaviTurnSource == 1
+  assert out.vehicleNaviTurnInfo == -1
+
+
+def test_ev4_ten_oclock_left_distance_jitter_cannot_restart_a_notice(roundabout_frames):
+  step = roundabout_frames
+
+  def left(sec, meters, odom):
+    return step(sec, 0x45, meters, link=0, odom=odom, carplay=True)
+
+  assert left(1., 556, 0.).vehicleNaviTurnNoticeDistance == -1.
+  assert left(2., 551, 5.5).vehicleNaviTurnNoticeDistance >= 0.
+  before = left(2.9, 551, 8.)
+  rebound = left(3., 556, 8.1)
+  assert rebound.vehicleNaviTurnNoticeDistance >= 0.
+  assert 0 < rebound.vehicleNaviTurnNoticeDistance <= before.vehicleNaviTurnNoticeDistance
+  assert left(4., 549, 10.7).vehicleNaviTurnNoticeDistance >= 0.
+  assert left(5., 555, 13.5).vehicleNaviTurnNoticeDistance == -1.
+  assert left(6., 551, 16.5).vehicleNaviTurnNoticeDistance == -1.
+  assert left(7., 530, 19.).vehicleNaviTurnNoticeDistance == -1.
+
+
+def test_ev4_ten_oclock_left_requires_fresh_road_and_receipts(roundabout_frames):
+  step = roundabout_frames
+  step(1., 0x45, 90, link=0, carplay=True)
+  assert step(2., 0x45, 82, link=None, carplay=True, odom=8.).vehicleNaviTurnNoticeDistance >= 0.
+  # Missing HDA is not LinkClass 0. Repeated live TBT frames cannot replace it.
+  assert step(3.1, 0x45, 74, link=None, carplay=True, odom=16.).vehicleNaviTurnNoticeDistance == -1.
+  assert step(4., 0x45, 65, link=0, carplay=True, odom=25.).vehicleNaviTurnNoticeDistance == -1.
+  assert step(5., 0x45, 56, link=0, carplay=True, odom=34.).vehicleNaviTurnNoticeDistance >= 0.
+  assert step(7.1, link=0, odom=36.).vehicleNaviTurnNoticeDistance == -1.
+  assert step(7.2, 0x45, 47, link=0, carplay=True, odom=43.).vehicleNaviTurnNoticeDistance == -1.
+
+
+def test_ev4_ten_oclock_left_does_not_inherit_another_turn(roundabout_frames):
+  step = roundabout_frames
+  step(1., 0x44, 94, carplay=True)
+  assert step(2., 0x45, 88, carplay=True, odom=6.).vehicleNaviTurnNoticeDistance == -1.
+  assert step(3., 0x45, 82, carplay=True, odom=12.).vehicleNaviTurnNoticeDistance >= 0.
+  assert step(4., 0x44, 74, carplay=True, odom=20.).vehicleNaviTurnNoticeDistance == -1.
+  assert step(5., 0x45, 65, carplay=True, odom=29.).vehicleNaviTurnNoticeDistance == -1.
+  assert step(6., 0x45, 56, carplay=True, odom=38.).vehicleNaviTurnNoticeDistance >= 0.
+  island = step(6.2, 0x45, 56, link=6, carplay=True, odom=40.)
+  assert island.vehicleNaviTurnInfo == 10 and island.vehicleNaviTurnNoticeDistance == -1.
+  assert step(7., 0x45, 47, link=0, carplay=True, odom=47.).vehicleNaviTurnNoticeDistance == -1.
+  assert step(7.2, 0x45, 47, link=0, carplay=True, odom=48., sign=24).vehicleNaviTurnNoticeDistance == -1.
+  assert step(8., 0x45, 37, link=0, carplay=True, odom=57.).vehicleNaviTurnNoticeDistance == -1.
+  assert step(9.3, 0x45, 29, link=0, carplay=True, odom=65.).vehicleNaviTurnNoticeDistance == -1.
+  assert step(10.3, 0x45, 21, link=0, carplay=True, odom=73.).vehicleNaviTurnNoticeDistance >= 0.
+  assert step(11.3, 0x45, 14, link=0, carplay=True, odom=80.).vehicleNaviTurnNoticeDistance >= 0.
+  for sec in range(12, 20):
+    step(sec, 0x45, 14, link=0, carplay=True, odom=81.)
+  assert step(19.4, 0x45, 14, link=0, carplay=True, odom=81.).vehicleNaviTurnNoticeDistance == -1.
+
+
 def test_ev4_carplay_sharp_right_needs_progress_and_releases_at_next_icon(roundabout_frames):
   step = roundabout_frames
   assert step(1., 0x42, 0, carplay=True).vehicleNaviTurnInfo == 2

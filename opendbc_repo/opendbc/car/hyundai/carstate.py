@@ -118,8 +118,9 @@ VEHICLE_NAVI_TBT_STOCK_10M_BIAS_M = 4.5
 VEHICLE_NAVI_TBT_CARPLAY_STALE_MIN_M = 60.0
 VEHICLE_NAVI_TBT_CARPLAY_TRANSITION_DISTANCE_M = 100.0
 VEHICLE_NAVI_TBT_CARPLAY_FINAL_DISTANCE_M = 10  # 3eb: final meters of the preceding maneuver
-VEHICLE_NAVI_SHARP_RIGHT_TAIL_NS = 8_000_000_000
-VEHICLE_NAVI_SHARP_RIGHT_TAIL_M = 35.0
+VEHICLE_NAVI_LEFT_NOTICE_MAX_M = 999  # Only the metre-scale countdown, never a kilometre estimate.
+VEHICLE_NAVI_PROJECTED_TAIL_NS = 8_000_000_000
+VEHICLE_NAVI_PROJECTED_TAIL_M = 35.0
 # The new maneuver icon can arrive 15–76 ms before its distance in recorded CarPlay TMap frames.
 VEHICLE_NAVI_TBT_CARPLAY_TRANSITION_CONFIRM_NS = 150_000_000
 VEHICLE_NAVI_TBT_INACTIVE_TYPES = (0x00, 0x02, 0x03, 0x08, 0x09)
@@ -450,7 +451,7 @@ class CarState(CarStateBase):
     self.vehicleNaviRoundaboutZero = None
     self.vehicleNaviRoundaboutExpired = False
     self.vehicleNaviRoundaboutSignTime = 0
-    self.vehicleNaviSharpRight = None
+    self.vehicleNaviProjectedTurn = None
     self.vehicleNaviCarPlayTbtKey = None
     self.vehicleNaviCarPlayTbtTimestamp = 0
     self.vehicleNaviCarPlayTbtConfirmAfter = 0
@@ -2477,9 +2478,11 @@ class CarState(CarStateBase):
   def _vehicle_navi_carplay_tbt_pending(self, values, timestamp):
     display_type = int(values.get("TBT_DISPLAY_TYPE", 0))
     distance = int(values.get("TBT_DISTANCE_TURN_POINT", 0xFFFF))
+    limit = (VEHICLE_NAVI_LEFT_NOTICE_MAX_M if self.canfd_ev4_navi and display_type == 0x45
+             else VEHICLE_NAVI_TBT_CARPLAY_TRANSITION_DISTANCE_M)
     key = (display_type, distance) if (
       int(values.get("TBT_SIDE_STREET", 0)) == 0xFFFF and int(values.get("TBT_SCALE", 0)) == 0 and
-      display_type not in VEHICLE_NAVI_TBT_INACTIVE_TYPES and 0 <= distance <= VEHICLE_NAVI_TBT_CARPLAY_TRANSITION_DISTANCE_M
+      display_type not in VEHICLE_NAVI_TBT_INACTIVE_TYPES and 0 <= distance <= limit
     ) else None
 
     previous = self.vehicleNaviCarPlayTbtKey
@@ -2530,40 +2533,54 @@ class CarState(CarStateBase):
       self.vehicleNaviRoundaboutExpired = True
     return self.vehicleNaviRoundaboutExpired
 
-  def _sharp_right_distance(self, previous, ts, now, link_class):
-    # A projected 0x44 can also be a roundabout bypass. Only trust a short
-    # surface-road countdown, never a repeated sample or a copied final distance.
-    raw = self.vehicleNaviCarPlayTbtKey[1]
-    if previous is not None:
-      meters, changed, odom, confirmed = previous
+  def _projected_turn(self, previous, ts, now, link_class):
+    # A fresh LinkClass 0 carries the whole EV4 0x45 countdown. This can
+    # establish a notice only. A 0x44 approach still requires a city road.
+    icon, raw = self.vehicleNaviCarPlayTbtKey
+    left = icon == 0x45
+    approach = left or link_class == 5
+    final_m = VEHICLE_NAVI_TBT_CARPLAY_FINAL_DISTANCE_M
+    if previous is not None and previous[0] == icon:
+      _, meters, changed, odom, confirmed = previous
       travel = self.totalDistance - odom
-      final = confirmed and max(raw, meters) <= VEHICLE_NAVI_TBT_CARPLAY_FINAL_DISTANCE_M
-      # At the apex we observed 2 -> 10 m and then LinkClass 0. Preserve the
-      # old anchor briefly for display, without refreshing it or increasing distance.
-      if final and 0 <= now - changed <= VEHICLE_NAVI_SHARP_RIGHT_TAIL_NS and 0 <= travel <= VEHICLE_NAVI_SHARP_RIGHT_TAIL_M:
-        if link_class == 0 or raw >= meters:
-          self.vehicleNaviSharpRight = previous
-          return meters
-      if (link_class == 5 and 0 <= now - changed <= VEHICLE_NAVI_TBT_TIMEOUT_NS and
-          0 <= travel <= meters + VEHICLE_NAVI_TBT_CARPLAY_FINAL_DISTANCE_M):
+      age = now - changed
+      live_hold = (confirmed and 0 <= age <= VEHICLE_NAVI_PROJECTED_TAIL_NS and 0 <= travel <= VEHICLE_NAVI_PROJECTED_TAIL_M)
+      # An EV4 left countdown can briefly back up one step (551 -> 556 -> 549).
+      # Keep the original anchor and deadline, as for a final 2 -> 10 m rebound.
+      final_hold = max(raw, meters) <= final_m and (not approach or raw >= meters)
+      if live_hold and (final_hold or (left and meters < raw <= meters + 5)):
+        self.vehicleNaviProjectedTurn = previous
+        return previous
+      if approach and (0 <= age <= VEHICLE_NAVI_TBT_TIMEOUT_NS or (left and live_hold)) and 0 <= travel <= meters + final_m:
         if raw == meters:
-          self.vehicleNaviSharpRight = previous
-          return meters if confirmed else None
-        if (ts > changed and travel > 0 and raw < meters and abs(meters - raw - travel) <= VEHICLE_NAVI_TBT_CARPLAY_FINAL_DISTANCE_M and
-            (confirmed or (travel >= 1.0 and raw > VEHICLE_NAVI_TBT_CARPLAY_FINAL_DISTANCE_M))):
-          self.vehicleNaviSharpRight = (raw, ts, self.totalDistance, True)
-          return raw
-    if link_class == 5 and raw > VEHICLE_NAVI_TBT_CARPLAY_FINAL_DISTANCE_M:
-      self.vehicleNaviSharpRight = (raw, ts, self.totalDistance, False)
+          self.vehicleNaviProjectedTurn = previous
+          return previous if confirmed else None
+        drop = meters - raw
+        # Require a full 5 m step for a new left notice. Once established,
+        # allow one step of jitter on top of the normal 10 m odometry error.
+        if left:
+          progress = drop >= 5 and travel >= 5.
+          tolerance = 15. if confirmed else 5.
+        else:
+          progress = travel >= 1.
+          tolerance = final_m
+        if (ts > changed and travel > 0 and drop > 0 and abs(drop - travel) <= tolerance and
+            (confirmed or (progress and raw > final_m))):
+          self.vehicleNaviProjectedTurn = (icon, raw, ts, self.totalDistance, True)
+          return self.vehicleNaviProjectedTurn
+    if approach and raw > final_m:
+      self.vehicleNaviProjectedTurn = (icon, raw, ts, self.totalDistance, False)
     return None
 
   def _update_vehicle_navi_tbt(self, cp, ret, link_class, *, hda_fresh=False):
     # Other CAN-FD models can carry the same ECAN TBT protocol. Keep its
     # optional receiver separate from their existing 32-byte camera DBC.
     ret.vehicleNaviStockTbtMonoTime = 0
-    sharp = None
+    ret.vehicleNaviTurnNoticeDistance = -1.
+    ret.vehicleNaviTurnDistanceUnconfirmed = False
+    projected = None
     if self.canfd_ev4_navi:
-      sharp, self.vehicleNaviSharpRight = self.vehicleNaviSharpRight, None
+      projected, self.vehicleNaviProjectedTurn = self.vehicleNaviProjectedTurn, None
     dedicated = getattr(self, "vehicle_navi_tbt_parser", None)
     if dedicated is not None:
       cp = dedicated
@@ -2586,17 +2603,25 @@ class CarState(CarStateBase):
       self.vehicleNaviCarPlayTbtKey = None
       return False
     if not 0 <= ts - self.vehicleNaviCarPlayTbtTimestamp <= VEHICLE_NAVI_TBT_TIMEOUT_NS:
-      sharp = None
+      projected = None
       if self.canfd_ev4_navi and self.vehicleNaviTbtAnchorKey is not None and self.vehicleNaviTbtAnchorKey[0] == 10:
         self.vehicleNaviTbtAnchorKey = None
     pending = self._vehicle_navi_carplay_tbt_pending(navi_tbt, ts)
     ret.vehicleNaviTurnSource = 1  # Explicit TBT owns even unknown/cancel/pending icons.
     sign = self._roundabout_sign(now) if self.canfd_ev4_navi else None
     sharp_right_m = None
-    if (self.canfd_ev4_navi and self.vehicleNaviCarPlayTbtKey is not None and self.vehicleNaviCarPlayTbtKey[0] == 0x44 and
+    if (self.canfd_ev4_navi and self.vehicleNaviCarPlayTbtKey is not None and self.vehicleNaviCarPlayTbtKey[0] in (0x44, 0x45) and
         not pending and not cp.bus_timeout and hda_fresh and link_class in (0, 5) and sign is False and
         (not self.vehicleNaviRoundaboutSignTime or now - self.vehicleNaviRoundaboutSignTime > VEHICLE_NAVI_TBT_TIMEOUT_NS)):
-      sharp_right_m = self._sharp_right_distance(sharp, ts, now, link_class)
+      anchor = self._projected_turn(projected, ts, now, link_class)
+      if anchor is not None:
+        icon, meters, _, odom, _ = anchor
+        if icon == 0x45:
+          # Interpolate by at most one CarPlay step. Keep turn and distance
+          # inputs inactive for control consumers, including narrow-road assist.
+          ret.vehicleNaviTurnNoticeDistance = max(0., meters - min(5., max(0., self.totalDistance - odom)))
+        else:
+          sharp_right_m = meters
     decoded = self._decode_vehicle_navi_tbt(navi_tbt, link_class, ev4=self.canfd_ev4_navi, sharp_right_m=sharp_right_m)
     if decoded is not None and decoded["display_type"] in VEHICLE_NAVI_STOCK_ROUNDABOUT_TYPES and not self.canfd_ev4_navi:
       decoded = None

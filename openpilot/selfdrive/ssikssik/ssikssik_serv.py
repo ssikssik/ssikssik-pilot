@@ -2090,9 +2090,12 @@ class SsikssikServ:
     turn_dist = float(getattr(CS, "vehicleNaviTurnDistance", 0.0))
     display_type = int(getattr(CS, "vehicleNaviTurnDisplayType", 0))
     horizon_turn = int(getattr(CS, "vehicleNaviTurnSource", 0)) == 2
-    sharp_right = (turn_info == 12 and display_type == 0x44 and CS.vehicleNaviTurnSource == 1 and car_state_valid and
-                   CS.canValid and not CS.canTimeout and CS.vehicleNaviAvailable and not CS.naviRoundabout and not CS.naviMotorway and
-                   not CS.vehicleNaviMainline and not CS.vehicleNaviControlledAccessRoad and not CS.vehicleNaviCurveRoadAllowed and 0 <= turn_dist <= 100)
+    sharp_right = turn_info == 12 and display_type == 0x44 and 0 <= turn_dist <= 100
+    notice_dist = float(getattr(CS, "vehicleNaviTurnNoticeDistance", -1.0))
+    left_notice = turn_info == -1 and display_type == 0x45 and 0 <= notice_dist < 1000
+    projected_notice = ((sharp_right or left_notice) and CS.vehicleNaviTurnSource == 1 and car_state_valid and
+                        CS.canValid and not CS.canTimeout and CS.vehicleNaviAvailable and not CS.naviRoundabout and not CS.naviMotorway and
+                        not CS.vehicleNaviMainline and not CS.vehicleNaviControlledAccessRoad and not CS.vehicleNaviCurveRoadAllowed)
     if horizon_turn:
       # ADASIS owns its bounded intersection hold and route-reset lifecycle.
       # Never extend an old explicit TBT across this source transition.
@@ -2112,7 +2115,7 @@ class SsikssikServ:
       )
       # Do not let a spent 0 m turn hide a confirmed countdown. The sharp turn
       # never acquires a city hold of its own or delays the next instruction.
-      sharp_ready = sharp_right and (hold["dist_m"] <= 0.0 or turn_dist <= 60.0)
+      sharp_ready = projected_notice and sharp_right and (hold["dist_m"] <= 0.0 or turn_dist <= 60.0)
       if advanced_same_route and not stock_roundabout_near and not sharp_ready:
         hold["dist_m"] -= max(0.0, float(delta_dist))
         if hold["dist_m"] > -35.0 and now < hold["expires"]:
@@ -2158,10 +2161,14 @@ class SsikssikServ:
       elif turn_info == 10 and turn_dist >= 0.0 and display_type in ROUNDABOUT_GUIDANCE:
         modifier, labels = ROUNDABOUT_GUIDANCE[display_type]
         self.vehicle_navi_guidance = ("roundabout", modifier, turn_dist, labels.get(self.lang, labels["en"]))
-      elif sharp_right:
+      elif projected_notice:
         # A notification keeps the K model's single-maneuver input neutral too.
-        label = {"ko": "4시 방향 우회전", "zh": "4点钟方向右转"}.get(self.lang, "Sharp right")
-        self.vehicle_navi_guidance = ("notification", "sharp right", turn_dist, label)
+        if left_notice:
+          label = {"ko": "10시 방향 좌회전", "zh": "10点钟方向左转"}.get(self.lang, "Turn left at 10 o'clock")
+          self.vehicle_navi_guidance = ("notification", "slight left", notice_dist, label)
+        else:
+          label = {"ko": "4시 방향 우회전", "zh": "4点钟方向右转"}.get(self.lang, "Sharp right")
+          self.vehicle_navi_guidance = ("notification", "sharp right", turn_dist, label)
 
   def update_nav_instruction(self, sm):
     self.mapbox_nav_active = False
@@ -2449,8 +2456,9 @@ class SsikssikServ:
     # A display-only final distance may neither start nor prolong a slowdown.
     atc_target, atc_distance = self.atcSpeed, self.xDistToTurn
     atc_source = "hda_atc" if (self.vehicle_navi_tbt_active or post_exit_active) else "atc"
-    sharp_notice = self.vehicle_navi_guidance is not None and CS.vehicleNaviTurnInfo == 12
-    if (sharp_notice and not CS.vehicleNaviTurnDistanceUnconfirmed and CS.vehicleNaviTurnDistance > 0 and
+    guidance = self.vehicle_navi_guidance
+    notice = guidance is not None and guidance[0] == "notification"
+    if (notice and CS.vehicleNaviTurnInfo == 12 and not CS.vehicleNaviTurnDistanceUnconfirmed and CS.vehicleNaviTurnDistance > 0 and
         atc_mode in (2, 3) and not self.atc_paused and self.autoTurnControlSpeedTurn > 0 and self.autoNaviSpeedDecelRate > 0):
       target = self.autoTurnControlSpeedTurn
       end = self.autoTurnControlTurnEnd * target / 3.6
@@ -2555,7 +2563,7 @@ class SsikssikServ:
         sm, now, self.ssikssik_navi_control, self.nTBTTurnType, self.xTurnInfo, self.xDistToTurn)
     msg.carrotMan.vTurnSpeed = int(vturn_speed)
     msg.carrotMan.szPosRoadName = f"{self.szPosRoadName} {self.debugText}".strip()
-    msg.carrotMan.szTBTMainText = self.vehicle_navi_guidance[3] if sharp_notice else self.szTBTMainText
+    msg.carrotMan.szTBTMainText = guidance[3] if notice else self.szTBTMainText
     msg.carrotMan.desiredSpeed = int(desired_speed)
     msg.carrotMan.decelerationCandidates = display_candidates
     msg.carrotMan.desiredSource = source
@@ -2666,7 +2674,7 @@ class SsikssikServ:
       instruction.maneuverType = nav_type
       instruction.maneuverModifier = modifier
       instruction.maneuverPrimaryText = label
-      # Keep this speed-only notice out of the driving model's maneuver list.
+      # Keep notifications out of the driving model's maneuver list.
       instruction.allManeuvers = [] if nav_type == "notification" else [{
         'distance': distance,
         'type': nav_type,
