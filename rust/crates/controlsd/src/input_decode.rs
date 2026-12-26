@@ -742,7 +742,13 @@ mod tests {
         let model = |lc: log_capnp::LaneChangeState, prob_len: u32| {
             make(&|ev| {
                 let mut m = ev.reborrow().init_model_v2();
-                m.reborrow().init_meta().set_lane_change_state(lc);
+                let mut meta = m.reborrow().init_meta();
+                meta.set_lane_change_state(lc);
+                if lc == log_capnp::LaneChangeState::PreLaneChange {
+                    meta.set_lane_change_alert_direction(log_capnp::LaneChangeDirection::Left);
+                } else {
+                    meta.set_lane_change_direction(log_capnp::LaneChangeDirection::Left);
+                }
                 let mut probs = m.reborrow().init_lane_line_probs(prob_len);
                 for i in 0..prob_len {
                     probs.set(i, 0.2);
@@ -767,6 +773,8 @@ mod tests {
         let d = decode(&state, 10.20).unwrap();
         assert!(d.early_route_fresh);
         assert!(d.model.lane_change && !d.model.lane_change_active);
+        // An alert side alone cannot request a lamp or steering maneuver.
+        assert!(!d.model.lane_left && !d.model.lane_right && !d.model.maneuver);
         assert_eq!(d.model.lane_probs_len, 4);
         assert_eq!(d.model.path_t, vec![0., 0.5]);
         assert!(d.car.driver_signal && d.car.navi_turn_distance_unconfirmed);
@@ -786,6 +794,7 @@ mod tests {
             .unwrap();
         let starting = decode(&state, 10.10).unwrap();
         assert!(starting.model.lane_change && starting.model.lane_change_active);
+        assert!(starting.model.lane_left && !starting.model.lane_right);
         assert_eq!(starting.model.lane_probs_len, 2);
     }
 

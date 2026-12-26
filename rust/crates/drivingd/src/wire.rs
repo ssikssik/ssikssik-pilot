@@ -251,6 +251,7 @@ pub fn apply_desire(
     meta.set_lane_change_available_right(helper.lane_change_available_right);
     let direction = |value: u8| log_capnp::LaneChangeDirection::try_from(u16::from(value));
     let nanos = |seconds: f64| (seconds * 1e9) as u64;
+    meta.set_lane_change_alert_direction(direction(helper.lane_change_alert_direction)?);
     meta.set_auto_turn_signal(direction(helper.auto_turn_signal)?);
     meta.set_auto_turn_signal_lane_change(helper.auto_turn_signal_lane_change);
     meta.set_atc_lane_change(helper.atc_lane_change);
@@ -473,6 +474,28 @@ mod tests {
             (d.get_blinker_lever(), d.get_rear_observation_mono_time()),
             (1, 8)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn wait_alert_roundtrips_without_setting_control_direction() -> Result<(), Error> {
+        use log_capnp::LaneChangeDirection as LCD;
+
+        let mut helper = DesireHelper::default();
+        helper.lane_change_state = State::PreLaneChange;
+        let mut model = capnp::message::Builder::new_default();
+        model.init_root::<model_data_v2::Builder>().init_meta();
+        for (side, expected) in [(1, LCD::Left), (2, LCD::Right), (0, LCD::None)] {
+            helper.lane_change_alert_direction = side;
+            apply_desire(model.get_root()?, &helper)?;
+            let wire = capnp::serialize::write_message_to_words(&model);
+            let read = capnp::serialize::read_message(&wire[..], Default::default())?;
+            let meta = read.get_root::<model_data_v2::Reader>()?.get_meta()?;
+            assert_eq!(meta.get_lane_change_alert_direction()?, expected);
+            assert_eq!(meta.get_lane_change_direction()?, LCD::None);
+            assert_eq!(meta.get_lane_change_blinker_hold()?, LCD::None);
+            assert_eq!(meta.get_auto_turn_signal()?, LCD::None);
+        }
         Ok(())
     }
 

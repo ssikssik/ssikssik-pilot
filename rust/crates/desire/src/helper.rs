@@ -50,6 +50,9 @@ pub struct DesireHelper {
     pub frame: u64,
     pub lane_change_state: State,
     pub lane_change_direction: u8,
+    /// Selected side for wait alerts only. Do not use for steering or lamp requests.
+    #[serde(skip)]
+    pub lane_change_alert_direction: u8,
     /// This frame's lane change waited on NooLaneLineGuard.
     pub noo_line_blocked: bool,
     pub lane_change_timer: f64,
@@ -221,6 +224,7 @@ impl Default for DesireHelper {
             frame: 0,
             lane_change_state: State::Off,
             lane_change_direction: 0,
+            lane_change_alert_direction: 0,
             noo_line_blocked: false,
             lane_change_timer: 0.0,
             lane_change_ll_prob: 1.0,
@@ -2762,6 +2766,13 @@ impl DesireHelper {
         } else {
             hold
         };
+        // Initial and repeat entries have a selected side before the control direction is set.
+        self.lane_change_alert_direction =
+            if self.lane_change_state == State::PreLaneChange && matches!(blinker, 1 | 2) {
+                blinker
+            } else {
+                0
+            };
         self.lever_turn = lever_decided_turn && self.turn_direction != 0;
         self.desire = if self.turn_direction != 0 {
             self.lane_change_direction = self.turn_direction;
@@ -3707,12 +3718,14 @@ mod pocket_tests {
             frame.car.right_blinker = side == 2;
             step(&mut helper, &frame);
             assert_eq!(helper.lane_change_state, State::PreLaneChange);
+            assert_eq!(helper.lane_change_alert_direction, side);
             assert_eq!(helper.lane_change_direction, 0);
             assert_eq!(helper.desire, 0);
             step(&mut helper, &frame);
             assert_eq!(helper.lane_change_direction, side);
             frame.lateral_active = false;
             step(&mut helper, &frame);
+            assert_eq!(helper.lane_change_alert_direction, 0);
             assert_eq!(helper.lane_change_direction, 0);
             assert_eq!(helper.desire, 0);
         }
@@ -3731,6 +3744,7 @@ mod pocket_tests {
                 }
             }
             assert_eq!(helper.lane_change_state, State::PreLaneChange, "{kind}");
+            assert_eq!(helper.lane_change_alert_direction, direction, "{kind}");
             assert_eq!(helper.lane_change_direction, 0, "{kind}: transition frame");
             assert_eq!(helper.desire, 0, "{kind}");
             step(&mut helper, &frame);
@@ -4356,6 +4370,9 @@ mod atc_lane_line_check_tests {
             }
             self.input.lane_change_prob = prev_prob;
             assert_eq!(self.helper.lane_change_state, State::PreLaneChange);
+            assert_eq!(self.helper.lane_change_alert_direction, 2);
+            assert_eq!(self.helper.lane_change_direction, 0);
+            assert_eq!(self.helper.desire, 0);
             assert!(self.helper.next_lane_change);
             assert_eq!(self.helper.atc_repeat_crossed, crossed);
             assert!(!self.helper.atc_lane_change);
@@ -4966,6 +4983,8 @@ mod non_ev4_auto_lane_tests {
             }
         }
         assert!(entered_pre);
+        assert_eq!(helper.lane_change_alert_direction, 1);
+        assert_eq!(helper.lane_change_direction, 0);
         assert!(helper.lane_change_delay > 1.5);
         assert!(helper.ev4.fast_triggered());
 
@@ -4974,6 +4993,7 @@ mod non_ev4_auto_lane_tests {
         helper.update(&input, || cfg.clone(), |_| None).unwrap();
         assert_eq!(helper.lane_change_state, State::Starting);
         assert_eq!(helper.auto_overtake_direction, 1);
+        assert_eq!(helper.lane_change_alert_direction, 0);
 
         // Slow overtake must wait out the full 2.0 s lane_change_delay.
         let mut slow_helper = DesireHelper::new(false, None).with_oem_bsm(true, false);

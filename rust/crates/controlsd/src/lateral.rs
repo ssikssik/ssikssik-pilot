@@ -396,6 +396,7 @@ mod tests {
             angle_des_history: VecDeque::with_capacity(STEER_ANGLE_LAG_WINDOW_FRAMES),
             pid: Some(Pid::new(defaults.gains.clone(), [-1., 1.])),
             torque: Some(defaults.clone()),
+            live_offset: defaults.offset,
             defaults: Some(defaults),
             custom: 0,
             frame: 9,

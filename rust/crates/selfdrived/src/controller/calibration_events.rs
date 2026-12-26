@@ -248,20 +248,8 @@ impl Controller {
         let meta = views.model()?.get_meta()?;
         match meta.get_lane_change_state()? {
             LCS::PreLaneChange => {
-                let direction = meta.get_lane_change_direction()?;
-                if (cs.get_left_blindspot() && direction == LCD::Left)
-                    || (cs.get_right_blindspot() && direction == LCD::Right)
-                {
-                    self.events.add(E::LaneChangeBlocked, false);
-                } else if !outermost_navi_lane_wait(cs, direction) {
-                    self.events.add(
-                        if direction == LCD::Left {
-                            E::PreLaneChangeLeft
-                        } else {
-                            E::PreLaneChangeRight
-                        },
-                        false,
-                    );
+                if let Some(event) = pre_lane_change_event(cs, meta)? {
+                    self.events.add(event, false);
                 }
             }
             LCS::LaneChangeStarting | LCS::LaneChangeFinishing => {
@@ -272,6 +260,31 @@ impl Controller {
         }
         Ok(())
     }
+}
+
+fn pre_lane_change_event(
+    cs: car_state::Reader<'_>,
+    meta: log_capnp::model_data_v2::meta_data::Reader<'_>,
+) -> Result<Option<E>, capnp::NotInSchema> {
+    use log_capnp::LaneChangeDirection as LCD;
+
+    let direction = match meta.get_lane_change_alert_direction()? {
+        // Older producers only supply the control direction, which can still be unknown.
+        LCD::None => meta.get_lane_change_direction()?,
+        side => side,
+    };
+    let (blindspot, event) = match direction {
+        LCD::Left => (cs.get_left_blindspot(), E::PreLaneChangeLeft),
+        LCD::Right => (cs.get_right_blindspot(), E::PreLaneChangeRight),
+        LCD::None => return Ok(None),
+    };
+    Ok(if blindspot {
+        Some(E::LaneChangeBlocked)
+    } else if outermost_navi_lane_wait(cs, direction) {
+        None
+    } else {
+        Some(event)
+    })
 }
 
 /// Suppress idle ATC wait alerts when stock navi confirms ego is already in
@@ -321,6 +334,41 @@ mod tests {
         cs.set_left_blinker(left_blinker);
         cs.set_right_blinker(right_blinker);
         outermost_navi_lane_wait(cs.into_reader(), direction)
+    }
+
+    #[test]
+    fn waiting_uses_the_selected_side_and_preserves_legacy_direction_fallback() {
+        let mut car = capnp::message::Builder::new_default();
+        let mut cs = car.init_root::<car_state::Builder>();
+        let mut model = capnp::message::Builder::new_default();
+        let mut meta = model.init_root::<log_capnp::model_data_v2::meta_data::Builder>();
+
+        let event = |cs: &car_state::Builder<'_>,
+                     meta: &log_capnp::model_data_v2::meta_data::Builder<'_>| {
+            pre_lane_change_event(cs.reborrow_as_reader(), meta.reborrow_as_reader()).unwrap()
+        };
+
+        // A lamp by itself must not turn an unknown request into a right-hand prompt.
+        cs.set_right_blinker(true);
+        cs.set_left_blindspot(true);
+        assert_eq!(event(&cs, &meta), None);
+        cs.set_right_blinker(false);
+        for (side, prompt) in [
+            (LCD::Left, E::PreLaneChangeLeft),
+            (LCD::Right, E::PreLaneChangeRight),
+        ] {
+            meta.set_lane_change_direction(LCD::None);
+            meta.set_lane_change_alert_direction(side);
+            cs.set_left_blindspot(side == LCD::Left);
+            cs.set_right_blindspot(side == LCD::Right);
+            assert_eq!(event(&cs, &meta), Some(E::LaneChangeBlocked));
+            cs.set_left_blindspot(side != LCD::Left);
+            cs.set_right_blindspot(side != LCD::Right);
+            assert_eq!(event(&cs, &meta), Some(prompt));
+            meta.set_lane_change_alert_direction(LCD::None);
+            meta.set_lane_change_direction(side);
+            assert_eq!(event(&cs, &meta), Some(prompt));
+        }
     }
 
     #[test]
