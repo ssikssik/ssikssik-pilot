@@ -28,7 +28,10 @@ export function openInbox() {
   const sim = el("button", t("sim_show"), "btn sms-sim");
   sim.type = "button";
   sim.setAttribute("aria-live", "polite");
+  compose.hidden = relay.hidden = sim.hidden = true;
   nav.append(inbox, compose, relay, sim);
+  const readOnlyNote = el("small", t("read_only"));
+  readOnlyNote.hidden = true;
   const status = el("p");
   status.setAttribute("role", "status");
   const list = el("section");
@@ -54,13 +57,15 @@ export function openInbox() {
   cancel.type = "button";
   form.append(counter, el("small", t("cost")), cancel, submit);
   form.hidden = true;
-  dialog.append(header, nav, status, list, form, el("small", t("notice")));
+  dialog.append(header, nav, readOnlyNote, status, list, form, el("small", t("notice")));
   const controller = new AbortController();
   const { signal } = controller;
   let timer, expiry, hideNumber, fetching = false, sending = false;
+  let canWrite = false, retryInbox = false, pendingStatus, closeRule;
   function dismiss() {
     if (signal.aborted) return;
     controller.abort();
+    closeRule?.();
     clearSim();
     clearTimeout(timer);
     clearTimeout(expiry);
@@ -95,31 +100,48 @@ export function openInbox() {
       signal.removeEventListener("abort", abort);
     }
   }
+  function setAccess(result) {
+    const writable = result?.readOnly === false;
+    readOnlyNote.hidden = result?.readOnly !== true;
+    if (canWrite !== writable) {
+      canWrite = writable;
+      if (!canWrite) {
+        clearSim();
+        closeRule?.();
+        if (!form.hidden) returnToList();
+        if (status.textContent === relay.textContent) status.textContent = "";
+        showRule({});
+      }
+      compose.hidden = relay.hidden = sim.hidden = !canWrite;
+      for (const reply of list.querySelectorAll("button")) reply.hidden = !canWrite;
+    }
+    if (canWrite && !sending) showRule(result.forward);
+  }
+  async function syncAccess() {
+    // A refresh and the periodic check must not apply out-of-order status replies.
+    pendingStatus ??= request("status").finally(() => { pendingStatus = undefined; });
+    const result = await pendingStatus;
+    if (!signal.aborted) setAccess(result);
+  }
   function failure(error, sent = false) {
     if (error.message === "park") {
+      setAccess(null);
       list.replaceChildren();
-      clearSim();
-      nav.hidden = form.hidden = true;
-      nav.querySelector("form")?.remove();
-      showRule({});
-      number.value = body.value = "";
+      retryInbox = true;
     }
     const known = ["invalid", "denied", "park", "busy", "duplicate", "rejected", "failed"];
     status.textContent = t(known.includes(error.message) ? error.message : sent ? "unknown" : "failed");
   }
   async function monitor() {
     try {
-      const result = await request("status");
-      if (!signal.aborted && !sending) showRule(result.forward);
-      if (!signal.aborted) timer = setTimeout(monitor, 2000);
+      if (retryInbox && !fetching && !sending) await load();
+      else await syncAccess();
     } catch (error) {
       if (signal.aborted) return;
-      if (error.message === "park") {
-        failure(error);
-        clearTimeout(expiry);
-        expiry = setTimeout(dismiss, 5000);
-      } else dismiss();
+      if (error.message === "park") failure(error);
+      else return dismiss();
     }
+    if (!signal.aborted) timer = setTimeout(monitor, 2000);
   }
   function resetExpiry() {
     clearTimeout(expiry);
@@ -132,13 +154,13 @@ export function openInbox() {
   }
   sim.onclick = async () => {
     if (hideNumber !== undefined) return clearSim();
-    if (fetching || sending || signal.aborted) return;
+    if (!canWrite || fetching || sending || signal.aborted) return;
     fetching = inbox.disabled = compose.disabled = relay.disabled = sim.disabled = true;
     sim.textContent = t("loading");
     resetExpiry();
     try {
       const result = await request("number");
-      if (signal.aborted || nav.hidden) return;
+      if (signal.aborted || !canWrite || nav.hidden) return;
       const local = result.number.replace(/^\+8210([0-9]{8})$/, "010$1");
       const display = local.replace(/^(010)([0-9]{4})([0-9]{4})$/, "$1-$2-$3");
       sim.textContent = display ? t("sim_label") + " · " + display : t("sim_missing");
@@ -158,7 +180,7 @@ export function openInbox() {
   }
   showRule({});
   function editRule() {
-    if (fetching || sending || nav.querySelector("form")) return;
+    if (!canWrite || fetching || sending || closeRule) return;
     const settings = el("form");
     const info = el("small", relay.textContent);
     info.setAttribute("role", "status");
@@ -190,11 +212,13 @@ export function openInbox() {
     function leave() {
       to.value = from.value = "";
       settings.remove();
+      closeRule = undefined;
       inbox.hidden = compose.hidden = relay.hidden = sim.hidden = list.hidden = false;
       status.textContent = "";
     }
+    closeRule = leave;
     async function apply(stop) {
-      if (sending || signal.aborted || nav.hidden) return;
+      if (!canWrite || sending || signal.aborted || !settings.isConnected) return;
       const number = stop ? "" : to.value.replace(/[\s()-]/g, "");
       const sender = stop ? "" : from.value.replace(/[\s()-]/g, "");
       if (!stop && (!/^010[0-9]{8}$/.test(number) || !/^(?!01)[0-9]{3,12}$/.test(sender))) {
@@ -207,15 +231,17 @@ export function openInbox() {
       resetExpiry();
       try {
         const result = await request("forward", { number, sender });
-        if (signal.aborted || nav.hidden) return;
+        if (signal.aborted || !canWrite || !settings.isConnected) return;
         showRule(result.forward);
         leave();
         status.textContent = relay.textContent;
       } catch (error) {
-        if (signal.aborted) return;
+        if (signal.aborted || !settings.isConnected) return;
         failure(error);
-        info.textContent = status.textContent;
-        if (!nav.hidden) status.textContent = "";
+        if (settings.isConnected) {
+          info.textContent = status.textContent;
+          status.textContent = "";
+        }
       } finally {
         sending = enable.disabled = disable.disabled = back.disabled = from.disabled = to.disabled = false;
       }
@@ -233,7 +259,7 @@ export function openInbox() {
   }
   relay.onclick = editRule;
   function edit(recipient = "") {
-    if (sending || fetching) return;
+    if (!canWrite || sending || fetching) return;
     clearSim();
     form.hidden = false;
     dialog.scrollTop = 0;
@@ -253,17 +279,17 @@ export function openInbox() {
   }
   async function load() {
     if (fetching || sending) return;
+    retryInbox = false;
     clearSim();
     fetching = inbox.disabled = compose.disabled = relay.disabled = sim.disabled = true;
-    list.replaceChildren();
     status.textContent = t("loading");
     try {
-      const result = await request("status");
-      if (signal.aborted || nav.hidden) return;
-      showRule(result.forward);
+      await syncAccess();
+      if (signal.aborted || retryInbox) return;
       const { pdus } = await request("inbox");
-      if (signal.aborted || (form.hidden && nav.hidden)) return;
+      if (signal.aborted || retryInbox) return;
       const { messages, skipped } = decodeInbox(pdus);
+      list.replaceChildren();
       const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
       for (const m of messages) {
         const row = el("article");
@@ -271,6 +297,7 @@ export function openInbox() {
         if (m.incomplete) row.append(el("small", t("partial")));
         if (/^\+?[0-9]{3,15}$/.test(m.sender)) {
           const reply = el("button", t("reply"));
+          reply.hidden = !canWrite;
           reply.onclick = () => edit(m.sender);
           row.append(reply);
         }
@@ -280,6 +307,8 @@ export function openInbox() {
         + (skipped ? " · " + t("skipped").replace("{n}", skipped) : "");
       resetExpiry();
     } catch (error) {
+      // A saved forwarding rule can briefly own the modem during refresh.
+      if (error.message !== "busy") list.replaceChildren();
       if (!signal.aborted) failure(error);
     } finally {
       fetching = inbox.disabled = compose.disabled = relay.disabled = sim.disabled = false;
@@ -291,7 +320,7 @@ export function openInbox() {
   form.oninput = () => { counter.textContent = body.value.length + " / 70"; resetExpiry(); };
   form.onsubmit = async event => {
     event.preventDefault();
-    if (sending || signal.aborted) return;
+    if (!canWrite || sending || signal.aborted) return;
     const destination = number.value.replace(/[\s()-]/g, "");
     const text = body.value;
     if (!/^\+?[0-9]{3,15}$/.test(destination) || !text.trim() || text.length > 70) {
@@ -304,14 +333,14 @@ export function openInbox() {
     status.textContent = t("sending");
     try {
       await request("send", { number: destination, text });
-      if (signal.aborted || (form.hidden && nav.hidden)) return;
+      if (signal.aborted || retryInbox) return;
       returnToList();
       status.textContent = t("sent");
     } catch (error) {
       if (!signal.aborted) failure(error, true);
     } finally {
       sending = submit.disabled = cancel.disabled = number.disabled = body.disabled = false;
-      if (!signal.aborted && !(form.hidden && nav.hidden)) resetExpiry();
+      if (!signal.aborted) resetExpiry();
     }
   };
   document.body.append(dialog);
