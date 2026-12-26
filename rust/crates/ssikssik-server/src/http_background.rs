@@ -8,6 +8,7 @@ pub(crate) struct Background {
     git_stop: watch::Sender<bool>,
     git_status: Option<JoinHandle<Result<(), crate::git_status::Failure>>>,
     sms: JoinHandle<()>,
+    lte_usage: JoinHandle<()>,
     network_stop: watch::Sender<bool>,
     network: Option<JoinHandle<()>>,
     popular_upload: Option<JoinHandle<()>>,
@@ -36,6 +37,11 @@ impl Background {
         let (trim_stop, trim_stopped) = watch::channel(false);
         let trim = tokio::spawn(crate::idle_trim::run(Arc::clone(app), trim_stopped));
         let (network_stop, network_stopped) = watch::channel(false);
+        let lte_usage = tokio::spawn(crate::sms::usage::worker(
+            app.config.state.join("lte_usage.json"),
+            Arc::clone(&app.lte_usage),
+            network_stopped.clone(),
+        ));
         let network = app.network_refresh.then(|| {
             let target = Arc::clone(app);
             tokio::spawn(crate::system::background::run(target, network_stopped))
@@ -53,6 +59,7 @@ impl Background {
             git_stop,
             git_status,
             sms: tokio::spawn(crate::sms::worker(Arc::clone(app))),
+            lte_usage,
             network_stop,
             network,
             popular_upload,
@@ -71,6 +78,9 @@ impl Background {
         }
         self.warm.abort();
         self.network_stop.send_replace(true);
+        if let Err(error) = self.lte_usage.await {
+            eprintln!("LTE usage cleanup: {error}");
+        }
         if let Some(task) = self.network {
             if let Err(error) = task.await {
                 eprintln!("device network cleanup: {error}");

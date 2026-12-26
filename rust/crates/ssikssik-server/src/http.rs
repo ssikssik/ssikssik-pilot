@@ -21,6 +21,7 @@ pub type RoutedBody =
 pub struct Application {
     pub config: Config,
     pub(crate) obd: crate::obd::Service,
+    pub(crate) lte_usage: crate::sms::usage::Latest,
     pub params: Mutex<Backend>,
     pub history: History,
     live_snapshot: Mutex<Option<Value>>,
@@ -127,6 +128,7 @@ impl Application {
         crate::egpu_library::ensure_default_app_pick(&config.repository);
         let mut application = Self {
             obd: crate::obd::Service::new(params.native_params()),
+            lte_usage: Default::default(),
             terminal: crate::terminal::Config::original()
                 .and_then(crate::terminal::Service::start)
                 .ok(),

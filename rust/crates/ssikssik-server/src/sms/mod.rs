@@ -1,5 +1,6 @@
 mod forward;
 mod modem;
+pub(crate) mod usage;
 
 use crate::{
     http::{Application, Body, RequestBody},
@@ -192,11 +193,12 @@ pub(super) async fn handle(
     }
     let file = app.config.state.join("sms_forward.json");
     if path == "/api/sms/status" {
-        let body = if mode == Access::InboxOnly {
-            serde_json::json!({"readOnly":true})
-        } else {
-            serde_json::json!({"readOnly":false,"forward":forward::info(&file)})
-        };
+        let usage = app.lte_usage.lock().ok().and_then(|v| v.clone());
+        let mut body =
+            serde_json::json!({"readOnly": mode == Access::InboxOnly, "lteUsage": usage});
+        if mode == Access::Full {
+            body["forward"] = forward::info(&file);
+        }
         return response(StatusCode::OK, body);
     }
     let configuring = path == "/api/sms/forward";
