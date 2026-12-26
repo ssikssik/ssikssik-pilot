@@ -51,9 +51,41 @@ fn allowed(headers: &hyper::HeaderMap) -> bool {
         && crate::http_origin::check(headers).is_ok()
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Access {
+    Denied,
+    InboxOnly,
+    Full,
+}
+
+impl Access {
+    fn allows(self, path: &str) -> bool {
+        match self {
+            Self::Denied => false,
+            Self::InboxOnly => matches!(path, "/api/sms/status" | "/api/sms/inbox"),
+            Self::Full => true,
+        }
+    }
+}
+
+fn access(params: &Path) -> Access {
+    match (
+        fs::read(params.join("IsOffroad")).as_deref(),
+        fs::read(params.join("IsOnroad")).as_deref(),
+    ) {
+        (Ok(b"1"), Ok(b"0")) => Access::Full,
+        (Ok(b"0"), Ok(b"1")) => Access::InboxOnly,
+        _ => Access::Denied,
+    }
+}
+
 fn parked(params: &Path) -> bool {
-    fs::read(params.join("IsOffroad")).is_ok_and(|v| v == b"1")
-        && fs::read(params.join("IsOnroad")).is_ok_and(|v| v == b"0")
+    access(params) == Access::Full
+}
+
+// Only inbox reads and the previously saved automatic rule may run onroad.
+fn state_known(params: &Path) -> bool {
+    access(params) != Access::Denied
 }
 
 #[derive(Deserialize)]
@@ -105,16 +137,6 @@ fn params_dir(app: &Application) -> Option<std::path::PathBuf> {
         .and_then(|backend| backend.native_params().map(|p| p.directory().to_owned()))
 }
 
-fn relay_allowed(params: &Path) -> bool {
-    matches!(
-        (
-            fs::read(params.join("IsOffroad")).as_deref(),
-            fs::read(params.join("IsOnroad")).as_deref()
-        ),
-        (Ok(b"1"), Ok(b"0")) | (Ok(b"0"), Ok(b"1"))
-    )
-}
-
 pub(crate) async fn worker(app: std::sync::Arc<Application>) {
     use std::time::Duration;
     let Some(params) = params_dir(&app) else {
@@ -126,7 +148,7 @@ pub(crate) async fn worker(app: std::sync::Arc<Application>) {
     loop {
         let (params, path) = (params.clone(), file.clone());
         let tick = tokio::task::spawn_blocking(move || {
-            let result = watcher.tick(&path, &|| relay_allowed(&params));
+            let result = watcher.tick(&path, &|| state_known(&params));
             (watcher, result)
         })
         .await;
@@ -161,22 +183,27 @@ pub(super) async fn handle(
     if !allowed(request.headers()) {
         return reject(StatusCode::FORBIDDEN);
     }
-    let Some(params) = params_dir(app).filter(|p| parked(p)) else {
+    let Some(params) = params_dir(app) else {
         return reject(StatusCode::CONFLICT);
     };
+    let mode = access(&params);
+    if !mode.allows(path) {
+        return reject(StatusCode::CONFLICT);
+    }
     let file = app.config.state.join("sms_forward.json");
-    let status = || {
-        response(
-            StatusCode::OK,
-            serde_json::json!({"forward":forward::info(&file)}),
-        )
-    };
     if path == "/api/sms/status" {
-        return status();
+        let body = if mode == Access::InboxOnly {
+            serde_json::json!({"readOnly":true})
+        } else {
+            serde_json::json!({"readOnly":false,"forward":forward::info(&file)})
+        };
+        return response(StatusCode::OK, body);
     }
     let configuring = path == "/api/sms/forward";
     let number = path == "/api/sms/number";
-    let task = if number {
+    let task = if path == "/api/sms/inbox" {
+        tokio::task::spawn_blocking(move || modem::operate(None, &|| state_known(&params)))
+    } else if number {
         tokio::task::spawn_blocking(move || {
             modem::sim_number(&|| parked(&params)).map(|n| n.into_iter().collect::<Vec<_>>())
         })
@@ -190,26 +217,26 @@ pub(super) async fn handle(
             forward::configure(&state, setting, &check, || modem::operate(None, &check))?;
             Ok(Vec::new())
         })
-    } else {
-        let pdu = match path {
-            "/api/sms/send" => match payload::<Message>(request)
-                .await
-                .and_then(|msg| modem::encode(&msg.number, &msg.text).ok())
-            {
-                Some(pdu) => Some(pdu),
-                None => return reject(StatusCode::BAD_REQUEST),
-            },
-            "/api/sms/inbox" => None,
-            _ => return reject(StatusCode::NOT_FOUND),
+    } else if path == "/api/sms/send" {
+        let Some(pdu) = payload::<Message>(request)
+            .await
+            .and_then(|msg| modem::encode(&msg.number, &msg.text).ok())
+        else {
+            return reject(StatusCode::BAD_REQUEST);
         };
-        tokio::task::spawn_blocking(move || modem::operate(pdu.as_deref(), &|| parked(&params)))
+        tokio::task::spawn_blocking(move || modem::operate(Some(&pdu), &|| parked(&params)))
+    } else {
+        return reject(StatusCode::NOT_FOUND);
     };
     match task.await {
         Ok(Ok(values)) if number => response(
             StatusCode::OK,
             serde_json::json!({"number":values.first().map(String::as_str).unwrap_or("")}),
         ),
-        Ok(Ok(_)) if configuring => status(),
+        Ok(Ok(_)) if configuring => response(
+            StatusCode::OK,
+            serde_json::json!({"forward":forward::info(&file)}),
+        ),
         Ok(Ok(pdus)) => reply(StatusCode::OK, &pdus),
         Ok(Err(OffroadRequired)) => reject(StatusCode::CONFLICT),
         Ok(Err(Invalid)) => reject(StatusCode::BAD_REQUEST),
@@ -225,7 +252,7 @@ pub(super) async fn handle(
 mod tests {
     use super::*;
     #[test]
-    fn requires_same_origin_and_explicit_offroad() {
+    fn requires_same_origin_and_disables_caching() {
         let request = Request::post("/api/sms/send")
             .header("Host", "device:7000")
             .header("Origin", "http://device:7000")
@@ -238,21 +265,36 @@ mod tests {
         assert!(!allowed(&headers));
         headers.remove("Origin");
         assert!(!allowed(&headers));
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path();
-        assert!(!parked(p));
-        fs::write(p.join("IsOffroad"), "1").unwrap();
-        fs::write(p.join("IsOnroad"), "0").unwrap();
-        assert!(parked(p));
-        assert!(relay_allowed(p));
-        fs::write(p.join("IsOnroad"), "1").unwrap();
-        assert!(!relay_allowed(p));
-        fs::write(p.join("IsOffroad"), "0").unwrap();
-        assert!(relay_allowed(p));
-        assert!(!parked(p));
         assert_eq!(
             reply(StatusCode::OK, &[]).headers()[header::CACHE_CONTROL],
             "no-store"
         );
+    }
+
+    #[test]
+    fn onroad_only_allows_status_and_inbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        assert_eq!(access(p), Access::Denied);
+        for (off, on, expected) in [
+            ("1", "0", Access::Full),
+            ("0", "1", Access::InboxOnly),
+            ("0", "0", Access::Denied),
+            ("1", "1", Access::Denied),
+            ("0", "", Access::Denied),
+        ] {
+            fs::write(p.join("IsOffroad"), off).unwrap();
+            fs::write(p.join("IsOnroad"), on).unwrap();
+            let mode = access(p);
+            assert_eq!(mode, expected);
+            assert_eq!(parked(p), expected == Access::Full);
+            assert_eq!(state_known(p), expected != Access::Denied);
+            for path in ["/api/sms/status", "/api/sms/inbox"] {
+                assert_eq!(mode.allows(path), expected != Access::Denied);
+            }
+            for path in ["/api/sms/send", "/api/sms/forward", "/api/sms/number"] {
+                assert_eq!(mode.allows(path), expected == Access::Full);
+            }
+        }
     }
 }

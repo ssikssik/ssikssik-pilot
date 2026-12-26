@@ -1,4 +1,4 @@
-//! Interactive SMS stays offroad. AGNOS owns the raw AT port and PPP. Keep its lock across
+//! AGNOS owns the raw AT port and PPP. Keep its lock across
 //! the entire transaction, including restoring the original read storage.
 use rustix::fs::{flock, FlockOperation};
 use std::{
