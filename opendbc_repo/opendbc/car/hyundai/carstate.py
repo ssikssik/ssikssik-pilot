@@ -126,6 +126,9 @@ VEHICLE_NAVI_ROUNDABOUT_LINK_CLASS = 6
 VEHICLE_NAVI_ROUNDABOUT_ENTRY_MAX_M = 35.0
 VEHICLE_NAVI_ROUNDABOUT_EXIT_MAX_M = 60.0
 VEHICLE_NAVI_ROUNDABOUT_NEW_TURN_JUMP_M = 20.0
+VEHICLE_NAVI_ROUNDABOUT_LINK_WAIT_NS = 200_000_000
+VEHICLE_NAVI_ROUNDABOUT_ZERO_NS = 8_000_000_000
+VEHICLE_NAVI_ROUNDABOUT_ZERO_TRAVEL_M = 60.0
 LEGACY_NAVI_PROSHORT_MSG = "NEW_MSG_4BA"
 LEGACY_NAVI_PROSHORT_4B7_MSG = "NEW_MSG_4B7"  # Alternate 8-byte PROSHORT address (e.g., GV80), selected by receipt.
 LEGACY_NAVI_RAMP_4B0_MSG = "NEW_MSG_4B0"      # Alternate 8-byte ramp PROSHORT address (path=9, e.g., GV80), selected by receipt.
@@ -441,6 +444,10 @@ class CarState(CarStateBase):
     self.vehicleNaviTbtAnchorKey = None
     self.vehicleNaviTbtAnchorDist = 0.0
     self.vehicleNaviTbtAnchorOdom = 0.0
+    self.vehicleNaviRoundaboutWait = None
+    self.vehicleNaviRoundaboutZero = None
+    self.vehicleNaviRoundaboutExpired = False
+    self.vehicleNaviRoundaboutSignTime = 0
     self.vehicleNaviCarPlayTbtKey = None
     self.vehicleNaviCarPlayTbtTimestamp = 0
     self.vehicleNaviCarPlayTbtConfirmAfter = 0
@@ -2380,9 +2387,9 @@ class CarState(CarStateBase):
     elif not is_carplay_tbt and display_type in VEHICLE_NAVI_STOCK_ROUNDABOUT_TYPES:
       turn_info = 10
     elif is_carplay_tbt and display_type in (0x44, 0x45, 0x66):
-      # EV4 CarPlay also sends 0x45 at ordinary intersections. Keep explicit TBT
+      # EV4 CarPlay also sends 0x44/0x45 at ordinary intersections. Keep explicit TBT
       # ownership without requesting a turn until the road class confirms a roundabout.
-      if ev4 and display_type == 0x45 and link_class != VEHICLE_NAVI_ROUNDABOUT_LINK_CLASS:
+      if ev4 and display_type in (0x44, 0x45) and link_class != VEHICLE_NAVI_ROUNDABOUT_LINK_CLASS:
         return None
       turn_info = 10
     elif display_type in (0x43, 0x63):  # city turn right (0x63: compound right-then-left, verified 000003a8 seg7)
@@ -2477,7 +2484,33 @@ class CarState(CarStateBase):
     self.vehicleNaviCarPlayTbtTimestamp = timestamp
     return key is not None and (self.vehicleNaviCarPlayForkDistancePending or timestamp < self.vehicleNaviCarPlayTbtConfirmAfter)
 
-  def _update_vehicle_navi_tbt(self, cp, ret, link_class):
+  def _roundabout_sign(self, now):
+    if self.cp_cam is None or self.ccnc_0x162 is None or self.cp_cam.bus_timeout:
+      return None
+    ts = self._vehicle_navi_message_timestamp(self.cp_cam, "CCNC_0x162")
+    if ts <= 0 or not 0 <= now - ts <= CANFD_CAMERA_FIRST_FRAME_MAX_AGE_NS or len(self.cp_cam.dat.get(0x162, b"")) != 32:
+      return None
+    active = self.ccnc_0x162.get("SIGNS") == 24
+    if active:
+      self.vehicleNaviRoundaboutSignTime = now
+    return active
+
+  def _passed_carplay_roundabout(self, now, sign, link_class, hda_fresh):
+    # The HU can repeat 0x66 well past the island. Count both time and travel
+    # from interpolated zero, never from the start of the approach or a stop.
+    zero = self.vehicleNaviRoundaboutZero
+    if zero is None or now < zero[0] or self.totalDistance < zero[1]:
+      self.vehicleNaviRoundaboutZero = (now, self.totalDistance)
+      self.vehicleNaviRoundaboutExpired = False
+    elif sign or link_class == VEHICLE_NAVI_ROUNDABOUT_LINK_CLASS:
+      self.vehicleNaviRoundaboutExpired = False
+    elif (hda_fresh and sign is False and now - zero[0] >= VEHICLE_NAVI_ROUNDABOUT_ZERO_NS and
+          self.totalDistance - zero[1] > VEHICLE_NAVI_ROUNDABOUT_ZERO_TRAVEL_M and
+          now - self.vehicleNaviRoundaboutSignTime > VEHICLE_NAVI_TBT_TIMEOUT_NS):
+      self.vehicleNaviRoundaboutExpired = True
+    return self.vehicleNaviRoundaboutExpired
+
+  def _update_vehicle_navi_tbt(self, cp, ret, link_class, *, hda_fresh=False):
     # Other CAN-FD models can carry the same ECAN TBT protocol. Keep its
     # optional receiver separate from their existing 32-byte camera DBC.
     ret.vehicleNaviStockTbtMonoTime = 0
@@ -2502,6 +2535,9 @@ class CarState(CarStateBase):
       self.vehicleNaviTbtAnchorKey = None
       self.vehicleNaviCarPlayTbtKey = None
       return False
+    if (self.canfd_ev4_navi and self.vehicleNaviTbtAnchorKey is not None and self.vehicleNaviTbtAnchorKey[0] == 10 and
+        not 0 <= ts - self.vehicleNaviCarPlayTbtTimestamp <= VEHICLE_NAVI_TBT_TIMEOUT_NS):
+      self.vehicleNaviTbtAnchorKey = None
     pending = self._vehicle_navi_carplay_tbt_pending(navi_tbt, ts)
     ret.vehicleNaviTurnSource = 1  # Explicit TBT owns even unknown/cancel/pending icons.
     decoded = self._decode_vehicle_navi_tbt(navi_tbt, link_class, ev4=self.canfd_ev4_navi)
@@ -2518,13 +2554,24 @@ class CarState(CarStateBase):
       return pending
     ret.vehicleNaviTurnDistanceUnconfirmed = (self.vehicleNaviCarPlayTbtKey is not None and
                                               self.vehicleNaviCarPlayTurnDistanceUnconfirmed)
-    if not decoded["carplay"]:
-      ret.vehicleNaviStockTbtMonoTime = ts
     raw_dist = decoded["dist_m"]
     previous = self.vehicleNaviTbtAnchorKey
     if previous is not None and previous[3] != decoded["carplay"]:
       previous = None
+    sign = self._roundabout_sign(now) if self.canfd_ev4_navi else None
+    wait, self.vehicleNaviRoundaboutWait = self.vehicleNaviRoundaboutWait, None
     if not decoded["carplay"] and decoded["display_type"] == 0x43 and previous is not None and previous[0] == 10:
+      # A short exit icon can lead LinkClass=6 by one HDA frame. Wait only
+      # immediately after a signed approach, with a fixed deadline from the first icon.
+      timely = wait is None or (sign and 0 <= now - wait[0] <= VEHICLE_NAVI_ROUNDABOUT_LINK_WAIT_NS and
+                                raw_dist < wait[1] + VEHICLE_NAVI_ROUNDABOUT_NEW_TURN_JUMP_M)
+      if (timely and previous[1] in VEHICLE_NAVI_STOCK_ROUNDABOUT_TYPES and previous[2] <= 5 and
+          0 < raw_dist <= VEHICLE_NAVI_ROUNDABOUT_EXIT_MAX_M and sign and link_class == 5):
+        first = wait or (ts, raw_dist)
+        if 0 <= now - first[0] < VEHICLE_NAVI_ROUNDABOUT_LINK_WAIT_NS:
+          self.vehicleNaviRoundaboutWait = first
+          ret.vehicleNaviTurnDisplayType = 0x43
+          return True
       # Stock EV4 switches from an approach icon to a short 0x43 at the roundabout entry.
       # Keep the same exit guidance through the link-class transition. A distance jump starts a new turn.
       entering = (previous[1] in VEHICLE_NAVI_STOCK_ROUNDABOUT_TYPES and
@@ -2534,10 +2581,14 @@ class CarState(CarStateBase):
       zero_exit = previous[1] == 0x61 and previous[2] <= 5 and link_class == 0 and raw_dist == 0
       exiting = (previous[1] == 0x43 and (previous[2] > 0 or raw_dist == 0) and
                  raw_dist < previous[2] + VEHICLE_NAVI_ROUNDABOUT_NEW_TURN_JUMP_M)
-      if raw_dist <= VEHICLE_NAVI_ROUNDABOUT_EXIT_MAX_M and (entering or zero_exit or exiting):
+      if timely and raw_dist <= VEHICLE_NAVI_ROUNDABOUT_EXIT_MAX_M and (entering or zero_exit or exiting):
         decoded["turn_info"] = 10
+    if not decoded["carplay"]:
+      ret.vehicleNaviStockTbtMonoTime = ts
     key = (decoded["turn_info"], decoded["display_type"], int(round(raw_dist)), decoded["carplay"])
     if key != previous:
+      self.vehicleNaviRoundaboutZero = None
+      self.vehicleNaviRoundaboutExpired = False
       # Only a genuine step-down of the same maneuver marks a rounding boundary; a fresh or changed maneuver
       # (or CarPlay's 1 m countdown) is anchored at the displayed value.
       stepped_down = previous is not None and previous[:2] == key[:2] and previous[2] > key[2]
@@ -2552,6 +2603,10 @@ class CarState(CarStateBase):
     if decoded["carplay"] and traveled > max(VEHICLE_NAVI_TBT_CARPLAY_STALE_MIN_M, 2.0 * decoded["step_m"]):
       floor_dist = 0.0  # frozen CarPlay distance: the displayed value no longer bounds the real one
     interp_dist = max(floor_dist, self.vehicleNaviTbtAnchorDist - traveled)
+    if (self.canfd_ev4_navi and decoded["carplay"] and decoded["display_type"] == 0x66 and interp_dist <= 0.0 and
+        self._passed_carplay_roundabout(now, sign, link_class, hda_fresh)):
+      ret.vehicleNaviTurnDisplayType = 0x66  # Keep explicit ownership and the frozen anchor.
+      return False
     ret.vehicleNaviTurnInfo = decoded["turn_info"]
     ret.vehicleNaviTurnDistance = float(interp_dist)
     ret.vehicleNaviTurnNextDistance = float(decoded["next_dist_m"])
@@ -3747,7 +3802,7 @@ class CarState(CarStateBase):
 
     self._consume_vehicle_navi_proshort(cp)
     self._consume_vehicle_navi_ramp_and_stub(cp)
-    tbt_pending = self._update_vehicle_navi_tbt(cp, ret, link_class)
+    tbt_pending = self._update_vehicle_navi_tbt(cp, ret, link_class, hda_fresh=hda_fresh)
     self._update_gv80_navi_match_output(ret, link_class, hda_fresh)
     if (not alt_navi_arch and not getattr(self, "gv80_navi", False) and
         self.CP.carFingerprint != CAR.KIA_EV4 and
@@ -4303,6 +4358,7 @@ class CarState(CarStateBase):
             rear_input_fresh(cp_cam, "BLINDSPOTS_REAR_CORNERS", 0x1BA, 24, now)):
           ret.ev4RearObjectClear = self.ev4_rear_objects.mask(now)
           ret.ev4RearDiagnostic = self.ev4_rear_objects.left_diagnostic(now)
+          ret.ev4RearObservationMonoTime = self.ev4_rear_objects.observation_time(now)
         self.lr_distance, self.rr_distance = ret.leftRearLongDist, ret.rightRearLongDist
       else:
         ret.leftRearLongDist = self.lr_distance = corner_max("LR_DETECT_DISTANCE")

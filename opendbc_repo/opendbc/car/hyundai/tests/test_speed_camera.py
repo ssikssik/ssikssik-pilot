@@ -97,6 +97,7 @@ def _car_state(distance_time_tenths=60):
   state.vehicleNaviSchoolZoneStartDistance = 0.0
   state.vehicleNaviSchoolZoneUsesCameraStatus = False
   state.vehicleNaviZoneControlSupported = True
+  state.CP = SimpleNamespace(carFingerprint=CAR.HYUNDAI_IONIQ_5)
   state.canfd_wrapped_navi = False
   state.canfd_ev4_navi = False
   state.navi_segment_4b5 = None

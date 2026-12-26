@@ -1368,7 +1368,7 @@ def roundabout_tbt(ev4):
   return state, tbt
 
 
-def test_ev4_carplay_ambiguous_left_requires_roundabout_link(roundabout_tbt):
+def test_ev4_carplay_ambiguous_turns_require_roundabout_link(roundabout_tbt):
   _, tbt = roundabout_tbt
   for time_s, icon, distance, link, expected in (
     (1.0, 0x47, 0, 0, 1),
@@ -1379,7 +1379,10 @@ def test_ev4_carplay_ambiguous_left_requires_roundabout_link(roundabout_tbt):
     (2.0, 0x45, 30, 6, 10),
     (2.2, 0x45, 20, 0, -1),
     (2.4, 0x66, 373, 0, 10),
-    (2.6, 0x44, 94, 0, 10),
+    (2.6, 0x44, 94, 0, -1),
+    (2.8, 0x44, 75, 5, -1),
+    (3.0, 0x44, 70, 6, 10),
+    (3.2, 0x44, 60, 0, -1),
   ):
     assert tbt(time_s, icon, distance, link, 0xFFFF) == expected
 
@@ -1824,3 +1827,83 @@ def test_ev4_mobile_warning_uses_stock_lead_without_cancel_settings(ev4, speed, 
   state.speedcamMobileZoneDecel = False
   ret.vehicleNaviSectionActive = True
   assert state._apply_speedcam_policy(ret, True, True, speed, False)
+
+
+@pytest.fixture
+def roundabout_frames(ev4):
+  state, parsers, packer = ev4
+  state.controls_ready_count = 122
+  bus = parsers[Bus.pt].bus
+  cam = parsers[Bus.cam].bus
+  tbt = CANPacker(carstate.CANFD_NAVI_TBT_DBC)
+
+  def step(time_s, icon=None, distance=0, *, link=5, sign=0, carplay=False, odom=0.):
+    frames = []
+    if link is not None:
+      frames.append(_hda_lc_frame(packer, bus, 50, link_class=link))
+    if icon is not None:
+      frames.append(tbt.make_can_msg(carstate.CANFD_NAVI_TBT_MSG, bus, {
+        "TBT_DISPLAY_TYPE": icon, "TBT_SIDE_STREET": 0xFFFF if carplay else 0, "TBT_DISTANCE_TURN_POINT": distance,
+      }))
+    if sign is not None:
+      frames.append(packer.make_can_msg("CCNC_0x162", cam, {"SIGNS": sign}))
+    state.totalDistance = odom
+    receive(state, parsers, time_s, frames)
+    return output(state, parsers[Bus.pt])
+
+  step(0.8)  # Discover the camera message before using its first accepted sample.
+  return step
+
+
+def test_ev4_roundabout_link_can_arrive_after_exit_icon(roundabout_frames):
+  step = roundabout_frames
+  assert step(1., 0x69, 5, sign=24).vehicleNaviTurnInfo == 10
+  pending = step(1.2, 0x43, 50, sign=24)
+  assert (pending.vehicleNaviTurnSource, pending.vehicleNaviTurnInfo, pending.vehicleNaviTurnDisplayType) == (1, -1, 0x43)
+  assert pending.vehicleNaviStockTbtMonoTime == 0
+  # No new TBT packet. The link update alone resolves the wait.
+  exit_turn = step(1.226, link=6, sign=24)
+  assert exit_turn.vehicleNaviTurnInfo == 10 and exit_turn.vehicleNaviStockTbtMonoTime == 1_200_000_000
+  assert step(1.4, 0x43, 30).vehicleNaviTurnInfo == 10
+  assert step(1.6, 0x43, 50).vehicleNaviTurnInfo == 2
+
+
+@pytest.mark.parametrize("reset", ["timeout", "cancel", "jump", "carplay", "sign_lost", "stale_sign", "stale_approach"])
+def test_ev4_pending_roundabout_never_reuses_stale_context(roundabout_frames, reset):
+  step = roundabout_frames
+  assert step(1., 0x69, 5, sign=24).vehicleNaviTurnInfo == 10
+  if reset == "stale_approach":
+    assert step(3.1, 0x43, 35, link=6, sign=24).vehicleNaviTurnInfo == 2
+    return
+  assert step(1.2, 0x43, 30, sign=24).vehicleNaviTurnInfo == -1
+  if reset == "timeout":
+    assert step(1.34, 0x43, 30, sign=24).vehicleNaviTurnInfo == -1
+    assert step(1.4, 0x43, 30, sign=24).vehicleNaviTurnInfo == 2
+  elif reset == "cancel":
+    assert step(1.25, 0x09, sign=24).vehicleNaviTurnInfo == -1
+  elif reset == "jump":
+    assert step(1.25, 0x43, 50, link=6, sign=24).vehicleNaviTurnInfo == 2
+  elif reset == "carplay":
+    assert step(1.25, 0x43, 30, carplay=True, sign=24).vehicleNaviTurnInfo == 2
+  elif reset == "sign_lost":
+    assert step(1.26, sign=0).vehicleNaviTurnInfo == 2
+  else:
+    assert step(1.36, sign=None).vehicleNaviTurnInfo == 2
+  assert step(1.45, 0x43, 25, link=6, sign=24).vehicleNaviTurnInfo == 2
+
+
+@pytest.mark.parametrize("block", ["none", "stationary", "link", "sign", "missing_sign", "missing_hda"])
+def test_ev4_expire_only_a_passed_frozen_carplay_roundabout(roundabout_frames, block):
+  step = roundabout_frames
+  assert step(1., 0x66, 46, carplay=True, sign=24).vehicleNaviTurnInfo == 10
+  for tick in range(45):
+    travel = 0 if block == "stationary" else 1.5 * tick
+    ret = step(1.2 + tick * .2, 0x66, 46, carplay=True, odom=65 + travel,
+               link=6 if block == "link" else None if block == "missing_hda" else 0,
+               sign=24 if block == "sign" and tick == 37 else None if block == "missing_sign" else 0)
+    assert ret.vehicleNaviTurnSource == 1 and ret.vehicleNaviTurnDisplayType == 0x66
+    assert ret.vehicleNaviTurnDistance == 0.
+    assert ret.vehicleNaviTurnInfo == (-1 if tick > 40 and block == "none" else 10)
+  # New distance is an independent maneuver, even if the icon stays the same.
+  assert step(10.2, 0x66, 100, carplay=True, odom=140).vehicleNaviTurnInfo == 10
+  assert step(10.4, 0x46, 30, carplay=True, odom=140).vehicleNaviTurnInfo == 1

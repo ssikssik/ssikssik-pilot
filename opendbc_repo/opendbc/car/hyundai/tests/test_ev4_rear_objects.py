@@ -182,6 +182,9 @@ def test_healthy_radar_clears_without_witness_or_moving_objects():
     expected = 3 if i >= 20 else 0
     assert o.mask(o.stamp) == expected
   assert o.left_diagnostic(o.stamp) == 6
+  assert o.observation_time(o.stamp) == min(o.stamp, o.corner_stamp, o.bsd_stamp)
+  assert o.observation_time(o.stamp - 1) == 0
+  assert o.observation_time(o.stamp + 150_000_001) == 0
   assert o.left_diagnostic(o.stamp + 150_000_001) == 1
   o.update([(o.stamp + 50_000_000, [corner(38, 18)])])
   assert o.left_diagnostic(o.stamp + 50_000_000) == 2

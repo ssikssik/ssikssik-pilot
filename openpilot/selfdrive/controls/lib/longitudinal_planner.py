@@ -9,7 +9,9 @@ from opendbc.car.hyundai.values import SMOOTH_LEAD_STOP_CAR
 from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
+from openpilot.common.time_helpers import boottime_ns
 from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.selfdrive.controls.lib.lead_margin import LeadMargin
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_stop_profile import stopped_lead_profile
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, N
@@ -95,6 +97,7 @@ class LongitudinalPlanner:
     self.lead_preview = 0.0
     self.lead_preview_action_time = 0.0
     self.lead_preview_accel = 0.0
+    self.lead_margin = LeadMargin() if CP.carFingerprint == "KIA_EV4" and CP.openpilotLongitudinalControl else None
     self.queue_follow = QueueFollow()
     self.lead_track_ids = [-1, -1]
     self.lead_track_frames = [0, 0]
@@ -529,6 +532,18 @@ class LongitudinalPlanner:
       output_a_target_preview,
       ssikssik.myDrivingMode,
     ) if preview_enabled else output_a_target_base
+    if self.lead_margin is not None:
+      # Keep the base trajectory, stopping, cut-in, queue relief and FCW decisions independent.
+      margin_enabled = (
+        preview_enabled and self.mpc.source == "lead0" and self.mpc.solution_status == 0
+        and not self.fcw and not output_should_stop_mpc and not rolling_relief and not force_slow_decel
+        and not self.reset_decel_timer and not ssikssik.soft_hold_active
+        and not ssikssik.lane_change_active and not ssikssik.prepare_control_active
+        and not (ssikssik.start_decision and ssikssik.start_decision.hold)
+        and cutin_predecel_limit is None and self.lead2_predecel_decision.accel_limit is None
+      )
+      output_a_target_mpc = self.lead_margin.apply(sm, boottime_ns(), output_a_target_mpc, self.mpc.desired_distance,
+                                                  margin_enabled, accel_limits_turns[0])
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
     output_v_target_now_e2e = sm['modelV2'].action.desiredVelocity

@@ -111,6 +111,10 @@ class Ev4RearObjects:
             0 < self.stamp <= now <= self.stamp + 150_000_000 and
             0 < self.bsd_stamp <= now <= self.bsd_stamp + 100_000_000)
 
+  def observation_time(self, now):
+    """Time of the oldest input to the current complete observation, independent of clearance."""
+    return min(self.stamp, self.corner_stamp, self.bsd_stamp) if self._inputs_fresh(now) else 0
+
   def left_diagnostic(self, now):
     """Read-only status, distinct from the directional permission mask."""
     if not self._inputs_fresh(now):
