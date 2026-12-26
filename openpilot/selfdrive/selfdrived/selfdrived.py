@@ -400,13 +400,13 @@ class SelfdriveD:
       if notice is not None:
         self.events.add(notice)
 
-    # Handle lane change
-    if self.sm['modelV2'].meta.laneChangeState == LaneChangeState.preLaneChange:
-      wait_event = pre_lane_change_event(CS, self.sm['modelV2'].meta)
+    # Use the same model sample for the wait phase and its selected side.
+    meta = self.sm['modelV2'].meta
+    if meta.laneChangeState == LaneChangeState.preLaneChange:
+      wait_event = pre_lane_change_event(CS, meta)
       if wait_event is not None:
         self.events.add(wait_event)
-    elif self.sm['modelV2'].meta.laneChangeState in (LaneChangeState.laneChangeStarting,
-                                                    LaneChangeState.laneChangeFinishing):
+    elif meta.laneChangeState in (LaneChangeState.laneChangeStarting, LaneChangeState.laneChangeFinishing):
       self.events.add_lane_change(self.lane_notice, chime=self.lane_notice_chime)
 
     if self.vehicle_fault_monitor.update_pandas(
