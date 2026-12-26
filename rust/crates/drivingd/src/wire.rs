@@ -308,6 +308,8 @@ mod tests {
         for ev4 in [false, true] {
             let mut helper = DesireHelper::default().with_ev4(ev4);
             let mut control = DesireHelper::default().with_ev4(ev4);
+            // Sensor fallback: base 35 + both road edges 30 + valid right radar lead 5.
+            let sensor_fallback = (2, 4, true, 70);
             for (valid, lane, count, mapped, expected) in [
                 (true, 2, 4, 4, (2, 4, false, 100)),
                 (true, 2, 4, 0, (2, 4, false, 100)),
@@ -315,9 +317,9 @@ mod tests {
                 (true, 4, 4, 3, (0, 0, false, 0)),
                 (true, 2, 3, 4, (2, 0, false, 0)),
                 (true, 2, 4, 4, (2, 4, false, 100)),
-                (false, 1, 2, 2, (2, 4, true, 65)),
-                (true, 3, 15, 0, (2, 4, true, 65)),
-                (true, 0, 0, 0, (2, 4, true, 65)),
+                (false, 1, 2, 2, sensor_fallback),
+                (true, 3, 15, 0, sensor_fallback),
+                (true, 0, 0, 0, sensor_fallback),
                 (true, 1, 3, 3, (1, 3, false, 100)),
             ] {
                 let mut c = car.get_root::<car_state::Builder>()?;
