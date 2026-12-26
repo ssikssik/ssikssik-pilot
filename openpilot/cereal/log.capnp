@@ -1248,6 +1248,7 @@ struct ModelDataV2 {
     ev4PassDiagnostic @46 :UInt8;
     keepRightLaneChange @45 :Bool; # Display only: timed lane 1 to lane 2 return, latched at steering start.
     ev4LaneDecision @47 :Ev4LaneDecision; # Optional diagnostic snapshot. Never used for admission.
+    laneChangeAlertDirection @48 :LaneChangeDirection; # Wait and blind-spot alerts only. Never a steering or lamp request.
 
     struct Ev4LaneDecision {
       carStateMonoTime @0 :UInt64;
