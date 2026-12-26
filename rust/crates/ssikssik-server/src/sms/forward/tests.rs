@@ -142,3 +142,21 @@ fn no_personal_source_or_unparked_registration() {
     }
     assert!(!path.exists());
 }
+
+#[test]
+fn watch_receive_store_without_repeated_full_scans() {
+    let mut watcher = Watcher::default();
+    let before = r#"+CPMS: "SM",0,20,"ME",0,255,"ME",0,255"#;
+    let after = r#"+CPMS: "SM",0,20,"ME",0,255,"ME",1,255"#;
+    assert_eq!(watcher.scan(before.into(), false, || Ok(false)), Ok(1000));
+    assert_eq!(watcher.scan(before.into(), false, || panic!()), Ok(1000));
+    assert_eq!(watcher.scan(after.into(), false, || Err(Busy)), Err(Busy));
+    assert_eq!(watcher.scan(after.into(), false, || Ok(true)), Ok(5000));
+    assert_eq!(watcher.scan(after.into(), false, || Ok(false)), Ok(1000));
+    assert_eq!(watcher.scan(after.into(), true, || Ok(true)), Ok(5000));
+    watcher.previous = Some((
+        after.into(),
+        std::time::Instant::now() - std::time::Duration::from_secs(16),
+    ));
+    assert_eq!(watcher.scan(after.into(), false, || Ok(true)), Ok(5000));
+}

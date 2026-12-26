@@ -105,6 +105,16 @@ fn params_dir(app: &Application) -> Option<std::path::PathBuf> {
         .and_then(|backend| backend.native_params().map(|p| p.directory().to_owned()))
 }
 
+fn relay_allowed(params: &Path) -> bool {
+    matches!(
+        (
+            fs::read(params.join("IsOffroad")).as_deref(),
+            fs::read(params.join("IsOnroad")).as_deref()
+        ),
+        (Ok(b"1"), Ok(b"0")) | (Ok(b"0"), Ok(b"1"))
+    )
+}
+
 pub(crate) async fn worker(app: std::sync::Arc<Application>) {
     use std::time::Duration;
     let Some(params) = params_dir(&app) else {
@@ -112,13 +122,29 @@ pub(crate) async fn worker(app: std::sync::Arc<Application>) {
     };
     let file = app.config.state.join("sms_forward.json");
     drop(app);
-    let mut delay = 10;
+    let mut watcher = forward::Watcher::default();
     loop {
-        tokio::time::sleep(Duration::from_secs(delay)).await;
         let (params, path) = (params.clone(), file.clone());
-        let sent =
-            tokio::task::spawn_blocking(move || forward::poll(&path, &|| parked(&params))).await;
-        delay = if matches!(sent, Ok(Ok(true))) { 6 } else { 60 };
+        let tick = tokio::task::spawn_blocking(move || {
+            let result = watcher.tick(&path, &|| relay_allowed(&params));
+            (watcher, result)
+        })
+        .await;
+        let delay = match tick {
+            Ok((next, result)) => {
+                watcher = next;
+                match result {
+                    Ok(ms) => ms,
+                    Err(modem::Error::Busy) => 250,
+                    Err(_) => 2000,
+                }
+            }
+            Err(_) => {
+                watcher = forward::Watcher::default();
+                2000
+            }
+        };
+        tokio::time::sleep(Duration::from_millis(delay)).await;
     }
 }
 
@@ -149,7 +175,12 @@ pub(super) async fn handle(
         return status();
     }
     let configuring = path == "/api/sms/forward";
-    let task = if configuring {
+    let number = path == "/api/sms/number";
+    let task = if number {
+        tokio::task::spawn_blocking(move || {
+            modem::sim_number(&|| parked(&params)).map(|n| n.into_iter().collect::<Vec<_>>())
+        })
+    } else if configuring {
         let Some(setting) = payload::<forward::Setting>(request).await else {
             return reject(StatusCode::BAD_REQUEST);
         };
@@ -174,6 +205,10 @@ pub(super) async fn handle(
         tokio::task::spawn_blocking(move || modem::operate(pdu.as_deref(), &|| parked(&params)))
     };
     match task.await {
+        Ok(Ok(values)) if number => response(
+            StatusCode::OK,
+            serde_json::json!({"number":values.first().map(String::as_str).unwrap_or("")}),
+        ),
         Ok(Ok(_)) if configuring => status(),
         Ok(Ok(pdus)) => reply(StatusCode::OK, &pdus),
         Ok(Err(OffroadRequired)) => reject(StatusCode::CONFLICT),
@@ -209,7 +244,11 @@ mod tests {
         fs::write(p.join("IsOffroad"), "1").unwrap();
         fs::write(p.join("IsOnroad"), "0").unwrap();
         assert!(parked(p));
+        assert!(relay_allowed(p));
         fs::write(p.join("IsOnroad"), "1").unwrap();
+        assert!(!relay_allowed(p));
+        fs::write(p.join("IsOffroad"), "0").unwrap();
+        assert!(relay_allowed(p));
         assert!(!parked(p));
         assert_eq!(
             reply(StatusCode::OK, &[]).headers()[header::CACHE_CONTROL],

@@ -1,4 +1,4 @@
-//! Offroad only. AGNOS owns the raw AT port and PPP. Keep its lock across
+//! Interactive SMS stays offroad. AGNOS owns the raw AT port and PPP. Keep its lock across
 //! the entire transaction, including restoring the original read storage.
 use rustix::fs::{flock, FlockOperation};
 use std::{
@@ -155,9 +155,9 @@ impl At for File {
     }
 }
 
-fn snapshot(at: &mut impl At, parked: &impl Fn() -> bool) -> Result<Vec<String>> {
+fn snapshot(at: &mut impl At, allowed: &impl Fn() -> bool) -> Result<Vec<String>> {
     let (original, count) = at.storage()?;
-    if !parked() {
+    if !allowed() {
         return Err(OffroadRequired);
     }
     let mut pdus = if count > 0 {
@@ -165,13 +165,13 @@ fn snapshot(at: &mut impl At, parked: &impl Fn() -> bool) -> Result<Vec<String>>
     } else {
         vec![]
     };
-    if !parked() {
+    if !allowed() {
         return Err(OffroadRequired);
     }
     let other = if original == "SM" { "ME" } else { "SM" };
     let result = at.select(other).and_then(|count| {
         if count > 0 {
-            if !parked() {
+            if !allowed() {
                 return Err(OffroadRequired);
             }
             pdus.extend(received(&at.command("AT+CMGL=4")?));
@@ -187,7 +187,7 @@ fn snapshot(at: &mut impl At, parked: &impl Fn() -> bool) -> Result<Vec<String>>
 fn submit(
     at: &mut impl At,
     pdu: &str,
-    parked: &impl Fn() -> bool,
+    allowed: &impl Fn() -> bool,
     reserve: &mut dyn FnMut() -> Result<()>,
 ) -> Result<()> {
     // Retain only short-lived fingerprints. Never retry after Ctrl-Z.
@@ -210,7 +210,7 @@ fn submit(
         }
         return Err(e);
     }
-    if !parked() {
+    if !allowed() {
         at.cancel();
         return Err(OffroadRequired);
     }
@@ -218,7 +218,7 @@ fn submit(
         at.cancel();
         return Err(e);
     }
-    if !parked() {
+    if !allowed() {
         at.cancel();
         return Err(OffroadRequired);
     }
@@ -242,47 +242,98 @@ fn submit(
     }
 }
 
-pub(super) fn operate(pdu: Option<&str>, parked: &impl Fn() -> bool) -> Result<Vec<String>> {
-    exchange(pdu, parked, &mut || Ok(()))
+pub(super) fn operate(pdu: Option<&str>, allowed: &impl Fn() -> bool) -> Result<Vec<String>> {
+    exchange(pdu, allowed, &mut || Ok(()))
 }
 
 pub(super) fn forward(
     pdu: &str,
-    parked: &impl Fn() -> bool,
+    allowed: &impl Fn() -> bool,
     reserve: &mut dyn FnMut() -> Result<()>,
 ) -> Result<()> {
-    exchange(Some(pdu), parked, reserve).map(|_| ())
+    exchange(Some(pdu), allowed, reserve).map(|_| ())
 }
 
 fn exchange(
     pdu: Option<&str>,
-    parked: &impl Fn() -> bool,
+    allowed: &impl Fn() -> bool,
     reserve: &mut dyn FnMut() -> Result<()>,
 ) -> Result<Vec<String>> {
+    let (_lock, mut port) = open_port(allowed)?;
+    if !port.command("AT+CMGF?")?.iter().any(|v| v == "+CMGF: 0") {
+        return Err(Unavailable);
+    }
+    if let Some(pdu) = pdu {
+        submit(&mut port, pdu, allowed, reserve)?;
+        Ok(Vec::new())
+    } else {
+        let pdus = snapshot(&mut port, allowed)?;
+        if !allowed() {
+            return Err(OffroadRequired);
+        }
+        Ok(pdus)
+    }
+}
+
+fn open_port(allowed: &impl Fn() -> bool) -> Result<(File, File)> {
     let lock = File::open("/dev/shm/modem.lock").map_err(|_| Unavailable)?;
     flock(&lock, FlockOperation::NonBlockingLockExclusive).map_err(|_| Busy)?;
-    if !parked() {
+    if !allowed() {
         return Err(OffroadRequired);
     }
-    let mut port = OpenOptions::new()
+    let port = OpenOptions::new()
         .read(true)
         .write(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open("/dev/modem_at0")
         .map_err(|_| Unavailable)?;
-    if !port.command("AT+CMGF?")?.iter().any(|v| v == "+CMGF: 0") {
-        return Err(Unavailable);
-    }
-    if let Some(pdu) = pdu {
-        submit(&mut port, pdu, parked, reserve)?;
-        Ok(Vec::new())
-    } else {
-        let pdus = snapshot(&mut port, parked)?;
-        if !parked() {
-            return Err(OffroadRequired);
+    Ok((lock, port))
+}
+
+fn subscriber(lines: &[String]) -> Option<String> {
+    static CNUM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"^\+CNUM:\s*(?:"[^"]*"|[^,"]*)?,\s*"(\+?[0-9]{3,15})"\s*,\s*([0-9]{1,3})(?:,.*)?$"#,
+        )
+        .unwrap()
+    });
+    lines.iter().find_map(|line| {
+        let fields = CNUM.captures(line)?;
+        let number = &fields[1];
+        if !number.bytes().any(|b| matches!(b, b'1'..=b'9')) {
+            return None;
         }
-        Ok(pdus)
+        Some(if &fields[2] == "145" && !number.starts_with('+') {
+            format!("+{number}")
+        } else {
+            number.to_owned()
+        })
+    })
+}
+
+pub(super) fn sim_number(parked: &impl Fn() -> bool) -> Result<Option<String>> {
+    let (_lock, mut port) = open_port(parked)?;
+    let number = match port.command("AT+CNUM") {
+        Ok(lines) => subscriber(&lines),
+        Err(Rejected) => None,
+        Err(error) => return Err(error),
+    };
+    if !parked() {
+        return Err(OffroadRequired);
     }
+    Ok(number)
+}
+
+pub(super) fn indicator(allowed: &impl Fn() -> bool) -> Result<(String, bool)> {
+    let (_lock, mut port) = open_port(allowed)?;
+    let lines = port.command("AT+CPMS?")?;
+    let notified = lines.iter().any(|line| line.starts_with("+CMTI:"));
+    // Include all storage counts: read storage and receive storage may differ.
+    let signature = lines
+        .into_iter()
+        .find(|line| line.starts_with("+CPMS:"))
+        .ok_or(Unavailable)?;
+    Ok((signature, notified))
 }
 
 #[cfg(test)]

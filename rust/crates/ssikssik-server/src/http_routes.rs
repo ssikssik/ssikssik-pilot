@@ -115,7 +115,7 @@ async fn dispatch_buffered(
     }
     if matches!(
         path.as_str(),
-        "/api/sms/status" | "/api/sms/inbox" | "/api/sms/send" | "/api/sms/forward"
+        "/api/sms/status" | "/api/sms/inbox" | "/api/sms/send" | "/api/sms/forward" | "/api/sms/number"
     ) {
         return Ok(crate::sms::handle(request, &app, &path).await);
     }

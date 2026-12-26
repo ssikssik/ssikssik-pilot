@@ -376,15 +376,49 @@ fn step(
     Ok(false)
 }
 
-pub(super) fn poll(path: &Path, parked: &impl Fn() -> bool) -> Result<bool> {
-    if !path.exists() || !parked() {
-        return Ok(false);
+#[derive(Default)]
+pub(super) struct Watcher {
+    previous: Option<(String, std::time::Instant)>,
+}
+
+impl Watcher {
+    fn scan(
+        &mut self,
+        signature: String,
+        notified: bool,
+        poll: impl FnOnce() -> Result<bool>,
+    ) -> Result<u64> {
+        if !notified
+            && self
+                .previous
+                .as_ref()
+                .is_some_and(|(old, at)| old == &signature && at.elapsed().as_secs() < 15)
+        {
+            return Ok(1000);
+        }
+        // Only remember a completed scan. A busy modem must not swallow arrivals.
+        self.previous = None;
+        if poll()? {
+            return Ok(5000);
+        }
+        self.previous = Some((signature, std::time::Instant::now()));
+        Ok(1000)
     }
-    step(
-        path,
-        || modem::operate(None, parked),
-        |pdu, reserve| modem::forward(pdu, parked, reserve),
-    )
+
+    pub(super) fn tick(&mut self, path: &Path, allowed: &impl Fn() -> bool) -> Result<u64> {
+        if !path.exists() || !allowed() {
+            self.previous = None;
+            return Ok(1000);
+        }
+        let (signature, notified) = modem::indicator(allowed)?;
+        self.scan(signature, notified, || {
+            step(
+                path,
+                || modem::operate(None, allowed),
+                |pdu, reserve| modem::forward(pdu, allowed, reserve),
+            )
+        })
+    }
 }
 
 #[cfg(test)]

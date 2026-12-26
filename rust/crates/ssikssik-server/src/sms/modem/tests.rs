@@ -82,3 +82,29 @@ fn send_guard_and_no_retry() {
     assert_eq!(fake.calls[3], format!("{pdu}\x1a").as_bytes());
     assert_eq!(fake.calls.len(), 4);
 }
+
+#[test]
+fn only_use_phone_numbers_from_cnum() {
+    assert_eq!(
+        subscriber(&[r#"+CNUM: "Line,1","+821012345678",145,,4"#.into()]).as_deref(),
+        Some("+821012345678")
+    );
+    assert_eq!(
+        subscriber(&[r#"+CNUM: ,"821012345678",145"#.into()]).as_deref(),
+        Some("+821012345678")
+    );
+    assert_eq!(
+        subscriber(&[r#"+CNUM: "","01012345678",129"#.into()]).as_deref(),
+        Some("01012345678")
+    );
+    assert_eq!(
+        subscriber(&[
+            "OK".into(),
+            r#"+CNUM: "","",129"#.into(),
+            r#"+CNUM: "","0000000",129"#.into(),
+            r#"+CNUM: "","123X",145"#.into(),
+            r#"+CMTI: "SM",1"#.into()
+        ]),
+        None
+    );
+}
