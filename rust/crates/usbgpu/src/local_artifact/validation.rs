@@ -77,6 +77,7 @@ mod tests {
         fs::write(&model, b"local-model-bytes").unwrap();
         let rejected_file = suffix(&model, ".native_rejected");
         for detail in [
+            "libusb_open: Access denied (insufficient permissions)",
             "SMU msg 0x2 timeout: timed out after 10000 ms (None != 1)",
             "HQD dequeue timeout: timed out after 10000 ms (Some(1) != 0)",
             "GPU did not return from mode-1 reset: timed out after 2000 ms (None != 4098)",

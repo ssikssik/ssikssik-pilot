@@ -250,6 +250,11 @@ mod tests {
     fn native_worker_errors_invalidate_validation_without_blocking_the_model() {
         for error in [
             Error::UsbApi {
+                operation: "libusb_open",
+                code: -3,
+                message: "Access denied (insufficient permissions)".into(),
+            },
+            Error::UsbApi {
                 operation: "F3 PCIe power failed",
                 code: -7,
                 message: "Operation timed out".into(),

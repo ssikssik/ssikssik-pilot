@@ -413,6 +413,10 @@ mod warm_join_tests {
             ("internal model publication delayed", Failure::Delayed),
             ("F0 IN failed: -7", Failure::Retryable),
             (
+                "libusb_open: Access denied (insufficient permissions)",
+                Failure::Retryable,
+            ),
+            (
                 "GPU did not return from mode-1 reset: timed out after 2000 ms (None != 4098)",
                 Failure::Retryable,
             ),

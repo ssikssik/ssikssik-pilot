@@ -167,7 +167,7 @@ pub(super) fn bulk_out_io_failure(detail: &str) -> bool {
 
 #[must_use]
 pub fn gpu_transport_failure(detail: &str) -> bool {
-    let lower = terminal(detail).to_ascii_lowercase();
+    let lower = terminal(device_open_failure(detail)).to_ascii_lowercase();
     let line = lower.strip_prefix("runtimeerror: ").unwrap_or(&lower);
     let Some((operation, error)) = line.split_once(": ") else {
         return false;
@@ -200,6 +200,7 @@ pub fn gpu_transport_failure(detail: &str) -> bool {
         && matches!(
             error,
             "no such device (it may have been disconnected)"
+                | "access denied (insufficient permissions)"
                 | "input/output error"
                 | "operation timed out"
                 | "pipe error"

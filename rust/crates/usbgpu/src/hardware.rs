@@ -6,6 +6,20 @@ pub const FIRMWARE: &str = "custom ed4e39b7-CLEAN";
 pub const USB_IDS: [(u16, u16); 2] = [(0xadd1, 0x0001), (0x3801, 0x0001)];
 pub const SYSFS: &str = "/sys/bus/usb/devices";
 
+/// Accepts clean ASM2464PD custom firmware builds (`custom <8-char hex>-CLEAN`).
+#[must_use]
+pub fn is_supported_firmware(product: &str) -> bool {
+    product
+        .strip_prefix("custom ")
+        .and_then(|tail| tail.strip_suffix("-CLEAN"))
+        .is_some_and(|hash| {
+            hash.len() == 8
+                && hash
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Device {
     pub sysfs_name: String,
@@ -145,7 +159,7 @@ pub fn status(devices: &[Device], state: RuntimeStatus) -> String {
     if device.speed_mbps < 5000 {
         return format!("slow USB ({} Mbps)", device.speed_mbps);
     }
-    if device.product != FIRMWARE {
+    if !is_supported_firmware(&device.product) {
         return "firmware mismatch".into();
     }
     badge(state)
@@ -176,7 +190,7 @@ pub fn connection_diagnostic(device: Option<&Device>) -> Option<String> {
     };
     if device.speed_mbps < 5000 {
         Some(format!("USB link {} Mbps", device.speed_mbps))
-    } else if device.product != FIRMWARE {
+    } else if !is_supported_firmware(&device.product) {
         Some("firmware mismatch".into())
     } else {
         None
@@ -193,5 +207,66 @@ pub fn power_diagnostic(power: Option<PowerStatus>) -> Option<String> {
             Some(format!("12V off ({} mV)", power.voltage_mv))
         }
         Some(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(product: &str, speed_mbps: i64) -> Device {
+        Device {
+            sysfs_name: "4-1.4".into(),
+            vendor_id: 0x3801,
+            product_id: 0x0001,
+            speed_mbps,
+            manufacturer: "tiny".into(),
+            product: product.into(),
+            busnum: 4,
+            devnum: 4,
+            link_error_count: 0,
+        }
+    }
+
+    #[test]
+    fn clean_custom_firmware_builds_are_accepted_and_other_products_rejected() {
+        let ready = RuntimeStatus {
+            compiled: true,
+            loading: false,
+            active: false,
+            startup_failed: false,
+            compile_pending: false,
+        };
+        for good in [
+            "custom ed4e39b7-CLEAN",
+            "custom 8516b768-CLEAN",
+            "custom 89c80711-CLEAN",
+        ] {
+            let dev = device(good, 5000);
+            assert!(is_supported_firmware(good), "{good}");
+            assert_eq!(status(std::slice::from_ref(&dev), ready), "ready", "{good}");
+            assert_eq!(connection_diagnostic(Some(&dev)), None, "{good}");
+        }
+        for bad in [
+            "custom old-CLEAN",
+            "custom 89c80711-DIRTY",
+            "custom 89C80711-CLEAN",
+            "custom 89c8071-CLEAN",
+            "USB 3.2 PCIe TinyEnclosure",
+            "",
+        ] {
+            let dev = device(bad, 5000);
+            assert!(!is_supported_firmware(bad), "{bad}");
+            assert_eq!(
+                status(std::slice::from_ref(&dev), ready),
+                "firmware mismatch",
+                "{bad}"
+            );
+            assert_eq!(
+                connection_diagnostic(Some(&dev)).as_deref(),
+                Some("firmware mismatch"),
+                "{bad}"
+            );
+        }
     }
 }

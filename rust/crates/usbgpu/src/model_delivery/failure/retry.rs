@@ -121,6 +121,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let digest = "a".repeat(64);
         for (detail, startup_only) in [
+            (
+                "libusb_open: Access denied (insufficient permissions)",
+                false,
+            ),
             ("F3 PCIe power failed: Operation timed out", false),
             ("F2 setup failed: Input/Output Error", false),
             ("F2 read arm failed: Pipe error", false),
