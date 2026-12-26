@@ -4,7 +4,7 @@ import pytest
 import zstandard
 
 from openpilot.cereal import log
-from tools.scripts.ev4_pass_diagnostic import main, recorded, transition_key  # noqa: TID251 - repository tool outside openpilot.tools
+from tools.scripts.ev4_pass_diagnostic import live_status, main, recorded, transition_key  # noqa: TID251 - repository tool outside openpilot.tools
 
 
 def test_diagnostic_log_roundtrip(tmp_path):
@@ -22,7 +22,7 @@ def test_diagnostic_log_roundtrip(tmp_path):
   path.write_bytes(zstandard.ZstdCompressor().compress(b"".join(events)))
   result = [line for _, line in recorded(path)]
   assert result == ["진단 기록 없음", "최초 교차 감지 대기 | 최초 교차 감지만 충족하면 추월 후보",
-                    "유효한 동시 입력 대기", "왼쪽 후방 조건 충족 | 실제 정책의 추월 후보"]
+                    "후방 상태 미확인 | 최초 교차 감지만 충족하면 추월 후보", "왼쪽 후방 조건 충족 | 실제 정책의 추월 후보"]
 
 
 def test_recorded_uses_sampled_car_and_distinguishes_the_right_request(tmp_path):
@@ -73,6 +73,105 @@ def test_sparse_recording_keeps_decision_inputs_even_without_separate_car_state(
   assert "왼쪽 순정 BSD 감지" in message
   assert "레버 2 / 입력 1 / 시스템 0" in message
   assert "입력 유효성 미충족" in message
+
+
+@pytest.mark.parametrize(("direction", "source", "label"), [
+  ("left", "autoOvertakeDirection", "자동추월"), ("right", "autoOvertakeDirection", "자동복귀"),
+  ("right", "keepRightLaneChange", "우측 유지"), ("left", "atcLaneChange", "내비 변경"),
+  ("left", None, "출처 미확정"),
+])
+def test_legacy_lane_change_keeps_recorded_origin_without_car(tmp_path, direction, source, label):
+  event = log.Event.new_message(logMonoTime=10_000_000, valid=True)
+  meta = event.init("modelV2").init("meta")
+  meta.laneChangeState = "laneChangeStarting"
+  meta.laneChangeDirection = direction
+  if source:
+    setattr(meta, source, direction if source == "autoOvertakeDirection" else True)
+  path = tmp_path / "legacy.zst"
+  path.write_bytes(zstandard.ZstdCompressor().compress(event.to_bytes()))
+  [(_, message)] = list(recorded(path))
+  assert f"상태 laneChangeStarting {direction}" in message and label in message
+  assert "레버" not in message and "후방 상태 미확인" in message
+
+
+def test_recorded_sorts_interleaved_topics_and_skips_route_init_time(tmp_path):
+  # The original route init is copied at the beginning of every segment.
+  init = log.Event.new_message(logMonoTime=1, valid=True)
+  init.init("initData")
+  start = log.Event.new_message(logMonoTime=240_000_000_000, valid=True)
+  start.init("sentinel").type = "startOfSegment"
+  end = log.Event.new_message(logMonoTime=start.logMonoTime + 900_000_000, valid=True)
+  end.init("sentinel").type = "endOfSegment"
+
+  def car(ms, rear, valid=True):
+    event = log.Event.new_message(logMonoTime=start.logMonoTime + ms * 1_000_000, valid=valid)
+    event.init("carState").ev4RearDiagnostic = rear
+    return event
+
+  def model(ms, latency=.03, valid=True):
+    event = log.Event.new_message(logMonoTime=start.logMonoTime + ms * 1_000_000, valid=valid)
+    msg = event.init("modelV2")
+    msg.modelExecutionTime = latency
+    msg.init("meta").ev4PassDiagnostic = 6
+    return event
+
+  items = [init, start, car(10, 1), car(130, 6), model(150), car(100, 3), model(110), model(170),
+           car(156, 5, False), model(200), model(245, valid=False), car(295, 3), model(350, .25), model(600), end]
+  path = tmp_path / "segment.zst"
+  path.write_bytes(zstandard.ZstdCompressor().compress(b"".join(x.to_bytes() for x in items)))
+  rows = list(recorded(path))
+  assert [round(t, 3) for t, _ in rows] == [.11, .15, .17, .2, .245, .35, .6]
+  messages = [m for _, m in rows]
+  assert "수신 대기 또는 불완전" in messages[0]
+  assert "왼쪽 순정 BSD 감지" in messages[1]
+  assert "왼쪽 후방 조건 충족" in messages[2]
+  for i in (3, 5, 6):
+    assert "후방 상태 미확인" in messages[i] and "실제 정책의 추월 후보" in messages[i]
+  assert messages[4] == "유효한 동시 입력 대기"
+
+
+def test_unknown_rear_code_does_not_hide_lane_change(tmp_path):
+  car = log.Event.new_message(logMonoTime=1, valid=True)
+  car.init("carState").ev4RearDiagnostic = 200
+  event = log.Event.new_message(logMonoTime=2, valid=True)
+  meta = event.init("modelV2").init("meta")
+  meta.laneChangeState = "laneChangeFinishing"
+  meta.laneChangeDirection = "right"
+  meta.autoOvertakeDirection = "right"
+  path = tmp_path / "unknown.zst"
+  path.write_bytes(zstandard.ZstdCompressor().compress(car.to_bytes() + event.to_bytes()))
+  [(_, message)] = list(recorded(path))
+  assert "알 수 없는 진단 코드" in message and "자동복귀" in message and "laneChangeFinishing" in message
+
+
+def test_live_legacy_never_attributes_a_newer_car_to_an_older_model():
+  class Stream(dict):
+    recv_time = {"modelV2": 1., "carState": 1.}
+    logMonoTime = {"modelV2": 1_000_000_000, "carState": 995_000_000}
+
+    def all_checks(self, services):
+      return all(s in self for s in services)
+
+  model = log.Event.new_message().init("modelV2")
+  model.modelExecutionTime = .03
+  meta = model.init("meta")
+  meta.laneChangeState = "laneChangeStarting"
+  meta.laneChangeDirection = "left"
+  meta.autoOvertakeDirection = "left"
+  car = log.Event.new_message().init("carState")
+  car.ev4RearDiagnostic = 3
+  sm = Stream(carState=car, modelV2=model)
+  assert "후방 상태 미확인" in live_status(sm, 1.05)
+  assert "자동추월" in live_status(sm, 1.05)
+  sm.logMonoTime["carState"] = 968_000_000
+  assert "왼쪽 순정 BSD 감지" in live_status(sm, 1.05)
+  del sm["carState"]
+  assert "후방 상태 미확인" in live_status(sm, 1.05)
+  meta.init("ev4LaneDecision").rearDiagnostic = 6
+  assert "왼쪽 후방 조건 충족" in live_status(sm, 1.05)
+  assert live_status(sm, 1.3) == "유효한 동시 입력 대기"
+  del sm["modelV2"]
+  assert live_status(sm, 1.05) == "유효한 동시 입력 대기"
 
 
 def _segment(*, route=False):
