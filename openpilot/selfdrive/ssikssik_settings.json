@@ -4045,22 +4045,22 @@
       "group": "시작",
       "name": "CanfdReverseBvmSide",
       "title": "후진 시 계기판 사이드뷰",
-      "descr": "후진(R)할 때 계기판에 띄울 사이드미러 카메라를 선택함. R에서 빼면 표시 요청을 멈춤.\n0: 끔 (기본)\n1: 왼쪽\n2: 오른쪽\n순정 사각지대 카메라(BVM)가 있는 일부 현대·기아·제네시스 CAN-FD 차량용. 순정 화면이 이미 켜져 있으면 그대로 유지함.",
+      "descr": "후진(R)할 때 계기판에 띄울 사이드미러 카메라를 선택함. R에서 빼면 표시 요청을 멈춤.\n0: 끔 (기본)\n1: 왼쪽 고정\n2: 오른쪽 고정\n3: 핸들을 돌린 쪽을 표시함. 처음에는 12° 이상, 반대쪽으로 바꿀 때는 18° 이상을 0.15초 유지해야 함. 중앙에서는 보던 화면을 유지함.\n순정 사각지대 카메라(BVM)가 있는 일부 현대·기아·제네시스 CAN-FD 차량용. 순정 화면이 우선함.",
       "egroup": "START",
       "etitle": "Cluster side view in reverse",
-      "edescr": "Choose which side camera to show in the instrument cluster in reverse (R). Requests stop when you leave R.\n0: Off (default)\n1: Left\n2: Right\nRequires a supported Hyundai, Kia or Genesis CAN-FD vehicle with a factory Blind-Spot View Monitor (BVM). An active factory view takes priority.",
+      "edescr": "Choose a side camera for the cluster in reverse (R). Requests stop when you leave R.\n0: Off (default)\n1: Left only\n2: Right only\n3: Follow the steering wheel. Hold at least 12° for the first view or 18° in the opposite direction to switch, each for 0.15 s. Centering the wheel keeps the last view.\nRequires a supported Hyundai, Kia or Genesis CAN-FD vehicle with a factory Blind-Spot View Monitor (BVM). An active factory view takes priority.",
       "cgroup": "启动设置",
       "ctitle": "倒车时仪表侧视画面",
-      "cdescr": "选择挂入倒挡（R）时在仪表上显示哪一侧的摄像头画面。退出倒挡后停止请求。\n0: 关闭（默认）\n1: 左侧\n2: 右侧\n仅适用于配备原厂盲区影像（BVM）的部分现代、起亚和捷尼赛思 CAN-FD 车型。优先保留已开启的原厂画面。",
+      "cdescr": "选择挂入倒挡（R）时仪表显示的侧视画面。退出倒挡后停止请求。\n0: 关闭（默认）\n1: 固定左侧\n2: 固定右侧\n3: 跟随方向盘。首次转动至少 12°，切换时向反方向转动至少 18°，均需保持 0.15 秒。回正时保留当前画面。\n仅适用于配备原厂盲区影像（BVM）的部分现代、起亚和捷尼赛思 CAN-FD 车型。优先保留已开启的原厂画面。",
       "min": 0,
-      "max": 2,
+      "max": 3,
       "default": 0,
       "unit": 1,
       "control": "segmented",
       "options": {
-        "ko": ["끔", "왼쪽", "오른쪽"],
-        "en": ["Off", "Left", "Right"],
-        "zh": ["关闭", "左侧", "右侧"]
+        "ko": ["끔", "왼쪽", "오른쪽", "조향각 연동"],
+        "en": ["Off", "Left", "Right", "Follow steering"],
+        "zh": ["关闭", "左侧", "右侧", "转角联动"]
       }
     },
     {

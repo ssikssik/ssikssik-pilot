@@ -377,7 +377,9 @@ See [Radar tracks and corner radar](radar.md) before changing radar modes.
 
 ### Cluster side view in reverse
 
-This feature requires a supported Hyundai, Kia or Genesis CAN-FD vehicle with a factory Blind-Spot View Monitor (BVM). While parked, open **Vehicle & Hardware → CANFD·HDA → Cluster side view in reverse** (`CanfdReverseBvmSide`) and select `0` Off (default), `1` Left or `2` Right.
+This feature requires a supported Hyundai, Kia or Genesis CAN-FD vehicle with a factory Blind-Spot View Monitor (BVM). While parked, open **Vehicle & Hardware → CANFD·HDA → Cluster side view in reverse** (`CanfdReverseBvmSide`) and select `0` Off (default), `1` Left, `2` Right or `3` Follow steering.
+
+Mode `3` waits if the steering wheel is centered when you enter reverse. Hold the wheel at least 12° to one side for 0.15 seconds to show that side. Centering the wheel keeps the last view. To switch, turn at least 18° past center in the opposite direction and hold for 0.15 seconds. Each new shift into reverse starts with no side selected.
 
 In reverse (R), the system requests the selected view on the factory instrument cluster without turning on an indicator. It skips requests if the factory view is active or the signal is unreliable. Requests stop immediately when you leave R. The vehicle determines when the normal display returns. Turn the setting off if the image flickers or the wrong view appears.
 

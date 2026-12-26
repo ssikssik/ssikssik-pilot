@@ -1,3 +1,5 @@
+import math
+
 import pytest
 
 from opendbc.can.parser import CANParser
@@ -98,7 +100,7 @@ def test_idle_response_does_not_drift_or_free_run():
   assert replies == list(range(20, 600, 20))
 
 
-@pytest.mark.parametrize("bus,side", [(1, 1), (5, 2), (0, -1), (0, 3), (0, 11)])
+@pytest.mark.parametrize("bus,side", [(1, 1), (5, 2), (1, 3), (0, -1), (0, 4), (0, 11)])
 def test_unsupported_layout_or_side_stays_off(bus, side):
   pt = CANParser("hyundai_canfd_generated", [], bus)
   bvm = ReverseBvm(bus)
@@ -137,3 +139,71 @@ def test_ineligible_frames_are_never_replayed(reason):
   cs.gearShifter, cs.canValid, cs.canTimeout = "reverse", True, False
   for i in range(1, 55):
     assert bvm.request(cs, now + i * 10_000_000) is None
+
+
+@pytest.mark.parametrize("sign,first,second", [(1, 3, 6), (-1, 6, 3)])
+def test_steering_mode_confirms_turn_and_holds_view_through_center(monkeypatch, sign, first, second):
+  controller, cs, cc, settings = setup_reverse(monkeypatch)
+  settings["CanfdReverseBvmSide"] = 3
+  cc.enabled = cc.latActive = False
+  cs.out.gearShifter = "reverse"
+  replies = []
+  for i in range(162):
+    if i < 31:
+      angle = 11.9
+    elif i <= 61:
+      angle = 12
+    elif 88 <= i <= 101:  # a short opposite turn, including the next camera packet
+      angle = -24
+    elif 126 <= i <= 141:  # exactly 150 ms before the next packet
+      angle = -18
+    else:
+      angle = 17.9 if i % 2 else -17.9
+    cs.out.steeringAngleDeg = sign * angle
+    replies.extend((i, msg.dat[4]) for msg in feed(controller, cs, cc, bytes(8) if i % 20 == 1 else None))
+  assert replies == [(61, first), (81, first), (101, first), (121, first), (141, second), (161, second)]
+
+
+@pytest.mark.parametrize("reset", ["gear", "timeout", "invalid", "sensor", "nan", "infinite", "mode", "disable"])
+def test_steering_mode_does_not_reuse_previous_side(reset):
+  pt = CANParser("hyundai_canfd_generated", [], 0)
+  bvm = ReverseBvm(0)
+  bvm.configure(pt, 3)
+  cs = structs.CarState(canValid=True, gearShifter="reverse", steeringAngleDeg=30)
+  replies = []
+  for i in range(101):
+    now = (i + 1) * 10_000_000
+    if i % 20 == 0:
+      pt.update([(now, [(0x400, bytes(8), 0)])])
+    if i == 40:
+      cs.steeringAngleDeg = {"nan": math.nan, "infinite": math.inf}.get(reset, 0)
+      cs.gearShifter = "drive" if reset == "gear" else "reverse"
+      cs.canValid = reset != "invalid"
+      cs.canTimeout = reset == "timeout"
+      cs.vehicleSensorsInvalid = reset == "sensor"
+      if reset in ("mode", "disable"):
+        bvm.configure(pt, 2 if reset == "mode" else 0)
+    if i == 41:
+      cs = structs.CarState(canValid=True, gearShifter="reverse", steeringAngleDeg=0)
+      bvm.configure(pt, 3)
+    if i == 85:
+      cs.steeringAngleDeg = -13
+    msg = bvm.request(cs, now)
+    if msg is not None:
+      replies.append((i, msg.dat[4]))
+  assert replies == ([(20, 3), (40, 6), (100, 6)] if reset == "mode" else [(20, 3), (100, 6)])
+
+
+def test_steering_ignores_unconfirmed_time_gaps_and_unsent_views():
+  pt = CANParser("hyundai_canfd_generated", [], 0)
+  bvm = ReverseBvm(0)
+  bvm.configure(pt, 3)
+  cs = structs.CarState(canValid=True, gearShifter="reverse", steeringAngleDeg=30)
+  for i in (0, *range(20, 81)):
+    now = (i + 1) * 10_000_000
+    if i % 20 == 0:
+      payload = bytes.fromhex("0000000006000000") if i == 40 else bytes(8)
+      pt.update([(now, [(0x400, payload, 0)])])
+    if i == 45:
+      cs.steeringAngleDeg = 0
+    assert bvm.request(cs, now) is None

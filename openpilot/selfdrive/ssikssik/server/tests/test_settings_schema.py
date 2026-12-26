@@ -341,8 +341,11 @@ def test_reverse_bvm_uses_a_fresh_opt_in(settings):
   _, by_name, _ = group_index(settings)
   name = "CanfdReverseBvmSide"
   item = by_name[name]
-  assert (item["min"], item["max"], item["default"], item["unit"]) == (0, 2, 0, 1)
-  assert item["options"] == {"ko": ["끔", "왼쪽", "오른쪽"], "en": ["Off", "Left", "Right"], "zh": ["关闭", "左侧", "右侧"]}
+  assert (item["min"], item["max"], item["default"], item["unit"]) == (0, 3, 0, 1)
+  assert item["options"] == {"ko": ["끔", "왼쪽", "오른쪽", "조향각 연동"], "en": ["Off", "Left", "Right", "Follow steering"],
+                             "zh": ["关闭", "左侧", "右侧", "转角联动"]}
+  for field in ("descr", "edescr", "cdescr"):
+    assert all(word in item[field] for word in ("3:", "12°", "18°", "0.15"))
   assert '{"CanfdReverseBvmSide", {PERSISTENT, INT, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
   assert [(cat["id"], group["id"]) for cat in settings["menu"] for group in cat["groups"]
           if name in group.get("params", [])] == [("VEHICLE", "VEH_CANFD")]
