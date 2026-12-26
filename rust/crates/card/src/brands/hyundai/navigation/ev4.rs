@@ -86,7 +86,7 @@ impl Guidance {
         let link = hda
             .map(|v| get(v, "LinkClass"))
             .transpose()?
-            .unwrap_or_default() as u8;
+            .map(|v| v as u8);
         self.turn.update_tbt(inputs, link, odometer, out)
     }
 

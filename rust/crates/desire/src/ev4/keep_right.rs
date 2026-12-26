@@ -42,11 +42,17 @@ impl KeepRight {
     pub fn clear_gap(&mut self) {
         self.clear = 0.;
     }
+    pub(super) fn timed_active(&self) -> bool {
+        self.active && self.origin.is_none()
+    }
+    pub(super) fn start_cooldown(&mut self, setting: i32, cancelled: bool) {
+        self.cooldown =
+            self.cooldown
+                .max(f64::from(setting).max(if cancelled { 60. } else { 30. }));
+    }
     pub fn finish(&mut self, setting: i32, cancelled: bool) {
         if self.active && (cancelled || self.origin.is_none()) {
-            self.cooldown =
-                self.cooldown
-                    .max(f64::from(setting).max(if cancelled { 60. } else { 30. }));
+            self.start_cooldown(setting, cancelled);
         }
         self.reset();
     }

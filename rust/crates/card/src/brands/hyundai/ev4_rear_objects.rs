@@ -243,6 +243,13 @@ impl RearObjects {
     }
 
     /// Observation only, distinct from the directional permission mask.
+    pub(super) fn observation_time(&self, now: u64) -> u64 {
+        if self.inputs_fresh(now) {
+            self.stamp.min(self.corner_stamp).min(self.bsd_stamp)
+        } else {
+            0
+        }
+    }
     pub(super) fn left_diagnostic(&self, now: u64) -> u8 {
         if !self.inputs_fresh(now) {
             1
@@ -460,6 +467,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(state.left_diagnostic(t), 6);
+        assert_eq!(state.observation_time(t), t);
+        assert_eq!(state.observation_time(t - 1), 0);
+        assert_eq!(state.observation_time(t + 100_000_001), 0);
+        state.stamp = t - 1;
+        assert_eq!(state.observation_time(t), t - 1);
+        state.stamp = t;
         assert_eq!(state.mask(t), 3);
         assert_eq!(state.left_diagnostic(t + 100_000_001), 1);
         state.corner = 1;

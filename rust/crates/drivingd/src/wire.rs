@@ -162,6 +162,59 @@ pub fn desire_input(
     })
 }
 
+/// Record the inputs actually sampled by this decision, before later lamp feedback.
+pub fn apply_ev4_diagnostic(
+    mut model: model_data_v2::Builder<'_>,
+    helper: &DesireHelper,
+    input: &Input,
+    car_ns: u64,
+    radar_ns: u64,
+) -> Result<(), Error> {
+    let Some(road) = input.ev4.as_ref().filter(|_| helper.ev4_enabled) else {
+        return Ok(());
+    };
+    let cfg = &helper.config.ev4;
+    let mut d = model.reborrow().get_meta()?.init_ev4_lane_decision();
+    d.set_car_state_mono_time(car_ns);
+    d.set_radar_state_mono_time(radar_ns);
+    d.set_sample_mono_time((input.indicator.now * 1e9) as u64);
+    d.set_input_valid(input.indicator.assistant_valid && input.car.can_valid);
+    d.set_blinker_lever(input.car.blinker_lever);
+    d.set_rear_display_active(road.rear_display_active);
+    d.set_rear_diagnostic(road.rear_diagnostic);
+    d.set_rear_observation_mono_time(road.rear_observation_ns);
+    d.set_rear_inputs_available(road.rear_available);
+    d.set_rear_object_clear(road.rear_object_clear);
+    d.set_driver_blinker(helper.driver_blinker_state);
+    d.set_commanded_lamps(input.indicator.commanded_lamps);
+    d.set_remote_lane(helper.remote_lane());
+    if road.lead && road.radar {
+        d.set_lead_id(i32::try_from(road.id).unwrap_or(-1));
+    }
+    if let Some(t) = road.return_lead.filter(|t| t.radar) {
+        d.set_return_lead_id(t.radar_track_id);
+    }
+    d.set_would_repass(road.return_would_repass(input.car.v_ego));
+    d.set_crossed(helper.lane_crossed());
+    d.set_cancel_reason(helper.ev4_cancel_reason);
+    d.set_pass_enabled(cfg.pass);
+    d.set_return_enabled(cfg.return_after_pass);
+    d.set_min_speed_kph(cfg.min_speed as u8);
+    d.set_drop_percent(cfg.drop as u8);
+    d.set_max_drop_percent(cfg.max_drop as u8);
+    d.set_fast_diff_kph(cfg.fast_diff as u8);
+    d.set_slow_time_sec(cfg.slow_time as u8);
+    d.set_cooldown_sec(cfg.cooldown as u8);
+    d.set_keep_right_sec(cfg.keep_right_time as u8);
+    d.set_cooldown_remaining_sec(helper.ev4_cooldown() as f32);
+    d.set_return_pending(helper.ev4_return_pending());
+    d.set_city_no_line_frames(helper.city_no_line_frames);
+    d.set_city_recovery_mask(
+        u8::from(helper.city_recovery[0] > 0) | (u8::from(helper.city_recovery[1] > 0) << 1),
+    );
+    Ok(())
+}
+
 pub fn apply_desire(
     mut model: model_data_v2::Builder<'_>,
     helper: &DesireHelper,
@@ -372,6 +425,54 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn ev4_snapshot_is_optional_and_keeps_the_decision_input() -> Result<(), Error> {
+        let mut model = capnp::message::Builder::new_default();
+        model.init_root::<model_data_v2::Builder>().init_meta();
+        let mut helper = DesireHelper::default();
+        let mut input = Input::default();
+        input.ev4 = Some(openpilot_desire::ev4::Road {
+            return_lead: Some(openpilot_desire::ev4::Track {
+                radar: true,
+                radar_track_id: 34,
+                distance: 137.,
+                relative: -5.2,
+                path: -3.,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        input.car.v_ego = 29.;
+        input.indicator.commanded_lamps = 2;
+        input.car.blinker_lever = 1;
+        input.ev4.as_mut().unwrap().rear_observation_ns = 8;
+        apply_ev4_diagnostic(model.get_root()?, &helper, &input, 11, 22)?;
+        assert!(!model
+            .get_root_as_reader::<model_data_v2::Reader>()?
+            .get_meta()?
+            .has_ev4_lane_decision());
+        helper.ev4_enabled = true;
+        helper.config.ev4.cooldown = 13;
+        apply_ev4_diagnostic(model.get_root()?, &helper, &input, 11, 22)?;
+        apply_desire(model.get_root()?, &helper)?;
+        let d = model
+            .get_root_as_reader::<model_data_v2::Reader>()?
+            .get_meta()?
+            .get_ev4_lane_decision()?;
+        assert_eq!(
+            (d.get_car_state_mono_time(), d.get_radar_state_mono_time()),
+            (11, 22)
+        );
+        assert_eq!((d.get_lead_id(), d.get_return_lead_id()), (-1, 34));
+        assert_eq!((d.get_commanded_lamps(), d.get_cooldown_sec()), (2, 13));
+        assert!(d.get_would_repass());
+        assert_eq!(
+            (d.get_blinker_lever(), d.get_rear_observation_mono_time()),
+            (1, 8)
+        );
         Ok(())
     }
 

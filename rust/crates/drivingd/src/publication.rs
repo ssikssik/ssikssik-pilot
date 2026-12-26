@@ -44,6 +44,8 @@ pub struct Sources<'a> {
     /// The Carrot recognizer's stop line ahead, metres (md).
     pub stop_line: Option<f64>,
     pub radar: radar_state::Reader<'a>,
+    pub car_state_ns: u64,
+    pub radar_state_ns: u64,
     /// NOO aux head: solid or yellow line on the left, right (NooLaneLineGuard).
     pub noo_line_block: [bool; 2],
     /// NOO aux head: left yellow centre line, right solid edge (turn desire hold),
@@ -211,6 +213,13 @@ impl Publication {
                 crate::parallax::publish_scene(data.reborrow(), scene)?;
             }
         }
+        wire::apply_ev4_diagnostic(
+            data.reborrow(),
+            &self.desire,
+            &input,
+            sources.car_state_ns,
+            sources.radar_state_ns,
+        )?;
         wire::apply_desire(data, &self.desire)?;
         let driving = derived_wire::driving(
             model.get_root_as_reader::<event::Reader>()?,

@@ -11,6 +11,10 @@ pub(in crate::brands::hyundai) struct Turn {
     confirm_after: u64,
     fork_distance_pending: bool,
     turn_distance_unconfirmed: bool,
+    exit_wait: Option<(u64, u32)>,
+    zero_since: Option<(u64, f64)>,
+    roundabout_expired: bool,
+    last_roundabout_sign: u64,
     adasis: NaviTurn,
 }
 
@@ -26,9 +30,9 @@ fn maneuver(icon: u8, dir: u8, carplay: bool, link: u8, ev4: bool) -> Option<i8>
             }
         }
         0x60 | 0x61 | 0x68 | 0x69 | 0x6b if !carplay => 10,
-        // EV4 CarPlay also sends 0x45 at ordinary intersections. An unknown
+        // EV4 CarPlay also sends 0x44/0x45 at ordinary intersections. An unknown
         // maneuver keeps explicit TBT ownership without requesting a turn.
-        0x45 if carplay && ev4 && link != 6 => return None,
+        0x44 | 0x45 if carplay && ev4 && link != 6 => return None,
         0x44 | 0x45 | 0x66 if carplay => 10,
         0x43 | 0x63 => 2,
         0x51 => {
@@ -115,13 +119,46 @@ impl Turn {
         self.carplay_key = None;
         self.fork_distance_pending = false;
         self.turn_distance_unconfirmed = false;
+        self.exit_wait = None;
+        self.zero_since = None;
+        self.roundabout_expired = false;
+    }
+
+    // Count both time and travel past interpolated zero. Missing sign or road
+    // data is not evidence of passage. Preserve the anchor until the HU moves on.
+    fn passed_roundabout(
+        &mut self,
+        now: u64,
+        odom: f64,
+        link: Option<u8>,
+        sign: Option<bool>,
+    ) -> bool {
+        match self.zero_since {
+            Some((time, distance)) if now >= time && odom >= distance => {
+                if sign == Some(true) || link == Some(6) {
+                    self.roundabout_expired = false;
+                } else if link.is_some()
+                    && sign == Some(false)
+                    && now - time >= 8_000_000_000
+                    && odom - distance > 60.
+                    && now.saturating_sub(self.last_roundabout_sign) > 2_000_000_000
+                {
+                    self.roundabout_expired = true;
+                }
+            }
+            _ => {
+                self.zero_since = Some((now, odom));
+                self.roundabout_expired = false;
+            }
+        }
+        self.roundabout_expired
     }
 
     /// Decode explicit 24-byte `0x2A3` TBT frames from `inputs.pt` (EV4).
     pub(super) fn update_tbt(
         &mut self,
         inputs: &Inputs,
-        link: u8,
+        link: Option<u8>,
         odom: f64,
         out: car_state::Builder<'_>,
     ) -> Result<bool, Error> {
@@ -137,7 +174,19 @@ impl Turn {
             self.reset_tbt();
             return Ok(false);
         }
-        self.update_tbt_from_parser(&inputs.pt, true, link, odom, out)
+        let sign = if inputs.captures.contains_key("ccnc_0x162")
+            && inputs.message_fresh(
+                Channel::Cam,
+                "CCNC_0x162",
+                32,
+                inputs.pt.last_update,
+                150_000_000,
+            ) {
+            Some(inputs.cam.signal("CCNC_0x162", "SIGNS")? == 24.)
+        } else {
+            None
+        };
+        self.update_tbt_from_parser(&inputs.pt, true, link, sign, odom, out)
     }
 
     /// Decode explicit 24-byte `0x2A3` TBT frames from any parser carrying
@@ -146,7 +195,8 @@ impl Turn {
         &mut self,
         parser: &Parser,
         allow_stock_roundabout: bool,
-        link: u8,
+        road: Option<u8>,
+        sign: Option<bool>,
         odom: f64,
         mut out: car_state::Builder<'_>,
     ) -> Result<bool, Error> {
@@ -163,6 +213,7 @@ impl Turn {
             .and_then(|s| s.timestamps.back().copied())
             .unwrap_or_default();
         let now = parser.last_update;
+        let link = road.unwrap_or_default();
         if parser.bus_timeout()
             || stamp == 0
             || now < stamp
@@ -193,6 +244,9 @@ impl Turn {
         let fresh = stamp
             .checked_sub(self.stamp)
             .is_some_and(|dt| dt <= 2_000_000_000);
+        if !fresh && allow_stock_roundabout && self.anchor.is_some_and(|a| a.0 == 10) {
+            self.anchor = None;
+        }
         if key != self.carplay_key || !fresh {
             let reused_distance = key.is_some()
                 && self.carplay_key.is_some_and(|(_, d)| d == raw)
@@ -254,26 +308,53 @@ impl Turn {
         out.set_vehicle_navi_turn_distance_unconfirmed(
             self.carplay_key.is_some() && self.turn_distance_unconfirmed,
         );
-        if !carplay {
-            out.set_vehicle_navi_stock_tbt_mono_time(stamp);
+        if sign == Some(true) {
+            self.last_roundabout_sign = now;
         }
+        let wait = self.exit_wait.take();
         let prev = self.anchor.filter(|a| a.3 == carplay);
         if !carplay && icon == 0x43 && dist <= 60 {
             if let Some((10, prev_icon, prev_dist, _)) = prev {
-                let entering = matches!(prev_icon, 0x60 | 0x61 | 0x68 | 0x69 | 0x6b)
-                    && prev_dist <= 35
-                    && link == 6;
+                // The first signed exit frame can lead the HDA link by one cycle.
+                // Repeated 0x43 receipts must not move the deadline.
+                const WAIT_NS: u64 = 200_000_000;
+                let approach = matches!(prev_icon, 0x60 | 0x61 | 0x68 | 0x69 | 0x6b);
+                let timely = wait.is_none_or(|(start, first_dist)| {
+                    sign == Some(true)
+                        && now.checked_sub(start).is_some_and(|age| age <= WAIT_NS)
+                        && dist < first_dist + 20
+                });
+                if timely
+                    && approach
+                    && prev_dist <= 5
+                    && dist > 0
+                    && sign == Some(true)
+                    && link == 5
+                {
+                    let first = wait.unwrap_or((stamp, dist));
+                    if now.checked_sub(first.0).is_some_and(|age| age < WAIT_NS) {
+                        self.exit_wait = Some(first);
+                        out.set_vehicle_navi_turn_display_type(icon);
+                        return Ok(true);
+                    }
+                }
+                let entering = approach && prev_dist <= 35 && link == 6;
                 let zero_exit = prev_icon == 0x61 && prev_dist <= 5 && link == 0 && dist == 0;
                 let exiting = prev_icon == 0x43
                     && (prev_dist > 0 || dist == 0)
                     && dist < prev_dist + 20;
-                if entering || zero_exit || exiting {
+                if timely && (entering || zero_exit || exiting) {
                     turn = 10;
                 }
             }
         }
+        if !carplay {
+            out.set_vehicle_navi_stock_tbt_mono_time(stamp);
+        }
         let next = (turn, icon, dist, carplay);
         if prev != Some(next) {
+            self.zero_since = None;
+            self.roundabout_expired = false;
             let stepped = prev.is_some_and(|(t, i, d, _)| t == turn && i == icon && d > dist);
             let bias = if carplay || !stepped {
                 0.
@@ -307,8 +388,18 @@ impl Turn {
         } else {
             (f64::from(dist) - step).max(0.)
         };
+        let remaining = floor.max(self.distance - travel);
+        if allow_stock_roundabout
+            && carplay
+            && icon == 0x66
+            && remaining <= 0.
+            && self.passed_roundabout(now, odom, road, sign)
+        {
+            out.set_vehicle_navi_turn_display_type(icon);
+            return Ok(false);
+        }
         out.set_vehicle_navi_turn_info(turn);
-        out.set_vehicle_navi_turn_distance(floor.max(self.distance - travel) as f32);
+        out.set_vehicle_navi_turn_distance(remaining as f32);
         out.set_vehicle_navi_turn_next_distance(
             distance(
                 get(&v, "TBT_NEXT_DISTANCE")? as u32,
@@ -814,16 +905,111 @@ mod tests {
     }
 
     #[test]
-    fn carplay_ambiguous_left_requires_ev4_roundabout_link() {
+    fn carplay_ambiguous_turns_require_ev4_roundabout_link() {
         for link in [0, 1, 5, 6] {
             let expected = if link == 6 { Some(10) } else { None };
             assert_eq!(maneuver(0x45, 15, true, link, true), expected);
             assert_eq!(maneuver(0x45, 15, true, link, false), Some(10));
             assert_eq!(maneuver(0x45, 15, false, link, true), None);
             assert_eq!(maneuver(0x66, 15, true, link, true), Some(10));
-            assert_eq!(maneuver(0x44, 9, true, link, true), Some(10));
+            assert_eq!(maneuver(0x44, 9, true, link, true), expected);
+            assert_eq!(maneuver(0x44, 9, true, link, false), Some(10));
             assert_eq!(maneuver(0x46, 15, true, link, true), Some(1));
         }
+    }
+
+    #[test]
+    fn signed_stock_exit_waits_for_link_and_never_extends_its_deadline() {
+        for (age_ms, link, sign, distance, expected) in [
+            (26u64, 6, Some(true), 50, 10),
+            (200, 6, Some(true), 50, 10),
+            (200, 5, Some(true), 50, 2),
+            (201, 6, Some(true), 50, 2),
+            (60, 5, None, 50, 2),
+            (60, 6, Some(false), 50, 2),
+            (60, 6, Some(true), 70, 2),
+        ] {
+            let mut inputs = ev4_inputs();
+            let mut turn = Turn::default();
+            let mut step = |now: u64, icon, meters, road, signed| {
+                inputs
+                    .update(&[Packet {
+                        mono_time: now,
+                        frames: vec![tbt_frame(icon, meters, 0, false)],
+                    }])
+                    .unwrap();
+                let mut msg = Builder::new_default();
+                let mut ret = msg.init_root::<car_state::Builder>();
+                let pending = turn
+                    .update_tbt_from_parser(
+                        &inputs.pt,
+                        true,
+                        Some(road),
+                        signed,
+                        10.,
+                        ret.reborrow(),
+                    )
+                    .unwrap();
+                let r = ret.into_reader();
+                assert_eq!(r.get_vehicle_navi_turn_source(), 1);
+                assert_eq!(r.get_vehicle_navi_turn_display_type(), icon);
+                assert_eq!(
+                    r.get_vehicle_navi_stock_tbt_mono_time(),
+                    if pending { 0 } else { now }
+                );
+                (pending, r.get_vehicle_navi_turn_info())
+            };
+            assert_eq!(step(1_000_000_000, 0x69, 5, 5, Some(true)), (false, 10));
+            assert_eq!(step(1_200_000_000, 0x43, 50, 5, Some(true)), (true, -1));
+            assert_eq!(step(1_220_000_000, 0x43, 50, 5, Some(true)), (true, -1));
+            assert_eq!(
+                step(
+                    1_200_000_000 + age_ms * 1_000_000,
+                    0x43,
+                    distance,
+                    link,
+                    sign
+                ),
+                (false, expected)
+            );
+        }
+    }
+
+    #[test]
+    fn passed_carplay_roundabout_expires_only_with_live_negative_evidence() {
+        let mut inputs = ev4_inputs();
+        let mut turn = Turn::default();
+        let mut step = |seconds: u64, distance, odom, link, sign| {
+            inputs
+                .update(&[Packet {
+                    mono_time: seconds * 1_000_000_000u64,
+                    frames: vec![tbt_frame(0x66, distance, 0, true)],
+                }])
+                .unwrap();
+            let mut msg = Builder::new_default();
+            let mut ret = msg.init_root::<car_state::Builder>();
+            assert!(!turn
+                .update_tbt_from_parser(&inputs.pt, true, link, sign, odom, ret.reborrow())
+                .unwrap());
+            let r = ret.into_reader();
+            assert_eq!(r.get_vehicle_navi_turn_source(), 1);
+            assert_eq!(r.get_vehicle_navi_turn_display_type(), 0x66);
+            r.get_vehicle_navi_turn_info()
+        };
+        assert_eq!(step(1, 46, 0., Some(0), Some(true)), 10);
+        for t in 2..=10 {
+            assert_eq!(step(t, 46, 65., Some(0), Some(false)), 10);
+        }
+        assert_eq!(step(11, 46, 125., Some(0), Some(false)), 10);
+        assert_eq!(step(12, 46, 130., Some(6), Some(false)), 10);
+        assert_eq!(step(13, 46, 135., None, Some(false)), 10);
+        assert_eq!(step(14, 46, 140., Some(0), None), 10);
+        assert_eq!(step(15, 46, 150., Some(0), Some(true)), 10);
+        assert_eq!(step(16, 46, 155., Some(0), Some(false)), 10);
+        assert_eq!(step(17, 46, 160., Some(0), Some(false)), 10);
+        assert_eq!(step(18, 46, 165., Some(0), Some(false)), -1);
+        assert_eq!(step(19, 46, 170., Some(0), None), -1);
+        assert_eq!(step(20, 100, 175., Some(0), Some(false)), 10);
     }
 
     #[test]
@@ -843,7 +1029,9 @@ mod tests {
             .unwrap();
         let mut msg = Builder::new_default();
         let mut ret = msg.init_root::<car_state::Builder>();
-        assert!(!turn.update_tbt(&inputs, 5, 100., ret.reborrow()).unwrap());
+        assert!(!turn
+            .update_tbt(&inputs, Some(5), 100., ret.reborrow())
+            .unwrap());
         let r = ret.into_reader();
         assert_eq!(r.get_vehicle_navi_turn_source(), 1);
         assert_eq!(r.get_vehicle_navi_stock_tbt_mono_time(), 1_000_000_000);
@@ -859,7 +1047,9 @@ mod tests {
             .unwrap();
         let mut msg = Builder::new_default();
         let mut ret = msg.init_root::<car_state::Builder>();
-        assert!(!turn.update_tbt(&inputs, 1, 100., ret.reborrow()).unwrap());
+        assert!(!turn
+            .update_tbt(&inputs, Some(1), 100., ret.reborrow())
+            .unwrap());
         let r = ret.into_reader();
         assert_eq!(r.get_vehicle_navi_turn_source(), 1);
         assert_eq!(r.get_vehicle_navi_stock_tbt_mono_time(), 0);
@@ -881,7 +1071,7 @@ mod tests {
             }])
             .unwrap();
         let mut msg = Builder::new_default();
-        turn.update_tbt(&inputs, 5, 0., msg.init_root::<car_state::Builder>())
+        turn.update_tbt(&inputs, Some(5), 0., msg.init_root::<car_state::Builder>())
             .unwrap();
 
         // Switches to right turn (0x43) reusing raw distance 8m -> pending during 150ms confirm
@@ -893,7 +1083,9 @@ mod tests {
             .unwrap();
         let mut msg = Builder::new_default();
         let mut ret = msg.init_root::<car_state::Builder>();
-        assert!(turn.update_tbt(&inputs, 5, 0., ret.reborrow()).unwrap());
+        assert!(turn
+            .update_tbt(&inputs, Some(5), 0., ret.reborrow())
+            .unwrap());
         assert_eq!(ret.into_reader().get_vehicle_navi_turn_source(), 1);
 
         // After 150ms, still reusing 8m -> emits turn with unconfirmed=true
@@ -905,7 +1097,9 @@ mod tests {
             .unwrap();
         let mut msg = Builder::new_default();
         let mut ret = msg.init_root::<car_state::Builder>();
-        assert!(!turn.update_tbt(&inputs, 5, 0., ret.reborrow()).unwrap());
+        assert!(!turn
+            .update_tbt(&inputs, Some(5), 0., ret.reborrow())
+            .unwrap());
         let r = ret.into_reader();
         assert_eq!(r.get_vehicle_navi_turn_info(), 2);
         assert!(r.get_vehicle_navi_turn_distance_unconfirmed());
@@ -932,7 +1126,8 @@ mod tests {
             .unwrap();
         let mut msg = Builder::new_default();
         let mut ret = msg.init_root::<car_state::Builder>();
-        turn.update_tbt(&inputs, 5, 0., ret.reborrow()).unwrap();
+        turn.update_tbt(&inputs, Some(5), 0., ret.reborrow())
+            .unwrap();
         turn.update_adasis_fallback(&inputs, true, true, 5, 0., ret.reborrow());
         let r = ret.into_reader();
         assert_eq!(r.get_vehicle_navi_turn_source(), 2);
@@ -946,7 +1141,8 @@ mod tests {
             .unwrap();
         let mut msg = Builder::new_default();
         let mut ret = msg.init_root::<car_state::Builder>();
-        turn.update_tbt(&inputs, 5, 10., ret.reborrow()).unwrap();
+        turn.update_tbt(&inputs, Some(5), 10., ret.reborrow())
+            .unwrap();
         turn.update_adasis_fallback(&inputs, true, true, 5, 10., ret.reborrow());
         let r = ret.into_reader();
         assert_eq!(r.get_vehicle_navi_turn_source(), 2);
@@ -967,7 +1163,8 @@ mod tests {
             .unwrap();
         let mut msg = Builder::new_default();
         let mut ret = msg.init_root::<car_state::Builder>();
-        turn.update_tbt(&inputs, 5, 10., ret.reborrow()).unwrap();
+        turn.update_tbt(&inputs, Some(5), 10., ret.reborrow())
+            .unwrap();
         turn.update_adasis_fallback(&inputs, true, true, 5, 10., ret.reborrow());
         let r = ret.into_reader();
         assert_eq!(r.get_vehicle_navi_turn_source(), 1);

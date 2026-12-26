@@ -78,6 +78,9 @@ pub fn publication(
         &output.lead_right.unwrap_or_default(),
     )?;
     radar.set_closing_merge(output.closing_merge);
+    if let Some(value) = &output.ev4_return_lead {
+        lead(radar.reborrow().init_ev4_return_lead(), value)?;
+    }
     lead(
         radar.reborrow().init_lead_cut_in_risk(),
         &output.lead_cutin_risk.unwrap_or_default(),
@@ -123,6 +126,46 @@ pub fn publication(
 mod tests {
     use super::*;
     use capnp::message::ReaderOptions;
+
+    #[test]
+    fn return_only_observation_stays_separate_from_control_and_side_lists() -> Result<(), Error> {
+        let mut errors_msg = Builder::new_default();
+        let _ = errors_msg.init_root::<radar_data::error::Builder<'_>>();
+        let errors = errors_msg.get_root_as_reader::<radar_data::error::Reader<'_>>()?;
+        for available in [false, true] {
+            let output = Output {
+                ev4_return_lead: available.then_some(Lead {
+                    status: true,
+                    radar: true,
+                    radar_track_id: 34,
+                    d_rel: 141.,
+                    v_rel: -6.,
+                    ..Lead::default()
+                }),
+                ..Output::default()
+            };
+            let bytes = publication(&output, errors, 1_000, 2_000, true, 3_000)?;
+            let reader = serialize::read_message(&bytes[..], ReaderOptions::new())?;
+            let event::RadarState(radar) = reader.get_root::<event::Reader<'_>>()?.which()? else {
+                panic!("expected radarState event");
+            };
+            let radar = radar?;
+            assert_eq!(radar.has_ev4_return_lead(), available);
+            if available {
+                let lead = radar.get_ev4_return_lead()?;
+                assert!(lead.get_status() && lead.get_radar());
+                assert_eq!(lead.get_radar_track_id(), 34);
+                assert_eq!(lead.get_d_rel(), 141.);
+                assert_eq!(lead.get_v_rel(), -6.);
+            }
+            assert!(!radar.get_lead_one()?.get_status());
+            assert!(!radar.get_lead_two()?.get_status());
+            assert!(!radar.get_lead_right()?.get_status());
+            assert_eq!(radar.get_leads_right()?.len(), 0);
+            assert_eq!(radar.get_leads_right2()?.len(), 0);
+        }
+        Ok(())
+    }
 
     #[test]
     fn publication_serializes_closing_merge_flag() -> Result<(), Error> {

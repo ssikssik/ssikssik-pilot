@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
+    pub ev4: bool,
     pub ev4_corner: bool,
     pub prefer_corner_radar: bool,
     pub enable_radar_tracks: i32,
@@ -32,6 +33,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            ev4: false,
             ev4_corner: false,
             prefer_corner_radar: false,
             enable_radar_tracks: 1,
@@ -60,6 +62,8 @@ pub struct Input {
 
 #[derive(Clone, Default, Serialize)]
 pub struct Output {
+    #[serde(skip)]
+    pub ev4_return_lead: Option<Lead>,
     pub lead_one: Option<Lead>,
     pub lead_two: Option<Lead>,
     pub lead_left: Option<Lead>,

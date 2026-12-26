@@ -84,6 +84,31 @@ impl Decoded {
         let long_active = car_control.get_long_active();
         let orientation = car_control.get_orientation_n_e_d()?;
         let pitch_rad = (orientation.len() == 3).then(|| f64::from(orientation.get(1)));
+        let now = boot_ns();
+        let mut lead_margin_checks = radar_valid
+            && long_active
+            && selfdrive.get_active()
+            && !car_control.get_actuators()?.get_parallax_active();
+        if lead_margin_checks {
+            for key in [
+                "carState",
+                "carControl",
+                "radarState",
+                "modelV2",
+                "controlsState",
+                "selfdriveState",
+            ] {
+                let topic = views.0.topic(key)?;
+                let stamp = topic.log_mono_time;
+                if !topic.valid
+                    || stamp == 0
+                    || now.checked_sub(stamp).is_none_or(|age| age >= 150_000_000)
+                {
+                    lead_margin_checks = false;
+                    break;
+                }
+            }
+        }
         Ok(longitudinal_planner::Input {
             carrot: carrot::Input {
                 car: &self.car,
@@ -163,7 +188,8 @@ impl Decoded {
             pitch_rad,
             live_tracks,
             live_tracks_ns,
-            boot_ns: boot_ns(),
+            lead_margin_checks,
+            boot_ns: now,
         })
     }
 }

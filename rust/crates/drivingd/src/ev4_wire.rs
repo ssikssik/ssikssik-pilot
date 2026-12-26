@@ -28,6 +28,7 @@ pub(super) fn road(
     let cruise = c.get_cruise_state()?;
     let v = c.get_v_cruise();
     let lead = r.get_lead_one()?;
+    let return_lead = r.get_ev4_return_lead()?;
     let err = r.get_radar_errors()?;
     let gps = c.get_vehicle_gps()?;
     let heading = if gps.get_valid() {
@@ -211,6 +212,7 @@ pub(super) fn road(
         rear_display_active: c.get_ev4_rear_display_active(),
         rear_object_clear: c.get_ev4_rear_object_clear(),
         rear_diagnostic: c.get_ev4_rear_diagnostic(),
+        rear_observation_ns: c.get_ev4_rear_observation_mono_time(),
         // The schema has only tbtRightRearBlocked. Left OEM BSD is
         // already in oem_blind, not a second independent TBT warning.
         rear_block: [false, c.get_tbt_right_rear_blocked()],
@@ -239,6 +241,7 @@ pub(super) fn road(
             || err.get_wrong_config()
             || err.get_radar_unavailable_temporary()),
         tracks,
+        return_lead: return_lead.get_status().then(|| track(return_lead, false)),
         vision,
         turn_display_type: c.get_vehicle_navi_turn_display_type(),
         curve_route_state: c.get_vehicle_navi_curve_route_state(),

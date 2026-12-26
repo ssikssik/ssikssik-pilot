@@ -627,6 +627,53 @@ impl LongitudinalPlanner {
             mono_clock,
         )?;
         let action_time = self.targets(input, carrot, reset)?;
+        if self.vehicle.is_ev4 && self.vehicle.longitudinal_control {
+            let radar = input.carrot.radar;
+            let eligible = input.lead_margin_checks
+                && input.enabled
+                && !input.experimental
+                && input.long_active
+                && input.tesla.can_valid
+                && !input.tesla.sensors_invalid
+                && input.tesla.drive
+                && !input.tesla.door_open
+                && !input.tesla.seatbelt_unlatched
+                && car.soft_hold_active == 0
+                && carrot.soft_hold_active == 0
+                && !car.standstill
+                && !car.left_blinker
+                && !car.right_blinker
+                && !car.gas_pressed
+                && !car.brake_pressed
+                && !car.parking_brake
+                && !car.brake_hold_active
+                && self.mpc.mode == PlannerMode::Acc
+                && self.mpc.source == MpcSource::Lead0
+                && self.mpc.solution_status == 0
+                && !reset
+                && self.reset_decel_timer == 0
+                && !input.force_deceleration
+                && !self.fcw
+                && !self.should_stop
+                && rolling_relief == 0.
+                && !carrot.lane_change_active
+                && !carrot.prepare_control_active
+                && !carrot.start_decision.as_ref().is_some_and(|d| d.hold)
+                && !radar.radar_fault
+                && !radar.closing_merge
+                && !radar.cut_in
+                && !radar.lead_cut_in_risk.status
+                && cutin.is_none()
+                && self.lead2_predecel_decision.accel_limit.is_none();
+            self.target_acceleration = self.lead_margin.step(
+                if eligible { input.carrot.radar_ns } else { 0 },
+                self.target_acceleration,
+                &radar.lead_one,
+                car.v_ego,
+                self.mpc.desired_distance,
+                turn_limits[0],
+            );
+        }
         if let Some(smooth) = evaluate_smooth_lead_stop(&SmoothLeadStopContext {
             smooth_lead_stop_car: self.vehicle.smooth_lead_stop_car,
             longitudinal_control: self.vehicle.longitudinal_control,

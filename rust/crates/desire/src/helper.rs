@@ -16,12 +16,24 @@ use crate::{
 };
 use serde::Serialize;
 
+const CITY_LANE_BOUNDARY_FRAMES: u8 = 4;
+
 #[derive(Serialize)]
 pub struct DesireHelper {
     #[serde(skip)]
     lane_colors: Option<[Option<&'static str>; 2]>,
     #[serde(skip)]
     yellow_seen: [Option<f64>; 2],
+    #[serde(skip)]
+    city_boundary_frames: [u8; 2],
+    #[serde(skip)]
+    city_boundary_time: Option<f64>,
+    #[serde(skip)]
+    pub city_no_line_frames: u8,
+    #[serde(skip)]
+    pub city_recovery: [u8; 2],
+    #[serde(skip)]
+    pub ev4_cancel_reason: u8,
     #[serde(skip)]
     ev4_lamp: crate::ev4::turn_signal::TurnSignal,
     #[serde(skip)]
@@ -231,6 +243,11 @@ impl Default for DesireHelper {
             atc_active: 0,
             lane_colors: None,
             yellow_seen: [None; 2],
+            city_boundary_frames: [0; 2],
+            city_boundary_time: None,
+            city_no_line_frames: 0,
+            city_recovery: [0; 2],
+            ev4_cancel_reason: 0,
             ev4_lamp: Default::default(),
             ev4: Default::default(),
             display_position: Default::default(),
@@ -302,6 +319,18 @@ impl Default for DesireHelper {
 impl DesireHelper {
     pub fn ev4_pass_diagnostic(&self) -> u8 {
         if self.ev4_enabled { self.ev4.pass_diagnostic } else { 0 }
+    }
+    pub fn ev4_cooldown(&self) -> f64 {
+        self.ev4.cooldown
+    }
+    pub fn ev4_return_pending(&self) -> bool {
+        self.ev4.return_pending
+    }
+    pub fn lane_crossed(&self) -> bool {
+        self.crossing.since >= 0.
+    }
+    pub fn remote_lane(&self) -> u8 {
+        self.bluetooth_lane_signal
     }
     pub fn ev4_prepare_direction(&self) -> u8 {
         self.ev4.prepare_direction
@@ -900,6 +929,66 @@ impl DesireHelper {
         check(lane, count, conf).unwrap_or((0, 0))
     }
 
+    // Only inferred city lanes need confirmation of both boundaries. A parking
+    // strip can have a plausible lane width and a single dashed divider.
+    fn observe_city_boundaries(&mut self, input: &Input) {
+        let now = input.indicator.now;
+        let continuous = self
+            .city_boundary_time
+            .is_some_and(|last| now > last && now - last <= 2. * DT);
+        if !continuous {
+            self.city_boundary_frames = [0; 2];
+            self.city_no_line_frames = 0;
+        }
+        self.city_boundary_time = Some(now);
+        // A sustained loss of every line at a crossing differs from a
+        // single weak outer line during normal direct city guidance.
+        let lost = input.indicator.navigation_valid
+            && input.car.can_valid
+            && input
+                .model
+                .lane_line_probs
+                .iter()
+                .all(|p| (0.0..0.5).contains(p));
+        self.city_no_line_frames = if lost {
+            (self.city_no_line_frames + 1).min(CITY_LANE_BOUNDARY_FRAMES)
+        } else {
+            0
+        };
+        // A single noisy frame or a line across the road cannot restore
+        // the divider needed on this side after a crossing.
+        for (side, remaining) in self.city_recovery.iter_mut().enumerate() {
+            if self.city_no_line_frames == CITY_LANE_BOUNDARY_FRAMES {
+                *remaining = CITY_LANE_BOUNDARY_FRAMES;
+            } else if *remaining > 0 {
+                let divider = input.indicator.navigation_valid
+                    && input.car.can_valid
+                    && (0.5..=1.).contains(&input.model.lane_line_probs[side + 1]);
+                *remaining = if !divider {
+                    CITY_LANE_BOUNDARY_FRAMES
+                } else if continuous {
+                    *remaining - 1
+                } else {
+                    CITY_LANE_BOUNDARY_FRAMES - 1
+                };
+            }
+        }
+        for (frames, pair) in self
+            .city_boundary_frames
+            .iter_mut()
+            .zip(input.model.lane_line_probs.chunks_exact(2))
+        {
+            let visible = input.indicator.navigation_valid
+                && input.car.can_valid
+                && pair.iter().all(|p| (0.5..=1.).contains(p));
+            *frames = if visible {
+                (*frames + 1).min(CITY_LANE_BOUNDARY_FRAMES)
+            } else {
+                0
+            };
+        }
+    }
+
     fn city_pre_lane_direction(&mut self, input: &Input, enabled: bool, max_distance: f64) -> u8 {
         const CITY_PRE_LANE_MIN_DIST_M: f64 = 40.0;
         let turn = input.navigation.atc_type.as_str();
@@ -931,6 +1020,13 @@ impl DesireHelper {
             && dist > min_dist
             && dist <= max_distance
             && eff_lane != if left { 1 } else { eff_count })
+        {
+            return 0;
+        }
+        if self.ev4_enabled
+            && !stock_known
+            && !matches!(self.lane_change_state, State::Starting | State::Finishing)
+            && self.city_boundary_frames[usize::from(!left)] < CITY_LANE_BOUNDARY_FRAMES
         {
             return 0;
         }
@@ -1176,6 +1272,7 @@ impl DesireHelper {
         input.validate()?;
         self.frame = self.frame.wrapping_add(1);
         self.noo_line_blocked = false;
+        self.ev4_cancel_reason = 0;
         if self.frame.is_multiple_of(100) {
             self.config = config();
         } else if self.frame == 1 {
@@ -1629,6 +1726,9 @@ impl DesireHelper {
         } else {
             0
         };
+        if self.ev4_enabled {
+            self.observe_city_boundaries(input);
+        }
         let mut city_direction = self.city_pre_lane_direction(
             input,
             pre_lane_enabled
@@ -2005,6 +2105,19 @@ impl DesireHelper {
             self.next_lane_change = false;
             self.lane_change_ll_prob = 1.0;
         }
+        self.ev4_cancel_reason = if risk_veto {
+            1
+        } else if veto_overtake != 0 {
+            2
+        } else if cancel_atc_change {
+            3
+        } else if previous_state != State::Off && !input.lateral_active {
+            4
+        } else if previous_state != State::Off && self.lane_change_timer > 10. {
+            5
+        } else {
+            0
+        };
         let blocked = risk_veto
             || cancel_atc_change
             || veto_overtake != 0
@@ -2372,6 +2485,17 @@ impl DesireHelper {
                                 if hold_route_lane && !torque {
                                     can_start = false;
                                 }
+                                let city_lines_lost = self.ev4_enabled
+                                    && atc_only
+                                    && !atc_controlled
+                                    && input.ev4.as_ref().is_some_and(|r| !r.known())
+                                    && matches!(self.atc_type.as_str(), "atc left" | "atc right")
+                                    && !torque
+                                    && assistant_direction.is_none()
+                                    && self.city_recovery[usize::from(blinker == 2)] > 0;
+                                if city_lines_lost {
+                                    can_start = false;
+                                }
                                 let pending_city_signal = self.ev4.city.pending();
                                 let guidance_side = match self.atc_type.as_str() {
                                     "atc left" | "turn left prepare" => 1,
@@ -2398,6 +2522,7 @@ impl DesireHelper {
                                     let radar_valid =
                                         input.ev4.as_ref().is_some_and(|r| r.radar_valid);
                                     city_checked = auto_allowed
+                                        && !city_lines_lost
                                         && city_side == blinker
                                         && city_automatic
                                         && input.indicator.navigation_valid
@@ -2585,6 +2710,7 @@ impl DesireHelper {
         }
         let cancelled_maneuver = against && self.lane_change_state != State::Off;
         if cancelled_maneuver {
+            self.ev4_cancel_reason = 2;
             if self.carrot_lane_change_count > 0 && self.carrot_blinker_state != 0 {
                 self.vetoed_pulse_side = self.carrot_blinker_state;
                 self.vetoed_pulse_frames = self.carrot_lane_change_count;
@@ -6000,6 +6126,63 @@ mod domain3_parity_tests {
     }
 
     #[test]
+    fn ev4_crossing_requires_sustained_loss_of_all_lines() {
+        let mut helper = DesireHelper::new(false, None).with_ev4(true);
+        let mut i = open_road_input(10.);
+        i.model.lane_line_probs = [0.075, 0.315, 0.09, 0.01];
+        for n in 1..=4 {
+            i.indicator.now += DT;
+            helper.observe_city_boundaries(&i);
+            assert_eq!(helper.city_no_line_frames, n);
+        }
+        i.indicator.now += DT;
+        i.model.lane_line_probs[2] = 0.5;
+        helper.observe_city_boundaries(&i);
+        assert_eq!(helper.city_no_line_frames, 0);
+        assert_eq!(helper.city_recovery, [4, 3]);
+        i.model.lane_line_probs = [0.9, 0.52, 0.1, 0.8];
+        i.indicator.now += DT;
+        helper.observe_city_boundaries(&i);
+        assert_eq!(helper.city_recovery, [3, 4]);
+        i.model.lane_line_probs = [0.9, 0.45, 0.5, 0.8];
+        i.indicator.now += DT;
+        helper.observe_city_boundaries(&i);
+        assert_eq!(helper.city_recovery, [4, 3]);
+        i.indicator.now += 0.1;
+        for n in 1..=4 {
+            i.indicator.now += DT;
+            helper.observe_city_boundaries(&i);
+            assert_eq!(helper.city_recovery, [4, 4 - n]);
+        }
+    }
+
+    #[test]
+    fn ev4_city_boundary_history_is_per_side_and_rejects_gaps() {
+        let mut helper = DesireHelper::new(false, None).with_ev4(true);
+        let mut i = open_road_input(10.);
+        for n in 0..4 {
+            i.indicator.now = 10. + f64::from(n) * DT;
+            i.model.lane_line_probs = [0.5, 0.9, 0.911, 0.035];
+            helper.observe_city_boundaries(&i);
+        }
+        assert_eq!(helper.city_boundary_frames, [4, 0]);
+        i.model.lane_line_probs = [0.5; 4];
+        i.indicator.now += 0.11;
+        helper.observe_city_boundaries(&i);
+        assert_eq!(helper.city_boundary_frames, [1, 1]);
+        i.indicator.now += DT;
+        i.model.lane_line_probs[2] = f64::NAN;
+        helper.observe_city_boundaries(&i);
+        assert_eq!(helper.city_boundary_frames, [2, 0]);
+        i.indicator.now -= DT;
+        helper.observe_city_boundaries(&i);
+        assert_eq!(helper.city_boundary_frames, [1, 0]);
+        i.indicator.navigation_valid = false;
+        helper.observe_city_boundaries(&i);
+        assert_eq!(helper.city_boundary_frames, [0, 0]);
+    }
+
+    #[test]
     fn city_pre_lane_and_last_lane_arming_use_anchored_sensor_position() {
         let cfg = || Config {
             ev4: Settings {
@@ -6010,8 +6193,16 @@ mod domain3_parity_tests {
             },
             ..Config::default()
         };
-        let run_city = |mapped: u8, left_edge: f64, right_edge: f64, left_line: i32, right_line: i32| {
-            let mut helper = DesireHelper::new(false, None).with_oem_bsm(true, false);
+        let run_city = |mapped: u8,
+                        left_edge: f64,
+                        right_edge: f64,
+                        left_line: i32,
+                        right_line: i32,
+                        ev4,
+                        outer| {
+            let mut helper = DesireHelper::new(false, None)
+                .with_oem_bsm(true, false)
+                .with_ev4(ev4);
             let mut now = 10.0;
             let mut started = false;
             for _ in 0..35 {
@@ -6025,6 +6216,7 @@ mod domain3_parity_tests {
                 input.car.right_lane_line = right_line;
                 input.model.road_edges[0] = vec![left_edge; 33];
                 input.model.road_edges[1] = vec![right_edge; 33];
+                input.model.lane_line_probs[3] = outer;
                 input.lane_observation.mapped = mapped;
                 input.lane_observation.controlled = false;
                 if let Some(r) = input.ev4.as_mut() {
@@ -6043,17 +6235,20 @@ mod domain3_parity_tests {
         };
 
         // Anchored sensor (yellow left + mapped=3, conf >= 75) at lane 1/3 starts city pre-lane.
-        let (started, h_ok) = run_city(3, -1.8, 8.8, 21, 15);
+        let (started, h_ok) = run_city(3, -1.8, 8.8, 21, 15, false, 1.);
         assert!(started);
         assert_eq!(h_ok.ev4.city_pre_lane_start, 1);
+        assert!(!run_city(3, -1.8, 8.8, 21, 10, true, 0.035).0);
+        assert!(run_city(3, -1.8, 8.8, 21, 10, true, 1.).0);
+        assert!(run_city(3, -1.8, 8.8, 21, 10, false, 0.035).0);
 
         // Unanchored vision edges only (mapped=0, dashed both sides, conf=65 < 75) stays off.
-        let (started_un, h_un) = run_city(0, -5.2, 5.2, 10, 15);
+        let (started_un, h_un) = run_city(0, -5.2, 5.2, 10, 15, false, 1.);
         assert!(!started_un);
         assert_eq!(h_un.display_lane_position().3, 65);
 
         // Already rightmost lane (3/3) stays off.
-        let (started_edge, _) = run_city(3, -8.8, 1.8, 10, 15);
+        let (started_edge, _) = run_city(3, -8.8, 1.8, 10, 15, false, 1.);
         assert!(!started_edge);
 
         // Interior sensor estimate (2/4, conf >= 65) blocks false last-lane arming.

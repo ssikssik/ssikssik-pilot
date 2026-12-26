@@ -151,6 +151,7 @@ pub fn update(state: &State, mut ret: car_state::Builder<'_>) -> Result<(), Erro
         {
             ret.set_ev4_rear_object_clear(state.rear_objects.mask(latest));
             ret.set_ev4_rear_diagnostic(state.rear_objects.left_diagnostic(latest));
+            ret.set_ev4_rear_observation_mono_time(state.rear_objects.observation_time(latest));
         }
         ev4_rear_targets(
             &state.inputs,

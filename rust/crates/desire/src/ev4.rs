@@ -171,6 +171,8 @@ pub struct Road {
     pub rear_object_clear: u8,
     #[serde(default)]
     pub rear_diagnostic: u8,
+    #[serde(skip)]
+    pub rear_observation_ns: u64,
     pub rear_block: [bool; 2],
     pub rear: [f64; 2],
     pub front: [f64; 2],
@@ -193,6 +195,8 @@ pub struct Road {
     pub accel: f64,
     pub radar_valid: bool,
     pub tracks: [Vec<Track>; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_lead: Option<Track>,
     pub vision: Vec<[f64; 3]>,
     #[serde(default)]
     pub turn_display_type: u8,
@@ -360,13 +364,14 @@ pub struct Policy {
     pub(crate) lamp_conflict: u8,
     queued_track: Option<i64>,
     pass_start: Option<(u8, u8)>,
-    return_pending: bool,
+    cooldown_after_loss: Option<Move>,
+    pub(crate) return_pending: bool,
     wait: f64,
     clear: f64,
     slow: f64,
     fast: f64,
     track: i64,
-    cooldown: f64,
+    pub(crate) cooldown: f64,
     solid_until: [f64; 2],
     oem_until: [f64; 2],
     echo_side: u8,
@@ -437,6 +442,20 @@ impl Road {
         };
         (2.5..=4.5).contains(&(r - l)) && l + 0.5 < y && y < r - 0.5
     }
+    pub fn return_would_repass(&self, ego: f64) -> bool {
+        // Ordinary 3 s lane-change projection, 5 s after completion, then
+        // the existing pass lookahead. No change to cooldown or left requests.
+        self.return_lead.is_some_and(|lead| {
+            lead.radar_id().is_some()
+                && lead.distance > 25.
+                && lead.distance <= 180.
+                && (-5.2..=-2.).contains(&lead.path)
+                && lead.relative < -0.5
+                && ego + lead.relative >= 15. / 3.6
+                && lead.distance + lead.relative * (3. + 5. + 8.) <= (ego * 2.5).max(25.)
+        })
+    }
+
     fn pass_in_range(&self, ego: f64) -> bool {
         self.lead
             && self.relative.is_finite()
@@ -666,6 +685,19 @@ impl Policy {
         self.clear = 0.;
         self.track = -1;
     }
+    // Once steering has started, an input dropout must revoke the request
+    // without letting a new attempt bypass the normal post-move cooldown.
+    // The marker cannot request a move or arm the return leg.
+    fn interrupt(&mut self, state: State) {
+        if matches!(state, State::Starting | State::Finishing) {
+            if self.keep_right.timed_active() {
+                self.cooldown_after_loss = Some(Move::KeepRight);
+            } else if self.pass != 0 {
+                self.cooldown_after_loss = Some(Move::Overtake);
+            }
+        }
+        self.cancel();
+    }
     pub fn cancel(&mut self) {
         self.keep_right.reset();
         self.pass_start = None;
@@ -833,6 +865,11 @@ impl Policy {
     }
     pub fn finished(&mut self, completed: bool, crossed: bool, i: &Input, cfg: &Settings) {
         self.merge.finish();
+        match self.cooldown_after_loss.take() {
+            Some(Move::KeepRight) => self.keep_right.start_cooldown(cfg.keep_right_time, false),
+            Some(Move::Overtake) => self.cooldown = self.cooldown.max(f64::from(cfg.cooldown)),
+            _ => {}
+        }
         if self.keep_right.active {
             self.keep_right.finish(cfg.keep_right_time, false);
         }
@@ -876,7 +913,7 @@ impl Policy {
         let previous_diagnostic = std::mem::take(&mut self.diagnostic_clear);
         self.prepare_direction = 0;
         let Some(r) = &i.ev4 else {
-            self.cancel();
+            self.interrupt(state);
             return Request::default();
         };
         let now = i.indicator.now;
@@ -887,7 +924,7 @@ impl Policy {
             .last_now
             .is_some_and(|t| (0.0..=0.15).contains(&(now - t)));
         if self.last_now.is_some() && !continuous {
-            self.cancel();
+            self.interrupt(state);
             self.short_exit_dashes = None;
             self.ramp_open_count = 0;
         }
@@ -1059,7 +1096,7 @@ impl Policy {
             || !i.indicator.navigation_valid
         {
             self.prepare_direction = 0;
-            self.cancel();
+            self.interrupt(state);
             return Request::default();
         }
         let executing = matches!(state, State::Starting | State::Finishing);
@@ -1760,7 +1797,12 @@ impl Policy {
             || (purpose == Move::Opening && !side.lane_change_available_geom)
             || passing && !side.lane_available
             || passing && r.prohibited
-            || ev4_strict && passing && s == 1 && (self.traffic.changed || r.known() && r.lane == r.count)
+            || ev4_strict
+                && passing
+                && s == 1
+                && (self.traffic.changed
+                    || r.known() && r.lane == r.count
+                    || r.return_would_repass(i.car.v_ego))
             || side.side_object_detected
             || side.bsd_hold_counter > 0
             || i.car.steering_pressed
@@ -2280,6 +2322,79 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_right_lead_vetoes_only_ev4_automatic_right_moves() {
+        let (mut i, _, sides) = scene();
+        let p = Policy::default();
+        let candidate = Track {
+            radar: true,
+            radar_track_id: 34,
+            distance: 137.1,
+            relative: -18.5 / 3.6,
+            path: -2.97,
+            y: 8.35,
+            ..Default::default()
+        };
+        for (lead, veto) in [
+            (candidate, true),
+            (
+                Track {
+                    relative: -1.1,
+                    ..candidate
+                },
+                false,
+            ),
+            (
+                Track {
+                    relative: f64::NAN,
+                    ..candidate
+                },
+                false,
+            ),
+            (
+                Track {
+                    radar: false,
+                    ..candidate
+                },
+                false,
+            ),
+            (
+                Track {
+                    radar_track_id: -1,
+                    ..candidate
+                },
+                false,
+            ),
+            (
+                Track {
+                    path: 3.,
+                    ..candidate
+                },
+                false,
+            ),
+            (
+                Track {
+                    distance: 181.,
+                    ..candidate
+                },
+                false,
+            ),
+        ] {
+            i.ev4.as_mut().unwrap().return_lead = Some(lead);
+            let r = i.ev4.as_ref().unwrap();
+            for strict in [false, true] {
+                for kind in [Move::Overtake, Move::KeepRight] {
+                    assert_eq!(
+                        p.clear_side(&i, r, &sides[1], 1, kind, strict),
+                        !strict || !veto
+                    );
+                }
+            }
+            assert!(p.clear_side(&i, r, &sides[0], 0, Move::Overtake, true));
+            assert!(p.clear_side(&i, r, &sides[1], 1, Move::Dashed, true));
+        }
+    }
+
+    #[test]
     fn hda_off_requires_the_observed_side_until_start() {
         let (mut i, cfg, sides) = scene();
         let mut p = Policy::default();
@@ -2669,6 +2784,52 @@ mod tests {
             assert_eq!(step(&mut policy, &mut i, State::Off), 0);
         }
         assert!((0..3).any(|_| step(&mut policy, &mut i, State::Off) == 2));
+    }
+
+    #[test]
+    fn interrupted_automatic_move_keeps_only_the_cooldown_until_finish() {
+        for pass in [0, 1, 2] {
+            for state in [State::PreLaneChange, State::Starting, State::Finishing] {
+                let (mut i, mut cfg, sides) = scene();
+                cfg.ev4.keep_right_time = 20;
+                cfg.ev4.cooldown = 45;
+                cfg.ev4.return_after_pass = true;
+                let mut policy = Policy::default();
+                policy.pass = pass;
+                policy.keep_right.active = pass == 0;
+                if state != State::PreLaneChange {
+                    policy.admitted(
+                        Request {
+                            side: if pass == 1 { 1 } else { 2 },
+                            passing: true,
+                        },
+                        &i,
+                    );
+                }
+                i.car.can_valid = false;
+                for _ in 0..2 {
+                    let r = policy.update(&i, &cfg, [&sides[0], &sides[1]], state, false, false);
+                    assert_eq!(r.side, 0);
+                    assert!(
+                        !policy.keep_right.active && !policy.return_pending && policy.pass == 0
+                    );
+                    i.indicator.now += DT;
+                }
+                i.car.can_valid = true;
+                policy.finished(true, true, &i, &cfg.ev4);
+                assert!(!policy.return_pending);
+                let started = state != State::PreLaneChange;
+                assert_eq!(
+                    policy.keep_right.cooldown(),
+                    if pass == 0 && started { 30. } else { 0. }
+                );
+                assert_eq!(policy.cooldown, if pass != 0 && started { 45. } else { 0. });
+                policy.keep_right.tick();
+                let remaining = policy.keep_right.cooldown();
+                policy.finished(true, true, &i, &cfg.ev4);
+                assert_eq!(policy.keep_right.cooldown(), remaining);
+            }
+        }
     }
 
     #[test]

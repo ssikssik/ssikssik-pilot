@@ -13,6 +13,7 @@ use openpilot_runtime_core::filters::FirstOrderFilter;
 use std::path::Path;
 
 mod coasting;
+mod lead_margin;
 mod target;
 mod update;
 
@@ -61,6 +62,8 @@ pub struct Input<'a> {
     /// `carControl.longActive`, all checks of the queue-follow inputs, and
     /// radarState published within 150 ms of carState.
     pub queue_checks: bool,
+    /// Active, non-parallax control and all six inputs fresh in the boot clock.
+    pub lead_margin_checks: bool,
     /// Vehicle pitch in radians from `carControl.orientationNED[1]` when len == 3.
     pub pitch_rad: Option<f64>,
     /// Decoded `liveTracks` points when seen, valid and alive.
@@ -172,6 +175,7 @@ pub struct LongitudinalPlanner {
     pub target_speed: f64,
     pub target_jerk: f64,
     pub should_stop: bool,
+    lead_margin: lead_margin::LeadMargin,
     pub lead_preview: f64,
     pub preview_action_time: f64,
     pub preview_acceleration: f64,
@@ -249,6 +253,7 @@ impl LongitudinalPlanner {
             target_speed: 0.,
             target_jerk: 0.,
             should_stop: false,
+            lead_margin: Default::default(),
             lead_preview: 0.,
             preview_action_time: 0.,
             preview_acceleration: 0.,

@@ -776,6 +776,8 @@ pub fn run(
                     // to the end; turn timing is the recognizer's line and TMAP again.
                     stop_line: bus::stop_line(&subscribers.state, rpy, v_ego, desire_now),
                     radar: sources.radar,
+                    car_state_ns: subscribers.state.topic("carState")?.log_mono_time,
+                    radar_state_ns: subscribers.state.topic("radarState")?.log_mono_time,
                     noo_line_block,
                     // Off since the 12-09 drive (see stop_line above); logged in nooAux.
                     noo_turn_lines: None,

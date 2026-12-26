@@ -18,11 +18,13 @@ pub fn options() -> state::Options {
 
 pub struct Radar {
     pub controller: Controller,
+    return_tracker: Option<crate::ev4_return::ReturnTracker>,
 }
 impl Radar {
     pub fn new(options: Options) -> Self {
         Self {
             controller: Controller::new(options),
+            return_tracker: options.ev4.then(Default::default),
         }
     }
     pub fn process(&mut self, state: &State, now: u64) -> Result<Option<Vec<u8>>, Error> {
@@ -33,14 +35,21 @@ impl Radar {
         let tracks = views.tracks()?;
         let model_ns = state.topic("modelV2")?.log_mono_time;
         let car_ns = state.topic("carState")?.log_mono_time;
-        let output = self.controller.update(&input(state)?)?;
+        let input = input(state)?;
+        let mut output = self.controller.update(&input)?;
+        let errors = tracks.get_errors()?;
+        let valid = state.all_checks(&SERVICES)?;
+        if let Some(tracker) = &mut self.return_tracker {
+            let healthy = valid
+                && views.car()?.get_can_valid()
+                && !(errors.get_can_error()
+                    || errors.get_radar_fault()
+                    || errors.get_wrong_config()
+                    || errors.get_radar_unavailable_temporary());
+            output.ev4_return_lead = tracker.update(now, model_ns, car_ns, healthy, &input);
+        }
         Ok(Some(wire::publication(
-            &output,
-            tracks.get_errors()?,
-            model_ns,
-            car_ns,
-            state.all_checks(&SERVICES)?,
-            now,
+            &output, errors, model_ns, car_ns, valid, now,
         )?))
     }
 }

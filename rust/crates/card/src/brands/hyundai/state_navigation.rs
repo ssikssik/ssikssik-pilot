@@ -868,7 +868,8 @@ pub fn update(
                 non_ev4.turn.update_tbt_from_parser(
                     tbt_parser,
                     false,
-                    link,
+                    Some(link),
+                    None,
                     odometer,
                     ret.reborrow(),
                 )?
@@ -876,7 +877,8 @@ pub fn update(
                 non_ev4.turn.update_tbt_from_parser(
                     &state.inputs.pt,
                     false,
-                    link,
+                    Some(link),
+                    None,
                     odometer,
                     ret.reborrow(),
                 )?
