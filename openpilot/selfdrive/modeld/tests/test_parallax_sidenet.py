@@ -17,12 +17,14 @@ def plain(w, pictures):
   """the net from its definition, in float64 with direct sums"""
   x = pictures.astype(float)
   x = (x - 64) / 64 if 'raw' in w else (x - x.mean((-1, -2), keepdims=True)) / (x.std((-1, -2), keepdims=True, ddof=1) + 4.)
-  x = np.stack([x[:, 0, :, ::-1], x[:, 1]])
+  wide = w['read.where'].shape[1] == 380
+  x = x[None] if wide else np.stack([x[:, 0, :, ::-1], x[:, 1]])
+  sides = len(x)
   for i, (n, stride, pad) in enumerate(sidenet.CONVS):
     weight = w[f'enc.net.{n}.weight'].astype(float)
     k, x = weight.shape[-1], np.pad(x, ((0, 0), (0, 0), (pad, pad), (pad, pad)))
-    size = (x.shape[-1] - k) // stride + 1
-    x = sum(np.einsum('oc,schw->sohw', weight[:, :, a, b], x[:, :, a:a + stride * size:stride, b:b + stride * size:stride]) for a in range(k) for b in range(k))
+    h, wd = ((s - k) // stride + 1 for s in x.shape[-2:])
+    x = sum(np.einsum('oc,schw->sohw', weight[:, :, a, b], x[:, :, a:a + stride * h:stride, b:b + stride * wd:stride]) for a in range(k) for b in range(k))
     x = x + w[f'enc.net.{n}.bias'][:, None, None] + (w[f'enc.token.{i}'] if 'enc.token.0' in w else 0)
     x = x / (1 + np.exp(-x))
 
@@ -35,13 +37,14 @@ def plain(w, pictures):
   def silu(y):
     return y / (1 + np.exp(-y))
 
-  cells, seen = x.reshape(2, 64, 100).transpose(0, 2, 1), []
-  for side in range(2):
+  cells, seen = x.reshape(sides, 64, -1).transpose(0, 2, 1), []
+  for side in range(sides):
     y = silu(line('read.inp.1', norm('read.inp.0', cells[side])) + w['read.where'][0])
     a = np.exp(line('read.score', y))
-    seen += [((a[:, h] / a[:, h].sum())[:, None] * y).sum(0) for h in range(4)] + [y.max(0)]
+    seen += [((a[:, h] / a[:, h].sum())[:, None] * y).sum(0) for h in range(a.shape[1])]
+    seen += [y[np.arange(380) % 38 < 19].max(0), y[np.arange(380) % 38 >= 19].max(0)] if wide else [y.max(0)]
   root = silu(line('read.out.1', norm('read.out.0', np.concatenate(seen)))) @ w['root.weight'].T
-  small = np.stack([x[s, :, 2 * i:2 * i + 2, 2 * j:2 * j + 2].mean((1, 2)) for s in range(2) for i in range(5) for j in range(5)])
+  small = np.stack([x[s, :, 2 * i:2 * i + 2, 2 * j:2 * j + 2].mean((1, 2)) for s in range(sides) for i in range(5) for j in range(19 if wide else 5)])
   return np.concatenate((root, (line('cell', small) + w['slot'][0]).ravel()))
 
 
@@ -82,6 +85,17 @@ def test_pictures():
   assert c.side_pictures(103)[:, 0, 0, 0].tolist() == [103, 103, 0]
 
 
+def test_wide_pictures():
+  c = Context()
+  for f in range(100, 111):
+    c.add_strips(f, np.full((2, 80, 80), f, np.uint8), np.full((80, 304), f + 1, np.uint8))
+  assert c.wide_pictures(110)[:, 0, 0].tolist() == [111, 101, 107]
+  # as in training: an older picture that is not there is black, both of them
+  assert c.wide_pictures(103)[:, 0, 0].tolist() == [104, 0, 0] and c.wide_pictures(99) is None
+  c.add_strips(200, np.zeros((2, 80, 80), np.uint8), np.zeros((80, 304), np.uint8))
+  assert list(c.wides) == list(c.strips) == [200]
+
+
 def test_answer_is_reused_for_a_short_time_only():
   c = Context()
   c.add_side_answer(100, 'a')
@@ -94,13 +108,14 @@ def test_answer_belongs_to_the_source_frame():
   runner = ParallaxRunner(V4Context(max_bridge=1), v4.V4Head())
   rng = np.random.default_rng(3)
   strips = [rng.integers(0, 256, (2, 80, 80), np.uint8) for _ in range(40)]
-  black = np.zeros((2, 80, 80), np.uint8)
+  wide = [rng.integers(0, 256, (80, 304), np.uint8) for _ in strips]
+  black = np.zeros_like(wide[0])
   net = sidenet.SideNet(sidenet.side_weights(v4.weights()))
   for f, x in enumerate(strips):
-    runner.prepare_side(f, x)
+    runner.prepare_side(f, (x, wide[f]))
     if f:
       s = f - 1
-      expected = net(np.stack((strips[s], strips[s - 10] if s >= 10 else strips[s], strips[s - 4] if s >= 4 else black)))
+      expected = net(np.stack((wide[s], wide[s - 10] if s >= 10 else black, wide[s - 4] if s >= 4 else black)))
       np.testing.assert_array_equal(runner.context.answer_of(s), expected)
   runner.reset()
   runner.prepare_side(40, strips[0])
@@ -114,12 +129,13 @@ def test_process_gives_the_same_numbers_and_starts_again_once():
     for f in range(3):
       wait(process)
       x = pictures(f)
-      process.enqueue(x, f)
+      pair = np.random.default_rng(f).integers(0, 256, sidenet.PAIR, np.uint8)
+      process.enqueue(sidenet.together(x, pair), f)
       _, look, tokens = wait(process, f)
       np.testing.assert_allclose(look, net(x), atol=1e-5)
-      np.testing.assert_allclose(tokens, encoder.tokens(x[:2]), atol=1e-5)
+      np.testing.assert_allclose(tokens, encoder.tokens(pair), atol=1e-5)
     wait(process)
-    process.enqueue(pictures(9), 9)
+    process.enqueue(sidenet.together(pictures(9), np.zeros(sidenet.PAIR, np.uint8)), 9)
     process.discard()
     wait_until = time.monotonic() + 20.
     while process.waiting is not None and time.monotonic() < wait_until:
@@ -128,11 +144,11 @@ def test_process_gives_the_same_numbers_and_starts_again_once():
     first = process.process
     first.kill()
     first.wait()
-    process.enqueue(pictures(4), 4)
+    process.enqueue(sidenet.together(pictures(4), np.zeros(sidenet.PAIR, np.uint8)), 4)
     process.collect()
     wait(process)
     assert process.process is not first and process.starts == 2
-    process.enqueue(pictures(5), 5)
+    process.enqueue(sidenet.together(pictures(5), np.zeros(sidenet.PAIR, np.uint8)), 5)
     wait(process, 5)
   finally:
     process.close()
@@ -143,7 +159,7 @@ def test_process_that_cannot_start_gives_no_answer():
   try:
     end = time.monotonic() + 20.
     while process.starts <= sidenet.RESTARTS or process.thread.is_alive() or process.sock is not None:
-      process.enqueue(pictures(0), 0)
+      process.enqueue(sidenet.together(pictures(0), np.zeros(sidenet.PAIR, np.uint8)), 0)
       assert process.collect() is None
       assert time.monotonic() < end
       time.sleep(.005)

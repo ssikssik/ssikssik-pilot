@@ -13,12 +13,13 @@ from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
 from openpilot.selfdrive.modeld.parallax.heads import v4
 from openpilot.selfdrive.modeld.parallax.heads.geometry import from_grid, make_cells
 from openpilot.selfdrive.modeld.parallax.heads.v4 import V4Head, HIDDEN_COLUMNS
-from openpilot.selfdrive.modeld.parallax.vision.sidenet import SideNet, side_weights
+from openpilot.selfdrive.modeld.parallax.vision.sidenet import SideNet, side_weights, cabin_weights
 from openpilot.selfdrive.modeld.tests.test_parallax310_head import fixture
 
 REFERENCE = json.loads(v4.MANIFEST.read_text())["reference"]
 # the same network with seed-4242 strips at every history slot (weights with a side view; pack_ref_side.py)
 SIDE_REFERENCE = json.loads(v4.MANIFEST.read_text()).get("side_reference")
+CABIN_REFERENCE = json.loads(v4.MANIFEST.read_text())["cabin_reference"]
 # the same network with seed-5 log-mel steps, every step on, no side view (weights with audio; pack_ref_side.py)
 AUDIO_REFERENCE = json.loads(v4.MANIFEST.read_text()).get("audio_reference")
 # the same network with seed-9 past grids, every past frame present, no side view or audio (weights with rich memory; pack_ref_v405.py)
@@ -39,6 +40,10 @@ def strips(seed=4242):
 
 def older_picture(seed=4243):
   return np.random.RandomState(seed).randint(0, 256, size=(2, 80, 80)).astype(np.uint8)
+
+
+def wide_pictures(seed=4244):
+  return np.random.RandomState(seed).randint(0, 256, size=(3, 80, 304)).astype(np.uint8)
 
 
 def side_inputs(case):
@@ -89,7 +94,8 @@ class TestV4Head(unittest.TestCase):
       self.skipTest("weights without a side view")
     s = strips()
     tokens = [self.model.side.tokens(s[j]) for j in range(8)]
-    answer = SideNet(side_weights(self.model.params))(np.stack((*s[0], older_picture()))) if self.model.has_side_net else None
+    pictures = wide_pictures() if self.model.wide else np.stack((*s[0], older_picture()))
+    answer = SideNet(side_weights(self.model.params))(pictures) if self.model.has_side_net else None
     for case, expected in enumerate(SIDE_REFERENCE):
       args, delta = side_inputs(case)
       np.testing.assert_allclose(self.model.predict(*args, side_tokens=tokens, delta=delta, side_answer=answer), expected, atol=.0002, rtol=.0001)
@@ -112,6 +118,20 @@ class TestV4Head(unittest.TestCase):
       np.testing.assert_array_equal(self.model.predict(*args, side_tokens=partial, delta=delta, side_answer=answer),
                                     self.model.predict(*args, side_tokens=masked, delta=delta, side_answer=answer))
 
+  def test_driver_camera(self):
+    if not self.model.has_cabin:
+      self.skipTest("weights without the driver camera")
+    s, net = strips(), SideNet(cabin_weights(self.model.params))
+    tokens, answer = [self.model.side.tokens(s[j]) for j in range(8)], SideNet(side_weights(self.model.params))(wide_pictures())
+    pictures = np.random.RandomState(4245).randint(0, 256, size=(8, 3, 80, 384)).astype(np.uint8)
+    windows = [net(x) for x in pictures]
+    for case, expected in enumerate(CABIN_REFERENCE):
+      args, delta = side_inputs(case)
+      view = {'side_tokens': tokens, 'delta': delta, 'side_answer': answer}
+      np.testing.assert_allclose(self.model.predict(*args, **view, cabin=windows), expected, atol=.0002, rtol=.0001)
+      # no driver camera: the head with the side view alone
+      np.testing.assert_allclose(self.model.predict(*args, **view, cabin=[None] * 8), SIDE_REFERENCE[case], atol=.0002, rtol=.0001)
+
   def test_audio(self):
     if not self.model.has_audio:
       self.skipTest("weights without audio")
@@ -125,7 +145,7 @@ class TestV4Head(unittest.TestCase):
       np.testing.assert_allclose(plain, REFERENCE[case], atol=.0002, rtol=.0001)
 
   def test_past_grid_spacing(self):
-    # V4.2.20 was fitted with 16 grids at 0.4 s intervals on a 20 Hz timeline.
+    # V4.2.25 was fitted with 16 grids at 0.4 s intervals on a 20 Hz timeline.
     context = V4Context()
     context.source_frame = 200
     context.past = {frame: (frame, frame) for frame in range(72, 200) if frame != 184}
@@ -169,7 +189,7 @@ class TestV4Head(unittest.TestCase):
   def test_plan(self):
     self.model.predict(*inputs(0))
     plan = self.model.path(10.)
-    horizons = self.model.params["plan_horizons"]   # the package's own plan times (V4.2.20: 10 horizons to 10 s)
+    horizons = self.model.params["plan_horizons"]   # the package's own plan times (V4.2.25: 10 horizons to 10 s)
     self.assertEqual(plan.shape, (len(horizons), 6))
     self.assertTrue(np.isfinite(plan).all())
     np.testing.assert_allclose(plan[:, 0], horizons)

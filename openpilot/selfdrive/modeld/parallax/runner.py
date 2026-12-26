@@ -8,7 +8,7 @@ from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from .context.runtime import SOURCE_LAG, Context
 from .heads.head import Head
 from .plan_view import PlanView, head_views
-from .vision.sidenet import SideNet, side_weights
+from .vision.sidenet import SideNet, side_weights, together
 from .vision.taps import WIDTH, unpack
 
 MIN_SPEED = 1.0
@@ -238,7 +238,9 @@ class ParallaxRunner:
     Heads without a side view ignore this."""
     if getattr(self.heads, 'side', None) is None:
       return
-    self.context.add_strips(frame_id, strips)
+    # Only the local V3 path supplies the wide picture. Never synthesize it from V2 strips.
+    strips, wide = strips if isinstance(strips, tuple) else (strips, None)
+    self.context.add_strips(frame_id, strips, wide)
     if self.side_net is not None:
       answer = self.side_net.collect()   # of the frame before: the source frame of this frame's forecast
       if answer is not None:
@@ -247,7 +249,14 @@ class ParallaxRunner:
         if tokens is not None:
           self.context.add_side_tokens(source, tokens)
       if self.side_net.free():
-        self.side_net.enqueue(self.context.side_pictures(frame_id), frame_id)
+        if self.heads.wide:
+          pictures = self.context.wide_pictures(frame_id)
+          if pictures is not None:
+            if self.side_net.encodes:
+              pictures = together(pictures, self.context.side_pair(frame_id))
+            self.side_net.enqueue(pictures, frame_id)
+        else:
+          self.side_net.enqueue(self.context.side_pictures(frame_id), frame_id)
       if self.side_net.encodes:   # its process makes the tokens too
         return
     source = int(frame_id) - SOURCE_LAG
