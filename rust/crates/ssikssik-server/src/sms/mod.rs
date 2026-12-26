@@ -1,3 +1,4 @@
+mod forward;
 mod modem;
 
 use crate::{
@@ -10,9 +11,13 @@ use serde::Deserialize;
 use std::{fs, path::Path};
 
 fn reply(status: StatusCode, pdus: &[String]) -> Response<Body> {
+    response(status, serde_json::json!({"pdus":pdus}))
+}
+
+fn response(status: StatusCode, body: serde_json::Value) -> Response<Body> {
     let mut res = http_response::response(
         status,
-        serde_json::json!({"pdus":pdus}).to_string().into_bytes(),
+        body.to_string().into_bytes(),
         "application/json; charset=utf-8",
         false,
     );
@@ -58,7 +63,7 @@ struct Message {
     text: String,
 }
 
-async fn message(request: Request<RequestBody>) -> Option<String> {
+async fn payload<T: serde::de::DeserializeOwned>(request: Request<RequestBody>) -> Option<T> {
     let headers = request.headers();
     if headers.contains_key(header::CONTENT_ENCODING)
         || !headers
@@ -90,8 +95,31 @@ async fn message(request: Request<RequestBody>) -> Option<String> {
             input.extend_from_slice(&data);
         }
     }
-    let msg: Message = serde_json::from_slice(&input).ok()?;
-    modem::encode(&msg.number, &msg.text).ok()
+    serde_json::from_slice(&input).ok()
+}
+
+fn params_dir(app: &Application) -> Option<std::path::PathBuf> {
+    app.params
+        .lock()
+        .ok()
+        .and_then(|backend| backend.native_params().map(|p| p.directory().to_owned()))
+}
+
+pub(crate) async fn worker(app: std::sync::Arc<Application>) {
+    use std::time::Duration;
+    let Some(params) = params_dir(&app) else {
+        return;
+    };
+    let file = app.config.state.join("sms_forward.json");
+    drop(app);
+    let mut delay = 10;
+    loop {
+        tokio::time::sleep(Duration::from_secs(delay)).await;
+        let (params, path) = (params.clone(), file.clone());
+        let sent =
+            tokio::task::spawn_blocking(move || forward::poll(&path, &|| parked(&params))).await;
+        delay = if matches!(sent, Ok(Ok(true))) { 6 } else { 60 };
+    }
 }
 
 pub(super) async fn handle(
@@ -107,28 +135,46 @@ pub(super) async fn handle(
     if !allowed(request.headers()) {
         return reject(StatusCode::FORBIDDEN);
     }
-    let params = app
-        .params
-        .lock()
-        .ok()
-        .and_then(|backend| backend.native_params().map(|p| p.directory().to_owned()));
-    let Some(params) = params.filter(|p| parked(p)) else {
+    let Some(params) = params_dir(app).filter(|p| parked(p)) else {
         return reject(StatusCode::CONFLICT);
     };
-    if path == "/api/sms/status" {
-        return reply(StatusCode::OK, &[]);
-    }
-    let pdu = match path {
-        "/api/sms/send" => match message(request).await {
-            Some(pdu) => Some(pdu),
-            None => return reject(StatusCode::BAD_REQUEST),
-        },
-        "/api/sms/inbox" => None,
-        _ => return reject(StatusCode::NOT_FOUND),
+    let file = app.config.state.join("sms_forward.json");
+    let status = || {
+        response(
+            StatusCode::OK,
+            serde_json::json!({"forward":forward::info(&file)}),
+        )
     };
-    match tokio::task::spawn_blocking(move || modem::operate(pdu.as_deref(), &|| parked(&params)))
-        .await
-    {
+    if path == "/api/sms/status" {
+        return status();
+    }
+    let configuring = path == "/api/sms/forward";
+    let task = if configuring {
+        let Some(setting) = payload::<forward::Setting>(request).await else {
+            return reject(StatusCode::BAD_REQUEST);
+        };
+        let state = file.clone();
+        tokio::task::spawn_blocking(move || {
+            let check = || parked(&params);
+            forward::configure(&state, setting, &check, || modem::operate(None, &check))?;
+            Ok(Vec::new())
+        })
+    } else {
+        let pdu = match path {
+            "/api/sms/send" => match payload::<Message>(request)
+                .await
+                .and_then(|msg| modem::encode(&msg.number, &msg.text).ok())
+            {
+                Some(pdu) => Some(pdu),
+                None => return reject(StatusCode::BAD_REQUEST),
+            },
+            "/api/sms/inbox" => None,
+            _ => return reject(StatusCode::NOT_FOUND),
+        };
+        tokio::task::spawn_blocking(move || modem::operate(pdu.as_deref(), &|| parked(&params)))
+    };
+    match task.await {
+        Ok(Ok(_)) if configuring => status(),
         Ok(Ok(pdus)) => reply(StatusCode::OK, &pdus),
         Ok(Err(OffroadRequired)) => reject(StatusCode::CONFLICT),
         Ok(Err(Invalid)) => reject(StatusCode::BAD_REQUEST),

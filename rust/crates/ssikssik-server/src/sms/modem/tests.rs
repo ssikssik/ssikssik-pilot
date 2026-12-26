@@ -68,10 +68,16 @@ fn send_guard_and_no_retry() {
     let pdu = encode("01012345678", "가").unwrap();
     fake.replies
         .extend([Ok(vec![]), Ok(vec![]), Ok(vec!["+CMGS: 42".into()])]);
-    assert_eq!(submit(&mut fake, &pdu, &|| false), Err(OffroadRequired));
+    assert_eq!(
+        submit(&mut fake, &pdu, &|| false, &mut || Ok(())),
+        Err(OffroadRequired)
+    );
     assert_eq!(fake.calls.last().unwrap(), &vec![27]);
-    assert_eq!(submit(&mut fake, &pdu, &|| true), Ok(()));
-    assert_eq!(submit(&mut fake, &pdu, &|| true), Err(Duplicate));
+    assert_eq!(submit(&mut fake, &pdu, &|| true, &mut || Ok(())), Ok(()));
+    assert_eq!(
+        submit(&mut fake, &pdu, &|| true, &mut || Ok(())),
+        Err(Duplicate)
+    );
     assert_eq!(fake.calls[2], b"AT+CMGS=15\r");
     assert_eq!(fake.calls[3], format!("{pdu}\x1a").as_bytes());
     assert_eq!(fake.calls.len(), 4);

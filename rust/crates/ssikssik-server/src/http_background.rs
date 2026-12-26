@@ -7,6 +7,7 @@ pub(crate) struct Background {
     heartbeat: Option<JoinHandle<Result<crate::heartbeat::LoopExit, Error>>>,
     git_stop: watch::Sender<bool>,
     git_status: Option<JoinHandle<Result<(), crate::git_status::Failure>>>,
+    sms: JoinHandle<()>,
     network_stop: watch::Sender<bool>,
     network: Option<JoinHandle<()>>,
     popular_upload: Option<JoinHandle<()>>,
@@ -51,6 +52,7 @@ impl Background {
             heartbeat,
             git_stop,
             git_status,
+            sms: tokio::spawn(crate::sms::worker(Arc::clone(app))),
             network_stop,
             network,
             popular_upload,
@@ -62,6 +64,7 @@ impl Background {
     }
 
     pub async fn finish(self, app: &Application) -> Result<(), Error> {
+        self.sms.abort();
         self.trim_stop.send_replace(true);
         if let Err(error) = self.trim.await {
             eprintln!("Idle trim cleanup: {error}");

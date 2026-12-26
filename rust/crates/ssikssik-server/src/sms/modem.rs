@@ -184,7 +184,12 @@ fn snapshot(at: &mut impl At, parked: &impl Fn() -> bool) -> Result<Vec<String>>
     result
 }
 
-fn submit(at: &mut impl At, pdu: &str, parked: &impl Fn() -> bool) -> Result<()> {
+fn submit(
+    at: &mut impl At,
+    pdu: &str,
+    parked: &impl Fn() -> bool,
+    reserve: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
     // Retain only short-lived fingerprints. Never retry after Ctrl-Z.
     static RECENT: Mutex<Vec<(u64, Instant)>> = Mutex::new(Vec::new());
     let mut recent = RECENT.try_lock().map_err(|_| Busy)?;
@@ -203,6 +208,14 @@ fn submit(at: &mut impl At, pdu: &str, parked: &impl Fn() -> bool) -> Result<()>
         if e != Rejected {
             at.cancel();
         }
+        return Err(e);
+    }
+    if !parked() {
+        at.cancel();
+        return Err(OffroadRequired);
+    }
+    if let Err(e) = reserve() {
+        at.cancel();
         return Err(e);
     }
     if !parked() {
@@ -230,6 +243,22 @@ fn submit(at: &mut impl At, pdu: &str, parked: &impl Fn() -> bool) -> Result<()>
 }
 
 pub(super) fn operate(pdu: Option<&str>, parked: &impl Fn() -> bool) -> Result<Vec<String>> {
+    exchange(pdu, parked, &mut || Ok(()))
+}
+
+pub(super) fn forward(
+    pdu: &str,
+    parked: &impl Fn() -> bool,
+    reserve: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
+    exchange(Some(pdu), parked, reserve).map(|_| ())
+}
+
+fn exchange(
+    pdu: Option<&str>,
+    parked: &impl Fn() -> bool,
+    reserve: &mut dyn FnMut() -> Result<()>,
+) -> Result<Vec<String>> {
     let lock = File::open("/dev/shm/modem.lock").map_err(|_| Unavailable)?;
     flock(&lock, FlockOperation::NonBlockingLockExclusive).map_err(|_| Busy)?;
     if !parked() {
@@ -245,7 +274,7 @@ pub(super) fn operate(pdu: Option<&str>, parked: &impl Fn() -> bool) -> Result<V
         return Err(Unavailable);
     }
     if let Some(pdu) = pdu {
-        submit(&mut port, pdu, parked)?;
+        submit(&mut port, pdu, parked, reserve)?;
         Ok(Vec::new())
     } else {
         let pdus = snapshot(&mut port, parked)?;
