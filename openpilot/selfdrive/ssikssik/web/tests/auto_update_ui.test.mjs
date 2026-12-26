@@ -736,3 +736,23 @@ test("outside tap during Apply and reboot closes the preview while the update co
     assert.deepEqual(errors, failure ? [["git_apply_reboot", failure]] : []);
   }
 });
+
+test("update preview shows live Git progress, clears it on retry and explains a download timeout", async t => {
+  const { openGitPreview } = await import("../src/features/tools/git_preview.js");
+  const get = previewElements(t);
+  let report, reject;
+  openGitPreview(next => {
+    report = next;
+    return new Promise((_, fail) => { reject = fail; });
+  }, assert.fail, () => {});
+  await Promise.resolve();
+  const pending = get("gitPreviewPull").onclick();
+  report({ message: "git:receive 32 1.24 MiB | 12.00 KiB/s" });
+  assert.equal(get("gitPreviewProgress").firstElementChild.style.width, "32%");
+  report({ message: "git:retry 1" });
+  assert.match(get("gitPreviewMessage").textContent, /1\/2/);
+  reject(new Error("Checking Git configuration for origin.\nGit configuration repair failed: Git 다운로드가 10분을 초과했습니다."));
+  await pending;
+  assert.equal(get("gitPreviewDetail").textContent, "Git 다운로드가 10분을 초과했습니다.");
+  assert.equal(get("gitPreviewPull").textContent, "Retry");
+});
