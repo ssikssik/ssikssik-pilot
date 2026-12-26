@@ -1,7 +1,10 @@
+import sys
+
+import pytest
 import zstandard
 
 from openpilot.cereal import log
-from tools.scripts.ev4_pass_diagnostic import recorded, transition_key  # noqa: TID251 - repository tool outside openpilot.tools
+from tools.scripts.ev4_pass_diagnostic import main, recorded, transition_key  # noqa: TID251 - repository tool outside openpilot.tools
 
 
 def test_diagnostic_log_roundtrip(tmp_path):
@@ -70,3 +73,34 @@ def test_sparse_recording_keeps_decision_inputs_even_without_separate_car_state(
   assert "왼쪽 순정 BSD 감지" in message
   assert "레버 2 / 입력 1 / 시스템 0" in message
   assert "입력 유효성 미충족" in message
+
+
+def _segment(*, route=False):
+  start = log.Event.new_message(logMonoTime=10, valid=True)
+  start.init("sentinel").type = "startOfRoute" if route else "startOfSegment"
+  model = log.Event.new_message(logMonoTime=20, valid=True)
+  model.init("modelV2").init("meta").init("ev4LaneDecision").returnPending = True
+  end = log.Event.new_message(logMonoTime=30, valid=True)
+  end.init("sentinel").type = "endOfRoute" if route else "endOfSegment"
+  return start.to_bytes() + model.to_bytes(), end.to_bytes()
+
+
+@pytest.mark.parametrize("tail", ["partial", "missing_end", "empty", "bad_zstd", "missing_file", "complete"])
+def test_batch_preserves_prefix_and_reads_next_file(tmp_path, monkeypatch, capsys, tail):
+  first, next_path = tmp_path / "first.zst", tmp_path / "next.zst"
+  prefix, end = _segment()
+  compress = zstandard.ZstdCompressor().compress
+  if tail != "missing_file":
+    first.write_bytes({
+      "partial": compress(prefix + end[:-8]), "missing_end": compress(prefix),
+      "empty": compress(b""), "bad_zstd": b"invalid stream", "complete": compress(prefix + end),
+    }[tail])
+  next_path.write_bytes(compress(b"".join(_segment(route=True))))
+  monkeypatch.setattr(sys, "argv", ["ev4_pass_diagnostic", str(first), str(next_path)])
+  assert main() == (0 if tail == "complete" else 1)
+  out, err = capsys.readouterr()
+  assert out.count("복귀 대기") == (2 if tail in ("partial", "missing_end", "complete") else 1)
+  assert "복귀 대기" in out.split(str(next_path))[-1]
+  assert "모델 기록 없음" not in out
+  assert (str(first) in err) == (tail != "complete")
+  assert str(next_path) not in err
