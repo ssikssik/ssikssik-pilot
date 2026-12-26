@@ -46,6 +46,7 @@ mod param_time;
 pub mod params;
 mod params_http;
 mod phone_media;
+mod sms;
 pub mod params_multipart;
 pub mod popular_values;
 mod profiles_http;

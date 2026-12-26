@@ -113,6 +113,12 @@ async fn dispatch_buffered(
     if path == crate::jetlink_wifi::ROUTE {
         return Ok(crate::jetlink_wifi::handle(request, Arc::clone(&app)).await);
     }
+    if matches!(
+        path.as_str(),
+        "/api/sms/status" | "/api/sms/inbox" | "/api/sms/send"
+    ) {
+        return Ok(crate::sms::handle(request, &app, &path).await);
+    }
     if crate::phone_media::matches(request.uri().path(), &path) {
         return Ok(crate::phone_media::handle(request, &path).await);
     }
