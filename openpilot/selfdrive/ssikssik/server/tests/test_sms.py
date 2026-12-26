@@ -1,0 +1,114 @@
+import asyncio
+import importlib.util
+import os
+from pathlib import Path
+import tty
+from unittest.mock import patch
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+spec = importlib.util.spec_from_file_location("sms", Path(__file__).parents[1] / "features/sms.py")
+sms = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sms)
+
+
+def test_snapshot_restores_storage_on_failure(monkeypatch):
+  monkeypatch.setattr(sms, "parked", lambda: True)
+  commands = []
+
+  def at(cmd):
+    commands.append(cmd)
+    if cmd == "AT+CMGF?":
+      return ["+CMGF: 0"]
+    if cmd == "AT+CPMS?":
+      return ['+CPMS: "ME",1,255,"ME",1,255,"ME",1,255' if commands[-2] == 'AT+CPMS="ME"' else '+CPMS: "SM",0,20,"ME",1,255,"ME",1,255']
+    if cmd == "AT+CMGL=4":
+      raise OSError
+    return []
+
+  with pytest.raises(OSError):
+    sms.snapshot(at)
+  assert commands[-2:] == ['AT+CPMS="SM"', "AT+CPMS?"]
+  assert list(sms.received(["+CMGL: 2,0,,4", "00001234", "+CMGL: 3,2,,4", "0000ABCD", "+CMGL: 4,1,,4", "0001ABCD"])) == ["00001234"]
+
+
+def test_pdu_bounds():
+  assert sms.encode("01012345678", "가") == "0001000B811010325476F8000802AC00"
+  assert sms.encode("+8210", "A") == "000100049128010008020041"
+  assert sms.encode("123", "가"*70).endswith("8C" + "AC00"*70)
+  for number, text in [("123\rAT", "abc"), ("010", ""), ("123", "   "), ("123", "가"*71), ("123", "😀"*36), ("*123#", "abc")]:
+    with pytest.raises(ValueError):
+      sms.encode(number, text)
+
+
+def test_command_tty():
+  master, slave = os.openpty()
+  try:
+    tty.setraw(slave)
+    os.write(master, b"\r\n+CMGF: 0\r\n\r\nOK\r\n")
+    assert "+CMGF: 0" in sms.command(slave, "AT+CMGF?")
+    assert os.read(master, 32) == b"AT+CMGF?\r"
+    os.write(master, b"\r\n> ")
+    assert sms.exchange(slave, b"AT+CMGS=12\r", 1, prompt=True) == []
+    assert os.read(master, 32) == b"AT+CMGS=12\r"
+    os.write(master, b"\r\n+CMS ERROR: 500\r\n")
+    with pytest.raises(sms.Rejected):
+      sms.exchange(slave, b"00\x1a", 1)
+  finally:
+    os.close(master)
+    os.close(slave)
+
+
+def test_submit_once(monkeypatch):
+  monkeypatch.setattr(sms, "_recent", {})
+  pdu = sms.encode("01012345678", "가")
+  with patch.object(sms, "parked", return_value=True), patch.object(sms, "exchange") as exchange:
+    exchange.side_effect = [["+CMGF: 0"], [], ["+CMGS: 7"], ["+CMGF: 0"]]
+    assert sms.submit(-1, pdu) == {}
+    with pytest.raises(sms.Duplicate):
+      sms.submit(-1, pdu)
+    assert [c.args[1] for c in exchange.call_args_list] == [b"AT+CMGF?\r", b"AT+CMGS=15\r", pdu.encode()+b"\x1a", b"AT+CMGF?\r"]
+
+
+def test_abort_if_ignition_or_missing_ack(monkeypatch):
+  monkeypatch.setattr(sms, "_recent", {})
+  with patch.object(sms, "parked", side_effect=[False, True]), patch.object(sms, "exchange") as exchange, patch.object(os, "write") as write:
+    exchange.side_effect = [["+CMGF: 0"], [], ["+CMGF: 0"], [], TimeoutError()]
+    with pytest.raises(PermissionError):
+      sms.submit(-1, "00")
+    write.assert_called_once_with(-1, b"\x1b")
+    with pytest.raises(sms.Unconfirmed):
+      sms.submit(-1, "00")
+    assert sum(c.args[1].endswith(b"\x1a") for c in exchange.call_args_list) == 1
+
+
+def test_http(monkeypatch, tmp_path):
+  monkeypatch.setattr(sms, "PARAMS", tmp_path)
+  calls = []
+  monkeypatch.setattr(sms, "operate", lambda pdu: calls.append(pdu) or {"pdus": []})
+
+  async def run():
+    app = web.Application()
+    sms.register(app)
+    async with TestClient(TestServer(app)) as client:
+      url = "/api/sms/send"
+      headers = {"Origin": str(client.make_url("/").origin()), "X-Ssikssik-SMS": "1"}
+      payload = {"number": "01012345678", "text": "가"}
+      assert (await client.get(url)).status == 405
+      assert (await client.post(url, json=payload)).status == 403
+      assert (await client.post(url, headers=headers, json=payload)).status == 409
+      (tmp_path / "IsOffroad").write_bytes(b"1")
+      (tmp_path / "IsOnroad").write_bytes(b"0")
+      assert (await client.post(url, headers={**headers,"Origin":"http://other"}, json=payload)).status == 403
+      assert (await client.post(url, headers=headers, json={**payload,"at":"AT"})).status == 400
+      assert not calls
+      response = await client.post("/api/sms/inbox", headers=headers)
+      assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+      assert (await client.post(url, headers=headers, json=payload)).status == 200
+      assert calls == [None, sms.encode("01012345678", "가")]
+      (tmp_path / "IsOnroad").write_bytes(b"1")
+      assert (await client.post("/api/sms/status", headers=headers)).status == 409
+
+  asyncio.run(run())

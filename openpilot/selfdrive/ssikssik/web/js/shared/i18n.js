@@ -289,6 +289,7 @@ function renderUIText() {
   setText("btnDeleteVideos", getUIText("tools_delete_videos", "Delete all videos"));
   setText("btnDeleteLogs", getUIText("tools_delete_logs", "Delete all logs"));
   setText("btnRebuildAll", getUIText("tools_rebuild_all", "Rebuild everything"));
+  setText("btnSmsInbox", getUIText("sms_title", "SMS"));
   setText("btnReboot", getUIText("tools_reboot", "Reboot"));
   setText("btnBackupSettings", getUIText("backup", "Backup"));
   setText("btnRestoreSettings", getUIText("restore", "Restore"));

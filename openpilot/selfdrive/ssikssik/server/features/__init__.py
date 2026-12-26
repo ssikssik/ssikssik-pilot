@@ -21,6 +21,7 @@ from . import (
   setting_favorites,
   setting_popular_values,
   setting_profiles,
+  sms,
   ssh_keys,
   static,
   stream,
@@ -58,6 +59,7 @@ def register_all(app: web.Application) -> None:
   setting_popular_values.register(app)
   setting_profiles.register(app)
   web_settings.register(app)
+  sms.register(app)
   ssh_keys.register(app)
   cars.register(app)
   phone_media.register(app)

@@ -178,6 +178,14 @@ notice for physical validation limits of each installation path.
 - `Web Settings`: configure the Drive layout, video, HUD, AR, and other web-only display options.
 - `Info`: view and copy the device type, branch, commit, identifiers, and network information.
 
+### SMS messages
+
+Turn the ignition off and open **Tools → Device → SMS messages**. Refresh to check the modem and SIM again. Reading the inbox may mark messages as read.
+
+Choose **New message** or **Reply** and confirm the number and text. Each send is one SMS of up to 70 UTF-16 code units. Carrier charges may apply. Network acceptance does not confirm delivery. The app does not retry an uncertain send automatically.
+
+Anyone with web access can read SMS including verification codes and send messages without a separate sign-in. Restrict access to trusted devices. Closing the dialog or hiding the page clears its contents.
+
 ### Bluetooth connections and the OBD2 dongle
 
 In **Tools → Bluetooth** (Bluetooth connections) choose a use for each device: a Bluetooth remote or the OBD2 dongle.

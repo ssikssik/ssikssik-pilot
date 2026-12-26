@@ -1,0 +1,48 @@
+.sms-inbox {
+  color: var(--md-on-surface);
+  background: var(--md-surface-cont);
+  border: 1px solid var(--md-outline-var);
+  border-radius: 22px;
+  width: min(480px, 94vw);
+  max-height: 85dvh;
+  margin: auto;
+  padding: 0 20px 16px;
+  box-sizing: border-box;
+  overscroll-behavior: contain;
+  line-height: 1.5;
+}
+.sms-inbox::backdrop { background: rgb(0 0 0 / 65%); }
+.sms-inbox header {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 0;
+  background: inherit;
+}
+.sms-inbox h2 { margin: 0; font-size: 21px; }
+.sms-inbox .btn { min-height: 44px; width: auto; padding: 8px 16px; border-radius: 24px; }
+.sms-inbox [hidden] { display: none; }
+.sms-inbox nav:not([hidden]) { display: flex; justify-content: space-between; gap: 12px; }
+.sms-inbox form:not([hidden]) { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 10px; }
+.sms-inbox form [type=submit], .sms-inbox nav button:last-child { background: var(--md-primary); color: var(--md-on-primary); }
+.sms-inbox label, .sms-inbox small { grid-column: 1 / -1; }
+.sms-inbox input, .sms-inbox textarea {
+  display: block; box-sizing: border-box; margin-top: 6px; width: 100%; padding: 10px; font: inherit;
+  border-radius: 12px;
+  border: 1px solid var(--md-outline-var);
+  background: var(--md-surface);
+  color: inherit;
+  font-size: 17px;
+  min-width: 0;
+}
+.sms-inbox [role=status] { margin: 12px 0 0; color: var(--md-primary); }
+.sms-inbox [role=status]:empty { display: none; }
+.sms-inbox article { margin-top: 14px; padding: 14px; border-radius: 16px; background: var(--md-surface-cont-h); }
+.sms-inbox bdi { font-weight: 700; overflow-wrap: anywhere; }
+.sms-inbox time, .sms-inbox small { display: block; font-size: 14px; color: var(--md-on-surface-var); }
+.sms-inbox article p { margin: 10px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.sms-inbox article button { background: none; color: var(--md-primary); min-height: 42px; border: none; padding: 6px 0; font-weight: 600; }
+.sms-inbox > small { margin-top: 14px; }
+.sms-inbox button:disabled { opacity: .55; }
