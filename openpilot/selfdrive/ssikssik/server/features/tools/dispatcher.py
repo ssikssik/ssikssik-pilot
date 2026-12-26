@@ -44,7 +44,7 @@ from ...services.git_config import (
 )
 from ...services.git_state import did_git_pull_update, write_git_pull_time
 from ...services.git_status import clear_git_status_cache
-from ...services.git_transfer import git_offroad, git_road_known, local_git, run_transfer, transfer_thread
+from ...services.git_transfer import git_offroad, git_road_known, local_git, run_transfer, transfer_thread, watch_git_transfer
 from ...services.params import HAS_PARAMS, Params, ParamKeyType, get_all_param_values_for_backup
 from . import jobs
 from .actions import normalize_action, validate_action, validate_shell_argv
@@ -341,7 +341,8 @@ async def run_tool_job(job: Dict[str, Any]) -> None:
     with repo_lock():
       action = normalize_action(job.get("action"))
       if action in ("git_download", "git_apply_reboot"):
-        result = await git_download.run(action, job.get("payload") or {})
+        async with watch_git_transfer(lambda message: jobs.progress(job, message=message)):
+          result = await git_download.run(action, job.get("payload") or {})
         jobs.finish(job, ok=True, result=result)
         return
       if action == "git_pull":
@@ -371,7 +372,8 @@ async def _run_tool_job(job: Dict[str, Any]) -> None:
       return
 
     if action == "git_pull":
-      rc_config, out_config, target_head = await transfer_thread(prepare_git_pull, repo_dir, allow_onroad=True)
+      async with watch_git_transfer(lambda message: jobs.progress(job, message=message)):
+        rc_config, out_config, target_head = await transfer_thread(prepare_git_pull, repo_dir, allow_onroad=True)
       jobs.append(job, out_config + "\n")
       if rc_config:
         jobs.finish(job, ok=False, result=jobs.result_from_log(job, rc_config))

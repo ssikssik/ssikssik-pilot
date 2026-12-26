@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import re
 import signal
 import stat
 import subprocess
+import tempfile
 from threading import Event
 import time
 
@@ -18,6 +20,44 @@ from openpilot.common.repo_update import git_process_running
 PARAMS_DIR = Path("/data/params/d")
 _cancel: ContextVar[Event | None] = ContextVar("git_transfer_cancel", default=None)
 _allow_onroad: ContextVar[bool] = ContextVar("git_transfer_allow_onroad", default=False)
+
+
+GIT_DOWNLOAD_SECONDS = 600
+DOWNLOAD_TIMEOUT = "Git 다운로드가 10분을 초과했습니다. 네트워크를 확인한 뒤 다시 시도해 주세요."
+STATUS_FILE: ContextVar[str] = ContextVar("git_transfer_status", default="")
+
+
+@asynccontextmanager
+async def watch_git_transfer(report):
+  """Only the server chooses the per-job file. Never mix progress with a Git receipt."""
+  try:
+    directory = tempfile.TemporaryDirectory()
+  except OSError:
+    yield
+    return
+  with directory:
+    path = Path(directory.name) / "progress"
+
+    async def watch():
+      previous = ""
+      while True:
+        await asyncio.sleep(0.25)
+        try:
+          sample = path.read_text(encoding="ascii").strip()
+        except (OSError, UnicodeError):
+          continue
+        if sample.startswith("git:") and sample != previous:
+          report(sample)
+          previous = sample
+
+    token = STATUS_FILE.set(str(path))
+    task = asyncio.create_task(watch())
+    try:
+      yield
+    finally:
+      STATUS_FILE.reset(token)
+      task.cancel()
+      await asyncio.gather(task, return_exceptions=True)
 
 
 def local_git(*args: str) -> list[str]:
@@ -110,6 +150,9 @@ def run_transfer(repo_dir: str, argv: list[str], timeout: float) -> tuple[int, s
     return 125, "Git transfer requires offroad"
   packs = Path(repo_dir) / ".git/objects/pack"
   before = _pack_snapshot(packs) if argv[:2] == ["git", "fetch"] else None
+  if os.name != "nt" and (argv[:2] == ["git", "fetch"] or argv[:3] == ["git", "ls-remote", "--heads"]):
+    script = Path(__file__).resolve().parents[5] / "scripts/ssikssik_git_download.sh"
+    argv = ["bash", str(script), "transfer", STATUS_FILE.get(), *argv[1:]]
   deadline = time.monotonic() + timeout
   with subprocess.Popen(argv, cwd=repo_dir, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                         env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, **process_group_kwargs()) as proc:

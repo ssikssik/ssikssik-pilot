@@ -3,10 +3,94 @@
 # Never run code, hooks or worktree filters from the new tree.
 set -euo pipefail
 umask 077
+fail() { echo "$1" >&2; exit 1; }
+
+# The caller supervises the entire process group, including retries and backoff.
+# Keep raw Git diagnostics (which can contain authenticated URLs) out of jobs.
+report() {
+  [[ -n "$status_file" ]] || return 0
+  printf 'git:%s\n' "$1" > "$status_file" 2>/dev/null || true
+}
+
+failure_kind() {
+  case "$1" in
+    *'No space left'*|*'Disk quota exceeded'*) echo space ;;
+    *'Authentication failed'*|*'Permission denied'*|*'could not read Username'*|*'error: 401'*|*'error: 403'*) echo denied ;;
+    *'Could not resolve host'*|*'Failed to connect'*|*'Connection reset'*|*'Connection timed out'*|*'Connection refused'*|\
+    *'Network is unreachable'*|*'early EOF'*|*'remote end hung up'*|*'unexpected disconnect'*|*'curl 18 '*|*'curl 28 '*|\
+    *'curl 52 '*|*'curl 56 '*|*'curl 92 '*|*'error: 50'[0234]*|*'HTTP 50'[0234]*) echo network ;;
+    *) echo other ;;
+  esac
+}
+
+fetch_progress() {
+  local chunk line percent phase kind=other reason
+  local pattern='^(Receiving objects|Resolving deltas|Unpacking objects): +([0-9]{1,3})%'
+  local rate=', ([0-9]+([.][0-9]+)? [KMGT]iB|[0-9]+ bytes) \| ([0-9]+([.][0-9]+)? [KMGT]iB/s|[0-9]+ bytes/s)'
+  # Git flushes live samples with CR, not LF. Ignore server-side percentages.
+  while IFS= read -r -d $'\r' chunk || [[ -n "$chunk" ]]; do
+    if [[ "$chunk" == *$'\n'* || "$chunk" == *fatal:* || "$chunk" == *error:* ]]; then
+      reason=$(failure_kind "$chunk")
+      [[ "$reason" == other || "$kind" == space || "$kind" == denied ]] || kind=$reason
+    fi
+    line=${chunk##*$'\n'}
+    if [[ "$line" =~ $pattern ]]; then
+      phase=receive
+      [[ "$line" == Receiving* ]] || phase=unpack
+      percent=${BASH_REMATCH[2]}
+      if [[ "$phase" == receive && "$line" =~ $rate ]]; then
+        report "$phase $percent ${BASH_REMATCH[1]} | ${BASH_REMATCH[3]}"
+      else
+        report "$phase $percent"
+      fi
+    fi
+  done
+  echo "$kind"
+}
+
+transfer() {
+  local status_file=$1 operation=$2 attempt result reason
+  shift 2
+  export LC_ALL=C GIT_TERMINAL_PROMPT=0
+  for attempt in 1 2 3; do
+    if [[ "$operation" == ls-remote ]]; then
+      report check
+      if result=$(git ls-remote "$@" 2>&1); then
+        printf '%s\n' "$result"
+        return 0
+      fi
+      reason=$(failure_kind "$result")
+    else
+      report connect
+      local -a config=(-c http.lowSpeedLimit=1 -c http.lowSpeedTime=60)
+      if [[ -n "${GIT_DIR:-}" ]]; then
+        config+=(-c core.hooksPath=/dev/null -c gc.auto=0 -c pack.threads=1)
+      fi
+      if reason=$(git "${config[@]}" fetch --progress "$@" 2>&1 | fetch_progress); then
+        return 0
+      fi
+    fi
+    [[ "$reason" == network && "$attempt" -lt 3 ]] || break
+    report "retry $attempt"
+    sleep "$((attempt * 2))"
+  done
+  case "$reason" in
+    network) fail '통신 오류로 Git 전송에 3회 실패했습니다. 네트워크를 확인해 주세요.' ;;
+    space) fail 'Git 다운로드에 필요한 저장 공간이 부족합니다.' ;;
+    denied) fail 'Git 저장소 접근이 거부됐습니다. 접근 권한을 확인해 주세요.' ;;
+    *) fail 'Git 저장소 또는 브랜치를 확인해 주세요.' ;;
+  esac
+}
+
+if [[ "$1" == transfer ]]; then
+  shift
+  transfer "$@"
+  exit 0
+fi
+
 export GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 GIT_OPTIONAL_LOCKS=0 GIT_ALLOW_PROTOCOL=
 unset GIT_DIR GIT_WORK_TREE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_INDEX_FILE
 git_local() { command git -c core.hooksPath=/dev/null -c gc.auto=0 -c pack.threads=1 "$@"; }
-fail() { echo "$1" >&2; exit 1; }
 
 root=$(pwd -P)
 cache="$root/../.ssikssik-git-download"
@@ -62,7 +146,7 @@ case "$1" in
       cached update-ref refs/heads/base "$base"
       printf '%s\n' "$key" > "$cache/source"
     fi
-    [[ $(df -Pk "$cache" | awk 'END {print $4}') -ge 2097152 ]] || fail 'At least 2 GiB free space required'
+    [[ $(df -Pk "$cache" | awk 'END {print $4}') -ge 2097152 ]] || fail 'Git 다운로드에는 최소 2 GiB의 여유 공간이 필요합니다.'
     # Fetch into the bare cache only. A repeated click negotiates the cached
     # tip and transfers no pack. Bound each pack and skip all maintenance.
     rm -f "$cache/ready"
@@ -70,9 +154,9 @@ case "$1" in
     cached update-ref -d refs/heads/applicable
     (
       ulimit -f 524288
-      GIT_ALLOW_PROTOCOL=$protocol cached fetch -q --no-tags --no-auto-maintenance --no-recurse-submodules \
+      GIT_ALLOW_PROTOCOL=$protocol GIT_DIR="$bare" transfer "${2:-}" fetch --no-tags --no-auto-maintenance --no-recurse-submodules \
         --no-write-fetch-head -- "$url" "+$ref:refs/heads/download"
-    ) 2>/dev/null || fail 'Git download failed'
+    )
     tip=$(cached rev-parse --verify 'refs/heads/download^{commit}')
     cached merge-base --is-ancestor "$base" "$tip" || fail 'Not a fast-forward'
     count=$(cached rev-list --count "$base..$tip")

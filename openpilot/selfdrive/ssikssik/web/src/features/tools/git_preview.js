@@ -1,3 +1,4 @@
+import { gitTransferError, gitTransferSample } from "./git_transfer.js";
 import { publicUpdate } from "./git_public.js";
 import { translatePreview } from "./git_translation.js";
 
@@ -262,10 +263,12 @@ export function openGitPreview(pullUpdate, reboot, showError, downloadOnly, appl
     update.hidden = progress.hidden = false;
     update.classList.remove("is-error");
     const report = (snapshot = {}) => {
-      const percent = Number(snapshot.progress);
-      const measured = percent > 0 && percent < 100;
+      const git = gitTransferSample(snapshot.message, getUIText);
+      const percent = git ? git.percent : Number(snapshot.progress);
+      const measured = git ? Number.isFinite(percent) : percent > 0 && percent < 100;
       const phase = pulling && snapshot.step_current ? getUIText("tools_pull_applying", "Applying update…") : labels.running;
-      message.textContent = measured ? phase + " " + Math.round(percent) + "%" : phase;
+      message.textContent = (git?.label || phase) + (measured ? " " + Math.round(percent) + "%" : "")
+        + (git?.details ? " · " + git.details : "");
       progress.classList.toggle("is-indeterminate", !measured);
       progress.firstElementChild.style.width = measured ? percent + "%" : "";
     };
@@ -312,7 +315,7 @@ export function openGitPreview(pullUpdate, reboot, showError, downloadOnly, appl
     } catch (error) {
       update.classList.add("is-error");
       message.textContent = labels.failed;
-      detail.textContent = error.message || String(error);
+      detail.textContent = gitTransferError(error.message || String(error));
       detail.hidden = false;
       cancel.textContent = getUIText("tools_preview_close", "Close");
       pull.textContent = (pulling || downloading) ? getUIText("tools_preview_retry", "Retry")

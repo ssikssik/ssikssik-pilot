@@ -272,7 +272,8 @@ def web_dispatcher(tmp_path, monkeypatch):
   def popen(argv, **kwargs):
     if kwargs.get("cwd") == "/data/openpilot":
       kwargs["cwd"] = str(device)
-      commands.append(argv)
+      # Record the actual Git operation inside the supervised download wrapper.
+      commands.append(["git", *argv[4:]] if argv[0] == "bash" and argv[2:3] == ["transfer"] else argv)
     return real_popen(argv, **kwargs)
 
   monkeypatch.setattr(subprocess, "Popen", popen)
@@ -1259,3 +1260,61 @@ def test_github_probe_closes_without_writing_and_handles_timeout(monkeypatch):
   assert asyncio.run(git_status._github_reachable())
   assert closed == [True]
   assert not asyncio.run(git_status._github_reachable())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="device Bash transfer wrapper")
+@pytest.mark.parametrize("kind, attempts, expected", [
+  ("recover", 2, ""), ("network", 3, "통신 오류"), ("denied", 1, "접근 권한"), ("space", 1, "저장 공간"),
+])
+def test_git_transfer_progress_and_retry_policy(tmp_path, monkeypatch, kind, attempts, expected):
+  fake = tmp_path / "git"
+  fake.write_text(r"""#!/bin/sh
+echo attempt >> attempts
+echo 'fatal: https://secret.invalid/' >&2
+case "$KIND" in
+  recover)
+    if [ "$(wc -l < attempts)" -gt 1 ]; then
+      printf 'remote: Compressing objects: 99%%\rReceiving objects:  32%% (32/100), 1.24 MiB | 12.00 KiB/s\r' >&2
+      sleep 0.7
+      exit 0
+    fi ;;
+  denied) echo 'fatal: Authentication failed' >&2; exit 1 ;;
+  space) echo 'fatal: No space left on device' >&2; exit 1 ;;
+esac
+echo 'error: RPC failed; curl 56 Connection reset by peer' >&2
+exit 1
+""")
+  fake.chmod(0o755)
+  monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+  monkeypatch.setenv("KIND", kind)
+  samples = []
+
+  async def transfer():
+    async with git_transfer.watch_git_transfer(samples.append):
+      return await git_transfer.transfer_thread(git_transfer.run_transfer, str(tmp_path), ["git", "fetch", "origin"], 15)
+
+  rc, message = asyncio.run(transfer())
+  assert bool(rc) == bool(expected) and expected in message
+  assert len((tmp_path / "attempts").read_text().splitlines()) == attempts
+  assert "secret" not in message + repr(samples)
+  if kind == "recover":
+    assert "git:retry 1" in samples
+    assert "git:receive 32 1.24 MiB | 12.00 KiB/s" in samples
+  assert not git_transfer.STATUS_FILE.get()
+
+
+def test_pull_timeout_reports_phase_without_installing(tmp_path, monkeypatch):
+  _, _, device = checkout(tmp_path)
+  before = git(device, "rev-parse", "HEAD")
+  original = git_config.run_transfer
+
+  def timeout_fetch(repo, argv, timeout):
+    if argv[:2] == ["git", "fetch"]:
+      assert timeout == 600
+      return 124, "timeout"
+    return original(repo, argv, timeout)
+
+  monkeypatch.setattr(git_config, "run_transfer", timeout_fetch)
+  rc, message, target = prepare_git_pull(str(device))
+  assert rc and "10분" in message and not target
+  assert git(device, "rev-parse", "HEAD") == before
