@@ -24,7 +24,7 @@ test("binary settings show localized switch states or named choices everywhere",
     vm.runInContext(fn(name), context);
   }
   const modes = new Set(["CancelButtonMode", "CanfdBlinkerKickMode", "DriverMonitoringMode", "CanfdHDA2",
-    "ClusterHudPanelLayout"]);
+    "ClusterHudPanelLayout", "CarrotUiRenderer"]);
   for (const p of catalog.params.filter(p => p.min === 0 && p.max === 1)) {
     const kind = context.getSettingControlConfig(p).kind;
     assert.equal(kind, modes.has(p.name) ? "select" : "toggle", p.name);

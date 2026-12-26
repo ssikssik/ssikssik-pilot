@@ -191,6 +191,7 @@ Select a section title for the code-based state machine, units, and application 
 | Section | Parameters | Purpose |
 |---|---|---|
 | [Button modes](buttons-presets.md#button-modes) | `CancelButtonMode`, `LfaButtonMode`, `PaddleMode`, `PaddleSignalPriority` | Cancel, LFA and paddle behavior |
+| MODE limiter sync | `ModeLimiterSync` | Off (0) by default. On legacy CAN Hyundai and Kia vehicles with openpilot longitudinal control, enabling this turns cruise main off when you select the stock speed limiter with MODE. Steering assistance may also disengage. Restart after changing it. |
 | [Speed units](buttons-presets.md#speed-units) | `CruiseSpeedUnitBasic`, `CruiseButtonLongDelay` | Button speed step and long-press delay |
 | [Button-message tests](buttons-presets.md#button-spam) | `CruiseButtonTest1`, `CruiseButtonTest2`, `CruiseButtonTest3` | Values used to synchronize the stock SCC set speed |
 
@@ -448,6 +449,7 @@ With `SsikssikVisionEnabled` on, the external HUD and web camera view can be use
 | C4 stop timer | `ShowStopTimer` | Time held by the parking brake or auto hold. Off hides the timer and the parking or hold notice it covers; other alerts still show. On by default, applies right away |
 | Information | `ShowTpms`, `ShowDateTime`, `ShowDeviceState`, `ShowRadarInfo`, `ParallaxHorn`, `ShowPathEnd`, `SsikssikTireTrajectory` | Vehicle and device information, web target following distance and tire trajectory |
 | Brightness/on-road view | `ShowCustomBrightness`, `ScreenOn`, `ShowModelView` | Brightness, screen power, camera and driving path display |
+| Onroad graphics | `CarrotUiRenderer` | Legacy (0) is the default. Select Modern (1) to request the modern view. The legacy view returns if the modern view cannot start. Reboot to apply. |
 | External HUD | `ClusterHud`, `ShowCameraWithCluster`, `ClusterHudBrightness`, `ClusterHudOrientation`, and related `ClusterHud*` settings | Supported TURZX HUD layout, live brightness, screen rotation, camera, radar, and encoder options |
 
 C4 starts in the full-width Wayon view (1). In Display settings, **Driving screen** offers Wayon (1), Clock (2), and Robot (3). Changes apply while the UI is running. Turning off **Lead relative speed and distance** keeps the lead bar in Wayon mode.

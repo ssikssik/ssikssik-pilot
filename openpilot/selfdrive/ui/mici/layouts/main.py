@@ -10,7 +10,11 @@ from openpilot.selfdrive.ui.mici.layouts.welcome import MiciWelcomeLayout
 from openpilot.selfdrive.ui.offroad_presentation import ScreenFade, SurfaceFade, TripSummary
 from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsLayout
 from openpilot.selfdrive.ui.mici.layouts.offroad_alerts import MiciOffroadAlerts
-from openpilot.selfdrive.ui.mici.onroad.augmented_road_view import AugmentedRoadView
+from openpilot.selfdrive.ui.renderer_select import native_active
+if native_active():
+  from openpilot.selfdrive.ui.native_road_view import NativeRoadView as AugmentedRoadView
+else:
+  from openpilot.selfdrive.ui.mici.onroad.augmented_road_view import AugmentedRoadView
 from openpilot.selfdrive.ui.ssikssik_param_cache import TimedSnapshotCache, read_screen_record
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.selfdrive.ui.widgets.ssikssik_web_dialog import SsikssikWebDialog
@@ -244,6 +248,14 @@ class MiciMainLayout(Scroller):
 
     self._handle_ssikssik_record_cmd(ui_state.sm)
 
+  def update_without_render(self):
+    # 네이티브가 주행 화면을 그리는 동안 _render 대신 돈다
+    self._handle_transitions()
+    self._handle_ssikssik_record_cmd(ui_state.sm)
+
+  def open_settings_from_road(self, toggles: bool):
+    gui_app.push_widget(self._settings_layout)
+
   def _handle_transitions(self):
     now = time.monotonic()
     # The timeout callback arms the wake fade before rendering is suspended.
@@ -298,7 +310,8 @@ class MiciMainLayout(Scroller):
         cluster_hud_connected,
         ui_state.show_camera_with_cluster,
       )
-      effective_plot_mode = 0 if cluster_hud_connected else show_plot_mode
+      # 그래프는 네이티브 모드에서 구독하지 않는 메시지를 쓴다
+      effective_plot_mode = 0 if cluster_hud_connected or native_active() else show_plot_mode
       if effective_plot_mode != self._show_plot_mode:
         self._show_plot_mode = effective_plot_mode
         if self._show_plot_mode > 0:

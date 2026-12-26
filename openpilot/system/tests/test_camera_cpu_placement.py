@@ -47,7 +47,8 @@ def test_camera_irqs_follow_camerad_across_power_save():
 
 @pytest.mark.parametrize("big_ui", [False, True])
 @pytest.mark.parametrize("device_type", ['tici', 'tizi', 'mici'])
-def test_ui_updates_onroad_policy_even_without_a_render(big_ui, device_type):
+@pytest.mark.parametrize("native", [False, True])
+def test_ui_updates_onroad_policy_even_without_a_render(big_ui, device_type, native):
   calls, events = [], []
   states = iter([True, False, True])
   ui_state = SimpleNamespace(started=False)
@@ -57,7 +58,7 @@ def test_ui_updates_onroad_policy_even_without_a_render(big_ui, device_type):
     assert include_little is True
     assert extra_onroad_cores == ((7,) if device_type in ('tici', 'tizi') else ())
     return SimpleNamespace(update=lambda onroad, **kw: calls.append(onroad))
-  main = load_function("openpilot/selfdrive/ui/ui.py", "main", {
+  run = load_function("openpilot/selfdrive/ui/ui.py", "run", {
     "TICI": True, "BIG_UI": big_ui, "DisplayScheduler": scheduler,
     "HARDWARE": SimpleNamespace(get_device_type=lambda: device_type),
     "gc": SimpleNamespace(disable=lambda: events.append("gc_disabled")),
@@ -67,7 +68,7 @@ def test_ui_updates_onroad_policy_even_without_a_render(big_ui, device_type):
     "ui_state": ui_state, "MainLayout": lambda: None, "MiciMainLayout": lambda: None,
     "ImpactDashcamPrompt": lambda: SimpleNamespace(render=lambda: None),
   })
-  main()
+  run(SimpleNamespace(frames=lambda layout: iter([True, False, True])) if native else None)
   assert events == ["gc_disabled", (0,), "sched_other"]
   assert calls == [False, True, False, True]
 

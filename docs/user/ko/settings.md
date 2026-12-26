@@ -191,6 +191,7 @@ ssikssik Web에는 271개 설정이 있습니다. 모든 항목은 기존 네 �
 | 세부 구역 | 파라미터 | 용도 |
 |---|---|---|
 | [버튼 모드](buttons-presets.md#button-modes) | `CancelButtonMode`, `LfaButtonMode`, `PaddleMode`, `PaddleSignalPriority` | 캔슬·LFA·패들 동작 |
+| MODE 리미트 동기화 | `ModeLimiterSync` | 기본 꺼짐(0). 일반 CAN 방식의 현대·기아 차량에서 openpilot이 가감속을 제어할 때만 사용합니다. 켜면 MODE로 순정 속도 제한기를 선택할 때 크루즈 메인이 꺼지고 조향 보조도 해제될 수 있습니다. 변경 후 재시작하세요. |
 | [속도 단위](buttons-presets.md#speed-units) | `CruiseSpeedUnitBasic`, `CruiseButtonLongDelay` | 버튼 속도 단위, 길게 누르기 지연 |
 | [버튼 테스트](buttons-presets.md#button-spam) | `CruiseButtonTest1`, `CruiseButtonTest2`, `CruiseButtonTest3` | 순정 SCC 목표속도 동기화용 버튼 메시지 값 |
 
@@ -436,6 +437,7 @@ Jetson HUD에는 `jetSON` 아래에 Jetson 내부 센서의 최고 온도가 표
 | C4 정차 타이머 | `ShowStopTimer` | 주차 브레이크·오토홀드로 멈춘 시간. 끄면 타이머와 그 자리의 주차·홀드 안내를 숨기고 다른 경고는 그대로 표시. 기본값 켜짐, 바로 적용 |
 | 정보 표시 | `ShowTpms`, `ShowDateTime`, `ShowDeviceState`, `ShowRadarInfo`, `ParallaxHorn`, `ShowPathEnd`, `SsikssikTireTrajectory` | 차량·기기 정보, 웹 목표 차간거리 표시와 타이어 궤적 |
 | 밝기·주행화면 | `ShowCustomBrightness`, `ScreenOn`, `ShowModelView` | 밝기, 화면 켜기·끄기, 카메라와 주행 경로 표시 |
+| 온로드 그래픽 | `CarrotUiRenderer` | 레거시(0)가 기본값입니다. 모던(1)을 선택하면 새 주행 화면을 사용하며 시작할 수 없으면 기존 화면으로 돌아갑니다. 재부팅 후 적용됩니다. |
 | 외부 HUD·기본 | `ClusterHud`, `ClusterHudBrightness`, `ClusterHudOrientation`, `ClusterHudMirror`, `ClusterHudTheme`, `ClusterNaviMapTheme`, `ClusterNaviMapType`, `ClusterNaviMapFps` | TURZX 외부 HUD, 밝기, 화면 회전, 미러링과 지도 테마 |
 | 외부 HUD·화면·카메라 | `ClusterHudEncoder`, `ClusterHudScreenMode`, `ClusterHudPanelLayout`, `ClusterHudCameraViewMode`, `ShowCameraWithCluster` | 인코더와 화면·카메라·좌우 패널 구성 |
 | 외부 HUD·레이더 표시 | `ClusterHudRadarInfo`, `ClusterHudRadarDisplay`, `ClusterHudRadarSourceColor` | 외부 HUD의 레이더 정보와 색상 |
