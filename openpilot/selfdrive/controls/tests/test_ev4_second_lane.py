@@ -46,6 +46,8 @@ def test_move_one_lane(drive, lane, express):
   assert step(6) == State.laneChangeStarting
   assert h.lane_change_direction == (Direction.left if lane > 2 else Direction.right)
   assert not h.auto_overtake_in_progress
+  assert h.keep_right_lane_change == (lane == 1)
+  assert not h.atc_lane_change and h.auto_overtake_direction == Direction.none
   assert h.second_lane_expected == (lane - 1 if lane > 2 else 2, 4)
 
 
@@ -118,6 +120,24 @@ def test_confirm_each_move_and_stop_at_second(drive):
   cs.vehicleNaviCurrentLane = 2
   assert step(250) == State.off
   assert not h.second_lane_queued
+
+
+def test_second_lane_notice_only_for_admitted_right_move(drive):
+  h, cs, _, _, step = drive
+  cs.vehicleNaviCurrentLane = 1
+  for _ in range(165):
+    step()
+    if h.second_lane_queued:
+      break
+  assert h.second_lane_queued and not h.keep_right_lane_change
+  assert step() == State.laneChangeStarting and h.keep_right_lane_change
+  assert not h.keep_right_in_progress
+  h.lane_change_state = State.laneChangeFinishing
+  h.lane_change_ll_prob = .90
+  cs.vehicleNaviCurrentLane = 2
+  assert step() == State.laneChangeFinishing and h.keep_right_lane_change
+  step(3)
+  assert not h.keep_right_lane_change
 
 
 def test_pass_ending_in_second_does_not_return_to_third(drive):
