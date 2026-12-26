@@ -22,6 +22,7 @@ from openpilot.selfdrive.selfdrived.camera_config import get_camera_packets
 from openpilot.selfdrive.selfdrived.events import Events, ET, EmptyAlert
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
 from openpilot.selfdrive.selfdrived.jetlink_events import jetlink_event
+from openpilot.selfdrive.selfdrived.lane_change_events import pre_lane_change_event
 from openpilot.selfdrive.selfdrived.ev4_route_notice import EV4RouteNotice
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from openpilot.selfdrive.selfdrived.impact_detector import ImpactDetector
@@ -57,23 +58,6 @@ AlertLevel = log.DriverMonitoringState.AlertLevel
 MonitoringPolicy = log.DriverMonitoringState.MonitoringPolicy
 
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
-
-
-def outermost_navi_lane_wait(CS, direction):
-  """Suppress idle ATC wait alerts when stock navi confirms ego is already in
-  the outermost lane and the driver did not request a blinker. Keep blind-spot
-  warnings and manual blinker alerts untouched."""
-  if not getattr(CS, 'vehicleNaviAvailable', False):
-    return False
-  lane = int(getattr(CS, 'vehicleNaviCurrentLane', 0) or 0)
-  count = int(getattr(CS, 'vehicleNaviLaneCount', 0) or 0)
-  if not (1 <= lane <= count < 15):
-    return False
-  if direction == LaneChangeDirection.left:
-    return lane == 1 and not CS.leftBlinker
-  if direction == LaneChangeDirection.right:
-    return lane == count and not CS.rightBlinker
-  return False
 
 
 class SelfdriveD:
@@ -418,15 +402,9 @@ class SelfdriveD:
 
     # Handle lane change
     if self.sm['modelV2'].meta.laneChangeState == LaneChangeState.preLaneChange:
-      direction = self.sm['modelV2'].meta.laneChangeDirection
-      if (CS.leftBlindspot and direction == LaneChangeDirection.left) or \
-         (CS.rightBlindspot and direction == LaneChangeDirection.right):
-        self.events.add(EventName.laneChangeBlocked)
-      elif not outermost_navi_lane_wait(CS, direction):
-        if direction == LaneChangeDirection.left:
-          self.events.add(EventName.preLaneChangeLeft)
-        else:
-          self.events.add(EventName.preLaneChangeRight)
+      wait_event = pre_lane_change_event(CS, self.sm['modelV2'].meta)
+      if wait_event is not None:
+        self.events.add(wait_event)
     elif self.sm['modelV2'].meta.laneChangeState in (LaneChangeState.laneChangeStarting,
                                                     LaneChangeState.laneChangeFinishing):
       self.events.add_lane_change(self.lane_notice, chime=self.lane_notice_chime)

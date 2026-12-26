@@ -804,6 +804,7 @@ def main(demo=False):
                 turn_hold_allowed=turn_hold_allowed, turn_pose=turn_pose)
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
+      modelv2_send.modelV2.meta.laneChangeAlertDirection = DH.lane_change_alert_direction
       modelv2_send.modelV2.meta.atcLaneChange = DH.atc_lane_change
       modelv2_send.modelV2.meta.ev4PassDiagnostic = DH.ev4_pass_diagnostic
       if DH.ev4_lane_checks:

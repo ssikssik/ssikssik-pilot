@@ -60,6 +60,7 @@ AUTO_APP_WAIT_S = 10.0
 ATC_DASHED_CONFIRM_S = 0.2
 ATC_SOLID_HOLD_S = 1.0  # EV4 default hold outside a confirmed mainline exit
 ATC_OEM_BSD_CLEAR_S = 0.3
+BLINKER_DIRECTIONS = {BLINKER_LEFT: LaneChangeDirection.left, BLINKER_RIGHT: LaneChangeDirection.right}
 
 
 EARLIER_EXIT_ROUTE_WINDOW_M = 250.0  # route exit stub may sit this far from the TBT point (logs: -109..+14 m)
@@ -266,6 +267,7 @@ class DesireHelper:
     # FSM core
     self.lane_change_state = LaneChangeState.off
     self.lane_change_direction = LaneChangeDirection.none
+    self.lane_change_alert_direction = LaneChangeDirection.none
     self.lane_change_timer = 0.0
     self.lane_change_ll_prob = 1.0
     self.lane_change_delay = 0.0
@@ -3525,8 +3527,12 @@ class DesireHelper:
       # The lamp of a press made during a change may stop before that change ends (2026-10-05: ~2.5 s after the
       # press), which would drop the request just as it becomes due: keep it lit until the queued change starts.
       hold = self.queued_lane_change
-    self.blinker_hold_direction = {BLINKER_LEFT: LaneChangeDirection.left,
-                                   BLINKER_RIGHT: LaneChangeDirection.right}.get(hold, LaneChangeDirection.none)
+    self.blinker_hold_direction = BLINKER_DIRECTIONS.get(hold, LaneChangeDirection.none)
+
+    # On initial and repeat entry the control direction is still unset. The wait alert
+    # can already use the selected request, including automatic changes without a lamp.
+    self.lane_change_alert_direction = (BLINKER_DIRECTIONS.get(blinker_state, LaneChangeDirection.none)
+                                        if self.lane_change_state == LaneChangeState.preLaneChange else LaneChangeDirection.none)
 
     # final desire
     if self.turn_direction != TurnDirection.none:

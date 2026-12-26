@@ -139,6 +139,21 @@ class TestDesireHelperStalkRequest:
     assert self.update(roundabout=True, v_kph=30) == LCS.preLaneChange
     assert self.update(roundabout=True, v_kph=30, torque=300.0, pressed=True) == LCS.laneChangeStarting
 
+  def test_wait_alert_direction_does_not_advance_control_or_survive_cancellation(self):
+    self.update(left_blinker=False)
+    assert self.update(press=True) == LCS.preLaneChange
+    assert self.helper.lane_change_alert_direction == LCD.left
+    assert self.helper.lane_change_direction == LCD.none
+    assert self.helper.desire == log.Desire.none
+    assert self.update() == LCS.laneChangeStarting
+    assert self.helper.lane_change_alert_direction == LCD.none
+    assert self.finish() == LCS.preLaneChange
+    assert self.helper.lane_change_alert_direction == LCD.left
+    assert self.helper.lane_change_direction == LCD.none
+    assert self.helper.desire == log.Desire.none
+    assert self.update(left_blinker=False) == LCS.off
+    assert self.helper.lane_change_alert_direction == LCD.none
+
   def test_blinker_held_through_the_change_still_needs_torque(self):
     self.start_and_cross()
     assert self.finish() == LCS.preLaneChange

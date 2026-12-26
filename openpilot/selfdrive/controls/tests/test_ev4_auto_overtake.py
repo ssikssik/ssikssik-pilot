@@ -34,6 +34,23 @@ def _queue(direction):
   return h, car, radar
 
 
+@pytest.mark.parametrize("mode, expected", [
+  ("pass", log.LaneChangeDirection.left),
+  ("return", log.LaneChangeDirection.right),
+  ("keep", log.LaneChangeDirection.right),
+])
+def test_automatic_wait_alert_precedes_control_without_a_driver_blinker(mode, expected):
+  h, car, radar = _queue(mode)
+  assert not car.leftBlinker and not car.rightBlinker
+  assert h.lane_change_alert_direction == expected
+  assert h.lane_change_direction == log.LaneChangeDirection.none
+  assert h.desire == log.Desire.none
+  _step(h, car, radar)
+  assert h.lane_change_state == State.laneChangeStarting
+  assert h.lane_change_direction == expected
+  assert h.lane_change_alert_direction == log.LaneChangeDirection.none
+
+
 @pytest.mark.parametrize("distance, relative", [(43.8, -1.8), (69.8, -3.7), (70.1, -2.2), (82.7, -3.), (50.9, -.4)])
 @pytest.mark.parametrize("source", ["leadsRight", "leadsRight2", "leadRight", "leadsCutIn", "vision"])
 def test_return_waits_when_closing_on_right_lane(distance, relative, source):
