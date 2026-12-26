@@ -96,6 +96,17 @@ pub struct Options {
     pub waves_per_shader: u32,
     pub compute_ring_bytes: Option<u64>,
 }
+impl Options {
+    /// The bridge and copy queue are checked again when the GPU is opened.
+    /// Only the verified camera path may submit multiple chunks at a time.
+    pub(crate) fn camera_uploads() -> Self {
+        Self {
+            double_buffer_weights: true,
+            bulk_compute: true,
+            ..Self::default()
+        }
+    }
+}
 struct QueueBinding {
     ring: Ring,
     buffer: Buffer,
@@ -556,7 +567,7 @@ impl<B: RuntimeBus> Gpu<B> {
     pub fn upload(&mut self, destination: Buffer, bytes: &[u8]) -> Result<(), Error> {
         self.upload_buffer(destination, bytes, false)
     }
-    pub(crate) fn upload_prepared_image(
+    pub(crate) fn upload_buffered(
         &mut self,
         destination: Buffer,
         bytes: &[u8],

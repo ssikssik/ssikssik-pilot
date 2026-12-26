@@ -13,6 +13,36 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
+/// Limit deferred validation to known native C4 packages. The eventual
+/// live worker runs five probe frames and resets before handover.
+pub fn background_supported(root: &Path, identity_root: &Path) -> bool {
+    let device = std::fs::read_to_string(identity_root.join("sys/firmware/devicetree/base/model"))
+        .unwrap_or_default();
+    let catalog = crate::library::Library::for_runtime(root);
+    let selected = catalog
+        .selected_manifest_url()
+        .and_then(|url| catalog.catalog_manifest(&url));
+    can_defer(
+        &device,
+        selected.as_ref(),
+        crate::client::python_worker_override()
+            || std::env::var_os("CARROT_BIG_MODEL_MANIFEST").is_some(),
+    )
+}
+
+fn can_defer(device: &str, selected: Option<&Manifest>, overridden: bool) -> bool {
+    !overridden
+        && matches!(
+            device.trim_end_matches(['\0', '\r', '\n']),
+            "comma mici" | "mici"
+        )
+        && selected.is_some_and(|model| {
+            model.validate()
+                && model.precompiled_only()
+                && super::assets::native_model(&model.sha256)
+        })
+}
+
 pub struct Config {
     pub paths: Paths,
     pub devices: PathBuf,
@@ -191,4 +221,35 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<bool, Error> {
     };
     write(config, &model, Phase::Error, detail)?;
     Ok(false)
+}
+
+#[cfg(test)]
+mod background_tests {
+    use super::*;
+
+    #[test]
+    fn deferred_probe_requires_c4_and_a_pinned_native_model() {
+        let catalog = crate::library::Library::for_runtime(Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../.."
+        )));
+        let entries = catalog.catalog().unwrap();
+        for key in ["light-speed-2", "springbock"] {
+            let url = entries[key]["manifest_url"].as_str().unwrap();
+            let manifest = catalog.catalog_manifest(url).unwrap();
+            assert!(can_defer("comma mici\0", Some(&manifest), false), "{key}");
+        }
+        let mut model = crate::spt::pins()[0].manifest();
+        assert!(can_defer("mici\n", Some(&model), false));
+        for board in ["", "comma tizi", "tici", "unknown"] {
+            assert!(!can_defer(board, Some(&model), false));
+        }
+        assert!(!can_defer("mici", None, false));
+        assert!(!can_defer("mici", Some(&model), true));
+        model.filename = "model.onnx".into();
+        assert!(!can_defer("mici", Some(&model), false));
+        model.filename = "model.pkl".into();
+        model.sha256 = "a".repeat(64);
+        assert!(!can_defer("mici", Some(&model), false));
+    }
 }

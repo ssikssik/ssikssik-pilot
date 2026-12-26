@@ -182,7 +182,7 @@ impl<B: HcqBus> Runtime for NativeRuntime<B> {
                 self.model.write_input("new_img", &images)?;
             }
         } else {
-            crate::worker_progress::mark("warp");
+            crate::worker_progress::mark("input_upload");
             self.model
                 .prepare_input("new_img", |gpu, _| gpu.warp(frames, transforms))?;
         }

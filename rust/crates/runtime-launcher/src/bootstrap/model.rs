@@ -1,4 +1,4 @@
-//! Serialize selected-model delivery before boot admission and manager startup.
+//! Freeze the model before either backend starts. Native C4 workers can prepare after boot.
 use super::{pause, spinner::BootSpinner, Paths};
 use crate::{watchdog::Server, Error};
 use std::{
@@ -25,18 +25,59 @@ fn command(paths: &Paths, mode: &str) -> Command {
     command
 }
 
-/// Returns true only for a terminal delivery failure. Cancellation never starts manager.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Startup {
+    Foreground,
+    Background,
+    Failed,
+}
+
+impl Startup {
+    pub(super) fn check_readiness(self, paths: &Paths, stopped: &AtomicBool) -> Result<(), Error> {
+        if self == Self::Background {
+            return Ok(());
+        }
+        let mut model = command(paths, "--boot");
+        if self == Self::Failed {
+            model.env("CARROT_BIG_MODEL_STARTUP_FAILED", "1");
+        }
+        model.arg("--identity-root").arg(&paths.system);
+        if !Server(model.spawn()?).finish_boot(stopped)?.success()
+            && !stopped.load(Ordering::Relaxed)
+        {
+            return Err(Error::Configuration("native model readiness failed".into()));
+        }
+        Ok(())
+    }
+
+    pub(super) fn configure_manager(self, command: &mut Command) {
+        command
+            .env_remove("CARROT_BIG_MODEL_STARTUP_FAILED")
+            .env_remove("CARROT_BIG_MODEL_DEFERRED");
+        match self {
+            Self::Failed => {
+                command.env("CARROT_BIG_MODEL_STARTUP_FAILED", "1");
+            }
+            Self::Background => {
+                command.env("CARROT_BIG_MODEL_DEFERRED", "1");
+            }
+            Self::Foreground => {}
+        }
+    }
+}
+
+/// Cancellation never starts the manager.
 pub(super) fn prepare(
     paths: &Paths,
     stopped: &AtomicBool,
     spinner: &mut BootSpinner,
-) -> Result<bool, Error> {
+) -> Result<Startup, Error> {
     // carrot launch: accept the pending external model once per real boot,
     // before delivery, modeld or jetlinkd read the selection.
-    if !Server(command(paths, "--freeze-boot").spawn()?)
+    let frozen = Server(command(paths, "--freeze-boot").spawn()?)
         .finish_boot(stopped)?
-        .success()
-    {
+        .success();
+    if !frozen {
         eprintln!("Big model selection could not be frozen for this boot.");
     }
     if !super::egpu::discover(paths, stopped, || {
@@ -45,7 +86,22 @@ pub(super) fn prepare(
             .success())
     })? || stopped.load(Ordering::Relaxed)
     {
-        return Ok(false);
+        return Ok(Startup::Foreground);
+    }
+    // model_update already owns the resumable download and lock. Do not
+    // wait for either it or a second GPU initialization on the boot path.
+    if frozen
+        && Server(
+            command(paths, "--background-supported")
+                .arg("--identity-root")
+                .arg(&paths.system)
+                .spawn()?,
+        )
+        .finish_boot(stopped)?
+        .success()
+    {
+        eprintln!("eGPU startup: internal model first, delivery and validation in background");
+        return Ok(Startup::Background);
     }
     let lock = OpenOptions::new()
         .write(true)
@@ -54,7 +110,7 @@ pub(super) fn prepare(
         .open(paths.temporary.join("big_model_update.lock"))?;
     loop {
         if stopped.load(Ordering::Relaxed) {
-            return Ok(false);
+            return Ok(Startup::Foreground);
         }
         match lock.try_lock() {
             Ok(()) => break,
@@ -77,7 +133,11 @@ pub(super) fn prepare(
                     "Selected eGPU model preparation failed; using the internal model this boot."
                 );
             }
-            return Ok(!status.success());
+            return Ok(if status.success() {
+                Startup::Foreground
+            } else {
+                Startup::Failed
+            });
         }
         if refreshed.elapsed() >= Duration::from_millis(250) {
             if let Some(text) = progress(paths) {
@@ -91,7 +151,7 @@ pub(super) fn prepare(
         ));
     }
     child.finish(stopped)?;
-    Ok(false)
+    Ok(Startup::Foreground)
 }
 
 fn progress(paths: &Paths) -> Option<String> {
@@ -158,6 +218,91 @@ fn status_text(value: &serde_json::Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_boot_skips_blocking_delivery_and_duplicate_gpu_load() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            repository: dir.path().to_owned(),
+            temporary: dir.path().to_owned(),
+            system: dir.path().to_owned(),
+            data: dir.path().to_owned(),
+        };
+        let helper = paths.binary("openpilot-usbgpu-model");
+        fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        fs::write(
+            &helper,
+            r#"#!/bin/sh
+echo "$1" >> calls
+case "$1" in
+  --freeze-boot) test ! -e fail-freeze ;;
+  --present) test ! -e absent ;;
+  --background-supported) test ! -e unsupported && test ! -e fail-delivery ;;
+  --prepare-for-startup) test ! -e fail-delivery ;;
+  --boot) test ! -e fail-delivery || test "$CARROT_BIG_MODEL_STARTUP_FAILED" = 1 ;;
+  *) exit 2 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        let stopped = AtomicBool::new(false);
+        let run = || {
+            fs::write(dir.path().join("calls"), "").unwrap();
+            let startup = prepare(&paths, &stopped, &mut BootSpinner::new(&paths)).unwrap();
+            startup.check_readiness(&paths, &stopped).unwrap();
+            let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
+            (startup, calls)
+        };
+        // Opening this as a lock file would fail, even without contention.
+        let lock = paths.temporary.join("big_model_update.lock");
+        fs::create_dir(&lock).unwrap();
+        let (startup, calls) = run();
+        assert_eq!(startup, Startup::Background);
+        assert_eq!(calls, "--freeze-boot\n--present\n--background-supported\n");
+        fs::write(dir.path().join("absent"), "").unwrap();
+        let (startup, calls) = run();
+        assert_eq!(startup, Startup::Foreground);
+        assert_eq!(calls, "--freeze-boot\n--present\n--boot\n");
+        fs::remove_file(dir.path().join("absent")).unwrap();
+        fs::remove_dir(lock).unwrap();
+        for (marker, expected) in [
+            ("fail-freeze", Startup::Foreground),
+            ("unsupported", Startup::Foreground),
+            ("fail-delivery", Startup::Failed),
+        ] {
+            fs::write(dir.path().join(marker), "").unwrap();
+            let (startup, calls) = run();
+            assert_eq!(startup, expected);
+            assert!(calls.ends_with("--prepare-for-startup\n--boot\n"));
+            if marker == "fail-freeze" {
+                assert!(!calls.contains("--background-supported"));
+            }
+            fs::remove_file(dir.path().join(marker)).unwrap();
+        }
+    }
+
+    #[test]
+    fn deferred_startup_is_not_a_failed_selection() {
+        use std::{collections::HashMap, ffi::OsStr};
+        for startup in [Startup::Foreground, Startup::Background, Startup::Failed] {
+            let mut cmd = Command::new("manager");
+            cmd.env("CARROT_BIG_MODEL_DEFERRED", "stale")
+                .env("CARROT_BIG_MODEL_STARTUP_FAILED", "stale");
+            startup.configure_manager(&mut cmd);
+            let env: HashMap<_, _> = cmd.get_envs().collect();
+            for (key, mode) in [
+                ("CARROT_BIG_MODEL_DEFERRED", Startup::Background),
+                ("CARROT_BIG_MODEL_STARTUP_FAILED", Startup::Failed),
+            ] {
+                assert_eq!(
+                    env[OsStr::new(key)],
+                    (startup == mode).then_some(OsStr::new("1"))
+                );
+            }
+        }
+    }
+
     #[test]
     fn source_status_labels_preserve_network_and_integer_progress() {
         use serde_json::json;

@@ -43,6 +43,24 @@ The inherited stock-UAS stale result-window bug is intentionally corrected;
 see `docs/naver/rust-usbgpu-uas-160.md`. All other stated comparisons are bounded
 to their recorded scenarios and do not establish device timing or performance.
 
+## 콤마 4에서 eGPU 시작과 전환
+
+부팅 때 USB 3 연결과 선택한 네이티브 모델을 확인하면 내장 모델부터 시작한다.
+모델 다운로드와 네트워크 재시도는 백그라운드에서 진행한다. 내장 모델이
+3초 동안 안정적으로 출력을 보낸 뒤 eGPU를 준비한다. 실제 사용할 워커에서
+시험 영상 두 장으로 예열하고 다음 세 장이 각각 50ms 안에 처리돼야 한다.
+시험을 마치면 모델의 이전 입력 상태를 초기화한다.
+
+차량 정보가 최신이고 조향·가감속 제어가 모두 꺼져 있을 때, 정차 중이거나
+운전자가 핸들을 조작하면 전환할 수 있다. 조건이 맞을 때까지 내장 모델을 유지한다.
+전환 후 50ms를 넘긴 처리 직후 카메라 프레임이 빠지는 일이 3회 연속 발생하면
+다음 새 영상부터 내장 모델로 복귀한다. 이 사유로 모델 파일을 격리하지 않는다.
+
+별도 영상 변환 단계가 있는 SPT 모델도 HCQ와 같은 두 버퍼를 사용한다.
+버퍼가 서로 독립적인지 검사하고 시험 영상 전체를 읽어 원본과 대조한 뒤에만
+묶음 전송을 사용한다. SPT 시작 로그의 `upload_us`와 `warp_us`는 각각
+영상 전송과 변환 명령 처리에 걸린 시간이다. GPU 작업 완료 대기는 출력 읽기에 포함된다.
+
 ## 체스트넛 gfx1200 네이티브 모델
 
 `rust/ci/runtime/{egpu-test,ssikssik-egpu}.sha256`에 등록한 모델은 부팅 검증,

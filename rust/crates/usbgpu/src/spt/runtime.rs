@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    gpu::{Batch, Gpu, Launch, Program},
+    gpu::{Batch, Gpu, Launch, Options, Program},
     gpu_memory::{Buffer, BufferOptions},
     runtime_bus::RuntimeBus,
     warp::Warp,
@@ -253,11 +253,26 @@ pub struct Runner<B: RuntimeBus> {
     warp: Option<Warp>,
     previous: Vec<u8>,
     packed: Vec<u8>,
+    startup_frames: u8,
+    timing: crate::worker_timing::Timing,
 }
 fn alloc<B: RuntimeBus>(gpu: &mut Gpu<B>, size: u64) -> Result<Buffer, Error> {
     gpu.allocate(size, BufferOptions::default())?.view(0, size)
 }
+fn camera_options(has_warp: bool) -> Options {
+    if has_warp {
+        Options::camera_uploads()
+    } else {
+        // Legacy plans have a single packed input and no separate warp.
+        Options::default()
+    }
+}
+
 impl Prepared {
+    pub fn gpu_options(&self) -> Options {
+        camera_options(self.warp.is_some())
+    }
+
     pub fn load<B: RuntimeBus>(mut self, mut gpu: Gpu<B>) -> Result<Runner<B>, Error> {
         if gpu.properties.target != [12, 0, 0] {
             return Err(BAD);
@@ -273,7 +288,7 @@ impl Prepared {
                 while pos < end {
                     let next = end.min(pos + (4 << 20));
                     let bytes = read(&mut self.file, self.base, [pos, next])?;
-                    gpu.upload(buf.view(b.nbytes - (end - pos), next - pos)?, &bytes)?;
+                    gpu.upload_buffered(buf.view(b.nbytes - (end - pos), next - pos)?, &bytes)?;
                     mark("upload_weights");
                     pos = next;
                 }
@@ -333,6 +348,8 @@ impl Prepared {
             warp,
             previous: vec![0; (self.info.output_count - 2068) * 4],
             packed: Vec::new(),
+            startup_frames: 0,
+            timing: Default::default(),
         };
         r.validate(
             &h.check,
@@ -419,6 +436,8 @@ impl<B: RuntimeBus> Runner<B> {
 impl<B: RuntimeBus> Runtime for Runner<B> {
     fn reset(&mut self) -> Result<(), Error> {
         self.phase = 0;
+        self.startup_frames = 0;
+        self.timing = Default::default();
         self.previous.fill(0);
         for buf in self.slots.values() {
             self.gpu.upload(*buf, &vec![0; buf.size() as usize])?;
@@ -431,10 +450,14 @@ impl<B: RuntimeBus> Runtime for Runner<B> {
             .ok_or(BAD)?;
         let tfm = packed.get(..72).ok_or(BAD)?;
         let controls = ["desire", "traffic_convention", "action_t"];
+        let started = std::time::Instant::now();
+        let image;
+        let upload;
         mark("input_upload");
         if let Some(warp) = &self.warp {
-            mark("warp");
-            warp.run(&mut self.gpu, frames, tfm)?;
+            upload = warp.run_timed(&mut self.gpu, frames, tfm)?;
+            image = started.elapsed();
+            mark("input_upload");
             for name in controls {
                 self.gpu
                     .upload(self.slots[name], info.input(packed, name)?)?;
@@ -453,9 +476,13 @@ impl<B: RuntimeBus> Runtime for Runner<B> {
                 return Err(BAD);
             }
             self.gpu.upload(dest, &self.packed)?;
+            image = started.elapsed();
+            upload = image;
         }
+        let inputs = started.elapsed();
         mark("model_call");
         self.gpu.submit_batch(&self.batches[self.phase])?;
+        let submitted = started.elapsed();
         mark("output_read");
         let source = self.slots["outputs"];
         if output.len() != source.size() as usize {
@@ -473,6 +500,24 @@ impl<B: RuntimeBus> Runtime for Runner<B> {
                 .copy_from_slice(&output[2066 * 4..output.len() - 8]);
         }
         self.phase = (self.phase + 1) % self.batches.len();
+        // submit_batch is asynchronous. The read includes the GPU wait.
+        let stages = [
+            image,
+            inputs - image,
+            submitted - inputs,
+            started.elapsed() - submitted,
+        ];
+        // A slow candidate can be refused by the probe before a full window.
+        if self.startup_frames < 5 {
+            self.startup_frames += 1;
+            eprintln!(
+                "eGPU worker backend=spt checkpoint={} frame={} upload_us={} warp_us={} inputs_us={} submit_us={} output_us={}",
+                info.checkpoint, self.startup_frames, upload.as_micros(),
+                (image - upload).as_micros(), stages[1].as_micros(), stages[2].as_micros(), stages[3].as_micros()
+            );
+        } else if let Some(summary) = self.timing.record(stages) {
+            eprintln!("{summary} backend=spt checkpoint={}", info.checkpoint);
+        }
         Ok(())
     }
 }
@@ -480,6 +525,14 @@ impl<B: RuntimeBus> Runtime for Runner<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_separate_warp_plans_request_staged_camera_uploads() {
+        let warp = camera_options(true);
+        assert!(warp.double_buffer_weights && warp.bulk_compute && !warp.disable_copy);
+        let packed = camera_options(false);
+        assert!(!packed.double_buffer_weights && !packed.bulk_compute);
+    }
+
     #[test]
     fn reference_rejects_nonfinite_or_wrong_values() {
         let nan = f32::NAN.to_le_bytes();

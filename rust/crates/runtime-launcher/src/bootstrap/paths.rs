@@ -30,7 +30,8 @@ impl Default for Paths {
     }
 }
 
-const INHERITED_ENV_REMOVALS: [&str; 2] = [
+const INHERITED_ENV_REMOVALS: [&str; 3] = [
+    "CARROT_BIG_MODEL_DEFERRED",
     "CARROT_BIG_MODEL_STARTUP_FAILED",
     "STARTUP_UI_RAYLIB_LIBRARY",
 ];
@@ -177,16 +178,22 @@ mod tests {
                 ])
                 .env(CHILD, "1")
                 .env("STARTUP_UI_RAYLIB_LIBRARY", "/tmp/evil.so")
+                .env("CARROT_BIG_MODEL_DEFERRED", "1")
                 .env("CARROT_BIG_MODEL_STARTUP_FAILED", "1")
                 .status()
                 .unwrap();
-            assert!(status.success(), "env sanitization child test failed: {status}");
+            assert!(
+                status.success(),
+                "env sanitization child test failed: {status}"
+            );
             return;
         }
         assert!(env::var_os("STARTUP_UI_RAYLIB_LIBRARY").is_some());
+        assert!(env::var_os("CARROT_BIG_MODEL_DEFERRED").is_some());
         assert!(env::var_os("CARROT_BIG_MODEL_STARTUP_FAILED").is_some());
         clear_inherited_env();
         assert!(env::var_os("STARTUP_UI_RAYLIB_LIBRARY").is_none());
+        assert!(env::var_os("CARROT_BIG_MODEL_DEFERRED").is_none());
         assert!(env::var_os("CARROT_BIG_MODEL_STARTUP_FAILED").is_none());
     }
 }

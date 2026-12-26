@@ -273,7 +273,8 @@ mod tests {
         }
     }
 
-    fn transfer(first: u32, size: usize, eager: bool) {
+    fn transfer(first: u32, parts: &[usize], eager: bool) {
+        let size = parts.iter().sum::<usize>();
         let catalog = Catalog::bundled().unwrap();
         let op = |name| catalog.constant("sdma_6_0_0", name).unwrap() as u32;
         let ops = [
@@ -284,12 +285,17 @@ mod tests {
         let input: Vec<u8> = (0..size)
             .map(|v| (v % 251) as u8 ^ (v >> 12) as u8)
             .collect();
-        let chunks: Vec<_> = input.chunks(CHUNK).collect();
+        let mut chunks = Vec::new();
+        let mut copies = Vec::new();
+        let mut offset = 0;
+        for &len in parts {
+            for chunk in input[offset..offset + len].chunks(CHUNK) {
+                copies.push((offset as u64, chunk.len()));
+                chunks.push(chunk);
+                offset += chunk.len();
+            }
+        }
         assert!(chunks.len() <= MAX_CHUNKS);
-        let copies: Vec<_> = (0u64..)
-            .zip(&chunks)
-            .map(|(i, c)| (i * CHUNK as u64, c.len()))
-            .collect();
         let mut queue = CopyPackets::new(&catalog, 7, 12).unwrap();
         encode(&mut queue, HALVES, FENCE, first, &copies).unwrap();
         // Timeline wait, signal and trap are added around these words.
@@ -329,9 +335,16 @@ mod tests {
     fn camera_images_arrive_intact_for_every_chunk_parity_and_wrap() {
         const C4_FRAMES: usize = 2 * 1408 * 1152;
         for first in [0, 1, 254, 255, 0xff_fffe, u32::MAX - 3] {
-            for size in [72, CHUNK, CHUNK + 1, C4_FRAMES] {
-                transfer(first, size, false);
-                transfer(first, size, true);
+            // The two camera planes and both matrices share one submission.
+            for parts in [
+                &[72][..],
+                &[CHUNK],
+                &[CHUNK + 1],
+                &[C4_FRAMES],
+                &[C4_FRAMES, 72],
+            ] {
+                transfer(first, parts, false);
+                transfer(first, parts, true);
             }
         }
     }

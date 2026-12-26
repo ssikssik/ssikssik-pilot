@@ -76,11 +76,18 @@ impl Warp {
             },
             &BTreeMap::from([(manifest.output.buffer, output)]),
         )?;
-        Ok(Self {
+        let warp = Self {
             camera: manifest.camera,
             inputs: manifest.inputs,
             graph,
-        })
+        };
+        // Both HCQ and SPT use this graph. Test the actual frame allocation
+        // before enabling staged transfers, never the recurrent output.
+        gpu.enable_stream(
+            warp.input("frames")?,
+            std::path::Path::new(crate::gpu::CHECK_MARKER),
+        )?;
+        Ok(warp)
     }
     pub(crate) fn input(&self, name: &str) -> Result<Buffer, Error> {
         let view = self
@@ -98,6 +105,16 @@ impl Warp {
         frames: &[u8],
         transforms: &[u8],
     ) -> Result<(), Error> {
+        self.run_timed(gpu, frames, transforms).map(|_| ())
+    }
+
+    /// Return upload time separately from graph dispatch for startup diagnostics.
+    pub(crate) fn run_timed<B: RuntimeBus>(
+        &self,
+        gpu: &mut Gpu<B>,
+        frames: &[u8],
+        transforms: &[u8],
+    ) -> Result<std::time::Duration, Error> {
         let frame_input = self.input("frames")?;
         let transform_input = self.input("transforms")?;
         if frame_input.size() != frames.len() as u64
@@ -105,12 +122,16 @@ impl Warp {
         {
             return Err(Error::Contract("warp input byte size mismatch"));
         }
+        let started = std::time::Instant::now();
         gpu.upload_images(&[(frame_input, frames), (transform_input, transforms)])
             .inspect_err(|error| {
                 eprintln!("eGPU warp sub-stage=upload failed: {error}");
             })?;
+        let upload = started.elapsed();
+        crate::worker_progress::mark("warp");
         self.graph.run(gpu).inspect_err(|error| {
             eprintln!("eGPU warp sub-stage=graph_run failed: {error}");
-        })
+        })?;
+        Ok(upload)
     }
 }

@@ -68,7 +68,7 @@ fn run() -> Result<(), Error> {
         }
     };
     if let Some(pin) = openpilot_usbgpu::spt::identify(&path) {
-        use openpilot_usbgpu::gpu::{Gpu, Options};
+        use openpilot_usbgpu::gpu::Gpu;
         let plan = pin.prepare(&path, &assets, camera, expected.as_deref())?;
         let info = plan.info.clone();
         if structural {
@@ -83,7 +83,12 @@ fn run() -> Result<(), Error> {
         }
         openpilot_usbgpu::worker_progress::load_stage("open_gpu");
         let mut firmware = FirmwareDirectory(assets.join("firmware"));
-        let gpu = Gpu::new(native_runtime::open(&mut firmware)?, Options::default())?;
+        let options = plan.gpu_options();
+        eprintln!(
+            "eGPU backend=spt checkpoint={} staged_upload_requested={}",
+            info.checkpoint, options.double_buffer_weights
+        );
+        let gpu = Gpu::new(native_runtime::open(&mut firmware)?, options)?;
         let mut runtime = plan.load(gpu)?;
         let file = OpenOptions::new().read(true).write(true).open(&args[1])?;
         return worker::serve(

@@ -97,6 +97,13 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             _ => return Err(Error::Contract("unknown model command argument").into()),
         }
     }
+    if mode == "--background-supported" {
+        return Ok(if boot::background_supported(&root, &identity_root) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    }
     if network_wait_seconds < 0.0 {
         writeln!(
             io::stderr().lock(),
@@ -166,7 +173,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         "--ready" => return Ok(if model::compiled_path(&paths).is_some() {ExitCode::SUCCESS} else {ExitCode::FAILURE}),
         "--active-sha" => emit(model::selected_manifest(&paths).map_or_else(String::new, |model| model.sha256))?,
         "--active-path" => emit(model::selected_manifest(&paths).map_or_else(String::new, |model| paths.cache.join(model.cache_filename()).display().to_string()))?,
-        "--help" => emit("openpilot-usbgpu-model --boot|--present|--ready|--active-sha|--active-path|--ensure-if-egpu|--prepare-for-startup|--smoke MODEL.pkl [--camera WIDTHxHEIGHT]")?,
+        "--help" => emit("openpilot-usbgpu-model --boot|--freeze-boot|--background-supported|--present|--ready|--active-sha|--active-path|--ensure-if-egpu|--prepare-for-startup|--smoke MODEL.pkl [--camera WIDTHxHEIGHT]")?,
         _ => return Err(Error::Contract("unknown model command").into()),
     }
     Ok(ExitCode::SUCCESS)

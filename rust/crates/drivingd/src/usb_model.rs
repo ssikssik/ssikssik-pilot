@@ -4,6 +4,7 @@ use openpilot_usbgpu::client::{Client, Frame, Launch};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, Default)]
@@ -38,6 +39,25 @@ fn drops_late_output(model: &Path, camera: [u32; 2]) -> bool {
             .is_some_and(|value| value["pickle"]["sha256"] == N16_SHA256)
 }
 
+/// A missed camera frame only implicates this worker when the preceding
+/// call also overran the camera period. Never count the startup frame ID.
+#[derive(Default)]
+struct LiveCadence {
+    previous: Duration,
+    consecutive: u8,
+}
+
+impl LiveCadence {
+    fn missed_deadlines(&mut self, gap: bool) -> bool {
+        self.consecutive = if gap && self.previous > Duration::from_millis(50) {
+            self.consecutive.saturating_add(1)
+        } else {
+            0
+        };
+        self.consecutive >= 3
+    }
+}
+
 pub struct UsbModel {
     pub client: Client,
     pub controls: Controls,
@@ -46,6 +66,7 @@ pub struct UsbModel {
     inputs: PolicyInputs,
     artifact: Option<PathBuf>,
     drops_late_output: bool,
+    cadence: Option<LiveCadence>,
     slices: BTreeMap<String, [usize; 2]>,
 }
 impl UsbModel {
@@ -78,6 +99,7 @@ impl UsbModel {
     }
     fn with_artifact(mut self, artifact: PathBuf, camera: [u32; 2]) -> Self {
         self.drops_late_output = drops_late_output(&artifact, camera);
+        self.cadence = (camera == [1344, 760]).then(LiveCadence::default);
         self.artifact = Some(artifact);
         self
     }
@@ -89,6 +111,9 @@ impl UsbModel {
     }
     pub fn reset_after_probe(&mut self) -> Result<(), Error> {
         self.client.reset()?;
+        if let Some(cadence) = &mut self.cadence {
+            *cadence = LiveCadence::default();
+        }
         self.inputs = PolicyInputs::new(
             self.slices
                 .get("hidden_state")
@@ -118,6 +143,7 @@ impl UsbModel {
             last_map_render: None,
             artifact: None,
             drops_late_output: false,
+            cadence: None,
             inputs: PolicyInputs::new(
                 slices
                     .get("hidden_state")
@@ -163,6 +189,22 @@ impl UsbModel {
         let extra = extra
             .get(..bytes)
             .ok_or(Error::Contract("USB extra NV12 planes are truncated"))?;
+        if let Some(cadence) = &mut self.cadence {
+            if cadence.missed_deadlines(prepare_only) {
+                // Let the daemon resume on a fresh camera pair. A slow link
+                // does not establish that the model artifact is defective.
+                eprintln!(
+                    "eGPU consecutive camera gaps={} checkpoint={} last_worker_ms={:.2}",
+                    cadence.consecutive,
+                    self.client.info.checkpoint,
+                    cadence.previous.as_secs_f64() * 1000.
+                );
+                return Err(Error::Contract(
+                    "eGPU exceeded 50ms with three consecutive camera gaps",
+                ));
+            }
+        }
+        let started = Instant::now();
         let values = self.client.run_with_prepare(
             Frame {
                 main,
@@ -172,6 +214,9 @@ impl UsbModel {
             },
             prepare_only,
         );
+        if let Some(cadence) = &mut self.cadence {
+            cadence.previous = started.elapsed();
+        }
         let values = match values {
             Ok(values) => values,
             Err(error) => {
@@ -208,6 +253,32 @@ impl UsbModel {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sustained_overruns_with_frame_gaps_leave_usb() {
+        use super::{Duration, LiveCadence};
+        use openpilot_modeld::inputs::DropTracker;
+        let mut cadence = LiveCadence::default();
+        let mut camera = DropTracker::default();
+        // The first delta is startup, then three successive one-frame gaps.
+        for (id, ms) in [(206, 76), (208, 78), (210, 79)] {
+            assert!(!cadence.missed_deadlines(camera.observe(id).prepare_only));
+            cadence.previous = Duration::from_millis(ms);
+        }
+        assert!(cadence.missed_deadlines(camera.observe(212).prepare_only));
+    }
+
+    #[test]
+    fn camera_gaps_alone_or_isolated_overruns_keep_usb() {
+        use super::{Duration, LiveCadence};
+        let mut cadence = LiveCadence::default();
+        for _ in 0..10 {
+            for (ms, gap) in [(42, true), (50, true), (79, true), (76, true), (81, false)] {
+                cadence.previous = Duration::from_millis(ms);
+                assert!(!cadence.missed_deadlines(gap));
+            }
+        }
+    }
+
     #[test]
     fn only_n16_on_the_c3x_camera_drops_late_outputs() {
         use super::{drops_late_output, N16_SHA256};

@@ -230,29 +230,14 @@ fn ready(
     // restart budget. Close it before the eGPU check and manager take the display.
     spinner.rearm();
     let model_started = Instant::now();
-    let startup_failed = model::prepare(paths, stopped, &mut spinner)?;
+    let startup = model::prepare(paths, stopped, &mut spinner)?;
     let prepared = Instant::now();
     spinner.close();
     let closed = Instant::now();
     if stopped.load(Ordering::Relaxed) {
         return Ok(());
     }
-    let mut model = Command::new(paths.binary("openpilot-usbgpu-model"));
-    model.env_remove("CARROT_BIG_MODEL_STARTUP_FAILED");
-    if startup_failed {
-        model.env("CARROT_BIG_MODEL_STARTUP_FAILED", "1");
-    }
-    model
-        .args(["--boot", "--root"])
-        .arg(&paths.repository)
-        .arg("--devices")
-        .arg(paths.system.join("sys/bus/usb/devices"))
-        .arg("--identity-root")
-        .arg(&paths.system)
-        .current_dir(&paths.repository);
-    if !Server(model.spawn()?).finish_boot(stopped)?.success() && !stopped.load(Ordering::Relaxed) {
-        return Err(Error::Configuration("native model readiness failed".into()));
-    }
+    startup.check_readiness(paths, stopped)?;
     if stopped.load(Ordering::Relaxed) {
         return Ok(());
     }
@@ -277,7 +262,7 @@ fn ready(
     // package check has finished. Cancelled when the manager exits.
     let _backup_removal =
         overlay::defer_pruned_backup_removal(paths.data.join("safe_staging"), Arc::clone(stopped));
-    let mut manager = manager_command(paths, &package_digest, startup_failed)?;
+    let mut manager = manager_command(paths, &package_digest, startup)?;
     let capture = capture::Capture::start(
         &mut manager,
         &paths.temporary.join("carrot_startup_failure.log"),
@@ -297,7 +282,7 @@ fn ready(
 fn manager_command(
     paths: &Paths,
     package_digest: &str,
-    startup_failed: bool,
+    startup: model::Startup,
 ) -> Result<Command, Error> {
     let mut manager = if paths.system.join("AGNOS").is_file() {
         let mut command = Command::new("taskset");
@@ -311,13 +296,10 @@ fn manager_command(
     Manifest::bind_descendant(&mut manager, &paths.repository, package_digest)?;
     manager
         .env("CARROT_STARTUP_RECOVERY", "1")
-        .env_remove("CARROT_BIG_MODEL_STARTUP_FAILED")
         .arg("--root")
         .arg(&paths.repository)
         .current_dir(&paths.repository);
-    if startup_failed {
-        manager.env("CARROT_BIG_MODEL_STARTUP_FAILED", "1");
-    }
+    startup.configure_manager(&mut manager);
     Ok(manager)
 }
 
@@ -815,7 +797,7 @@ mod tests {
         let binary = paths.binary("openpilot-manager");
 
         // Non-AGNOS: invoke openpilot-manager directly, still enabling CARROT_STARTUP_RECOVERY=1.
-        let non_agnos = manager_command(&paths, &digest, false).unwrap();
+        let non_agnos = manager_command(&paths, &digest, model::Startup::Foreground).unwrap();
         assert_eq!(non_agnos.get_program(), binary.as_os_str());
         assert_eq!(
             non_agnos.get_args().collect::<Vec<_>>(),
@@ -842,7 +824,7 @@ mod tests {
 
         // AGNOS: pin manager to little CPUs 0-3 via taskset and keep CARROT_STARTUP_RECOVERY=1.
         fs::write(system.join("AGNOS"), "").unwrap();
-        let agnos = manager_command(&paths, &digest, true).unwrap();
+        let agnos = manager_command(&paths, &digest, model::Startup::Failed).unwrap();
         assert_eq!(agnos.get_program(), OsStr::new("taskset"));
         assert_eq!(
             agnos.get_args().collect::<Vec<_>>(),

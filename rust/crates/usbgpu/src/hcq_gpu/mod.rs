@@ -39,14 +39,12 @@ impl<B: HcqBus> HcqGpu<B> {
         let gpu = Gpu::new(
             asic,
             Options {
-                double_buffer_weights: true,
-                bulk_compute: true,
                 compute_ring_bytes: Some(1 << 20),
                 wait: crate::gpu::WaitPolicy {
                     timeout: WAIT_TIMEOUT,
                     ..crate::gpu::WaitPolicy::default()
                 },
-                ..Options::default()
+                ..Options::camera_uploads()
             },
         )?;
         if gpu.properties.target != [12, 0, 0] {
@@ -71,10 +69,6 @@ impl<B: HcqBus> HcqGpu<B> {
         }
         let buffer = self.owned(output)?;
         let warp = crate::warp::Warp::load(descriptor, &mut self.gpu, buffer)?;
-        self.gpu.enable_stream(
-            warp.input("frames")?,
-            std::path::Path::new(crate::gpu::CHECK_MARKER),
-        )?;
         self.warp = Some(warp);
         Ok(())
     }
@@ -85,7 +79,7 @@ impl<B: HcqBus> HcqGpu<B> {
             return Err(Error::Contract("HCQ prepared image binding mismatch"));
         }
         let buffer = self.owned(output)?;
-        self.gpu.upload_prepared_image(buffer, images)?;
+        self.gpu.upload_buffered(buffer, images)?;
         self.gpu.synchronize()
     }
     pub fn warp(&mut self, frames: &[u8], transforms: &[u8]) -> Result<(), Error> {

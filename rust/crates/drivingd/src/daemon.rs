@@ -904,6 +904,7 @@ pub fn run(
                     Ok(Some(model)) => {
                         runtime.enable_usb(model);
                         usb_first_publication = true;
+                        cold_usb_frame = true;
                         params.put_bool("UsbGpuStartupFailed", false)?;
                         params.put_bool("UsbGpuActive", true)?;
                         params.put_bool("UsbGpuLoading", true)?;
