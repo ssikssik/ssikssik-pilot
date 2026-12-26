@@ -182,6 +182,10 @@ notice for physical validation limits of each installation path.
 
 Open **Tools → Device → SMS messages** to view messages stored on the modem and SIM, newest first. The inbox is available with the ignition on, including while the vehicle is moving. Choose **Refresh** to check for new messages. Viewing the inbox may mark messages as read. Drivers should park safely before reading messages.
 
+**LTE usage this month** adds bytes received and sent through the device modem. Counting continues with the web page closed and excludes Wi-Fi and USB traffic. The display updates about every five seconds. The total resets at midnight Korea Standard Time on the first day of each month. One GB equals one billion bytes.
+
+Usage before the displayed start date is excluded. Abrupt power loss or a modem reconnect can leave some traffic uncounted. The total can differ from carrier billing and stays with the device if you change SIMs.
+
 With the ignition on, the inbox is read-only. Turn the ignition off to compose or reply, check the SIM phone number or edit forwarding settings. Turning the ignition on while editing clears unsaved input and returns you to the inbox.
 
 Choose **New message** or **Reply** and confirm the number and text. Each send is one SMS of up to 70 UTF-16 code units. Carrier charges may apply. Network acceptance does not confirm delivery. The app does not retry an uncertain send automatically.

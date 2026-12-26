@@ -7,6 +7,18 @@ function el(tag, text, className) {
   return node;
 }
 
+// Decimal network units. Only device counters are used, never message contents.
+export function formatLteBytes(bytes) {
+  if (!Number.isSafeInteger(bytes) || bytes < 0) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let i = 0;
+  while (bytes >= 999.995 && i < units.length - 1) {
+    bytes /= 1000;
+    i++;
+  }
+  return bytes.toLocaleString(undefined, { maximumFractionDigits: 2 }) + " " + units[i];
+}
+
 export function openInbox() {
   if (document.querySelector(".sms-inbox")) return;
   if (window.top !== window.self) {
@@ -21,6 +33,24 @@ export function openInbox() {
   const header = el("header");
   const close = el("button", getUIText("tools_preview_close", "Close"), "btn");
   header.append(title, close);
+  const usage = el("aside", "", "sms-usage");
+  const total = el("strong"), breakdown = el("div"), period = el("small");
+  usage.append(el("span", t("usage")), total, breakdown, period);
+  usage.hidden = true;
+  function showUsage(data) {
+    if (!data || !Number.isSafeInteger(data.rxBytes) || data.rxBytes < 0 ||
+        !Number.isSafeInteger(data.txBytes) || data.txBytes < 0 || !/^\d{4}-\d{2}-\d{2}$/.test(data.since)) {
+      total.textContent = "—";
+      breakdown.textContent = "";
+      period.textContent = t("usage_wait");
+      return;
+    }
+    total.textContent = formatLteBytes(data.rxBytes + data.txBytes);
+    breakdown.textContent = t("usage_parts").replace("{rx}", formatLteBytes(data.rxBytes)).replace("{tx}", formatLteBytes(data.txBytes));
+    const [, month, day] = data.since.split("-");
+    const since = t("usage_since").replace("{month}", Number(month)).replace("{day}", Number(day)).replace("{date}", data.since);
+    period.textContent = since + (data.saveFailed ? " · " + t("usage_unsaved") : data.active ? "" : " · " + t("usage_offline"));
+  }
   const nav = el("nav");
   const inbox = el("button", t("refresh"), "btn");
   const compose = el("button", t("compose"), "btn");
@@ -57,7 +87,7 @@ export function openInbox() {
   cancel.type = "button";
   form.append(counter, el("small", t("cost")), cancel, submit);
   form.hidden = true;
-  dialog.append(header, nav, readOnlyNote, status, list, form, el("small", t("notice")));
+  dialog.append(header, usage, nav, readOnlyNote, status, list, form, el("small", t("notice")));
   const controller = new AbortController();
   const { signal } = controller;
   let timer, expiry, hideNumber, fetching = false, sending = false;
@@ -102,6 +132,7 @@ export function openInbox() {
   }
   function setAccess(result) {
     const writable = result?.readOnly === false;
+    showUsage(result?.lteUsage);
     readOnlyNote.hidden = result?.readOnly !== true;
     if (canWrite !== writable) {
       canWrite = writable;
@@ -115,6 +146,7 @@ export function openInbox() {
       compose.hidden = relay.hidden = sim.hidden = !canWrite;
       for (const reply of list.querySelectorAll("button")) reply.hidden = !canWrite;
     }
+    usage.hidden = !result || !form.hidden || !!closeRule;
     if (canWrite && !sending) showRule(result.forward);
   }
   async function syncAccess() {
@@ -213,7 +245,7 @@ export function openInbox() {
       to.value = from.value = "";
       settings.remove();
       closeRule = undefined;
-      inbox.hidden = compose.hidden = relay.hidden = sim.hidden = list.hidden = false;
+      usage.hidden = inbox.hidden = compose.hidden = relay.hidden = sim.hidden = list.hidden = false;
       status.textContent = "";
     }
     closeRule = leave;
@@ -250,7 +282,7 @@ export function openInbox() {
     disable.onclick = () => apply(true);
     back.onclick = leave;
     settings.oninput = resetExpiry;
-    inbox.hidden = compose.hidden = relay.hidden = sim.hidden = list.hidden = true;
+    usage.hidden = inbox.hidden = compose.hidden = relay.hidden = sim.hidden = list.hidden = true;
     status.textContent = "";
     clearSim();
     nav.append(settings);
@@ -263,7 +295,7 @@ export function openInbox() {
     clearSim();
     form.hidden = false;
     dialog.scrollTop = 0;
-    list.hidden = nav.hidden = true;
+    usage.hidden = list.hidden = nav.hidden = true;
     number.value = recipient;
     body.value = "";
     counter.textContent = "0 / 70";
@@ -274,7 +306,7 @@ export function openInbox() {
   function returnToList() {
     number.value = body.value = "";
     form.hidden = true;
-    nav.hidden = list.hidden = false;
+    usage.hidden = nav.hidden = list.hidden = false;
     status.textContent = "";
   }
   async function load() {

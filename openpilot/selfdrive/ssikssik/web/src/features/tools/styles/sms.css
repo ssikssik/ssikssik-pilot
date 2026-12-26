@@ -51,3 +51,20 @@
 .sms-inbox nav form { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .sms-inbox nav form .btn { padding: 8px; white-space: normal; height: auto; }
 .sms-inbox nav form button:last-child { grid-column: 1 / -1; color: var(--md-error); }
+
+.sms-inbox .sms-usage:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 10px;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  background: var(--md-surface-cont-h);
+  border-radius: 16px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.sms-inbox .sms-usage span { font-weight: 600; }
+.sms-inbox .sms-usage strong { color: var(--md-primary); font-size: 21px; }
+.sms-inbox .sms-usage div { grid-column: 1 / -1; font-size: 14px; }
+.sms-inbox .sms-usage div:empty { display: none; }

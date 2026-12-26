@@ -11,8 +11,9 @@ import time
 
 from aiohttp import web
 
-from openpilot.selfdrive.ssikssik.server.services import sms_forward
+from openpilot.selfdrive.ssikssik.server.services import lte_usage, sms_forward
 
+USAGE = web.AppKey("lte_usage", lte_usage.Meter)
 PARAMS = Path("/data/params/d")
 LOCK = Path("/dev/shm/modem.lock")
 PORT = Path("/dev/modem_at0")
@@ -282,9 +283,10 @@ async def handle(request):
     state = drive_state()
     if state is None:
       return reply(409)
-    if state == "onroad":
-      return reply(200, readOnly=True)
-    return reply(200, readOnly=False, forward=sms_forward.info())
+    result = {"readOnly": state == "onroad", "lteUsage": request.app[USAGE].summary}
+    if state == "offroad":
+      result["forward"] = sms_forward.info()
+    return reply(200, **result)
 
   inbox = request.path == "/api/sms/inbox"
   allowed = state_known if inbox else parked
@@ -347,7 +349,30 @@ async def forward_context(app):
     await asyncio.gather(task, return_exceptions=True)
 
 
+async def usage_context(app):
+  meter = app[USAGE]
+  stop = asyncio.Event()
+
+  async def worker():
+    while not stop.is_set():
+      await asyncio.to_thread(meter.poll)
+      try:
+        await asyncio.wait_for(stop.wait(), lte_usage.SAMPLE_SECONDS)
+      except TimeoutError:
+        pass
+    await asyncio.to_thread(meter.poll, flush=True)
+
+  task = asyncio.create_task(worker())
+  try:
+    yield
+  finally:
+    stop.set()
+    await task
+
+
 def register(app):
+  app[USAGE] = lte_usage.Meter(lte_usage.STATE)
+  app.cleanup_ctx.append(usage_context)
   app.cleanup_ctx.append(forward_context)
   app.router.add_post("/api/sms/number", handle)
   app.router.add_post("/api/sms/forward", handle)

@@ -14,6 +14,13 @@ sms = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sms)
 
 
+@pytest.fixture(autouse=True)
+def fake_usage_paths(monkeypatch, tmp_path):
+  monkeypatch.setattr(sms.lte_usage, "STATE", tmp_path / "lte_usage.json")
+  monkeypatch.setattr(sms.lte_usage, "NETWORK", tmp_path / "net")
+  monkeypatch.setattr(sms.lte_usage, "BOOT_ID", tmp_path / "boot")
+
+
 def test_snapshot_restores_storage_on_failure(monkeypatch):
   monkeypatch.setattr(sms, "parked", lambda: True)
   commands = []
@@ -207,7 +214,7 @@ def test_forward_api(monkeypatch, tmp_path):
       assert response.status == 200
       info = await response.json()
       assert info["forward"]["ending"] == "5678" and "number" not in info["forward"]
-      assert (await (await client.post("/api/sms/status", headers=headers)).json()) == {"readOnly": False, **info}
+      assert (await (await client.post("/api/sms/status", headers=headers)).json()) == {"readOnly": False, "lteUsage": None, **info}
       assert (await client.post(url, json={"number": "", "sender": ""}, headers=headers)).status == 200
       assert sms.sms_forward.info() == {}
   asyncio.run(run())
@@ -245,7 +252,7 @@ def test_onroad_inbox_and_parked_controls(tmp_path, monkeypatch):
       headers = {"Origin": str(client.make_url("/").origin()), "X-Ssikssik-SMS": "1"}
       for action in ("send", "forward", "number"):
         assert (await client.post("/api/sms/" + action, headers=headers)).status == 409
-      for action, expected in (("status", {"readOnly": True}), ("inbox", {"pdus": [pdu]})):
+      for action, expected in (("status", {"readOnly": True, "lteUsage": None}), ("inbox", {"pdus": [pdu]})):
         url = "/api/sms/" + action
         assert (await client.post(url)).status == 403
         assert (await client.post(url, headers={**headers, "Sec-Fetch-Site": "cross-site"})).status == 403
@@ -359,3 +366,44 @@ def test_queued_arrival_and_shared_lock(tmp_path, monkeypatch):
   finally:
     os.close(master)
     os.close(slave)
+
+
+def test_usage_without_browser_and_with_ignition_on(tmp_path, monkeypatch):
+  monkeypatch.setattr(sms, "PARAMS", tmp_path)
+  monkeypatch.setattr(sms.sms_forward, "STATE", tmp_path / "sms_forward.json")
+  monkeypatch.setattr(sms.lte_usage, "SAMPLE_SECONDS", 0.02)
+  (tmp_path / "IsOnroad").write_text("1")
+  (tmp_path / "IsOffroad").write_text("0")
+  sms.lte_usage.BOOT_ID.write_text("not-public")
+  link = sms.lte_usage.NETWORK / "ppp0"
+  (link / "statistics").mkdir(parents=True)
+  (link / "ifindex").write_text("6")
+  (link / "statistics/rx_bytes").write_text("10")
+  (link / "statistics/tx_bytes").write_text("20")
+
+  async def run():
+    app = web.Application()
+    sms.register(app)
+    async with TestClient(TestServer(app)) as client:
+      # No SMS request or automatic forwarding is needed to collect traffic.
+      async with asyncio.timeout(3):
+        while app[sms.USAGE].summary is None:
+          await asyncio.sleep(0.01)
+        (link / "statistics/rx_bytes").write_text("123")
+        while app[sms.USAGE].summary["rxBytes"] != 113:
+          await asyncio.sleep(0.01)
+      headers = {"Origin": str(client.make_url("/").origin()), "X-Ssikssik-SMS": "1"}
+      response = await client.post("/api/sms/status", headers=headers)
+      result = await response.json()
+      assert response.headers["Cache-Control"] == "no-store"
+      assert result["readOnly"] and "forward" not in result
+      assert set(result["lteUsage"]) == {"since", "rxBytes", "txBytes", "active", "saveFailed"}
+      assert result["lteUsage"]["rxBytes"] == 113 and result["lteUsage"]["txBytes"] == 0
+      assert "not-public" not in str(result)
+      (tmp_path / "IsOnroad").write_text("0")
+      (tmp_path / "IsOffroad").write_text("1")
+      parked = await (await client.post("/api/sms/status", headers=headers)).json()
+      assert not parked["readOnly"] and parked["lteUsage"] == result["lteUsage"]
+    assert sms.lte_usage._read(sms.lte_usage.STATE)["rx"] == 113
+
+  asyncio.run(run())
