@@ -438,7 +438,7 @@ Jetson HUD에는 `jetSON` 아래에 Jetson 내부 센서의 최고 온도가 표
 | C4 정차 타이머 | `ShowStopTimer` | 주차 브레이크·오토홀드로 멈춘 시간. 끄면 타이머와 그 자리의 주차·홀드 안내를 숨기고 다른 경고는 그대로 표시. 기본값 켜짐, 바로 적용 |
 | 정보 표시 | `ShowTpms`, `ShowDateTime`, `ShowDeviceState`, `ShowRadarInfo`, `ParallaxHorn`, `ShowPathEnd`, `SsikssikTireTrajectory` | 차량·기기 정보, 웹 목표 차간거리 표시와 타이어 궤적 |
 | 밝기·주행화면 | `ShowCustomBrightness`, `ScreenOn`, `ShowModelView` | 밝기, 화면 켜기·끄기, 카메라와 주행 경로 표시 |
-| 온로드 그래픽 | `CarrotUiRenderer` | 기본값 0은 기존 주행 화면입니다. 1은 모던 화면을 요청하며 시작할 수 없으면 기존 화면으로 돌아갑니다. 재부팅 후 적용됩니다. |
+| 온로드 그래픽 | `CarrotUiRenderer` | 레거시(0)가 기본값입니다. 모던(1)을 선택하면 새 주행 화면을 사용하며 시작할 수 없으면 기존 화면으로 돌아갑니다. 재부팅 후 적용됩니다. |
 | 외부 HUD·기본 | `ClusterHud`, `ClusterHudBrightness`, `ClusterHudOrientation`, `ClusterHudMirror`, `ClusterHudTheme`, `ClusterNaviMapTheme`, `ClusterNaviMapType`, `ClusterNaviMapFps` | TURZX 외부 HUD, 밝기, 화면 회전, 미러링과 지도 테마 |
 | 외부 HUD·화면·카메라 | `ClusterHudEncoder`, `ClusterHudScreenMode`, `ClusterHudPanelLayout`, `ClusterHudCameraViewMode`, `ShowCameraWithCluster` | 인코더와 화면·카메라·좌우 패널 구성 |
 | 외부 HUD·레이더 표시 | `ClusterHudRadarInfo`, `ClusterHudRadarDisplay`, `ClusterHudRadarSourceColor` | 외부 HUD의 레이더 정보와 색상 |
