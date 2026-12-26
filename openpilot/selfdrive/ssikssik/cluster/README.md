@@ -464,8 +464,9 @@ vendor USB initialization does not fail before the renderer is launched.
 Manager autostart and `cluster_run` use normal `SCHED_OTHER` scheduling, so
 realtime sensor and control work takes precedence. Inherited realtime policy
 is dropped before starting display workers; failure to drop it stops startup.
-Onroad, HUD workers use core4 at nice19. The main UI retains its separate
-device-specific placement (C4 core6; C3/C3X cores0..3,6,7). Offroad,
+Onroad, HUD workers and the encoder use core 7 at nice 19. The driving
+model retains its real-time priority. The main UI keeps its separate
+device-specific placement. Offroad,
 all workers return to cores0..3, including always-on debug output. A missing
 or offlining target core falls back to little cores and is retried. Old CPU
 selection, FPS and realtime-priority settings/environment overrides are ignored.

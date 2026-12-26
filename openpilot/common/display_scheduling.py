@@ -5,6 +5,8 @@ import time
 from pathlib import Path
 
 LITTLE_CORES = {0, 1, 2, 3}
+# The external HUD shares the model core at SCHED_OTHER / nice 19.
+CLUSTER_ONROAD_CORE = 7
 DISPLAY_NICE = 19
 ACTIVE_CHECK_INTERVAL_S = 0.5
 STEADY_CHECK_INTERVAL_S = 2.0

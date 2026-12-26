@@ -72,7 +72,7 @@ from cluster_usb_pipeline import AsyncJpegUsbPipeline
 failed = FAILED
 for name, attrs in {
   'openpilot.common.realtime': {'drop_realtime': lambda: None},
-  'openpilot.common.display_scheduling': {'DisplayScheduler': lambda *a, **k: Mock()},
+  'openpilot.common.display_scheduling': {'CLUSTER_ONROAD_CORE': 7, 'DisplayScheduler': lambda *a, **k: Mock()},
   'cluster_graphics_cleanup': {'ensure_clean_autorun_process': lambda: None},
   'cluster_usb_display': {'find_supported_usb_product': lambda _: 0x0092, 'product_id_for_hud_mode': lambda mode: 0x0092 if mode else None, 'product_label': lambda _: 'USB'},
 }.items():
