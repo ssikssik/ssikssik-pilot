@@ -180,9 +180,10 @@ def gpu_transport_failure(detail: str) -> bool:
   return re.search(
     r'^(?:RuntimeError: )?(?:libusb_(?:control_transfer|bulk_transfer|interrupt_transfer|open|claim_interface)|' +
     r'bulk (?:OUT|IN) 0x[0-9a-f]+ failed): ' +
-    r'(?:No such device \(it may have been disconnected\)|Input/Output Error|Operation timed out|' +
+    r'(?:No such device \(it may have been disconnected\)|Access denied \(insufficient permissions\)|' +
+    r'Input/Output Error|Operation timed out|' +
     r'Pipe error|Resource busy|System call interrupted(?: \(perhaps due to signal\))?)\Z',
-    detail.rstrip(), re.MULTILINE | re.IGNORECASE) is not None
+    device_open_failure_detail(detail), re.MULTILINE | re.IGNORECASE) is not None
 
 
 def gpu_usb_link_failure(detail: str, manifest: dict) -> bool:

@@ -43,8 +43,13 @@ def test_usbgpu_status_distinguishes_link_and_runtime_states(tmp_path):
 
 
 def test_usbgpu_status_checks_firmware(tmp_path):
-  make_device(tmp_path, product="custom old-CLEAN")
-  assert usbgpu.usbgpu_status(True, False, False, False, tmp_path) == "firmware mismatch"
+  device = make_device(tmp_path, product="custom old-CLEAN")
+  for bad in ("custom old-CLEAN", "custom 89c80711-DIRTY", "USB 3.2 PCIe TinyEnclosure", ""):
+    (device / "product").write_text(bad)
+    assert usbgpu.usbgpu_status(True, False, False, False, tmp_path) == "firmware mismatch"
+  for good in ("custom ed4e39b7-CLEAN", "custom 8516b768-CLEAN", "custom 89c80711-CLEAN"):
+    (device / "product").write_text(good)
+    assert usbgpu.usbgpu_status(True, False, False, False, tmp_path) == "ready"
 
 
 def test_usbgpu_badge_state_prioritizes_failures_and_loading():

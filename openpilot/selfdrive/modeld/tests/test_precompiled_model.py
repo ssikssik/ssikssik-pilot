@@ -216,13 +216,29 @@ def test_no_target_wrapper_is_classified_by_its_cause(tmp_path, cause, rejected)
 
 @pytest.mark.parametrize('phase', ['load', 'boot_validation', 'inference'])
 @pytest.mark.parametrize('operation', ['libusb_control_transfer', 'libusb_bulk_transfer', 'libusb_open'])
-@pytest.mark.parametrize('reason', ['No such device (it may have been disconnected)', 'Input/Output Error', 'Operation timed out'])
+@pytest.mark.parametrize('reason', [
+  'No such device (it may have been disconnected)',
+  'Access denied (insufficient permissions)',
+  'Input/Output Error',
+  'Operation timed out',
+])
 def test_transport_failure_never_blacklists_model(tmp_path, phase, operation, reason):
   (tmp_path / 'installed.json').write_text(json.dumps({'pickle': {'sha256': 'a' * 64}}))
   error = RuntimeError(f'Traceback (most recent call last):\n  worker operation\nRuntimeError: {operation}: {reason}\n')
   assert not pm.record_failure(tmp_path / 'model.pkl', error, phase)
   assert not (tmp_path / 'rejected').exists()
   assert json.loads((tmp_path / 'last_failure.json').read_text())['error'] == str(error)
+
+
+def test_previous_usb_access_denied_lifts_quarantine_on_next_boot(tmp_path, monkeypatch):
+  from openpilot.selfdrive.modeld import egpu_worker_progress
+  monkeypatch.setattr(egpu_worker_progress, 'boot_identity', lambda: 'this-boot')
+  error = 'eGPU worker startup: verify_model\neGPU worker startup: open_gpu\nlibusb_open: Access denied (insufficient permissions)\n'
+  (tmp_path / 'last_failure.json').write_text(json.dumps({
+    'rejected': True, 'pickle_sha256': 'a' * 64, 'phase': 'boot_validation',
+    'boot_id': 'previous-boot', 'error': error,
+  }))
+  assert pm.retry_usb_rejection(tmp_path, 'a' * 64)
 
 
 @pytest.mark.parametrize('error', ['OSError: Input/Output Error reading model.pkl',
