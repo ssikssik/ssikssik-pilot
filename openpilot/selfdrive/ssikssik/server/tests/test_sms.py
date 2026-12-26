@@ -112,3 +112,100 @@ def test_http(monkeypatch, tmp_path):
       assert (await client.post("/api/sms/status", headers=headers)).status == 409
 
   asyncio.run(run())
+
+
+def notice(text, part=0, seq="10"):
+  data = (bytes([5, 0, 3, 7, 2, part]) if part else b"") + text.encode("utf-16-be")
+  return f"00{'40' if part else '00'}038111F400086221623020{seq}63{len(data):02X}{data.hex().upper()}"
+
+
+def test_forward_filter():
+  forward = sms.sms_forward
+  text = "데이터 1.5GB 사용, 잔여 80%"
+  assert forward.alert(text)
+  assert forward.alert("기본제공 데이터를 모두 사용하셨습니다.")
+  pair = [notice("데이터 90%", 1), notice(" 사용", 2)]
+  assert len(list(forward.messages(pair + [p.replace("622162", "622172") for p in pair], "114"))) == 2
+  assert forward.alert("기본 제공 데이터를 모두 소진하였습니다.")
+  for word in ["인 증 번 호", "본인확인", "OTP", "결-제", "납부", "승인", "청구", "비밀번호", "광고"]:
+    assert not forward.alert(text + word)
+  assert not forward.alert("데이터 요금제 1GB")
+  assert not forward.alert("이번 달 사용량 2GB")
+  assert not list(forward.messages([notice(text)], "112"))
+  assert not list(forward.messages([notice(text, 1)], "114"))
+  assert not list(forward.messages([notice(text+"인", 1), notice("증번호", 2)], "114"))
+  assert not list(forward.messages(["", "00", "XX", notice(text).replace("0008", "0004")], "114"))
+
+
+def test_forward_new_only_restore_and_ambiguity(tmp_path, monkeypatch):
+  forward = sms.sms_forward
+  monkeypatch.setattr(forward, "STATE", tmp_path / "sms_forward.json")
+  old = notice("데이터 50% 사용")
+  inbox = [old]
+  sent = []
+
+  def operate(pdu, reserve=None):
+    if pdu is None:
+      return {"pdus": inbox}
+    reserve()
+    assert forward.read()["result"] == "unknown"
+    sent.append(pdu)
+
+  def parked():
+    return True
+
+  assert not forward.poll(operate, parked)
+  forward.configure("114", "01012345678", operate, parked)
+  assert forward.STATE.stat().st_mode & 0o777 == 0o600
+  assert not forward.poll(operate, parked)
+  one, two = notice("데이터 90%", 1), notice(" 사용", 2)
+  inbox.extend([two, two])
+  assert not forward.poll(operate, parked)
+  inbox.append(one)
+  assert not forward.poll(operate, lambda: False)
+  assert forward.poll(operate, parked)
+  assert forward.read()["index"] == 1
+  assert forward.poll(operate, parked)
+  assert sent == ["0041000B811010325476F80008" + v[30:] for v in (one, two)]
+  assert not forward.poll(operate, parked)
+  assert forward.info() == {"ending": "5678", "sender": "114", "result": "sent"}
+  assert one not in forward.STATE.read_text()
+  inbox.append(notice("데이터 전부 소진"))
+
+  def uncertain(pdu, reserve=None):
+    result = operate(pdu, reserve)
+    if pdu is not None:
+      raise sms.Unconfirmed
+    return result
+
+  with pytest.raises(sms.Unconfirmed):
+    forward.poll(uncertain, parked)
+  assert not forward.poll(operate, parked)
+  assert sent[-1] == sms.encode("01012345678", "데이터 전부 소진")
+  forward.configure("", "", operate, parked)
+  assert not forward.STATE.exists()
+
+
+def test_forward_api(monkeypatch, tmp_path):
+  monkeypatch.setattr(sms.sms_forward, "STATE", tmp_path / "sms_forward.json")
+  monkeypatch.setattr(sms, "parked", lambda: True)
+  monkeypatch.setattr(sms, "operate", lambda pdu: {"pdus": []})
+
+  async def run():
+    app = web.Application()
+    sms.register(app)
+    async with TestClient(TestServer(app)) as client:
+      url = "/api/sms/forward"
+      headers = {"Origin": str(client.make_url("/").origin()), "X-Ssikssik-SMS": "1"}
+      data = {"sender": "114", "number": "01012345678"}
+      assert (await client.post(url, json=data)).status == 403
+      for bad in [{"number": "114"}, {"sender": "01012345678"}, {"number": ""}, {"text": "unwanted"}]:
+        assert (await client.post(url, json={**data, **bad}, headers=headers)).status == 400
+      response = await client.post(url, json=data, headers=headers)
+      assert response.status == 200
+      info = await response.json()
+      assert info["forward"]["ending"] == "5678" and "number" not in info["forward"]
+      assert (await (await client.post("/api/sms/status", headers=headers)).json()) == info
+      assert (await client.post(url, json={"number": "", "sender": ""}, headers=headers)).status == 200
+      assert sms.sms_forward.info() == {}
+  asyncio.run(run())
