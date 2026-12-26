@@ -154,8 +154,8 @@ def configure(sender, number, operate, parked):
     return {"forward": info()}
 
 
-def poll(operate, parked):
-  if not STATE.exists() or not parked():
+def poll(operate, allowed):
+  if not STATE.exists() or not allowed():
     return False
   with locked():
     state = read()

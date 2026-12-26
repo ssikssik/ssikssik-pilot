@@ -209,3 +209,99 @@ def test_forward_api(monkeypatch, tmp_path):
       assert (await client.post(url, json={"number": "", "sender": ""}, headers=headers)).status == 200
       assert sms.sms_forward.info() == {}
   asyncio.run(run())
+
+
+def test_sim_number_only_reads_cnum():
+  assert sms.subscriber(['+CNUM: "Line,1","+821012345678",145,,4']) == "+821012345678"
+  assert sms.subscriber(['+CNUM: ,"821012345678",145']) == "+821012345678"
+  assert sms.subscriber(['+CNUM: "","01012345678",129']) == "01012345678"
+  assert sms.subscriber(["OK", '+CNUM: "","",129', '+CNUM: "","0000000",129', '+CNUM: "","123X",145', '+CMTI: "SM",1']) == ""
+
+
+def test_onroad_rule_and_parked_api(tmp_path, monkeypatch):
+  monkeypatch.setattr(sms, "PARAMS", tmp_path)
+  monkeypatch.setattr(sms.sms_forward, "STATE", tmp_path / "sms_forward.json")
+  assert not sms.relay_allowed()
+  (tmp_path / "IsOffroad").write_text("0")
+  (tmp_path / "IsOnroad").write_text("1")
+  assert sms.relay_allowed() and not sms.parked()
+  monkeypatch.setattr(sms, "sim_number", lambda: {"number": "+821012345678"})
+
+  async def run():
+    app = web.Application()
+    sms.register(app)
+    async with TestClient(TestServer(app)) as client:
+      headers = {"Origin": str(client.make_url("/").origin()), "X-Ssikssik-SMS": "1"}
+      for action in ("status", "inbox", "send", "forward", "number"):
+        assert (await client.post("/api/sms/" + action, headers=headers)).status == 409
+      (tmp_path / "IsOffroad").write_text("1")
+      assert not sms.relay_allowed()
+      (tmp_path / "IsOnroad").write_text("0")
+      assert sms.relay_allowed() and sms.parked()
+      assert (await client.post("/api/sms/number")).status == 403
+      res = await client.post("/api/sms/number", headers=headers)
+      assert res.headers["Cache-Control"] == "no-store"
+      assert await res.json() == {"number": "+821012345678"}
+  asyncio.run(run())
+
+
+def test_watcher_detects_receive_store_and_busy_retry(tmp_path, monkeypatch):
+  monkeypatch.setattr(sms, "PARAMS", tmp_path)
+  (tmp_path / "IsOffroad").write_text("0")
+  (tmp_path / "IsOnroad").write_text("1")
+  forward = sms.sms_forward
+  monkeypatch.setattr(forward, "STATE", tmp_path / "sms_forward.json")
+  watcher = sms.RelayWatcher()
+  assert watcher.tick() == 1  # no port access without a rule
+  forward.configure("114", "01012345678", lambda _: {"pdus": []}, lambda: True)
+  inbox, sent = [], []
+
+  def operate(pdu, reserve=None, *, allowed):
+    assert allowed()
+    if pdu is None:
+      return {"pdus": inbox}
+    reserve()
+    sent.append(pdu)
+
+  monkeypatch.setattr(sms, "operate", operate)
+  monkeypatch.setattr(sms, "indicator", lambda: ('+CPMS: "SM",0,20,"ME",0,255,"ME",0,255', False))
+  assert watcher.tick() == 1
+  with patch.object(sms, "operate", side_effect=AssertionError):
+    assert watcher.tick() == 1
+  inbox.append(notice("데이터 90% 사용"))
+  monkeypatch.setattr(sms, "indicator", lambda: ('+CPMS: "SM",0,20,"ME",0,255,"ME",1,255', False))
+  with patch.object(sms, "operate", side_effect=BlockingIOError), pytest.raises(BlockingIOError):
+    watcher.tick()
+  assert watcher.tick() == 5
+  assert sent == [sms.encode("01012345678", "데이터 90% 사용")]
+  assert watcher.tick() == 1
+  assert watcher.tick() == 1
+  with patch.object(sms, "indicator", return_value=(watcher.previous, True)), patch.object(sms, "operate", wraps=operate) as calls:
+    assert watcher.tick() == 1 and calls.call_count == 1
+  watcher.rescan = 0
+  with patch.object(sms, "operate", wraps=operate) as calls:
+    assert watcher.tick() == 1 and calls.call_count == 1
+  assert len(sent) == 1
+
+
+def test_queued_arrival_and_shared_lock(tmp_path, monkeypatch):
+  import fcntl
+  master, slave = os.openpty()
+  try:
+    tty.setraw(slave)
+    lock = tmp_path / "modem.lock"
+    lock.touch()
+    monkeypatch.setattr(sms, "LOCK", lock)
+    monkeypatch.setattr(sms, "PORT", os.ttyname(slave))
+    monkeypatch.setattr(sms, "relay_allowed", lambda: True)
+    count = '+CPMS: "SM",0,20,"ME",1,255,"ME",1,255'
+    os.write(master, b'\r\n+CMTI: "ME",1\r\n')
+    with lock.open("rb") as owner:
+      fcntl.flock(owner, fcntl.LOCK_EX)
+      with pytest.raises(BlockingIOError):
+        sms.indicator()
+    with patch.object(sms, "command", return_value=[count]):
+      assert sms.indicator() == (count, True)
+  finally:
+    os.close(master)
+    os.close(slave)
