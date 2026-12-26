@@ -778,6 +778,19 @@ fn sharp_right_points_down_and_right_inside_the_top_row() {
 }
 
 #[test]
+fn ten_oclock_notification_points_up_and_left() {
+    let Arrow::Shape(points) = arrow("notification", "slight left") else {
+        panic!()
+    };
+    let ((x, y), (tx, ty)) = (points[2], points[3]);
+    assert!(tx < x && ty < y && ((ty - y) / (tx - x) - 0.58).abs() < 0.05);
+    assert!(points
+        .iter()
+        .all(|(x, y)| x.abs() <= 18.5 && y.abs() <= 19.5));
+    assert_eq!(arrow("roundabout", "slight left"), Arrow::Symbol("O"));
+}
+
+#[test]
 fn caption_and_arrow_follow_the_maneuver() {
     // The translated caption, which the tests' measure would elide if long.
     let asked = std::cell::RefCell::new(Vec::new());

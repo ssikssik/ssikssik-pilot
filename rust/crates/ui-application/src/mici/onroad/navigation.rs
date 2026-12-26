@@ -203,10 +203,11 @@ pub(crate) enum Arrow {
 /// Keep the round joins inside the top row. An unsided fork must not imply a turn.
 pub(crate) fn arrow(kind: &str, modifier: &str) -> Arrow {
     let sharp_right = matches!(kind, "notification" | "turn") && modifier == "sharp right";
+    let ten_oclock = kind == "notification" && modifier == "slight left";
     match kind {
         "roundabout" | "rotary" => return Arrow::Symbol("O"),
         "arrive" => return Arrow::Symbol("END"),
-        "notification" if !sharp_right => return Arrow::Symbol("i"),
+        "notification" if !sharp_right && !ten_oclock => return Arrow::Symbol("i"),
         _ => {}
     }
     let shape: Vec<(i32, i32)> = if modifier == "uturn" {
@@ -220,6 +221,16 @@ pub(crate) fn arrow(kind: &str, modifier: &str) -> Arrow {
             (-14, 0),
             (-9, 6),
             (-4, 0),
+        ]
+    } else if ten_oclock {
+        vec![
+            (8, 14),
+            (8, 5),
+            (6, 1),
+            (-11, -9),
+            (-8, -1),
+            (-11, -9),
+            (-2, -10),
         ]
     } else if sharp_right {
         vec![

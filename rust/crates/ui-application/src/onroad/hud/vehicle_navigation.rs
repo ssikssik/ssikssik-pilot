@@ -118,7 +118,19 @@ impl VehicleHud {
             12 => "4시 방향 우회전",
             _ => "",
         };
-        if !turn.is_empty() {
+        if cs.get_vehicle_navi_turn_info() == -1
+            && cs.get_vehicle_navi_turn_source() == 1
+            && cs.get_vehicle_navi_turn_display_type() == 0x45
+            && (0.0..1000.0).contains(&cs.get_vehicle_navi_turn_notice_distance())
+        {
+            row(
+                &format!(
+                    "10시 방향 좌회전 {:.0} m",
+                    cs.get_vehicle_navi_turn_notice_distance()
+                ),
+                ink,
+            )?;
+        } else if !turn.is_empty() {
             row(
                 &format!("{turn} {:.0} m", cs.get_vehicle_navi_turn_distance()),
                 ink,

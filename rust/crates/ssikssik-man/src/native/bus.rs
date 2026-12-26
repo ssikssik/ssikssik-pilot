@@ -90,6 +90,9 @@ pub fn car(reader: car_state::Reader<'_>) -> Result<CarState, Error> {
         navi_roundabout: reader.get_navi_roundabout(),
         vehicle_navi_turn_info: reader.get_vehicle_navi_turn_info(),
         vehicle_navi_turn_distance: f64::from(reader.get_vehicle_navi_turn_distance()),
+        vehicle_navi_turn_notice_distance: f64::from(
+            reader.get_vehicle_navi_turn_notice_distance(),
+        ),
         vehicle_navi_turn_next_distance: f64::from(reader.get_vehicle_navi_turn_next_distance()),
         vehicle_navi_turn_display_type: reader.get_vehicle_navi_turn_display_type(),
         vehicle_navi_current_lane: reader.get_vehicle_navi_current_lane(),
@@ -295,6 +298,29 @@ mod tests {
     use super::read;
     use openpilot_cereal::log_capnp::event;
     use openpilot_messaging::state::{Options, State};
+
+    #[test]
+    fn projected_notice_distance_is_distinct_from_the_control_distance() {
+        let mut msg = capnp::message::Builder::new_default();
+        let mut cs = msg.init_root::<super::car_state::Builder>();
+        cs.set_vehicle_navi_turn_info(-1);
+        cs.set_vehicle_navi_turn_display_type(0x45);
+        assert_eq!(
+            super::car(cs.reborrow_as_reader())
+                .unwrap()
+                .vehicle_navi_turn_notice_distance,
+            -1.
+        );
+        for meters in [558., 0.] {
+            cs.set_vehicle_navi_turn_notice_distance(meters);
+            let car = super::car(cs.reborrow_as_reader()).unwrap();
+            assert_eq!(car.vehicle_navi_turn_notice_distance, f64::from(meters));
+            assert_eq!(
+                (car.vehicle_navi_turn_info, car.vehicle_navi_turn_distance),
+                (-1, 0.)
+            );
+        }
+    }
 
     fn test_state() -> State {
         State::new(

@@ -11,7 +11,7 @@ pub(in crate::brands::hyundai) struct Turn {
     confirm_after: u64,
     fork_distance_pending: bool,
     turn_distance_unconfirmed: bool,
-    sharp_right: Option<SharpRight>,
+    projected_turn: Option<ProjectedTurn>,
     exit_wait: Option<(u64, u32)>,
     zero_since: Option<(u64, f64)>,
     roundabout_expired: bool,
@@ -20,7 +20,8 @@ pub(in crate::brands::hyundai) struct Turn {
 }
 
 #[derive(Clone, Copy)]
-struct SharpRight {
+struct ProjectedTurn {
+    icon: u8,
     meters: u32,
     changed: u64,
     odometer: f64,
@@ -128,7 +129,7 @@ impl Turn {
         self.carplay_key = None;
         self.fork_distance_pending = false;
         self.turn_distance_unconfirmed = false;
-        self.sharp_right = None;
+        self.projected_turn = None;
         self.exit_wait = None;
         self.zero_since = None;
         self.roundabout_expired = false;
@@ -176,6 +177,7 @@ impl Turn {
             let mut out = out;
             out.set_vehicle_navi_turn_info(-1);
             out.set_vehicle_navi_turn_distance(0.);
+            out.set_vehicle_navi_turn_notice_distance(-1.);
             out.set_vehicle_navi_turn_next_distance(0.);
             out.set_vehicle_navi_turn_display_type(0);
             out.set_vehicle_navi_turn_source(0);
@@ -199,60 +201,74 @@ impl Turn {
         self.update_tbt_from_parser(&inputs.pt, true, link, sign, odom, out)
     }
 
-    // Projected 0x44 is ambiguous. Only a short, decreasing surface-road
-    // countdown may establish it. Repeated frames never refresh the deadline.
-    fn sharp_right_distance(
+    // A fresh LinkClass 0 can accompany an entire EV4 0x45 countdown.
+    // Only its notice is eligible. The 0x44 approach still needs a city road.
+    fn update_projected_turn(
         &mut self,
-        raw: u32,
+        (icon, raw): (u8, u32),
         stamp: u64,
         now: u64,
         odom: f64,
         link: u8,
-    ) -> Option<u32> {
+    ) -> Option<ProjectedTurn> {
         const FINAL_M: u32 = 10;
-        let sample = SharpRight {
+        let left = icon == 0x45;
+        let approach = left || link == 5;
+        let sample = ProjectedTurn {
+            icon,
             meters: raw,
             changed: stamp,
             odometer: odom,
             confirmed: false,
         };
-        if let Some(prev) = self.sharp_right.take() {
+        if let Some(prev) = self.projected_turn.take().filter(|p| p.icon == icon) {
             let travel = odom - prev.odometer;
             let age = now.checked_sub(prev.changed)?;
-            // At the apex the HU can jump from 2 back to 10 m and lose the
-            // road classification. Keep only the original, bounded display anchor.
-            if prev.confirmed
-                && raw.max(prev.meters) <= FINAL_M
-                && age <= 8_000_000_000
-                && (0.0..=35.0).contains(&travel)
-                && (link == 0 || raw >= prev.meters)
-            {
-                self.sharp_right = Some(prev);
-                return Some(prev.meters);
+            let live_hold =
+                prev.confirmed && age <= 8_000_000_000 && (0.0..=35.0).contains(&travel);
+            // A projected left can briefly back up one step (551 -> 556 -> 549).
+            // Keep the original anchor and deadline, just like a final 2 -> 10 m rebound.
+            let final_hold = raw.max(prev.meters) <= FINAL_M && (!approach || raw >= prev.meters);
+            if live_hold && (final_hold || (left && raw > prev.meters && raw <= prev.meters + 5)) {
+                self.projected_turn = Some(prev);
+                return Some(prev);
             }
-            if link == 5
-                && age <= 2_000_000_000
+            if approach
+                && (age <= 2_000_000_000 || (left && live_hold))
                 && (0.0..=f64::from(prev.meters + FINAL_M)).contains(&travel)
             {
                 if raw == prev.meters {
-                    self.sharp_right = Some(prev);
-                    return prev.confirmed.then_some(raw);
+                    self.projected_turn = Some(prev);
+                    return prev.confirmed.then_some(prev);
                 }
+                // Require a full 5 m step to acquire a left notice. Once
+                // confirmed, allow one extra step of distance update jitter.
+                let drop = prev.meters.saturating_sub(raw);
+                let progress = if left {
+                    drop >= 5 && travel >= 5.
+                } else {
+                    travel >= 1.
+                };
+                let tolerance = match (left, prev.confirmed) {
+                    (true, false) => 5.,
+                    (true, true) => 15.,
+                    (false, _) => f64::from(FINAL_M),
+                };
                 if stamp > prev.changed
                     && travel > 0.
-                    && raw < prev.meters
-                    && (f64::from(prev.meters - raw) - travel).abs() <= f64::from(FINAL_M)
-                    && (prev.confirmed || (travel >= 1. && raw > FINAL_M))
+                    && drop > 0
+                    && (f64::from(drop) - travel).abs() <= tolerance
+                    && (prev.confirmed || (progress && raw > FINAL_M))
                 {
-                    self.sharp_right = Some(SharpRight {
+                    self.projected_turn = Some(ProjectedTurn {
                         confirmed: true,
                         ..sample
                     });
-                    return Some(raw);
+                    return self.projected_turn;
                 }
             }
         }
-        self.sharp_right = (link == 5 && raw > FINAL_M).then_some(sample);
+        self.projected_turn = (approach && raw > FINAL_M).then_some(sample);
         None
     }
 
@@ -269,6 +285,7 @@ impl Turn {
     ) -> Result<bool, Error> {
         out.set_vehicle_navi_turn_info(-1);
         out.set_vehicle_navi_turn_distance(0.);
+        out.set_vehicle_navi_turn_notice_distance(-1.);
         out.set_vehicle_navi_turn_next_distance(0.);
         out.set_vehicle_navi_turn_display_type(0);
         out.set_vehicle_navi_turn_source(0);
@@ -306,7 +323,12 @@ impl Turn {
         let raw = get(&v, "TBT_DISTANCE_TURN_POINT")? as u32;
         let scale = get(&v, "TBT_SCALE")? as u8;
         let carplay = get(&v, "TBT_SIDE_STREET")? == 65535.;
-        let key = (carplay && scale == 0 && raw <= 100 && !matches!(icon, 0 | 2 | 3 | 8 | 9))
+        let limit = if allow_stock_roundabout && icon == 0x45 {
+            999
+        } else {
+            100
+        };
+        let key = (carplay && scale == 0 && raw <= limit && !matches!(icon, 0 | 2 | 3 | 8 | 9))
             .then_some((icon, raw));
         let fresh = stamp
             .checked_sub(self.stamp)
@@ -365,22 +387,30 @@ impl Turn {
             self.last_roundabout_sign = now;
         }
         if !fresh {
-            self.sharp_right = None;
+            self.projected_turn = None;
         }
         if allow_stock_roundabout
-            && key == Some((0x44, raw))
+            && matches!(key, Some((0x44 | 0x45, _)))
             && !pending
             && matches!(road, Some(0 | 5))
             && sign == Some(false)
             && (self.last_roundabout_sign == 0
                 || now.saturating_sub(self.last_roundabout_sign) > 2_000_000_000)
         {
-            if let Some(meters) = self.sharp_right_distance(raw, stamp, now, odom, link) {
-                turn = Some(12); // Guidance and approach speed only. Never an ATC direction.
-                dist = Some(meters);
+            if let Some(anchor) = self.update_projected_turn((icon, raw), stamp, now, odom, link) {
+                if icon == 0x45 {
+                    // Limit interpolation to one CarPlay step. Leave every control
+                    // input, including the narrow-road turn guard, inactive.
+                    let moved = (odom - anchor.odometer).clamp(0., 5.);
+                    let remaining = (f64::from(anchor.meters) - moved).max(0.);
+                    out.set_vehicle_navi_turn_notice_distance(remaining as f32);
+                } else {
+                    turn = Some(12); // Guidance and approach speed only.
+                    dist = Some(anchor.meters);
+                }
             }
         } else {
-            self.sharp_right = None;
+            self.projected_turn = None;
         }
         let decoded = dist.zip(turn);
         if pending || decoded.is_none() {
@@ -1004,11 +1034,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn carplay_sharp_right_requires_progress_and_never_owns_the_next_turn() {
+    // Turn code, control distance, unconfirmed flag, separate display distance.
+    type TurnSample = (i8, f32, bool, f32);
+
+    fn turn_steps() -> impl FnMut(u64, u8, u16, Option<u8>, Option<bool>, f64) -> TurnSample {
         let mut inputs = ev4_inputs();
         let mut turn = Turn::default();
-        let mut step = |ms: u64, icon, meters, road, signed, odo| {
+        move |ms: u64, icon, meters, road, signed, odo| {
             inputs
                 .update(&[Packet {
                     mono_time: ms * 1_000_000,
@@ -1025,15 +1057,112 @@ mod tests {
                 r.get_vehicle_navi_turn_info(),
                 r.get_vehicle_navi_turn_distance(),
                 r.get_vehicle_navi_turn_distance_unconfirmed(),
+                r.get_vehicle_navi_turn_notice_distance(),
             )
-        };
+        }
+    }
+
+    #[test]
+    fn carplay_ten_oclock_left_needs_its_own_countdown() {
+        let mut step = turn_steps();
+        let road = Some(0);
+        let clear = Some(false);
+        assert_eq!(step(1000, 0x47, 0, road, clear, 0.).0, 1);
+        assert_eq!(step(1100, 0x45, 0, road, clear, 0.), (-1, 0., false, -1.));
+        assert_eq!(step(1300, 0x45, 569, road, clear, 0.), (-1, 0., false, -1.));
+        assert_eq!(step(1700, 0x45, 569, road, clear, 4.), (-1, 0., false, -1.));
+        assert_eq!(
+            step(2300, 0x45, 558, road, clear, 11.),
+            (-1, 0., false, 558.)
+        );
+        assert_eq!(
+            step(2600, 0x45, 558, road, clear, 14.),
+            (-1, 0., false, 555.)
+        );
+        assert_eq!(
+            step(2800, 0x45, 558, Some(6), clear, 16.),
+            (10, 558., false, -1.)
+        );
+        assert_eq!(
+            step(2900, 0x45, 553, road, clear, 17.),
+            (-1, 0., false, -1.)
+        );
+
+        let city = Some(5);
+        assert_eq!(step(3000, 0x44, 94, city, clear, 18.), (-1, 0., false, -1.));
+        assert_eq!(step(4000, 0x45, 88, city, clear, 24.), (-1, 0., false, -1.));
+        assert_eq!(step(5000, 0x45, 82, city, clear, 30.), (-1, 0., false, 82.));
+        assert_eq!(step(6000, 0x44, 74, city, clear, 38.), (-1, 0., false, -1.));
+        assert_eq!(step(7000, 0x45, 21, road, clear, 43.), (-1, 0., false, -1.));
+        assert!(step(8000, 0x45, 14, road, clear, 50.).3 >= 0.);
+        assert!(step(9500, 0x45, 14, road, clear, 56.).3 >= 0.);
+        assert!(step(10100, 0x45, 5, road, clear, 59.).3 >= 0.);
+        assert_eq!(step(11000, 0x45, 2, road, clear, 62.).3, 2.);
+        assert_eq!(step(11500, 0x45, 5, road, clear, 63.).3, 1.);
+        assert_eq!(step(11600, 0x46, 5, road, clear, 63.), (-1, 0., false, -1.));
+        assert_eq!(step(11700, 0x46, 159, road, clear, 64.).0, 1);
+    }
+
+    #[test]
+    fn ten_oclock_small_distance_rebound_neither_blanks_nor_restarts_a_notice() {
+        let mut step = turn_steps();
+        let mut left = |ms, raw, odo| step(ms, 0x45, raw, Some(0), Some(false), odo);
+        assert_eq!(left(1000, 556, 0.), (-1, 0., false, -1.));
+        assert!(left(2000, 551, 5.5).3 >= 0.);
+        let before = left(2900, 551, 8.);
+        let rebound = left(3000, 556, 8.1);
+        assert_eq!(rebound.0, -1);
+        assert!(rebound.3 > 0. && rebound.3 <= before.3);
+        assert!(left(4000, 549, 10.7).3 >= 0.);
+        assert_eq!(left(5000, 555, 13.5), (-1, 0., false, -1.));
+        assert_eq!(left(6000, 551, 16.5), (-1, 0., false, -1.));
+        assert_eq!(left(7000, 530, 19.), (-1, 0., false, -1.));
+    }
+
+    #[test]
+    fn carplay_ten_oclock_left_rejects_missing_or_contradictory_evidence() {
+        let mut step = turn_steps();
+        let road = Some(0);
+        let clear = Some(false);
+        assert_eq!(step(1000, 0x45, 142, road, clear, 0.), (-1, 0., false, -1.));
+        assert_eq!(step(2000, 0x45, 85, road, clear, 6.), (-1, 0., false, -1.));
+        assert_eq!(step(3000, 0x45, 80, None, clear, 11.), (-1, 0., false, -1.));
+        assert_eq!(step(4000, 0x45, 74, road, clear, 17.), (-1, 0., false, -1.));
+        assert_eq!(step(5000, 0x45, 65, road, None, 26.), (-1, 0., false, -1.));
+        assert_eq!(step(6000, 0x45, 56, road, clear, 35.), (-1, 0., false, -1.));
+        assert_eq!(
+            step(7000, 0x45, 47, Some(1), clear, 44.),
+            (-1, 0., false, -1.)
+        );
+        assert_eq!(step(8000, 0x45, 37, road, clear, 54.), (-1, 0., false, -1.));
+        assert_eq!(
+            step(9000, 0x45, 30, road, Some(true), 61.),
+            (-1, 0., false, -1.)
+        );
+        assert_eq!(
+            step(10000, 0x45, 21, road, clear, 70.),
+            (-1, 0., false, -1.)
+        );
+        assert_eq!(
+            step(11001, 0x45, 17, road, clear, 74.),
+            (-1, 0., false, -1.)
+        );
+        assert_eq!(
+            step(13100, 0x45, 12, road, clear, 79.),
+            (-1, 0., false, -1.)
+        );
+    }
+
+    #[test]
+    fn carplay_sharp_right_requires_progress_and_never_owns_the_next_turn() {
+        let mut step = turn_steps();
         let city = Some(5);
         let clear = Some(false);
         assert_eq!(step(1000, 0x42, 0, city, clear, 0.).0, 2);
         assert_eq!(step(1100, 0x44, 0, city, clear, 0.).0, -1);
         assert_eq!(step(1200, 0x44, 94, city, clear, 0.).0, -1);
         assert_eq!(step(1500, 0x44, 94, city, clear, 2.).0, -1);
-        assert_eq!(step(2200, 0x44, 88, city, clear, 7.), (12, 88., false));
+        assert_eq!(step(2200, 0x44, 88, city, clear, 7.), (12, 88., false, -1.));
         assert_eq!(step(2400, 0x44, 88, city, clear, 9.).1, 86.);
         for (index, m) in [80, 70, 63, 53, 42, 32, 22, 12, 7, 2]
             .into_iter()
@@ -1042,15 +1171,18 @@ mod tests {
             let now = 3200 + index as u64 * 1000;
             assert_eq!(
                 step(now, 0x44, m, city, clear, 95. - f64::from(m)),
-                (12, f32::from(m), false)
+                (12, f32::from(m), false, -1.)
             );
         }
-        assert_eq!(step(13200, 0x44, 10, city, clear, 96.), (12, 0., true));
-        assert_eq!(step(14200, 0x44, 10, Some(0), clear, 100.), (12, 0., true));
+        assert_eq!(step(13200, 0x44, 10, city, clear, 96.), (12, 0., true, -1.));
+        assert_eq!(
+            step(14200, 0x44, 10, Some(0), clear, 100.),
+            (12, 0., true, -1.)
+        );
         assert_eq!(step(14300, 0x42, 10, Some(0), clear, 100.).0, -1);
         assert_eq!(
             step(14330, 0x42, 572, Some(0), clear, 100.),
-            (2, 572., false)
+            (2, 572., false, -1.)
         );
 
         assert_eq!(step(16000, 0x44, 94, city, clear, 100.).0, -1);
@@ -1073,7 +1205,14 @@ mod tests {
     fn sharp_right_needs_real_travel_and_a_bounded_live_tail() {
         let mut turn = Turn::default();
         let mut step = |meters, sec: u64, now: u64, odom, link| {
-            turn.sharp_right_distance(meters, sec * 1_000_000_000, now * 1_000_000_000, odom, link)
+            turn.update_projected_turn(
+                (0x44, meters),
+                sec * 1_000_000_000,
+                now * 1_000_000_000,
+                odom,
+                link,
+            )
+            .map(|anchor| anchor.meters)
         };
         assert_eq!(step(40, 1, 1, 0., 5), None);
         assert_eq!(step(39, 2, 2, 0.02, 5), None);

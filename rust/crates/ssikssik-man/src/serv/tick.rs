@@ -943,6 +943,70 @@ mod tick_tests {
     }
 
     #[test]
+    fn ten_oclock_left_notice_does_not_request_atc_or_speed() {
+        use crate::serv::{CarState, TickInput};
+        let legacy: CarState = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.vehicle_navi_turn_notice_distance, -1.);
+        for mode in 0..=3 {
+            let mut s = stock_vnavi_serv();
+            s.settings.auto_turn_control = mode;
+            s.settings.auto_turn_speed = 25.;
+            s.settings.deceleration = 1.2;
+            s.settings.language = "ko".into();
+            let mut car = CarState {
+                can_valid: true,
+                vehicle_navi_available: true,
+                vehicle_navi_turn_source: 1,
+                vehicle_navi_turn_info: -1,
+                vehicle_navi_turn_display_type: 0x45,
+                v_ego: 9.,
+                ..CarState::default()
+            };
+            for (now, distance) in [(100., 558.), (101., 90.), (102., 22.), (103., 0.)] {
+                car.vehicle_navi_turn_notice_distance = distance;
+                let d = s.tick(TickInput {
+                    now,
+                    car: Some(car.clone()),
+                    selfdrive_alive: true,
+                    distance_traveled: 0.,
+                    vision_speed: 250.,
+                    route_speed: 250.,
+                    gps: Default::default(),
+                    nav_instruction: None,
+                    lane_change_wait: 0,
+                    v2_motorway: None,
+                });
+                let g = s.vehicle_navi_guidance.as_ref().unwrap();
+                assert_eq!(
+                    (g.nav_type, g.modifier, g.distance, g.label.as_str()),
+                    ("notification", "slight left", distance, "10시 방향 좌회전")
+                );
+                assert_eq!(s.nav.turn_info, -1);
+                assert_eq!(d.atc_type, "none");
+                assert!(!d.vehicle_navi_atc_active && s.vehicle_navi_tbt_hold.is_none());
+                assert_ne!(d.source, "hda_atc");
+                assert!(!d
+                    .deceleration_candidates
+                    .iter()
+                    .any(|c| c.source == "hda_atc"));
+            }
+            for bad_distance in [-1., 1000., f64::NAN] {
+                car.vehicle_navi_turn_notice_distance = bad_distance;
+                s.apply_vehicle_navi_tbt(Some(&car), 0., 104.);
+                assert!(s.vehicle_navi_guidance.is_none());
+            }
+            car.vehicle_navi_turn_notice_distance = 60.;
+            car.vehicle_navi_turn_display_type = 0x44;
+            s.apply_vehicle_navi_tbt(Some(&car), 0., 104.);
+            assert!(s.vehicle_navi_guidance.is_none());
+            car.vehicle_navi_turn_display_type = 0x45;
+            car.navi_roundabout = true;
+            s.apply_vehicle_navi_tbt(Some(&car), 0., 105.);
+            assert!(s.vehicle_navi_guidance.is_none());
+        }
+    }
+
+    #[test]
     fn sharp_right_notice_uses_city_speed_without_directional_atc() {
         use crate::serv::{CarState, TickInput};
 
