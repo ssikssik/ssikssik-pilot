@@ -113,6 +113,103 @@ def test_freeway_fork_left_staying_on_mainline_does_not_slow(navigation, turn, j
   assert (result.desiredSource == 'hda_atc') == slows
 
 
+@pytest.fixture
+def sharp_right(navigation):
+  serv, sm, values, update = navigation
+  values.update(VehicleNaviRouteDrive=1, AutoTurnControlSpeedTurn=25, AutoNaviSpeedDecelRate=120, LanguageSetting='ko')
+  sm.alive['navInstruction'] = sm.valid['navInstruction'] = False
+  cs = sm['carState']
+  cs.canValid = cs.vehicleNaviAvailable = True
+  cs.vehicleNaviTurnSource, cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType = 1, 12, 0x44
+  cs.vehicleNaviTurnDistance = 22.
+  cs.vEgo = 37.6 / 3.6
+  return serv, sm, values, update
+
+
+@pytest.mark.parametrize('mode', [0, 1, 2, 3])
+def test_ev4_sharp_right_notice_and_speed_only(sharp_right, mode):
+  serv, sm, values, update = sharp_right
+  values['AutoTurnControl'] = mode
+  serv.update_params()
+  for distance in (68., 53., 22.):
+    sm['carState'].vehicleNaviTurnDistance = distance
+    result, inst = update()
+    assert inst.valid
+    nav = inst.navInstructionCarrot
+    assert (nav.maneuverType, nav.maneuverModifier, nav.maneuverDistance) == ('notification', 'sharp right', distance)
+    assert nav.maneuverPrimaryText == '4시 방향 우회전'
+    assert result.szTBTMainText == nav.maneuverPrimaryText
+    assert len(nav.allManeuvers) == 0
+    assert result.xTurnInfo == -1 and result.atcType == 'none' and not result.vehicleNaviAtcActive
+    assert serv.vehicle_navi_tbt_hold is None
+    candidates = [q for q in result.decelerationCandidates if q.source == 'hda_atc']
+    if mode in (2, 3):
+      expected = serv.calculate_current_speed(distance - 5 * 25 / 3.6, 25, 2, 1.2)
+      assert (result.desiredSource, result.desiredSpeed) == ('hda_atc', int(expected))
+      assert len(candidates) == 1
+      assert (candidates[0].targetKph, candidates[0].distanceM) == (25., distance)
+    else:
+      assert result.desiredSource != 'hda_atc' and not candidates
+
+
+@pytest.mark.parametrize('field,value', [
+  ('vehicleNaviTurnDistanceUnconfirmed', True), ('vehicleNaviControlledAccessRoad', True),
+  ('vehicleNaviMainline', True), ('vehicleNaviAvailable', False),
+  ('vehicleNaviCurveRoadAllowed', True), ('naviMotorway', True), ('naviRoundabout', True),
+  ('canValid', False), ('canTimeout', True), ('vehicleNaviTurnSource', 2), ('vehicleNaviTurnDisplayType', 0x45),
+  ('vehicleNaviTurnDistance', float('nan')), ('vehicleNaviTurnDistance', 101.), ('vehicleNaviTurnDistance', 0.),
+])
+def test_ev4_sharp_right_no_untrusted_speed(sharp_right, field, value):
+  serv, sm, _, update = sharp_right
+  serv.update_params()
+  setattr(sm['carState'], field, value)
+  result, _ = update()
+  assert result.desiredSource != 'hda_atc'
+  assert all(q.source != 'hda_atc' for q in result.decelerationCandidates)
+
+
+def test_ev4_sharp_right_respects_lower_limit_and_live_navigation_owner(sharp_right):
+  serv, sm, values, update = sharp_right
+  values.update(TurnSpeedControlMode=1, AutoCurveSpeedLowerLimit=10)
+  serv.update_params()
+  sent = {}
+  serv.update_navi('', sm, NS(send=lambda name, msg: sent.update({name: msg})), -18., [], [], 250., 'gpsLocationExternal')
+  cm = sent['carrotMan'].carrotMan
+  assert (cm.desiredSource, cm.desiredSpeed) == ('vturn', 18)
+  assert any(q.source == 'hda_atc' and q.targetKph == 25 for q in cm.decelerationCandidates)
+  for invalid, connected in [(True, False), (False, True)]:
+    sm.valid['carState'] = not invalid
+    serv.active_count = 80 if connected else 0
+    result, inst = update()
+    assert not inst.valid and result.desiredSource != 'hda_atc'
+    assert not result.szTBTMainText
+    assert all(q.source != 'hda_atc' for q in result.decelerationCandidates)
+
+
+def test_ev4_sharp_right_releases_for_any_next_maneuver(sharp_right):
+  serv, sm, values, update = sharp_right
+  serv.update_params()
+  cs = sm['carState']
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 2, 0x42, 0.
+  assert update()[0].xTurnInfo == 2
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 12, 0x44, 22.
+  assert update()[0].desiredSpeed == 25
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 2, 0x42, 572.
+  result, inst = update()
+  assert result.xTurnInfo == 2 and inst.navInstructionCarrot.maneuverDistance == 572
+  assert result.desiredSpeed > 25
+  sm.alive['navInstruction'] = sm.valid['navInstruction'] = True
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 12, 0x44, 22.
+  result, inst = update()
+  assert inst.navInstructionCarrot.maneuverPrimaryText == 'Mapbox right'
+  assert result.desiredSource != 'hda_atc'
+  sm.alive['navInstruction'] = sm.valid['navInstruction'] = False
+  values['VehicleNaviRouteDrive'] = 0
+  serv.update_params()
+  result, inst = update()
+  assert not inst.valid and result.desiredSource != 'hda_atc'
+
+
 @pytest.mark.parametrize('code, modifier', [(0x44, 'right'), (0x45, 'left'), (0x66, ''),
                                            (0x43, 'right'), (0x60, ''), (0x61, ''), (0x68, ''), (0x69, ''), (0x6B, '')])
 def test_roundabout_guidance_does_not_enable_atc(navigation, code, modifier):

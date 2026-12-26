@@ -443,13 +443,17 @@ def test_guidance_scales_distance_and_unit_together(monkeypatch, meters, metric,
   assert description.y + description.height / 2 == 4 + 70
 
 
-@pytest.mark.parametrize("kind,modifier", [("turn", "left"), ("turn", "right"), ("turn", "uturn"), ("turn", "straight"), ("fork", "")])
+@pytest.mark.parametrize("kind,modifier", [("turn", "left"), ("turn", "right"), ("turn", "uturn"), ("turn", "straight"),
+                                           ("notification", "sharp right"), ("turn", "sharp right"), ("fork", "")])
 def test_guidance_arrow_stays_inside_the_top_row(monkeypatch, kind, modifier):
   lines = Mock()
   monkeypatch.setattr(rl, "draw_line_ex", lines)
   monkeypatch.setattr(rl, "draw_poly", Mock())
   navigation._draw_arrow(32, 30, kind, modifier)
   assert lines.called
+  if modifier == "sharp right":
+    a, b = lines.call_args_list[3].args[:2]
+    assert b.x > a.x and (b.y - a.y) / (b.x - a.x) == pytest.approx(0.58, abs=0.05)
   for call in lines.call_args_list:
     start, end, thickness, _ = call.args
     assert thickness == 7

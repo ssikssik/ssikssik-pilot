@@ -2073,7 +2073,7 @@ class SsikssikServ:
     self.ramp_connector = prev
     return prev["speed"]
 
-  def _apply_vehicle_navi_tbt(self, CS, delta_dist=0.0):
+  def _apply_vehicle_navi_tbt(self, CS, delta_dist=0.0, *, car_state_valid=True):
     self.vehicle_navi_tbt_distance_unconfirmed = False
     self.vehicle_navi_guidance = None
     if (not getattr(self, "vehicleNaviRouteDrive", False) or self.external_navigation_active
@@ -2090,6 +2090,9 @@ class SsikssikServ:
     turn_dist = float(getattr(CS, "vehicleNaviTurnDistance", 0.0))
     display_type = int(getattr(CS, "vehicleNaviTurnDisplayType", 0))
     horizon_turn = int(getattr(CS, "vehicleNaviTurnSource", 0)) == 2
+    sharp_right = (turn_info == 12 and display_type == 0x44 and CS.vehicleNaviTurnSource == 1 and car_state_valid and
+                   CS.canValid and not CS.canTimeout and CS.vehicleNaviAvailable and not CS.naviRoundabout and not CS.naviMotorway and
+                   not CS.vehicleNaviMainline and not CS.vehicleNaviControlledAccessRoad and not CS.vehicleNaviCurveRoadAllowed and 0 <= turn_dist <= 100)
     if horizon_turn:
       # ADASIS owns its bounded intersection hold and route-reset lifecycle.
       # Never extend an old explicit TBT across this source transition.
@@ -2107,7 +2110,10 @@ class SsikssikServ:
         display_type not in cancel_display_types and
         (turn_info != hold["turn_info"] or turn_dist > max(45.0, hold["dist_m"] + 40.0))
       )
-      if advanced_same_route and not stock_roundabout_near:
+      # Do not let a spent 0 m turn hide a confirmed countdown. The sharp turn
+      # never acquires a city hold of its own or delays the next instruction.
+      sharp_ready = sharp_right and (hold["dist_m"] <= 0.0 or turn_dist <= 60.0)
+      if advanced_same_route and not stock_roundabout_near and not sharp_ready:
         hold["dist_m"] -= max(0.0, float(delta_dist))
         if hold["dist_m"] > -35.0 and now < hold["expires"]:
           self.xTurnInfo = hold["turn_info"]
@@ -2152,6 +2158,10 @@ class SsikssikServ:
       elif turn_info == 10 and turn_dist >= 0.0 and display_type in ROUNDABOUT_GUIDANCE:
         modifier, labels = ROUNDABOUT_GUIDANCE[display_type]
         self.vehicle_navi_guidance = ("roundabout", modifier, turn_dist, labels.get(self.lang, labels["en"]))
+      elif sharp_right:
+        # A notification keeps the K model's single-maneuver input neutral too.
+        label = {"ko": "4시 방향 우회전", "zh": "4点钟方向右转"}.get(self.lang, "Sharp right")
+        self.vehicle_navi_guidance = ("notification", "sharp right", turn_dist, label)
 
   def update_nav_instruction(self, sm):
     self.mapbox_nav_active = False
@@ -2289,7 +2299,7 @@ class SsikssikServ:
       self.roadcate = 8
       self.nGoPosDist = 0
     self.update_nav_instruction(sm)
-    self._apply_vehicle_navi_tbt(CS, delta_dist)
+    self._apply_vehicle_navi_tbt(CS, delta_dist, car_state_valid=sm.valid["carState"])
 
     rear_camera_speed, rear_camera_remaining = self._rear_camera_speed(CS, delta_dist)
     rear_camera_speed = self._camera_target_kph(rear_camera_speed, CS)
@@ -2435,7 +2445,19 @@ class SsikssikServ:
     sdi_source = ("cam" if rear_camera_holding else "bump" if self.xSpdType == 22 else "section" if self.xSpdType == 4 else
                   "police" if self.xSpdType == 100 else
                   "waze" if self.xSpdType == 101 else "cam")
+    # Apply the configured city-turn speed independently of directional ATC.
+    # A display-only final distance may neither start nor prolong a slowdown.
+    atc_target, atc_distance = self.atcSpeed, self.xDistToTurn
     atc_source = "hda_atc" if (self.vehicle_navi_tbt_active or post_exit_active) else "atc"
+    sharp_notice = self.vehicle_navi_guidance is not None and CS.vehicleNaviTurnInfo == 12
+    if (sharp_notice and not CS.vehicleNaviTurnDistanceUnconfirmed and CS.vehicleNaviTurnDistance > 0 and
+        atc_mode in (2, 3) and not self.atc_paused and self.autoTurnControlSpeedTurn > 0 and self.autoNaviSpeedDecelRate > 0):
+      target = self.autoTurnControlSpeedTurn
+      end = self.autoTurnControlTurnEnd * target / 3.6
+      approach = self.calculate_current_speed(CS.vehicleNaviTurnDistance - end, target, 2., self.autoNaviSpeedDecelRate)
+      if approach < atc_desired:
+        atc_source = "hda_atc"
+        atc_desired, atc_target, atc_distance = approach, target, CS.vehicleNaviTurnDistance
     speed_n_sources = [
       (atc_desired, atc_source),
       (atc_desired_next, "atc2"),
@@ -2464,9 +2486,9 @@ class SsikssikServ:
                        "school": vehicle_school_zone_speed, "hda_section": vehicle_section_zone_speed}
     display_distances = {}
     if atc_mode in (2, 3):
-      if self.xDistToTurn > 0 or post_exit_active:
-        display_targets[atc_source] = self.atcSpeed
-        display_distances[atc_source] = max(0, self.xDistToTurn)
+      if atc_distance > 0 or post_exit_active:
+        display_targets[atc_source] = atc_target
+        display_distances[atc_source] = max(0, atc_distance)
       if self.xDistToTurnNext > 0:
         display_targets["atc2"] = atc_speed_next
         display_distances["atc2"] = self.xDistToTurnNext
@@ -2533,7 +2555,7 @@ class SsikssikServ:
         sm, now, self.ssikssik_navi_control, self.nTBTTurnType, self.xTurnInfo, self.xDistToTurn)
     msg.carrotMan.vTurnSpeed = int(vturn_speed)
     msg.carrotMan.szPosRoadName = f"{self.szPosRoadName} {self.debugText}".strip()
-    msg.carrotMan.szTBTMainText = self.szTBTMainText
+    msg.carrotMan.szTBTMainText = self.vehicle_navi_guidance[3] if sharp_notice else self.szTBTMainText
     msg.carrotMan.desiredSpeed = int(desired_speed)
     msg.carrotMan.decelerationCandidates = display_candidates
     msg.carrotMan.desiredSource = source
@@ -2644,7 +2666,8 @@ class SsikssikServ:
       instruction.maneuverType = nav_type
       instruction.maneuverModifier = modifier
       instruction.maneuverPrimaryText = label
-      instruction.allManeuvers = [{
+      # Keep this speed-only notice out of the driving model's maneuver list.
+      instruction.allManeuvers = [] if nav_type == "notification" else [{
         'distance': distance,
         'type': nav_type,
         'modifier': modifier,

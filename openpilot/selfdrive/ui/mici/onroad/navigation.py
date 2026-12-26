@@ -109,7 +109,8 @@ def _instruction_labels(x, y, font, distance, caption):
 def _draw_arrow(x, y, kind, modifier):
   global _arrow_points_cache, _arrow_symbol_cache
   # Keep the round joins inside the top row. An unsided fork must not imply a turn.
-  symbol = _ARROW_SYMBOLS.get(kind)
+  sharp_right = kind in ("notification", "turn") and modifier == "sharp right"
+  symbol = None if sharp_right else _ARROW_SYMBOLS.get(kind)
   if symbol is not None:
     if gui_label is not _DEFAULT_GUI_LABEL:
       size = _fit_size(gui_app.font(FontWeight.SEMI_BOLD), symbol, 44, 48)
@@ -132,6 +133,8 @@ def _draw_arrow(x, y, kind, modifier):
   if cached_key != pts_key:
     if modifier == "uturn":
       shape = ((9, 14), (9, -6), (5, -11), (-5, -11), (-9, -6), (-9, 6), (-14, 0), (-9, 6), (-4, 0))
+    elif sharp_right:
+      shape = ((-9, 14), (-9, -2), (-6, -6), (-1, -6), (11, 1), (8, -7), (11, 1), (3, 3))
     elif modifier.endswith(("left", "right")):
       side = -1 if modifier.endswith("left") else 1
       shape = ((-9 * side, 14), (-9 * side, -4), (-2 * side, -9), (9 * side, -9), (3 * side, -15), (9 * side, -9), (3 * side, -3))

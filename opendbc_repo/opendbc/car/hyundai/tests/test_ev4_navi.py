@@ -1855,6 +1855,73 @@ def roundabout_frames(ev4):
   return step
 
 
+def test_ev4_carplay_sharp_right_needs_progress_and_releases_at_next_icon(roundabout_frames):
+  step = roundabout_frames
+  assert step(1., 0x42, 0, carplay=True).vehicleNaviTurnInfo == 2
+  assert step(1.1, 0x44, 0, carplay=True).vehicleNaviTurnInfo == -1
+  assert step(1.2, 0x44, 94, carplay=True).vehicleNaviTurnInfo == -1
+  assert step(1.5, 0x44, 94, carplay=True, odom=2.).vehicleNaviTurnInfo == -1
+  ret = step(2.2, 0x44, 88, carplay=True, odom=7.)
+  assert (ret.vehicleNaviTurnSource, ret.vehicleNaviTurnInfo, ret.vehicleNaviTurnDistance) == (1, 12, 88.)
+  assert ret.vehicleNaviTurnDisplayType == 0x44 and not ret.vehicleNaviTurnDistanceUnconfirmed
+  assert step(2.4, 0x44, 88, carplay=True, odom=9.).vehicleNaviTurnDistance == 86.
+  for i, distance in enumerate((80, 70, 63, 53, 42, 32, 22, 12, 7, 2)):
+    ret = step(3.2 + i, 0x44, distance, carplay=True, odom=95. - distance)
+    assert (ret.vehicleNaviTurnInfo, ret.vehicleNaviTurnDistance) == (12, distance)
+  # The last 2 m can jump back to 10. Do not arm another slowdown or extend the distance.
+  tail = step(13.2, 0x44, 10, carplay=True, odom=96.)
+  assert tail.vehicleNaviTurnInfo == 12 and tail.vehicleNaviTurnDistance == 0. and tail.vehicleNaviTurnDistanceUnconfirmed
+  tail = step(14.2, 0x44, 10, link=0, carplay=True, odom=100.)
+  assert tail.vehicleNaviTurnInfo == 12 and tail.vehicleNaviTurnDistanceUnconfirmed
+  assert step(14.3, 0x42, 10, link=0, carplay=True).vehicleNaviTurnInfo == -1
+  nxt = step(14.33, 0x42, 572, link=0, carplay=True)
+  assert (nxt.vehicleNaviTurnInfo, nxt.vehicleNaviTurnDistance) == (2, 572.)
+
+
+@pytest.mark.parametrize('change', [
+  dict(link=0), dict(link=1), dict(link=2), dict(link=3), dict(link=4), dict(sign=24), dict(sign=None),
+  dict(carplay=False), dict(distance=101), dict(distance=0), dict(distance=3), dict(icon=0x45),
+  dict(odom=0.), dict(odom=0.02), dict(odom=50.), dict(odom=-1.), dict(distance=40),
+])
+def test_ev4_no_unverified_sharp_right(roundabout_frames, change):
+  step = roundabout_frames
+  step(1., 0x44, 94, carplay=True)
+  ret = step(1.8, **(dict(icon=0x44, distance=88, odom=6., carplay=True) | change))
+  assert (ret.vehicleNaviTurnSource, ret.vehicleNaviTurnInfo) == (1, -1)
+
+
+@pytest.mark.parametrize('stop', ['missing_frames', 'time', 'travel', 'reversal'])
+def test_ev4_sharp_right_tail_cannot_refresh_itself(roundabout_frames, stop):
+  step = roundabout_frames
+  step(1., 0x44, 16, carplay=True)
+  assert step(2., 0x44, 12, carplay=True, odom=4.).vehicleNaviTurnInfo == 12
+  assert step(3., 0x44, 2, carplay=True, odom=14.).vehicleNaviTurnInfo == 12
+  if stop == 'missing_frames':
+    ret = step(5.1, 0x44, 10, link=0, carplay=True, odom=15.)
+  elif stop == 'time':
+    for sec in range(4, 12):
+      assert step(sec, 0x44, 10, link=0, carplay=True, odom=18.).vehicleNaviTurnInfo == 12
+    ret = step(11.1, link=0, odom=18.)
+  else:
+    ret = step(4., 0x44, 10, link=0, carplay=True, odom=50. if stop == 'travel' else 13.)
+  assert ret.vehicleNaviTurnInfo == -1
+
+
+def test_ev4_sharp_right_reset_and_roundabout_priority(roundabout_frames):
+  step = roundabout_frames
+  step(1., 0x44, 94, carplay=True)
+  assert step(2., 0x44, 88, carplay=True, odom=6.).vehicleNaviTurnInfo == 12
+  assert step(2.2, 0x44, 88, link=6, carplay=True, odom=7.).vehicleNaviTurnInfo == 10
+  assert step(2.4, 0x44, 86, carplay=True, odom=8.).vehicleNaviTurnInfo == -1
+  step(3., 0x09, carplay=True)
+  assert step(3.2, 0x44, 80, carplay=True, odom=14.).vehicleNaviTurnInfo == -1
+  assert step(5.3, 0x44, 70, carplay=True, odom=24.).vehicleNaviTurnInfo == -1
+  assert step(6.3, 0x44, 60, carplay=True, odom=34.).vehicleNaviTurnInfo == 12
+  assert step(6.4, 0x44, 60, carplay=True, odom=35., sign=24).vehicleNaviTurnInfo == -1
+  assert step(6.8, 0x44, 59, carplay=True, odom=36.).vehicleNaviTurnInfo == -1
+  assert step(7.4, 0x44, 54, carplay=True, odom=41.).vehicleNaviTurnInfo == -1
+
+
 def test_ev4_roundabout_link_can_arrive_after_exit_icon(roundabout_frames):
   step = roundabout_frames
   assert step(1., 0x69, 5, sign=24).vehicleNaviTurnInfo == 10
