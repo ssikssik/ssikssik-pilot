@@ -2561,7 +2561,9 @@ class CarState(CarStateBase):
     # Other CAN-FD models can carry the same ECAN TBT protocol. Keep its
     # optional receiver separate from their existing 32-byte camera DBC.
     ret.vehicleNaviStockTbtMonoTime = 0
-    sharp, self.vehicleNaviSharpRight = self.vehicleNaviSharpRight, None
+    sharp = None
+    if self.canfd_ev4_navi:
+      sharp, self.vehicleNaviSharpRight = self.vehicleNaviSharpRight, None
     dedicated = getattr(self, "vehicle_navi_tbt_parser", None)
     if dedicated is not None:
       cp = dedicated
