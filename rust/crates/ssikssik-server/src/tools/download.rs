@@ -14,10 +14,12 @@ use std::{
     time::Duration,
 };
 
+pub(crate) const GIT_DOWNLOAD_SECONDS: u64 = 600;
+pub(crate) const DOWNLOAD_TIMEOUT: &str =
+    "Git 다운로드가 10분을 초과했습니다. 네트워크를 확인한 뒤 다시 시도해 주세요.";
 pub(super) const OFFROAD_REQUIRED: &str =
     "주행 중이거나 시동 꺼짐을 확인할 수 없어 업데이트를 중단했습니다.";
-pub(super) const ROAD_STATE_REQUIRED: &str =
-    "시동 상태를 확인할 수 없어 업데이트를 중단했습니다.";
+pub(super) const ROAD_STATE_REQUIRED: &str = "시동 상태를 확인할 수 없어 업데이트를 중단했습니다.";
 
 fn blocked() -> Completed {
     Completed {
@@ -65,7 +67,7 @@ pub(crate) async fn run(
     argv: &[String],
     timeout: u64,
 ) -> Result<Completed, Failure> {
-    run_with_mode(runner, params, argv, timeout, false).await
+    run_with_mode(runner, params, argv, timeout, false, None).await
 }
 
 pub(crate) async fn run_manual_pull(
@@ -74,15 +76,16 @@ pub(crate) async fn run_manual_pull(
     argv: &[String],
     timeout: u64,
 ) -> Result<Completed, Failure> {
-    run_with_mode(runner, params, argv, timeout, true).await
+    run_with_mode(runner, params, argv, timeout, true, None).await
 }
 
-async fn run_with_mode(
+pub(crate) async fn run_with_mode(
     runner: &Runner,
     params: &Params,
     argv: &[String],
     timeout: u64,
     allow_onroad: bool,
+    git_status_file: Option<&str>,
 ) -> Result<Completed, Failure> {
     if allow_onroad {
         if !(offroad(params) || onroad(params)) {
@@ -96,6 +99,21 @@ async fn run_with_mode(
     let packs = fetch
         .then(|| Packs::snapshot(&runner.repository).ok())
         .flatten();
+    // Snapshot the original fetch first. The same group guard supervises Git and all retries.
+    let wrapped;
+    let argv = match (git_status_file, argv) {
+        (Some(path), [git, op, ..])
+            if git == "git" && matches!(op.as_str(), "ls-remote" | "fetch") =>
+        {
+            let mut args = ["bash", "scripts/ssikssik_git_download.sh", "transfer", path]
+                .map(str::to_owned)
+                .to_vec();
+            args.extend_from_slice(&argv[1..]);
+            wrapped = args;
+            &wrapped[..]
+        }
+        _ => argv,
+    };
     let command = Command {
         argv,
         cwd: Some(&runner.repository),

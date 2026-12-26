@@ -1,11 +1,30 @@
+import { gitTransferSample } from "./git_transfer.js";
+
 function amount(bytes, total) {
   if (total < 1000) return bytes + " B";
   const [unit, scale] = total < 1_000_000 ? ["KB", 1000] : ["MB", 1_000_000];
   return (bytes / scale).toFixed(1) + " " + unit;
 }
 
-export function renderGitTransfer(ui, transfer, fallback, text) {
+export function renderGitTransfer(ui, transfer, fallback, text, message) {
   const { label, percent, track, bar, bytes } = ui;
+  const git = !transfer && gitTransferSample(message, text);
+  if (git) {
+    const measured = Number.isFinite(git.percent);
+    if (label) label.textContent = git.label;
+    if (track) track.hidden = !measured;
+    if (percent) percent.hidden = !measured;
+    if (bytes) {
+      bytes.hidden = !git.details;
+      bytes.textContent = git.details || "";
+    }
+    if (measured) {
+      if (percent) percent.textContent = git.percent + "%";
+      track?.setAttribute?.("aria-valuenow", String(git.percent));
+      if (bar?.style) bar.style.width = git.percent + "%";
+    }
+    return;
+  }
   const received = transfer?.received, total = transfer?.total;
   const downloading = transfer?.phase === "download" && Number.isSafeInteger(received)
     && Number.isSafeInteger(total) && total > 0 && received >= 0 && received <= total;

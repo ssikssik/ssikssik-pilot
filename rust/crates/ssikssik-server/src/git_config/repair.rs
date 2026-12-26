@@ -10,6 +10,7 @@ pub(super) struct RepairOptions<'a> {
     pub remote: Option<&'a str>,
     pub upstream: bool,
     pub allow_onroad: bool,
+    pub status_file: &'a str,
 }
 
 pub(super) fn run(
@@ -78,13 +79,30 @@ pub(super) fn run(
         let argv = args.iter().copied().map(str::to_owned).collect::<Vec<_>>();
         let handle = tokio::runtime::Handle::current();
         let done = if options.allow_onroad {
-            handle.block_on(crate::tools::download::run_manual_pull(
-                runner, params, &argv, timeout,
+            handle.block_on(crate::tools::download::run_with_mode(
+                runner,
+                params,
+                &argv,
+                timeout,
+                true,
+                Some(options.status_file),
             ))
         } else {
             handle.block_on(crate::tools::download::run(runner, params, &argv, timeout))
         }
-        .map_err(|error| Failure::Caught(error.to_string()))?;
+        .map_err(|error| {
+            use crate::tools::runner::Failure::Timeout;
+            let message = match (&error, args) {
+                (Timeout, ["git", "fetch", ..]) => {
+                    crate::tools::download::DOWNLOAD_TIMEOUT.to_owned()
+                }
+                (Timeout, ["git", "ls-remote", ..]) => {
+                    "Git 저장소 응답 시간이 초과됐습니다. 네트워크를 확인해 주세요.".to_owned()
+                }
+                _ => error.to_string(),
+            };
+            Failure::Caught(message)
+        })?;
         if done.code != 0 {
             return Err(Failure::Caught(done.output));
         }
@@ -214,7 +232,7 @@ pub(super) fn run(
                 selected,
                 &reference,
             ],
-            180,
+            crate::tools::download::GIT_DOWNLOAD_SECONDS,
         )?
     };
     if !output.is_empty() {

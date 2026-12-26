@@ -316,7 +316,7 @@ export function openGitPreview(pullUpdate, reboot, showError, downloadOnly, appl
     update.hidden = false;
     update.classList.remove("is-error");
     const report = (snapshot = {}) => {
-      if (!dismissed) renderGitTransfer(transferUi, snapshot.runtime_transfer, labels.running, getUIText);
+      if (!dismissed) renderGitTransfer(transferUi, snapshot.runtime_transfer, labels.running, getUIText, snapshot.message);
     };
     report();
     try {

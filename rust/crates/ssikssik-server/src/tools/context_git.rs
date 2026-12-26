@@ -43,16 +43,22 @@ impl Context {
         let config = Arc::clone(&self.config);
         let lock = self.runner.lock.clone();
         let runner = self.runner.clone();
-        let (code, output, target) = tokio::task::spawn_blocking(move || {
-            crate::git_config::prepare_git_pull(&crate::git_config::Repository {
-                directory: &config.paths.repository,
-                launcher: &config.paths.launcher,
-                lock: lock.as_ref().map(|file| file.as_fd()),
-                manual: config.params.as_ref().map(|params| (&runner, params)),
+        let (code, output, target) = self
+            .watch_git_transfer(|path| {
+                tokio::task::spawn_blocking(move || {
+                    crate::git_config::prepare_git_pull_with_status(
+                        &crate::git_config::Repository {
+                            directory: &config.paths.repository,
+                            launcher: &config.paths.launcher,
+                            lock: lock.as_ref().map(|file| file.as_fd()),
+                            manual: config.params.as_ref().map(|params| (&runner, params)),
+                        },
+                        &path,
+                    )
+                })
             })
-        })
-        .await
-        .map_err(|error| Error::Source(error.to_string()))??;
+            .await
+            .map_err(|error| Error::Source(error.to_string()))??;
         if self.streaming() {
             self.append(&(output.clone() + "\n"))?;
         }

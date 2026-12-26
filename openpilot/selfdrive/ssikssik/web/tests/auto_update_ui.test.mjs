@@ -645,6 +645,14 @@ test("direct Get renders one measured card progress bar and blocks a second Get"
   assert.equal(get("gitPullProgress").hidden, false);
   step({ progress: 100, step_current: 1 });
   assert.equal(get("gitPullProgressTrack").hidden, true);
+  step({ message: "git:receive 32 1.24 MiB | 12.00 KiB/s" });
+  assert.equal(get("gitPullProgressPercent").textContent, "32%");
+  assert.equal(get("gitPullProgressBar").style.width, "32%");
+  assert.equal(get("gitPullProgressBytes").textContent, "1.24 MiB | 12.00 KiB/s");
+  step({ message: "git:retry 1" });
+  assert.match(get("gitPullProgressLabel").textContent, /1\/2/);
+  assert.equal(get("gitPullProgressTrack").hidden, true);
+  assert.equal(get("gitPullProgressBytes").hidden, true);
   step({ runtime_transfer: { phase: "download", received: 42_000_000, total: 120_000_000 } });
   assert.equal(get("gitPullProgressLabel").textContent, "Downloading runtime file…");
   assert.equal(get("gitPullProgressTrack").hidden, false);

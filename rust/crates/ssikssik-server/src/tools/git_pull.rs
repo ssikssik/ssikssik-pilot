@@ -223,6 +223,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn git_progress_is_visible_before_the_receipt() {
+        let temp = tempfile::tempdir().unwrap();
+        let (_stop, mut context) = make_context(temp.path(), temp.path(), &launcher_path());
+        let id = context
+            .jobs
+            .create(Value::text("git_pull"), Value::object([]), None)
+            .unwrap();
+        context.id = Some(id.clone());
+        let sample = "git:receive 32 1.24 MiB | 12.00 KiB/s";
+        context
+            .watch_git_transfer(|path| async {
+                fs::write(path, sample).unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                    loop {
+                        let job = super::super::jobs::Store::snapshot(
+                            context.jobs.get(&id).unwrap().unwrap(),
+                        );
+                        if job.get("message").text_eq(sample) {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    }
+                })
+                .await
+                .unwrap();
+            })
+            .await;
+    }
+
+    #[tokio::test]
     async fn stages_publish_download_bytes_and_switch_to_applying() {
         let temp = tempfile::tempdir().unwrap();
         let (_stop, mut context) = make_context(temp.path(), temp.path(), &launcher_path());
@@ -477,6 +507,13 @@ mod tests {
         run_git(&work, &["config", "user.name", "Test"]);
         run_git(&work, &["config", "user.email", "test@example.com"]);
         run_git(&work, &["config", "commit.gpgsign", "false"]);
+        fs::create_dir(work.join("scripts")).unwrap();
+        fs::write(
+            work.join("scripts/ssikssik_git_download.sh"),
+            include_bytes!("../../../../../scripts/ssikssik_git_download.sh"),
+        )
+        .unwrap();
+        run_git(&work, &["add", "scripts/ssikssik_git_download.sh"]);
         fs::write(work.join("file.txt"), "v1\n").unwrap();
         run_git(&work, &["add", "file.txt"]);
         run_git(&work, &["commit", "-m", "v1"]);

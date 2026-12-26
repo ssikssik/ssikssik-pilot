@@ -9,6 +9,40 @@ use std::time::Duration;
 
 const SCRIPT: &str = "scripts/ssikssik_git_download.sh";
 
+impl Context {
+    // Keep telemetry out of the SHA receipt and Git diagnostics out of the job log.
+    pub(super) async fn watch_git_transfer<F: std::future::Future>(
+        &self,
+        start: impl FnOnce(String) -> F,
+    ) -> F::Output {
+        if !self.streaming() {
+            return start(String::new()).await;
+        }
+        let Ok(dir) = tempfile::tempdir() else {
+            return start(String::new()).await;
+        };
+        let path = dir.path().join("progress");
+        let task = start(path.to_string_lossy().into_owned());
+        tokio::pin!(task);
+        let mut previous = String::new();
+        let mut ticker = tokio::time::interval(Duration::from_millis(250));
+        loop {
+            tokio::select! {
+                result = &mut task => return result,
+                _ = ticker.tick() => {
+                    let Ok(line) = std::fs::read_to_string(&path) else { continue };
+                    if line.starts_with("git:") && line != previous {
+                        if let Err(error) = self.progress(line.trim(), 0, 0) {
+                            eprintln!("Git progress: {error}");
+                        }
+                        previous = line;
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn valid_target(sha: &str) -> bool {
     sha.len() == 40
         && sha
@@ -33,8 +67,18 @@ pub(super) async fn get(context: &Context) -> Result<Reply, Failure> {
         ));
     }
     context.progress("Downloading update", 0, 0)?;
-    let args = ["nice", "-n", "15", "bash", SCRIPT, "get"].map(str::to_owned);
-    let result = context.bounded(&args, 180).await?;
+    let result = context
+        .watch_git_transfer(|path| async move {
+            let args = ["nice", "-n", "15", "bash", SCRIPT, "get", &path].map(str::to_owned);
+            context
+                .bounded(&args, super::download::GIT_DOWNLOAD_SECONDS)
+                .await
+        })
+        .await;
+    let result = match result {
+        Err(Failure::Timeout) => return Ok(Reply::error(409, super::download::DOWNLOAD_TIMEOUT)),
+        other => other?,
+    };
     if result.code != 0 {
         return Ok(Reply::error(409, &result.output));
     }
@@ -221,7 +265,9 @@ pub(super) async fn apply(context: &Context, body: &Value) -> Result<Reply, Fail
         }
         Err(error) => return Ok(Reply::error(409, &error)),
     };
-    let stage = context.stage_update_manual(&effective_target, None, false, true).await?;
+    let stage = context
+        .stage_update_manual(&effective_target, None, false, true)
+        .await?;
     if stage.code != 0 {
         return Ok(Reply::error(409, &stage.output));
     }

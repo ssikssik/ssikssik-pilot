@@ -1445,7 +1445,7 @@ function initToolsPage() {
     const owner = Symbol();
     progressOwner = owner;
     const report = (snapshot = {}) => {
-      if (panel) renderGitTransfer(ui, snapshot.runtime_transfer, getActionLabel(action).running, getUIText);
+      if (panel) renderGitTransfer(ui, snapshot.runtime_transfer, getActionLabel(action).running, getUIText, snapshot.message);
       onProgress?.(snapshot);
     };
     pullAction.dataset.pulling = "1";

@@ -34,6 +34,7 @@ pub fn repair_git_config(
         remote,
         upstream: repair_upstream,
         allow_onroad: false,
+        status_file: "",
     };
     match repair::run(repository, options, &mut messages) {
         Ok(Some(message)) => Ok((0, message)),
@@ -47,11 +48,19 @@ pub fn repair_git_config(
 }
 
 pub fn prepare_git_pull(repository: &Repository<'_>) -> Result<(i32, String, String), Error> {
+    prepare_git_pull_with_status(repository, "")
+}
+
+pub(crate) fn prepare_git_pull_with_status(
+    repository: &Repository<'_>,
+    status_file: &str,
+) -> Result<(i32, String, String), Error> {
     let mut messages = Vec::new();
     let options = repair::RepairOptions {
         remote: None,
         upstream: true,
         allow_onroad: true,
+        status_file,
     };
     let (code, output) = match repair::run(repository, options, &mut messages) {
         Ok(Some(message)) => (0, message),
