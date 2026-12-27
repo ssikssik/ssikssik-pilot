@@ -200,6 +200,8 @@ class TurnGuide:
         or not math.isfinite(s.steering) or s.override or (s.standstill and s.speed > .55)
         or model.meta.laneChangeState != log.LaneChangeState.off
         or model.meta.desire not in (log.Desire.none, log.Desire.turnLeft)):
+      if self.mode and s.left and s.speed <= 9.:
+        model.init('turnGuide').diagnostic = 1
       self.reset()
       return
     dt = s.stamp - self.last.stamp if self.last else 0.
@@ -211,6 +213,8 @@ class TurnGuide:
           2 <= gap <= 6 and .05 <= dt <= .3):
         self.paint, self.paint_votes = None, 0
       else:
+        if s.left:
+          model.init('turnGuide').diagnostic = 1
         self.reset()
         return
     self.last = s
@@ -218,8 +222,12 @@ class TurnGuide:
       if not s.standstill or s.speed > .2:
         if s.speed > .05:
           self._approach(model, s.stamp)
+        if s.left:
+          model.init('turnGuide').diagnostic = 2 if self.entry else 3
         return
       if not self.entry or s.stamp - self.last_entry > 1.5:
+        if s.left:
+          model.init('turnGuide').diagnostic = 3
         return
       self.stop = s.stamp
 
@@ -228,16 +236,21 @@ class TurnGuide:
     out.entryLane, out.entryCount = self.entry
     if not self.start:
       self.seen_left |= s.left
+      out.diagnostic = 4
       if s.stamp - self.stop > 180:
         self.reset()
         return
       if s.speed < .55:
         if self.paint_votes >= 4:
           out.color = self.paint[0]
-        elif self.seen_left and s.frame % 4 == 0:
-          rows = scan()
-          if rows is not None:
-            self._acquire(model, rows)
+        elif self.seen_left:
+          out.diagnostic = 5
+          if s.frame % 4 == 0:
+            rows = scan()
+            if rows is not None:
+              self._acquire(model, rows)
+            else:
+              self.paint, self.paint_votes = None, 0
         return
       if s.stamp - self.stop < 1.5 or not self.seen_left or not s.left:
         self.reset()
@@ -255,14 +268,16 @@ class TurnGuide:
       self.reset()
       return
     self.was_active = s.active
-    out.phase = FOLLOWING
+    out.phase, out.diagnostic = FOLLOWING, 0
     rows = scan()
     if rows is None:
+      out.diagnostic = 1
       self.reset()
       return
     # A lead can obscure the paint at the stop. A new lock is possible only
     # inside the original lane before turn-in, never in the intersection.
     if self.paint_votes < 4:
+      out.diagnostic = 5
       if self.distance > 14. or self.angle > .06 or model.meta.desire != log.Desire.none:
         self.reset()
       else:
@@ -325,6 +340,8 @@ class TurnGuide:
         or abs(main.timestamp_sof - extra.timestamp_sof) > 10_000_000
         or not cs.canValid or cs.canTimeout or cs.gearShifter != car.CarState.GearShifter.drive
         or cs.naviMotorway or cs.vehicleNaviControlledAccessRoad or cs.naviRoundabout):
+      if cs.leftBlinker and cs.vEgo <= 9.:
+        model.init('turnGuide').diagnostic = 1
       self.reset()
       return
     sample = Sample(main.frame_id, main.timestamp_eof * 1e-9, max(cs.vEgo, 0.) if cs.standstill and cs.vEgo > -.01 else cs.vEgo,

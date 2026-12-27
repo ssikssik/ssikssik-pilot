@@ -892,9 +892,9 @@ class SsikssikServ:
         return self.gas_override_speed, "gas"
       return desired_speed, source
 
-    if source == "route":
-      # A route contains successive bends, not one dismissible speed event.
-      # Honour the pedal while held, then resume the current spatial ceiling.
+    if source == "route" or (source == "hda_atc" and getattr(self, "xTurnInfo", -1) in (1, 2)):
+      # Successive bends and turns share a source. Honour the current
+      # pedal, then resume the live approach speed on the first release.
       self.gas_override_speed = v_ego_kph if CS.gasPressed and not CS.brakePressed and CS.vEgo >= 0.1 else 0
       self.gas_pressed_state = CS.gasPressed
       self.source_last = source
@@ -1609,6 +1609,7 @@ class SsikssikServ:
       self.atc_curve_approach = max(self.atc_curve_approach, cs.vEgo * 3.6)
       self.atc_curve_had_limit |= self._stock_road_limit(cs) > 0.
     self.atc_curve_cue = cue
+    self.atc_curve_status, self.atc_city_radius = 0, 0.
 
   def _atc_city_curve(self, sm, maneuver, turn_info, distance, now):
     """Return the speed and braking lead for the live maneuver only. Never latch a radius."""
@@ -1622,12 +1623,19 @@ class SsikssikServ:
     cs = sm['carState']
     if cs.vehicleNaviTurnInfo != turn_info or self.atc_curve_cue != (turn_info, cs.vehicleNaviTurnDisplayType, distance):
       return None
+    # Diagnostic codes follow CarrotMan.atcCityCurveStatus. Reset on every tick.
     status = self._read_atc_turn_status(now)
-    if not status or (status.get('type'), status.get('modifier')) != maneuver:
+    if not status:
+      self.atc_curve_status = 1
       return None
+    if (status.get('type'), status.get('modifier')) != maneuver:
+      self.atc_curve_status = 2
+      return None
+    self.atc_curve_status = 3
     curve = status.get('curve')
     if not isinstance(curve, list) or len(curve) != 2:
       return None
+    self.atc_curve_status = 4
     entry, radius = curve
     measured, mono, angle = status.get('distance'), status.get('mono'), status.get('angle')
     if (not all(type(x) in (int, float) for x in (entry, radius, measured, mono, angle)) or
@@ -1639,7 +1647,9 @@ class SsikssikServ:
     # correction window when it can tighten the target, never to speed up.
     low, high = (-15., 20.) if radius < 25. else (-3., CITY_CURVE_MAX_ALIGNMENT_M)
     if not low <= measured - distance <= high:
+      self.atc_curve_status = 5
       return None
+    self.atc_curve_status, self.atc_city_radius = 6, radius
     road = self._stock_road_limit(cs)
     if road <= 0.:
       # Some city approaches never carry a limit. Bound any relief to +5 km/h and 30 km/h.
@@ -2600,7 +2610,7 @@ class SsikssikServ:
     atc_source = "hda_atc" if (self.vehicle_navi_tbt_active or post_exit_active) else "atc"
     guidance = self.vehicle_navi_guidance
     notice = guidance is not None and guidance[0] == "notification"
-    left_limit = None
+    notice_limit = None
     left_approach = notice and CS.vehicleNaviTurnInfo == -1 and getattr(CS, "vehicleNaviTurnNoticeSpeedValid", False)
     if (notice and (CS.vehicleNaviTurnInfo == 12 or left_approach) and not CS.vehicleNaviTurnDistanceUnconfirmed and 0 < guidance[2] <= 100 and
         atc_mode in (2, 3) and not self.atc_paused and self.autoTurnControlSpeedTurn > 0 and self.autoNaviSpeedDecelRate > 0):
@@ -2613,10 +2623,7 @@ class SsikssikServ:
       approach = self.calculate_current_speed(guidance[2] - end, target, safe_sec, self.autoNaviSpeedDecelRate)
       if approach < atc_desired:
         atc_target, atc_distance = target, guidance[2]
-        if left_approach:
-          left_limit = approach
-        else:
-          atc_desired, atc_source = approach, "hda_atc"
+        notice_limit = approach
     speed_n_sources = [
       (atc_desired, atc_source),
       (atc_desired_next, "atc2"),
@@ -2639,12 +2646,12 @@ class SsikssikServ:
       speed_n_sources.append((route_speed, "route"))
       #speed_n_sources.append((self.calculate_current_speed(dist, speed * self.mapTurnSpeedFactor, 0, 1.2), "route"))
 
-    # Keep the 10 o'clock ceiling out of the other sources' pedal history.
+    # Keep speed-only notices out of the other sources' pedal history.
     # Show it on the HUD, then apply it to the effective target below.
     desired_speed, source = min(speed_n_sources, key=lambda x: x[0])
-    if left_limit is not None:
+    if notice_limit is not None:
       atc_source = "hda_atc"
-      speed_n_sources[0] = (left_limit, atc_source)
+      speed_n_sources[0] = (notice_limit, atc_source)
 
     # Endpoint speeds and distances for the HUD, using the candidates already calculated above.
     display_targets = {"road": limit_speed, "vturn": max(abs(vturn_speed), self.autoCurveSpeedLowerLimit), "route": route_speed,
@@ -2673,11 +2680,16 @@ class SsikssikServ:
       desired_speed, source = self._apply_navigation_speed_overrides(
         CS, desired_speed, source, v_ego_kph, road_speed_limit_changed, bump_target,
       )
-      if left_limit is not None:
+      # A slower vision or road candidate can itself carry an old gas
+      # override. Restore the live turn cap even when ATC lost selection.
+      turn_limit = notice_limit
+      if turn_limit is None and atc_source == "hda_atc" and getattr(self, "xTurnInfo", -1) in (1, 2) and 0 < atc_desired < 250:
+        turn_limit = atc_desired
+      if turn_limit is not None:
         # A current pedal input takes priority. On release resume this
         # approach even if another source still remembers the earlier press.
-        pedal = CS.gasPressed and not CS.brakePressed and v_ego_kph > left_limit
-        ceiling = v_ego_kph if pedal else left_limit
+        pedal = CS.gasPressed and not CS.brakePressed and v_ego_kph > turn_limit
+        ceiling = v_ego_kph if pedal else turn_limit
         if ceiling < desired_speed:
           desired_speed, source = ceiling, "gas" if pedal else "hda_atc"
 
@@ -2723,6 +2735,8 @@ class SsikssikServ:
     msg.carrotMan.vehicleNaviAtcActive = self.vehicle_navi_tbt_active
     msg.carrotMan.vehicleNaviAtcRequiresLong = requires_long
     msg.carrotMan.vehicleNaviAtcBlocked = nav_blocked
+    msg.carrotMan.atcCityCurveStatus = self.atc_curve_status
+    msg.carrotMan.atcCityRadiusM = self.atc_city_radius
     if ssikssik_navi_active and not self.vehicle_navi_tbt_active:
       msg.carrotMan.atcLaneCount, msg.carrotMan.atcRecommendedLaneMask = atc_recommended_lanes(
         sm, now, self.ssikssik_navi_control, self.nTBTTurnType, self.xTurnInfo, self.xDistToTurn)

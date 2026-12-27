@@ -169,6 +169,34 @@ def sharp_right(navigation):
   return serv, sm, values, update
 
 
+@pytest.mark.parametrize('info, display', [(1, 0x46), (2, 0x43), (12, 0x44)])
+@pytest.mark.parametrize('vision', [250., 35.])
+def test_turn_resumes_on_first_released_frame_even_under_vision_override(sharp_right, info, display, vision):
+  serv, sm, values, _ = sharp_right
+  values.update(TurnSpeedControlMode=1, AutoCurveSpeedLowerLimit=10)
+  serv.update_params()
+  cs = sm['carState']
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType = info, display
+  sent = {}
+
+  def advance(distance, gas):
+    cs.vehicleNaviTurnDistance, cs.gasPressed = distance, gas
+    sm.recv_time['carControl'] = ssikssik_serv.time.monotonic()
+    serv.update_navi('', sm, NS(send=lambda name, msg: sent.update({name: msg})), vision, [], [], 250., 'gpsLocationExternal')
+    return sent['carrotMan'].carrotMan
+
+  cs.vEgo = 73.6 / 3.6
+  advance(99., False)
+  advance(96., True)
+  assert advance(95., True).desiredSource == 'gas'
+  for distance in (92., 73., 48.):
+    result = advance(distance, False)
+    candidate, = [c for c in result.decelerationCandidates if c.source == 'hda_atc']
+    assert result.desiredSpeed <= int(candidate.speedKph)
+    if vision == 250. or distance == 48.:
+      assert (result.desiredSource, result.desiredSpeed) == ('hda_atc', int(candidate.speedKph))
+
+
 @pytest.mark.parametrize('mode', [0, 1, 2, 3])
 def test_ev4_ten_oclock_left_legacy_notice_alone_cannot_request_speed(sharp_right, mode):
   serv, sm, values, update = sharp_right
@@ -318,6 +346,22 @@ def test_ten_oclock_yields_to_lower_caps_and_navigation_owner(ten_oclock):
   values['VehicleNaviRouteDrive'] = 0
   serv.update_params()
   assert not update()[1].valid and update()[0].desiredSource != 'hda_atc'
+
+
+def test_turn_radius_diagnostic_clears_without_current_evidence(sharp_right, monkeypatch):
+  serv, sm, _, update = sharp_right
+  cs = sm['carState']
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 1, 0x46, 60.
+  status = {'type': 'turn', 'modifier': 'left', 'distance': 60., 'angle': 90., 'curve': [60., 16.], 'mono': 99.8}
+  monkeypatch.setattr(ssikssik_serv.time, 'monotonic', lambda: 100.)
+  for evidence, code in [(status, 6), (None, 1), (dict(status, modifier='right'), 2), (dict(status, curve=None), 3),
+                         (dict(status, mono=98.), 4), (dict(status, distance=90., curve=[90., 16.]), 5)]:
+    serv.atc_turn_status_read = 0.
+    monkeypatch.setattr(ssikssik_serv, 'read_turn_status', lambda e=evidence: e)
+    result, _ = update()
+    assert (result.atcCityCurveStatus, result.atcCityRadiusM) == (code, 16. if code == 6 else 0.)
+  cs.naviTunnel = True
+  assert update()[0].atcCityCurveStatus == 0
 
 
 def test_ten_oclock_does_not_change_other_sources_pedal_history(ten_oclock):
@@ -1439,6 +1483,7 @@ def test_atc_city_curve_speed_and_entry_distance(sharp_right, monkeypatch, turn,
       assert result.atcType == 'none' and serv.vehicle_navi_tbt_hold is None
     candidate, = [q for q in result.decelerationCandidates if q.source == 'hda_atc']
     assert candidate.targetKph == pytest.approx(target)
+    assert (result.atcCityCurveStatus, result.atcCityRadiusM) == (6, radius)
     expected = serv.calculate_current_speed(distance - 7. - (end + 2.) * setting / 3.6, target, 0., 1.2)
     assert candidate.speedKph == pytest.approx(expected)
     assert (result.desiredSource, result.desiredSpeed) == ('hda_atc', int(expected))

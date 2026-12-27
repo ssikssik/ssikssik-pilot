@@ -75,6 +75,11 @@ struct CarrotMan @0x81c2f05a394cf4af {
 	vehicleNaviAtcRequiresLong @58 :Bool; # stock maneuvers and outstanding navigation lamps require longActive
 	vehicleNaviAtcBlocked @59 :Bool; # suppress automatic maneuvers, keep guidance and speed planning
 
+	# Diagnostics for this tick only. 0 inactive, 1 no map result, 2 other maneuver,
+	# 3 angle only, 4 invalid/expired, 5 distance mismatch, 6 radius accepted.
+	atcCityCurveStatus @60 :UInt8;
+	atcCityRadiusM @61 :Float32; # zero unless the city speed calculation used a measured radius
+
 	struct DecelerationCandidate {
 		source @0 : Text;
 		speedKph @1 : Float32;

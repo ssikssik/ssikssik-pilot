@@ -122,6 +122,24 @@ def test_wrong_approach_never_arms(kwargs):
   assert seq.turn().curvature == 0.
 
 
+def test_idle_diagnostics_and_failed_scan_do_not_grant_support():
+  seq = Sequence()
+  for i in range(10):
+    out = seq.step(road(), yaw=0., scan=seq.straight)
+    assert (out.diagnostic, out.phase, out.curvature) == (3 if i < 5 else 2, 0, 0.)
+  # Three good samples, then an unreadable image. Require four fresh votes.
+  for i in range(11, 42):
+    model = road()
+    seq.frame = i
+    sample = Sample(i, 1. + .05*i, 0., 0., True, False, False, False, 0., True)
+    seq.tracker.update(model, sample, lambda i=i: None if i == 24 else seq.straight)
+    out = model.turnGuide
+    assert out.phase == WAITING and out.curvature == 0.
+    assert out.diagnostic == (4 if i == 41 else 5)
+    assert out.color == (GREEN if i == 41 else 0)
+  assert seq.step(override=True).diagnostic == 1
+
+
 def test_no_stop_no_permission():
   seq = Sequence()
   assert seq.turn().curvature == 0.

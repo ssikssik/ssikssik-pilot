@@ -651,8 +651,8 @@ class _LocalRoadGraph:
     return radius
 
   def measure_city_turn(self, start_edge: _Edge, initial_remaining: float, maneuver_dist: float,
-                        side: int, spec: TurnSpec | None) -> tuple[float | None, _CityCurve | None]:
-    """Sharpest branch angle and, only for one matching street, (edge, distance to entry, radius).
+                        side: int, spec: TurnSpec | None) -> tuple[float | None, _CityCurve | None, int | None]:
+    """Sharpest angle, optional radius measurement, and the unique matching edge if known.
 
     Unlike trace_with_turn this ignores the maneuver's angle range, so a stock-navi "turn right" onto a near-straight
     fork still reports its real (shallow) angle. Taking the sharpest branch of every junction in the window keeps the
@@ -694,8 +694,9 @@ class _LocalRoadGraph:
         if compact is not None and compact <= 20.:
           radius = compact
       if radius is not None:
-        return best, _CityCurve(branch.idx, entry, radius, incoming.heading)
-    return best, None
+        return best, _CityCurve(branch.idx, entry, radius, incoming.heading), branch.idx
+      return best, None, branch.idx
+    return best, None, None
 
 
 def turn_side(maneuver_type: str, maneuver_modifier: str) -> int:
@@ -944,7 +945,7 @@ class VehicleNaviRouteSynthesizer:
       return None
     edge, t_ego, ego_proj = match
     remaining = (1.0 - t_ego) * edge.length
-    angle, curve = graph.measure_city_turn(edge, remaining, mdist, side, turn_spec('turn', mmod))
+    angle, curve, _ = graph.measure_city_turn(edge, remaining, mdist, side, turn_spec('turn', mmod))
     if curve is None:
       return None  # Without a radius nothing tells which junction the angle belongs to.
     # Compare positions: a parallel road can have a junction at the same distance.
@@ -952,7 +953,9 @@ class VehicleNaviRouteSynthesizer:
     if math.hypot(*(graph.edges[curve.branch].p0 - locked)) > CITY_CURVE_RETRY_JUNCTION_M:
       return None
     turn = graph.trace_with_turn(edge, ego_proj, remaining, spec, mdist)
-    if graph.turn_candidates and (turn is None or turn[2] != curve.branch):
+    if lock['angle_only'] and (curve.radius >= 25. or not self.turn_status or abs(self.turn_status['angle'] - angle) > 5.):
+      return None
+    if (lock['angle_only'] or graph.turn_candidates) and (turn is None or turn[2] != curve.branch):
       return None
     # The angle of another junction must not touch the one measured for this maneuver.
     self._update_turn_status((mtype, mmod), mdist, angle, now)
@@ -1009,7 +1012,8 @@ class VehicleNaviRouteSynthesizer:
             incoming = curve.incoming_heading if entry <= 30. else heading
             self._publish_city_curve(entry, curve.radius, gps, now, error, angle_diff_deg(bearing, incoming))
           elif now >= lock['curve_retry'] and gps.fix_time > lock['curve_fix'] and 0. < mdist <= TURN_LOOKAHEAD_M:
-            lock['curve_retry'], lock['curve_fix'] = now + CITY_CURVE_RETRY_S, gps.fix_time
+            lock['curve_retry'] = math.inf if lock['angle_only'] else now + CITY_CURVE_RETRY_S
+            lock['curve_fix'] = gps.fix_time
             lock['city_curve'] = self._remeasure_city_curve(gps, maneuver, side, spec, renderer, now)
         return locked_result
     else:
@@ -1047,10 +1051,10 @@ class VehicleNaviRouteSynthesizer:
     edge, t_ego, ego_proj = match
     initial_remaining = (1.0 - t_ego) * edge.length
 
-    curve = angle = None
+    curve = angle = unique_branch = None
     if side != 0:
       if mdist <= TURN_LOOKAHEAD_M:
-        angle, curve = graph.measure_city_turn(edge, initial_remaining, mdist, side, turn_spec('turn', mmod))
+        angle, curve, unique_branch = graph.measure_city_turn(edge, initial_remaining, mdist, side, turn_spec('turn', mmod))
       self._update_turn_status((mtype, mmod), mdist, angle, now)
       if curve is not None and self.turn_status['angle'] > angle + 5.:
         curve = None
@@ -1062,8 +1066,12 @@ class VehicleNaviRouteSynthesizer:
 
     back_pts = graph.trace_backward(edge, t_ego, BACK_TRACE_M)
     junction_pt = None
+    angle_only = False
     if spec is not None and mdist <= TURN_LOOKAHEAD_M:
       turn_res = graph.trace_with_turn(edge, ego_proj, initial_remaining, spec, mdist)
+      # A partial street can give an angle but too few vertices. Retry once
+      # only if the renderer independently selected the same unique branch.
+      angle_only = curve is None and turn_res is not None and turn_res[2] == unique_branch
       # A gradual arc can be shallower than the route renderer's short heading test.
       # An ambiguous or contradictory renderer match, however, vetoes the curve.
       if curve is not None and graph.turn_candidates and (turn_res is None or turn_res[2] != curve.branch):
@@ -1125,7 +1133,8 @@ class VehicleNaviRouteSynthesizer:
         # A poor first fix or distance publishes no radius. Measure it again from a later
         # one, unless this one already found an ambiguous or contradicting junction.
         'city_curve': curve if self.turn_status and 'curve' in self.turn_status else None,
-        'curve_retry': now + CITY_CURVE_RETRY_S if curve is not None or angle is None else math.inf,
+        'angle_only': angle_only,
+        'curve_retry': now + CITY_CURVE_RETRY_S if curve is not None or angle is None or angle_only else math.inf,
         'curve_fix': gps.fix_time,
         'junction': j_lonlat,
         'last_mdist': mdist,

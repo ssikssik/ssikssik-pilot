@@ -1136,6 +1136,9 @@ struct ModelDataV2 {
     pathError @8 :Float32;  # guide centre minus model path at 8 m
     curvature @9 :Float32;  # 1/m, negative left. Zero unless all observation gates pass.
     support @10 :UInt8;     # consecutive frames with evidence of excess turn-in
+    # Observation only. 0 none, 1 input/reset, 2 awaiting stop, 3 entry lane unknown,
+    # 4 stop/signal incomplete, 5 awaiting paint. Never grants steering permission.
+    diagnostic @11 :UInt8;
   }
 
   # Curvature in 1/m at the on-device NOO readout boundary. The Jetson

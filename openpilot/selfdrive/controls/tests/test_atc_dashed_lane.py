@@ -839,6 +839,16 @@ def test_atc_new_lane_obeys_lane_line_check(drive, mode, line, repeat):
   assert drive.h.atc_lane_change == allowed
 
 
+def test_held_torque_cannot_repeat_unconfirmed_atc(drive):
+  _open_right_lane(drive, 0, 11)
+  assert drive.step(10) == LCS.laneChangeStarting
+  drive.cs.steeringPressed, drive.cs.steeringTorque = True, -540.
+  _finish_right_atc(drive, crossed=False)
+  for _ in range(12):
+    assert drive.step() == LCS.preLaneChange
+    assert not drive.h.atc_lane_change
+
+
 def test_new_lane_repeat_needs_crossing(drive):
   _open_right_lane(drive, 0, 11)
   assert drive.step(10) == LCS.laneChangeStarting

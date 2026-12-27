@@ -3351,6 +3351,10 @@ class DesireHelper:
                     # 여기서는 시작 직전 안전성 체크
                     if side.lane_change_available or atc_line_release:
                       can_start = True
+              # Steering into the first change can outlast Finishing. It cannot
+              # confirm a second navigation request before a boundary crossing.
+              if atc_lane_change_only and self.next_lane_change and not self.atc_repeat_crossed:
+                can_start = False
               if pending_turn and not torque_applied:
                 can_start = False
               if can_start and new_automatic_move and not driver_enabled and not torque_applied:

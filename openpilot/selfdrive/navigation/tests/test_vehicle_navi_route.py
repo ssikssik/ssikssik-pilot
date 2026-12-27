@@ -765,6 +765,26 @@ def test_city_curve_recovers_after_a_poor_first_fix(east, distance):
   assert 'curve' not in synth.turn_status
 
 
+@pytest.mark.parametrize('first_y, second_radius, recovered', [(190., 16., True), (160., 16., False), (210., 16., False), (190., 45., False)])
+def test_city_angle_only_lock_gets_one_same_junction_retry(first_y, second_radius, recovered):
+  # Initially only a single exit chord is available. New tiles can add real bend vertices.
+  sparse = _city_arc(16., 90.)
+  sparse[1] = ([(0., 80.), (110., first_y)], 'secondary', 'none', True)
+  renderer = MapRenderer(_FakeMapboxArchive(sparse))
+  synth = VehicleNaviRouteSynthesizer()
+  assert synth.synthesize(_gps(), _inst('turn', 'right', 80.), renderer, now=10.) is not None
+  assert synth._locked and synth.turn_status['angle'] and 'curve' not in synth.turn_status
+  renderer = MapRenderer(_FakeMapboxArchive(_city_arc(second_radius, 90.)))
+  synth.synthesize(_gps(north=5., t=10.5), _inst('turn', 'right', 75.), renderer, now=10.5)
+  assert 'curve' not in synth.turn_status
+  synth.synthesize(_gps(north=10., t=11.), _inst('turn', 'right', 70.), renderer, now=11.)
+  assert ('curve' in synth.turn_status) == recovered
+  if recovered:
+    assert synth.turn_status['curve'] == [pytest.approx(70., abs=1.), pytest.approx(16., rel=.18)]
+  else:
+    assert math.isinf(synth._locked['curve_retry'])
+
+
 def test_city_curve_never_moves_to_another_junction():
   # Right turns at 65 m and 80 m. The first distance selected the far one, the corrected one means the near one.
   renderer = MapRenderer(_FakeMapboxArchive(_city_arc(12., 90.) + [([(0, 65), (170, 65)], 'secondary', 'none', False)]))
