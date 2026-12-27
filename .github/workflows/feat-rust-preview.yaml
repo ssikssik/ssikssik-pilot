@@ -1,0 +1,179 @@
+# Temporary: remove this file from the PR before merging aabc88/feat-rust.
+name: feat-rust · ARM64 테스트 배포
+
+on:
+  push:
+    branches: ['aabc88/feat-rust']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: feat-rust-preview-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    if: github.repository == 'ssikssik/ssikssik-pilot' && !github.event.deleted
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      OPENPILOT_BUILD_STORE: /tmp/ssikssik-store
+      CARGO_TARGET_DIR: /tmp/ssikssik-target
+      RELEASE_OUT: /tmp/ssikssik-release-out
+      BINS_POOLS_JSON: /tmp/ssikssik-bins-pools.json
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install ARM64 build, media, UI, and Panda firmware dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-13 g++-13 libc6-dev binutils pkg-config zstd python3-zstandard jq \
+            libclang-18-dev libx264-164 \
+            libasound2-dev portaudio19-dev \
+            libudev-dev libusb-1.0-0-dev \
+            libdbus-1-dev libsystemd-dev \
+            libdrm-dev libgbm-dev libegl-dev libgles-dev libsdl2-dev \
+            libssl-dev libsqlite3-dev libzmq3-dev zlib1g-dev \
+            gcc-arm-none-eabi scons python3-pip
+          python3 -m pip install --break-system-packages --no-cache-dir pycryptodome==3.23.0
+          python3 -c "from Crypto.PublicKey import RSA; print('Crypto.PublicKey OK')"
+          dpkg-query -W -f='${Package}=${Version}\n' gcc-13 g++-13 libc6-dev binutils libx264-164 gcc-arm-none-eabi scons
+
+      - name: Cache Rust SDK, upstream companion assets, Adreno local models and Scarab
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            /tmp/ssikssik-store/sdk
+            /tmp/ssikssik-store/runtime-inputs
+            /tmp/ssikssik-store/egpu-test
+            /tmp/ssikssik-store/ssikssik-models
+            /tmp/ssikssik-store/ssikssik-scarab
+          key: ssikssik-rust-sdk-v1-${{ hashFiles('rust/ci/runtime/ssikssik-assets.sha256', 'rust/ci/runtime/ssikssik-local-models.sha256', 'rust/ci/runtime/ssikssik-scarab.sha256', 'rust/ci/runtime/ssikssik-k-model.sha256', 'rust/ci/runtime/egpu-test.sha256', 'rust/tools/ssikssik_build.sh') }}
+
+      - name: Cache Cargo ARM64 release target and host build scripts
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            /tmp/ssikssik-target/release
+            /tmp/ssikssik-target/aarch64-unknown-linux-gnu/release
+            /tmp/ssikssik-target/.source-mtimes.json
+          key: ssikssik-rust-target-v2-${{ hashFiles('rust/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            ssikssik-rust-target-v2-${{ hashFiles('rust/Cargo.lock') }}-
+            ssikssik-rust-target-v2-
+
+      - name: Restore unchanged source mtimes for incremental Cargo cache
+        run: |
+          set -euo pipefail
+          mkdir -p "$CARGO_TARGET_DIR"
+          python3 rust/tools/ci_restore_git_mtime.py restore \
+            --repo . \
+            --state "$CARGO_TARGET_DIR/.source-mtimes.json"
+
+      - name: Collect existing shared binary pools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 rust/tools/ssikssik_release_prune.py collect-pools \
+            --repo "${{ github.repository }}" \
+            --output "$BINS_POOLS_JSON"
+
+      - name: Verify Orin catalog before building
+        run: python3 rust/tools/ssikssik_catalog.py --check
+
+      - name: Build 92 ARM64 binaries, verify, and pack schema-3 CAS release
+        run: |
+          set -euo pipefail
+          mkdir -p "$OPENPILOT_BUILD_STORE" "$CARGO_TARGET_DIR" "$RELEASE_OUT"
+          export CARGO_BUILD_JOBS=$(nproc)
+          MODEL="scarab"
+          DL_BASE="https://github.com/${{ github.repository }}/releases/download"
+          bash rust/tools/ssikssik_build.sh release-pack \
+            --schema 3 \
+            --output "$RELEASE_OUT" \
+            --model "$MODEL" \
+            --reuse-companions-url-base "$DL_BASE" \
+            --reuse-metadata-url-base "$DL_BASE" \
+            --reuse-bins-pools-json "$BINS_POOLS_JSON" \
+            --verify
+          python3 rust/tools/ci_restore_git_mtime.py save \
+            --repo . \
+            --state "$CARGO_TARGET_DIR/.source-mtimes.json"
+
+      - name: Test driving, settings and external HUD crates before publishing
+        run: |
+          set -euo pipefail
+          export CARGO_BUILD_JOBS=$(nproc)
+          bash rust/tools/ssikssik_build.sh release-test
+
+      # Patches only shrink device downloads; a failure here must not block the release.
+      - name: Build binary patches from recent releases
+        continue-on-error: true
+        timeout-minutes: 8
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 rust/tools/ssikssik_release_patches.py \
+            --repo "${{ github.repository }}" \
+            --release-out "$RELEASE_OUT"
+
+      # Shared pools are read-only. Redirect only newly packed assets to this commit.
+      - name: Prepare isolated schema-3 assets
+        working-directory: ${{ env.RELEASE_OUT }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tag="runtime-$GITHUB_SHA"
+          mkdir preview
+          cp runtime-manifest.json preview/
+          for file in bins-upload/bin-*.gz openpilot-metadata-*.tar.gz; do
+            ln "$file" preview/
+          done
+          if [[ -f patches-upload/runtime-patches.json ]]; then
+            ln patches-upload/runtime-patches.json patches-upload/runtime-patch-*.bin preview/
+          fi
+          # Bind the split index to this tag if the companion pack itself is new.
+          split=""
+          if [[ -f companions-meta.json ]]; then
+            jq --arg tag "$tag" '.[].bundle.release_tag = $tag' companions-upload/parts.json > preview/parts.json
+            split="openpilot-split-$(sha256sum preview/parts.json | cut -d' ' -f1).tar.gz"
+            ln "$(jq -er .name companions-meta.json)" "preview/$split"
+            ln companions-upload/part-*.tar.gz preview/
+          fi
+          find preview -type f -printf '%f\n' | jq -Rn 'reduce inputs as $f ({}; .[$f]=true)' > local.json
+          jq -e --arg tag "$tag" --arg split "$split" --slurpfile files local.json '
+            select(.schema == 3 and .source_commit == env.GITHUB_SHA and (.delta_files | length) > 0)
+            | (.delta_files[] | select($files[0][.asset]).release_tag) = $tag
+            | if .bundles.metadata and $files[0][.bundles.metadata.name] then
+                .bundles.metadata.release_tag = $tag else . end
+            | if $split != "" then
+                .bundles.companions |= (.release_tag = $tag | .name = $split) else . end
+          ' runtime-release.json > preview/runtime-release.json
+          (cd preview && jq -r '
+            (.manifest_sha256 + "  runtime-manifest.json"),
+            (.delta_files[] | select(.release_tag == ("runtime-" + env.GITHUB_SHA)) | .gz_sha256 + "  " + .asset),
+            (.bundles[] | select(.release_tag == ("runtime-" + env.GITHUB_SHA)) | .sha256 + "  " + .name)
+          ' runtime-release.json | sha256sum -c -)
+
+      - name: Publish only the current feature commit
+        working-directory: ${{ env.RELEASE_OUT }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "새 커밋이 올라와 이전 빌드는 배포하지 않습니다."
+            exit 0
+          fi
+          gh release create "runtime-$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "feat-rust 테스트 · ${GITHUB_SHA:0:10}" \
+            --notes "aabc88/feat-rust 전용 ARM64 테스트 빌드입니다." preview/*
