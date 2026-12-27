@@ -462,12 +462,12 @@ impl CarrotServ {
         // A display-only final distance may neither start nor prolong a slowdown.
         let mut atc_distance = self.nav.x_turn_distance;
         let mut atc_target = atc.speed;
-        let mut atc_source = if self.vehicle_navi_tbt_active || post_exit_active {
+        let atc_source = if self.vehicle_navi_tbt_active || post_exit_active {
             "hda_atc"
         } else {
             "atc"
         };
-        let mut left_limit = None;
+        let mut notice_limit = None;
         if let Some((c, modifier, distance)) = car
             .zip(self.vehicle_navi_guidance.as_ref())
             .filter(|(c, g)| {
@@ -502,12 +502,7 @@ impl CarrotServ {
             if approach < atc.desired {
                 atc_target = target;
                 atc_distance = distance;
-                if c.vehicle_navi_turn_info == -1 {
-                    left_limit = Some(approach);
-                } else {
-                    atc.desired = approach;
-                    atc_source = "hda_atc";
-                }
+                notice_limit = Some(approach);
             }
         }
         let mut candidates = [
@@ -531,14 +526,14 @@ impl CarrotServ {
             (vision_cap, "vturn"),
             (route_cap, "route"),
         ];
-        // Keep the 10 o'clock ceiling out of other sources' pedal history.
+        // Keep speed-only notices out of other sources' pedal history.
         // Show it on the HUD, then apply it to the effective target below.
         let (desired, source) = candidates
             .into_iter()
             .filter(|(speed, _)| speed.is_finite())
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .unwrap_or((250., "none"));
-        if let Some(limit) = left_limit {
+        if let Some(limit) = notice_limit {
             candidates[0] = (limit, "hda_atc");
         }
         let deceleration_candidates = collect_deceleration_candidates(
@@ -577,7 +572,16 @@ impl CarrotServ {
         let (desired_speed, source) = if let Some(car) = car {
             let target = self.gas_floor(car, desired, source, road_changed, input.now);
             let mut target = Self::resume_bump(car, target, bump);
-            if let Some(limit) = left_limit {
+            // The winning non-ATC candidate may itself carry a higher
+            // retained pedal speed. Bound that result by the live turn.
+            let turn_limit = notice_limit.or_else(|| {
+                (atc_source == "hda_atc"
+                    && matches!(self.nav.turn_info, 1 | 2)
+                    && atc.desired > 0.
+                    && atc.desired < 250.)
+                    .then_some(atc.desired)
+            });
+            if let Some(limit) = turn_limit {
                 // A current pedal input takes priority. Resume on release even
                 // when another source still remembers the earlier press.
                 let ego = car.v_ego * 3.6;
@@ -1077,6 +1081,63 @@ mod tick_tests {
     }
 
     #[test]
+    fn turn_resumes_on_first_released_frame_even_under_vision_override() {
+        use crate::serv::{CarState, TickInput};
+        for (info, display) in [(1, 0x46), (2, 0x43), (12, 0x44)] {
+            for vision_speed in [250., 35.] {
+                let mut s = stock_vnavi_serv();
+                s.settings.auto_turn_speed = 25.;
+                s.settings.auto_turn_end = 5.;
+                s.settings.deceleration = 1.2;
+                s.settings.turn_speed_mode = 1;
+                let mut advance = |now, distance, gas_pressed| {
+                    s.tick(TickInput {
+                        now,
+                        vision_speed,
+                        route_speed: 250.,
+                        selfdrive_alive: true,
+                        car: Some(CarState {
+                            can_valid: true,
+                            vehicle_navi_available: true,
+                            vehicle_navi_turn_source: 1,
+                            vehicle_navi_turn_info: info,
+                            vehicle_navi_turn_display_type: display,
+                            vehicle_navi_turn_distance: distance,
+                            gas_pressed,
+                            v_ego: 73.6 / 3.6,
+                            ..CarState::default()
+                        }),
+                        distance_traveled: 0.,
+                        gps: Default::default(),
+                        nav_instruction: None,
+                        lane_change_wait: 0,
+                        long_active_at: None,
+                        v2_motorway: None,
+                    })
+                };
+                advance(100., 99., false);
+                advance(100.05, 96., true);
+                assert_eq!(advance(100.1, 95., true).source, "gas");
+                for (now, distance) in [(100.15, 92.), (100.2, 73.), (100.25, 48.)] {
+                    let d = advance(now, distance, false);
+                    let candidate = d
+                        .deceleration_candidates
+                        .iter()
+                        .find(|c| c.source == "hda_atc")
+                        .unwrap();
+                    assert!(d.desired_speed <= candidate.speed_kph);
+                    if vision_speed == 250. || distance == 48. {
+                        assert_eq!(
+                            (d.source.as_str(), d.desired_speed),
+                            ("hda_atc", candidate.speed_kph)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn stock_turn_and_notice_speeds_follow_the_same_curve_without_changing_guidance() {
         use crate::serv::{vehicle_tbt::parse_turn_status, CarState, TickInput};
         for (info, display, kind, modifier) in [
@@ -1129,6 +1190,8 @@ mod tick_tests {
                         long_active_at: None,
                         v2_motorway: None,
                     });
+                    assert_eq!(s.turn_status_reader.city_status, 6);
+                    assert_eq!(s.turn_status_reader.city_radius_m, radius as f32);
                     assert_eq!(d.vehicle_navi_atc_active, kind == "turn");
                     assert_eq!(
                         s.nav.turn_info,

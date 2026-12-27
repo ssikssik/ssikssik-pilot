@@ -61,9 +61,9 @@ impl CarrotServ {
                 (desired, source.into())
             };
         }
-        if source == "route" {
-            // One route can span multiple bends. A press on the previous
-            // approach must not cancel the next spatial speed ceiling.
+        if source == "route" || (source == "hda_atc" && matches!(self.nav.turn_info, 1 | 2)) {
+            // Successive bends and turns share a source. Only the current
+            // pedal may override the live approach speed.
             self.speed.gas_override = if car.gas_pressed && !car.brake_pressed && car.v_ego >= 0.1 {
                 ego_kph
             } else {
@@ -202,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn hda_atc_gas_floor_stays_without_turn_clamp() {
+    fn stock_turn_releases_gas_floor_on_first_frame() {
         let mut s = serv(2, 100.);
         let mut car = CarState {
             v_ego: 58. / 3.6,
@@ -222,7 +222,8 @@ mod tests {
         s.nav.x_turn_distance = 50.;
         assert_eq!(
             s.gas_floor(&car, 30., "hda_atc", false, 0.2),
-            (58., "gas".into())
+            (30., "hda_atc".into())
         );
+        assert_eq!(s.speed.gas_override, 0.);
     }
 }

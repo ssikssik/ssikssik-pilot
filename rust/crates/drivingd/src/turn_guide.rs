@@ -92,6 +92,9 @@ pub fn publish(
         .ok()
         .and_then(|now| sample(state, sources, main, wide.metadata, now))
     else {
+        if sources.car.get_left_blinker() && sources.car.get_v_ego() <= 9. {
+            model.init_turn_guide().set_diagnostic(1);
+        }
         tracker.reset();
         return;
     };

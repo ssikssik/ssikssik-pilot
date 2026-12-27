@@ -1074,7 +1074,7 @@ impl LocalRoadGraph {
         maneuver_dist: f64,
         side: i8,
         spec: Option<TurnSpec>,
-    ) -> (Option<f64>, Option<CityCurve>) {
+    ) -> (Option<f64>, Option<CityCurve>, Option<usize>) {
         let mut candidates = Vec::new();
         let lo = maneuver_dist - TURN_MEASURE_WINDOW_M;
         let hi = maneuver_dist + TURN_MEASURE_WINDOW_M;
@@ -1132,11 +1132,13 @@ impl LocalRoadGraph {
                             radius,
                             incoming_heading: incoming.heading,
                         }),
+                        Some(branch.idx),
                     );
                 }
+                return (best, None, Some(branch.idx));
             }
         }
-        (best, None)
+        (best, None, None)
     }
 }
 
@@ -1447,6 +1449,7 @@ struct LockedRoute {
     junction_progress: f64,
     /// Only a curve that qualified for publishing.
     city_curve: Option<CityCurve>,
+    angle_only: bool,
     curve_retry: f64,
     curve_fix: f64,
     junction: [f64; 2],
@@ -1717,7 +1720,11 @@ impl VehicleNaviRouteSynthesizer {
         view: &mut dyn RoadView,
         now: f64,
     ) -> Result<Option<CityCurve>, Error> {
-        let Some(junction) = self.locked.as_ref().map(|lock| lock.junction) else {
+        let Some((junction, angle_only)) = self
+            .locked
+            .as_ref()
+            .map(|lock| (lock.junction, lock.angle_only))
+        else {
             return Ok(None);
         };
         let (merc_roads, complete) = view.view_roads(gps.longitude, gps.latitude)?;
@@ -1735,7 +1742,7 @@ impl VehicleNaviRouteSynthesizer {
             return Ok(None);
         };
         let remaining = (1.0 - t_ego) * graph.edges[edge_idx].length;
-        let (angle, curve) =
+        let (angle, curve, _) =
             graph.measure_city_turn(edge_idx, remaining, mdist, side, turn_spec("turn", mmod));
         // Without a radius nothing tells which junction the angle belongs to.
         let (Some(curve), Some(angle)) = (curve, angle) else {
@@ -1748,7 +1755,16 @@ impl VehicleNaviRouteSynthesizer {
             return Ok(None);
         }
         let turn = graph.trace_with_turn(edge_idx, ego_proj, remaining, spec, mdist);
-        if graph.turn_candidates && turn.is_none_or(|t| t.2 != curve.branch) {
+        if angle_only
+            && (curve.radius >= 25.
+                || self
+                    .turn_status
+                    .as_ref()
+                    .is_none_or(|s| (s.angle - angle).abs() > 5.))
+        {
+            return Ok(None);
+        }
+        if (angle_only || graph.turn_candidates) && turn.is_none_or(|t| t.2 != curve.branch) {
             return Ok(None);
         }
         // The angle of another junction must not touch the one measured for this maneuver.
@@ -1852,7 +1868,11 @@ impl VehicleNaviRouteSynthesizer {
                         let due = self.locked.as_mut().is_some_and(|lock| {
                             let due = now >= lock.curve_retry && gps.fix_time > lock.curve_fix;
                             if due {
-                                lock.curve_retry = now + CITY_CURVE_RETRY_S;
+                                lock.curve_retry = if lock.angle_only {
+                                    f64::INFINITY
+                                } else {
+                                    now + CITY_CURVE_RETRY_S
+                                };
                                 lock.curve_fix = gps.fix_time;
                             }
                             due
@@ -1917,8 +1937,9 @@ impl VehicleNaviRouteSynthesizer {
 
         let mut curve = None;
         let mut measured_angle = None;
+        let mut unique_branch = None;
         if side != 0 {
-            let (angle, measured) = if mdist <= TURN_LOOKAHEAD_M {
+            let (angle, measured, branch) = if mdist <= TURN_LOOKAHEAD_M {
                 graph.measure_city_turn(
                     edge_idx,
                     initial_remaining,
@@ -1927,8 +1948,9 @@ impl VehicleNaviRouteSynthesizer {
                     turn_spec("turn", mmod),
                 )
             } else {
-                (None, None)
+                (None, None, None)
             };
+            unique_branch = branch;
             measured_angle = angle;
             self.update_turn_status(mtype, mmod, mdist, angle, now);
             if let (Some(candidate), Some(angle)) = (measured, angle) {
@@ -1956,8 +1978,13 @@ impl VehicleNaviRouteSynthesizer {
 
         let back_pts = graph.trace_backward(edge_idx, t_ego, BACK_TRACE_M);
         let mut junction_pt: Option<[f64; 2]> = None;
+        let mut angle_only = false;
         let fwd_pts = if let Some(spec) = spec.filter(|_| mdist <= TURN_LOOKAHEAD_M) {
             let result = graph.trace_with_turn(edge_idx, ego_proj, initial_remaining, spec, mdist);
+            // One retry for a partial street, only when the renderer and
+            // the angle measurement agreed on a single matching branch.
+            angle_only =
+                curve.is_none() && result.as_ref().is_some_and(|r| Some(r.2) == unique_branch);
             // A gradual arc can be shallower than the renderer's short heading test.
             // An ambiguous or contradictory renderer match still vetoes the curve.
             if graph.turn_candidates
@@ -2070,7 +2097,8 @@ impl VehicleNaviRouteSynthesizer {
                     // A poor first fix or distance publishes no radius. Measure it again
                     // from a later one, unless this one already found an ambiguous or
                     // contradicting junction.
-                    curve_retry: if curve.is_some() || measured_angle.is_none() {
+                    angle_only,
+                    curve_retry: if curve.is_some() || measured_angle.is_none() || angle_only {
                         now + CITY_CURVE_RETRY_S
                     } else {
                         f64::INFINITY
@@ -3470,6 +3498,40 @@ mod tests {
             assert!((entry - 70.).abs() < 1. && (radius / 16. - 1.).abs() < 0.18);
             // Every later fix still has to qualify by itself.
             assert!(curves[2].is_none());
+        }
+    }
+
+    #[test]
+    fn city_angle_only_lock_gets_one_same_junction_retry() {
+        let mut sparse = city_arc(16., 90., 1.);
+        for (first_y, radius, recover) in [
+            (190., 16., true),
+            (160., 16., false),
+            (210., 16., false),
+            (190., 45., false),
+        ] {
+            sparse[1].0 = vec![[0., 80.], [110., first_y]];
+            let (mut synth, curves) = right_turn_curves(sparse.clone(), &[(0., 0., 0., 80.)]);
+            assert!(synth.locked.is_some() && synth.turn_status().is_some() && curves[0].is_none());
+            let mut renderer = MapRenderer::default();
+            let mut source = FakeMapboxSource::new(city_arc(radius, 90., 1.));
+            for (t, north) in [(10.5, 5.), (11., 10.)] {
+                synth
+                    .synthesize_with_renderer(
+                        Some(&gps(0., north, 0., 10., t)),
+                        Some(&inst("turn", "right", 80. - north)),
+                        &mut renderer,
+                        &mut source,
+                        t,
+                    )
+                    .unwrap();
+                let curve = synth.turn_status().unwrap().curve;
+                assert_eq!(curve.is_some(), t == 11. && recover);
+                if let Some([entry, measured]) = curve {
+                    assert!((entry - 70.).abs() < 1. && (measured - radius).abs() < 3.);
+                }
+            }
+            assert!(synth.locked.unwrap().curve_retry.is_infinite());
         }
     }
 

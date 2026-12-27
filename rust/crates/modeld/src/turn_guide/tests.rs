@@ -257,6 +257,40 @@ fn stationary_entry_survives_a_long_wait_and_exit_uses_the_painted_corridor() {
 }
 
 #[test]
+fn idle_diagnostics_and_failed_scan_do_not_grant_support() {
+    let mut t = TurnGuide::new(0.);
+    t.select(2);
+    for i in 1..=10 {
+        let msg = step(
+            &mut t,
+            scene(2, 0.8, Desire::None, 0.),
+            sample(i),
+            stripe(0.),
+        );
+        let g = guide(&msg);
+        assert_eq!(g.get_diagnostic(), if i < 6 { 3 } else { 2 });
+        assert_eq!((g.get_phase(), g.get_curvature()), (0, 0.));
+    }
+    for i in 11..=41 {
+        let s = Sample {
+            standstill: true,
+            speed: 0.,
+            yaw_rate: 0.,
+            active: false,
+            ..sample(i)
+        };
+        let mut msg = scene(2, 0.8, Desire::None, 0.);
+        t.update(msg.get_root::<md::Builder>().unwrap(), s, || {
+            (i != 24).then(|| stripe(0.))
+        });
+        let g = guide(&msg);
+        assert_eq!((g.get_phase(), g.get_curvature()), (WAITING, 0.));
+        assert_eq!(g.get_diagnostic(), if i == 41 { 4 } else { 5 });
+        assert_eq!(g.get_color(), u8::from(i == 41));
+    }
+}
+
+#[test]
 fn no_arm_on_first_lane_or_unsupported_mode() {
     for (mode, lane) in [(0, 2), (2, 1), (-1, 2), (3, 2)] {
         let mut t = wait(mode, lane, 50);

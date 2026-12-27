@@ -2426,7 +2426,12 @@ impl DesireHelper {
                                             == self.tesla.signal_request_id);
                                 // ATC geometry or a matching blinker can otherwise bypass
                                 // lane_change_available through line_release. Only gate entry.
+                                // Steering into the first change can outlast Finishing.
+                                // A second ATC request still needs a confirmed crossing.
+                                let unconfirmed_repeat =
+                                    atc_only && self.next_lane_change && !self.atc_repeat_crossed;
                                 let mut can_start = vehicle_ready
+                                    && !unconfirmed_repeat
                                     && gate
                                     && !yellow[usize::from(blinker == 2)]
                                     && start
@@ -4535,6 +4540,20 @@ mod atc_lane_line_check_tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn held_torque_cannot_repeat_unconfirmed_atc() {
+        let mut drive = AtcDrive::new(false);
+        drive.open_right_lane(0, 11);
+        assert_eq!(drive.step(10), State::Starting);
+        drive.input.car.steering_pressed = true;
+        drive.input.car.steering_torque = -540.;
+        drive.finish_right_atc(false);
+        for _ in 0..12 {
+            assert_eq!(drive.step(1), State::PreLaneChange);
+            assert!(!drive.helper.atc_lane_change);
         }
     }
 

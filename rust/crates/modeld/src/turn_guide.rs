@@ -125,6 +125,7 @@ pub struct Sample {
 
 #[derive(Default)]
 struct Observation {
+    diagnostic: u8,
     phase: u8,
     entry: (u8, u8),
     color: u8,
@@ -140,6 +141,7 @@ impl Observation {
     fn publish(self, mode: u8, mut out: md::turn_guide::Builder<'_>) {
         out.set_mode(mode);
         out.set_phase(self.phase);
+        out.set_diagnostic(self.diagnostic);
         out.set_entry_lane(self.entry.0);
         out.set_entry_count(self.entry.1);
         out.set_color(self.color);
@@ -275,6 +277,17 @@ impl TurnGuide {
         }
         match self.step(model.reborrow_as_reader(), s, scan) {
             Ok(Some(out)) => out.publish(self.mode, model.init_turn_guide()),
+            Ok(None) if s.left && s.speed <= 9. => {
+                // Idle diagnostics leave mode, phase and curvature at zero.
+                let code = if self.last.is_none() {
+                    1
+                } else if !s.standstill && self.entry.is_some() {
+                    2
+                } else {
+                    3
+                };
+                model.init_turn_guide().set_diagnostic(code);
+            }
             Ok(None) => {}
             Err(_) => self.reset(),
         }
@@ -346,6 +359,7 @@ impl TurnGuide {
         };
         if self.start == 0. {
             self.seen_left |= s.left;
+            out.diagnostic = 4;
             if s.stamp - self.stop > 180. {
                 self.reset();
                 return Ok(Some(out));
@@ -353,9 +367,15 @@ impl TurnGuide {
             if s.speed < 0.55 {
                 if self.paint_votes >= 4 {
                     out.color = self.paint.map_or(0, |p| p.0);
-                } else if self.seen_left && s.frame.is_multiple_of(4) {
-                    if let Some(rows) = scan() {
-                        self.acquire(m, &rows)
+                } else if self.seen_left {
+                    out.diagnostic = 5;
+                    if s.frame.is_multiple_of(4) {
+                        if let Some(rows) = scan() {
+                            self.acquire(m, &rows)
+                        } else {
+                            self.paint = None;
+                            self.paint_votes = 0;
+                        }
                     }
                 }
                 return Ok(Some(out));
@@ -385,11 +405,14 @@ impl TurnGuide {
         }
         self.was_active = s.active;
         out.phase = FOLLOWING;
+        out.diagnostic = 0;
         let Some(rows) = scan() else {
+            out.diagnostic = 1;
             self.reset();
             return Ok(Some(out));
         };
         if self.paint_votes < 4 {
+            out.diagnostic = 5;
             if self.distance > 14. || self.angle > 0.06 || desire != Some(Desire::None) {
                 self.reset()
             } else {

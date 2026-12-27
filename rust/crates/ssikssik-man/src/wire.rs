@@ -82,6 +82,8 @@ pub fn carrot(
     carrot.set_vehicle_navi_atc_active(decision.vehicle_navi_atc_active);
     carrot.set_vehicle_navi_atc_requires_long(decision.vehicle_navi_atc_requires_long);
     carrot.set_vehicle_navi_atc_blocked(decision.vehicle_navi_atc_blocked);
+    carrot.set_atc_city_curve_status(state.turn_status_reader.city_status);
+    carrot.set_atc_city_radius_m(state.turn_status_reader.city_radius_m);
     carrot.set_atc_lane_count(decision.atc_lane_count);
     carrot.set_atc_recommended_lane_mask(decision.atc_recommended_lane_mask);
     carrot.set_v_turn_speed(integer(decision.vturn_speed)?);
@@ -549,6 +551,8 @@ mod tests {
         // CarrotMan round-trip for vehicleNaviAtcActive, atcLaneCount, atcRecommendedLaneMask.
         let mut state = serv();
         state.nav.road_limit = 72.;
+        state.turn_status_reader.city_status = 6;
+        state.turn_status_reader.city_radius_m = 16.;
         let cm_bytes = carrot(&state, &decision, "", 500, "")?;
         let cm_msg = capnp::serialize::read_message(&mut cm_bytes.as_slice(), Default::default())?;
         let cm_ev = cm_msg.get_root::<event::Reader<'_>>()?;
@@ -556,6 +560,10 @@ mod tests {
             panic!("expected carrotMan");
         };
         assert!(cm.get_vehicle_navi_atc_active());
+        assert_eq!(
+            (cm.get_atc_city_curve_status(), cm.get_atc_city_radius_m()),
+            (6, 16.)
+        );
         assert!(cm.get_vehicle_navi_atc_requires_long() && cm.get_vehicle_navi_atc_blocked());
         assert_eq!(cm.get_atc_lane_count(), 4);
         assert_eq!(cm.get_atc_recommended_lane_mask(), 0b1100);

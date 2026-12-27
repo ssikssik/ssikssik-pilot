@@ -160,6 +160,9 @@ pub struct TurnStatusReader {
     pub path_override: Option<PathBuf>,
     pub status_override: Option<Option<TurnStatus>>,
     city_cue: Option<(i8, u8, f64)>,
+    // Same-tick observations only. Codes follow CarrotMan.atcCityCurveStatus.
+    pub city_status: u8,
+    pub city_radius_m: f32,
     city_since: f64,
     city_approach: f64,
     city_had_limit: bool,
@@ -787,6 +790,8 @@ impl CarrotServ {
             reader.city_had_limit |= stock_road_limit(c) > 0.;
         }
         reader.city_cue = cue;
+        reader.city_status = 0;
+        reader.city_radius_m = 0.;
     }
 
     /// Speed and braking lead for the live maneuver only. Never latch a radius.
@@ -818,11 +823,17 @@ impl CarrotServ {
         }
         let now = self.speed.tick_now;
         self.read_atc_turn_status(now);
+        self.turn_status_reader.city_status = 1;
         let status = self.turn_status_reader.cached.as_ref()?;
+        if (status.nav_type.as_str(), status.modifier.as_str()) != maneuver {
+            self.turn_status_reader.city_status = 2;
+            return None;
+        }
+        self.turn_status_reader.city_status = 3;
         let [entry, radius] = status.curve?;
+        self.turn_status_reader.city_status = 4;
         let measured = status.distance;
-        if (status.nav_type.as_str(), status.modifier.as_str()) != maneuver
-            || status.mono < self.turn_status_reader.city_since
+        if status.mono < self.turn_status_reader.city_since
             || !(0. ..=1.5).contains(&(now - status.mono))
             || !(measured > 0. && measured <= CITY_CURVE_LOOKAHEAD_M)
             || !(status.angle > 0. && status.angle < 180.)
@@ -840,8 +851,11 @@ impl CarrotServ {
             -3. ..=CITY_CURVE_MAX_ALIGNMENT_M
         };
         if !alignment.contains(&(measured - distance)) {
+            self.turn_status_reader.city_status = 5;
             return None;
         }
+        self.turn_status_reader.city_status = 6;
+        self.turn_status_reader.city_radius_m = radius as f32;
         let mut road = stock_road_limit(car);
         if road <= 0. {
             // Some city approaches never carry a limit. Bound relief to +5 km/h and 30 km/h.
