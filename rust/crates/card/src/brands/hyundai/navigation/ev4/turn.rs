@@ -26,6 +26,16 @@ struct ProjectedTurn {
     changed: u64,
     odometer: f64,
     confirmed: bool,
+    notice_limit: f64,
+}
+
+impl ProjectedTurn {
+    fn notice_distance(self, odom: f64) -> f64 {
+        // Even a decreasing raw distance may exceed our previous estimate.
+        // Cap the display without accumulating more than one step of error.
+        let moved = (odom - self.odometer).clamp(0., 5.);
+        (f64::from(self.meters) - moved).clamp(0., self.notice_limit)
+    }
 }
 
 fn maneuver(icon: u8, dir: u8, carplay: bool, link: u8, ev4: bool) -> Option<i8> {
@@ -220,6 +230,7 @@ impl Turn {
             changed: stamp,
             odometer: odom,
             confirmed: false,
+            notice_limit: f64::from(raw),
         };
         if let Some(prev) = self.projected_turn.take().filter(|p| p.icon == icon) {
             let travel = odom - prev.odometer;
@@ -262,6 +273,11 @@ impl Turn {
                 {
                     self.projected_turn = Some(ProjectedTurn {
                         confirmed: true,
+                        notice_limit: if left && prev.confirmed {
+                            prev.notice_distance(odom)
+                        } else {
+                            f64::from(raw)
+                        },
                         ..sample
                     });
                     return self.projected_turn;
@@ -399,11 +415,8 @@ impl Turn {
         {
             if let Some(anchor) = self.update_projected_turn((icon, raw), stamp, now, odom, link) {
                 if icon == 0x45 {
-                    // Limit interpolation to one CarPlay step. Leave every control
-                    // input, including the narrow-road turn guard, inactive.
-                    let moved = (odom - anchor.odometer).clamp(0., 5.);
-                    let remaining = (f64::from(anchor.meters) - moved).max(0.);
-                    out.set_vehicle_navi_turn_notice_distance(remaining as f32);
+                    // Keep control inputs inactive, including the narrow-road turn guard.
+                    out.set_vehicle_navi_turn_notice_distance(anchor.notice_distance(odom) as f32);
                 } else {
                     turn = Some(12); // Guidance and approach speed only.
                     dist = Some(anchor.meters);
@@ -1117,6 +1130,21 @@ mod tests {
         assert_eq!(left(5000, 555, 13.5), (-1, 0., false, -1.));
         assert_eq!(left(6000, 551, 16.5), (-1, 0., false, -1.));
         assert_eq!(left(7000, 530, 19.), (-1, 0., false, -1.));
+    }
+
+    #[test]
+    fn ten_oclock_distance_does_not_backtrack_after_interpolation() {
+        let mut step = turn_steps();
+        let mut left = |ms, raw, odo| step(ms, 0x45, raw, Some(0), Some(false), odo).3;
+        assert_eq!(left(1000, 100, 0.), -1.);
+        assert_eq!(left(2000, 90, 10.), 90.);
+        assert_eq!(left(2800, 90, 15.), 85.);
+        assert_eq!(left(3000, 87, 16.), 85.);
+        assert_eq!(left(3100, 86, 17.), 85.);
+        assert_eq!(left(3900, 86, 23.), 81.);
+        assert_eq!(left(4000, 76, 24.), 76.);
+        assert_eq!(left(5000, 500, 30.), -1.);
+        assert_eq!(left(6000, 492, 38.), 492.);
     }
 
     #[test]
