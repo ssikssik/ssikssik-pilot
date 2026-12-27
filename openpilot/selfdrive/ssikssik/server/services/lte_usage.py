@@ -17,6 +17,7 @@ INTERFACES = ("ppp0", "wwan0")
 SAMPLE_SECONDS = 5
 SAVE_SECONDS = 60
 MAX_LIMIT_MB = 1_000_000
+LIMIT_MARGIN_BYTES = 100_000_000
 
 
 def counters():
@@ -97,6 +98,12 @@ def limit_text(limit):
   return f"{limit / 1000:g}" if limit > 0 else ""
 
 
+def limit_reached(limit, used):
+  """SIM data stops a little early, so the last seconds before a check fit in the limit."""
+  limit *= 1_000_000
+  return limit > 0 and used >= limit - min(LIMIT_MARGIN_BYTES, limit // 2)
+
+
 def usage_text(limit, used):
   used = f"{used / 1e9:.2f}"
   return f"{used} / {limit_text(limit)} GB" if limit > 0 else f"{used} GB"
@@ -150,7 +157,7 @@ class Meter:
     if month > today[:7]:
       return None
     # Without a link the meter does not open the new month, but last month's total must not hold it off.
-    return month == today[:7] and self.state["rx"] + self.state["tx"] >= limit_mb * 1_000_000
+    return month == today[:7] and limit_reached(limit_mb, self.state["rx"] + self.state["tx"])
 
   def update(self, today, links, now, *, flush=False):
     if self.state is None:

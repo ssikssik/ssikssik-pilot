@@ -1,5 +1,5 @@
 from openpilot.system.ui.widgets.scroller import NavScroller
-from openpilot.selfdrive.ssikssik.server.services.lte_usage import limit_text, month_used, parse_limit, usage_text
+from openpilot.selfdrive.ssikssik.server.services.lte_usage import limit_reached, limit_text, month_used, parse_limit, usage_text
 from openpilot.selfdrive.ui.mici.layouts.settings.network import WifiNetworkButton
 from openpilot.selfdrive.ui.mici.layouts.settings.network.wifi_ui import WifiUIMici
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigMultiToggle, BigParamControl, BigToggle
@@ -131,7 +131,7 @@ class NetworkLayoutMici(NavScroller):
     limit = ui_state.params.get("GsmDataLimit") or 0
     used = month_used()
     # The button has room for one short line
-    self._data_limit_btn.set_value(f"{limit_text(limit)} GB reached" if 0 < limit * 1_000_000 <= used else usage_text(limit, used))
+    self._data_limit_btn.set_value(f"{limit_text(limit)} GB reached" if limit_reached(limit, used) else usage_text(limit, used))
 
   def _edit_data_limit(self):
     def update_limit(text: str):

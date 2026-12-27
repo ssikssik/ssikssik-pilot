@@ -134,7 +134,7 @@ function bindDeviceNetworkControls(container) {
     });
     if (mb === null || mb === current) return;
     try {
-      if (mb && (deviceNetworkInfo?.data_used || 0) >= mb * 1e6) {
+      if (dataLimitReached(mb, deviceNetworkInfo?.data_used || 0)) {
         const ok = await appConfirm(getUIText("data_limit_confirm", "This month's usage is already over this limit, so SIM data stops now. Without Wi-Fi, the comma loses internet and remote access. If you are connected over cellular now, this page disconnects too."), {
           title: getUIText("data_limit", "Monthly Cellular Limit"),
           confirmLabel: getUIText("ok", "OK"),

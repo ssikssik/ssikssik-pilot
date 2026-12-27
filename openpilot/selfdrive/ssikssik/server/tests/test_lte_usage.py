@@ -153,9 +153,9 @@ def limited(tmp_path, monkeypatch):
 
 def test_the_limit_stops_data_until_it_is_raised_or_the_month_changes(limited):
   assert not limited()
-  assert not limited(links=sample(900_000_000, 99_999_999))
-  assert limited(links=sample(900_000_000, 100_000_000))
-  assert usage.month_used(limited.meter.path) == 1_000_000_000  # saved at once
+  assert not limited(links=sample(800_000_000, 99_999_999))
+  assert limited(links=sample(800_000_000, 100_000_000))
+  assert usage.month_used(limited.meter.path) == 900_000_000  # saved at once
   assert limited(links={})  # hung up
   limited.params["GsmDataLimit"] = 2000
   assert not limited()
@@ -194,6 +194,12 @@ def test_limit_typed_on_the_device(text, limit):
   assert usage.parse_limit(text) == limit
   if limit:
     assert usage.parse_limit(usage.limit_text(limit)) == limit
+
+
+@pytest.mark.parametrize("limit, stop", [(20_000, 19_900_000_000), (200, 100_000_000), (100, 50_000_000), (1, 500_000)])
+def test_data_stops_a_little_before_the_limit(limit, stop):
+  assert not usage.limit_reached(limit, stop - 1) and usage.limit_reached(limit, stop)
+  assert not usage.limit_reached(0, stop)
 
 
 def test_usage_text():

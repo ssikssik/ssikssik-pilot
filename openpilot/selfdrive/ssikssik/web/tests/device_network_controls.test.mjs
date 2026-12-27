@@ -80,7 +80,9 @@ test("the monthly limit shows this month's usage and is saved in MB", async () =
   const row = network => context.renderNetworkPanel({ cellular_enabled: true, data_used: 1230000000, ...network });
   assert.match(row({ data_limit_mb: 0 }), /data_limit_none used=1\.23 limit=0/);
   assert.match(row({ data_limit_mb: 1500 }), /data_limit_usage used=1\.23 limit=1\.5/);
-  assert.match(row({ data_limit_mb: 1230 }), /data_limit_reached used=1\.23 limit=1\.23/);
+  assert.match(row({ data_limit_mb: 1331 }), /data_limit_usage/);
+  assert.match(row({ data_limit_mb: 1330 }), /data_limit_reached used=1\.23 limit=1\.33/);
+  assert.match(row({ data_limit_mb: 100, data_used: 0 }), /data_limit_usage/);
   assert.doesNotMatch(row({ cellular_enabled: null }), /btnDeviceDataLimit/);
 
   const saved = page({ answers: ["1.5"] });
