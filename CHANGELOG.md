@@ -2,6 +2,11 @@
 
 공개 브랜치 [`carrot-wip`](https://github.com/ajouatom/openpilot/commits/carrot-wip/)에서 사용자가 체감할 만한 변경을 최신순으로 정리합니다. 날짜는 한국 시간 기준입니다.
 
+## 2026년 12월 27일
+
+### 캐스퍼 EV 순정 안전 시스템 진단
+- Python 주행 제어는 순정 SCC·FCA와 앞차 정보 이상을 로그에 남깁니다. 이 진단에서 주행 보조 해제 이벤트를 따로 만들던 처리를 제거했습니다. 공통 CAN 오류 처리는 유지합니다.
+
 ## 2026년 12월 26일
 
 ### JetLink V3 Parallax V4.2.25
