@@ -92,6 +92,7 @@ pub enum EgoModel {
     #[default]
     Standard,
     K8,
+    Ev4,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -60,7 +60,7 @@ pub(super) fn marker_hidden_points(
 
 #[must_use]
 fn ego_vehicle(state: &ClusterUiState, width: f64, surround: bool) -> VehicleBox {
-    let vehicle = vehicle_box(
+    let mut vehicle = vehicle_box(
         &VehicleGeometry {
             offset: clamp(state.ego_lane_offset, -1.25, 1.25),
             forward: EGO_FORWARD_M - VEHICLE_LENGTH_M * 0.5,
@@ -76,6 +76,9 @@ fn ego_vehicle(state: &ClusterUiState, width: f64, surround: bool) -> VehicleBox
         EGO,
         &VehicleMetadata::default(),
     );
+    if state.car_fingerprint == EV4_FINGERPRINT {
+        vehicle.ego_model = EgoModel::Ev4;
+    }
     if !surround || state.car_fingerprint != K8_FINGERPRINT {
         return vehicle;
     }
@@ -83,6 +86,7 @@ fn ego_vehicle(state: &ClusterUiState, width: f64, surround: bool) -> VehicleBox
     k8_ego_box(&vehicle, if parked { 1.0 } else { K8_DRIVING_SCALE })
 }
 
+const EV4_FINGERPRINT: &str = "KIA_EV4";
 const K8_FINGERPRINT: &str = "KIA_K8_HEV_PE";
 /// Real K8 width, length and height, reduced while driving to fit the lane.
 const K8_EGO_SIZE_M: (f64, f64, f64) = (1.88, 5.05, 1.48);
@@ -219,4 +223,26 @@ pub fn build_scene_vehicles(input: &VehicleSceneInput<'_>) -> VehicleScene {
         );
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dedicated_ego_models_follow_the_fingerprint() {
+        for (fingerprint, surround, expected) in [
+            (EV4_FINGERPRINT, false, EgoModel::Ev4),
+            (EV4_FINGERPRINT, true, EgoModel::Ev4),
+            (K8_FINGERPRINT, true, EgoModel::K8),
+            ("KIA_EV9", true, EgoModel::Standard),
+            ("", false, EgoModel::Standard),
+        ] {
+            let state = ClusterUiState {
+                car_fingerprint: fingerprint.to_owned(),
+                ..ClusterUiState::default()
+            };
+            assert_eq!(ego_vehicle(&state, 3.6, surround).ego_model, expected);
+        }
+    }
 }

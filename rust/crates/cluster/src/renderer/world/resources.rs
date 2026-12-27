@@ -1,4 +1,5 @@
 use super::{obj::ObjMesh, point_cache::PointCache};
+use crate::renderer::gear::vehicle::{bake, park_material, MODELS, OTHER_SCALE};
 use crate::renderer::{Graphics, ModelResource, PointBuffer3D, Result};
 use std::{path::Path, time::Instant};
 
@@ -7,6 +8,8 @@ pub struct WorldResources {
     pub(super) model: Option<ModelResource>,
     pub(super) strips: PointCache<PointBuffer3D>,
     attempted: bool,
+    pub(super) ev4: Option<ModelResource>,
+    ev4_attempted: bool,
 }
 pub struct ModelLoadTiming {
     pub name: &'static str,
@@ -59,10 +62,32 @@ impl WorldResources {
         }
         Ok(timings)
     }
+    /// Loads the EV4 on first use. These screens have no vehicle shader, so
+    /// the light is baked in for the camera above and behind the car.
+    pub(super) fn prepare_ev4(&mut self, graphics: &mut Graphics, root: &Path) {
+        if self.ev4_attempted {
+            return;
+        }
+        self.ev4_attempted = true;
+        let path = root.join(MODELS).join("ev4/ev4_cluster.obj");
+        let result = (|| -> Result<ModelResource> {
+            let mut obj = ObjMesh::load_with(&path, park_material)?;
+            bake(&mut obj, ([0.0, 0.0, 0.035], OTHER_SCALE), [0.0, -9.0, 5.0]);
+            let mesh = graphics.mesh(&obj.vertices, &obj.normals, &obj.colors)?;
+            graphics.upload_mesh(&mesh, false)?;
+            graphics.model_from_mesh(mesh)
+        })();
+        match result {
+            Ok(model) => self.ev4 = Some(model),
+            Err(error) => eprintln!("EV4 vehicle model load failed: {error}"),
+        }
+    }
     pub fn close_resources(&mut self) {
         self.model = None;
         self.strips.clear();
         self.attempted = false;
+        self.ev4 = None;
+        self.ev4_attempted = false;
     }
     #[must_use]
     pub fn model_loaded(&self) -> bool {

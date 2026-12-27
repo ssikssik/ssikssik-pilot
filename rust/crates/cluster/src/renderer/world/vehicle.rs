@@ -2,7 +2,7 @@ use super::vehicle_geometry::{alpha, corners};
 use crate::{
     config::{AMBER, WHITE},
     renderer::{with_alpha, ClusterUiRenderer, Result},
-    scene::{RadarPointMarker, Vec3, VehicleBox},
+    scene::{EgoModel, RadarPointMarker, Vec3, VehicleBox},
 };
 const EDGES: [(usize, usize); 12] = [
     (0, 1),
@@ -27,7 +27,11 @@ impl ClusterUiRenderer {
                 vehicle.source.as_str(),
                 "radarState" | "radarPoint" | "cornerRadar"
             );
-        if self.world.model.is_some()
+        let ev4 = vehicle.ego_model == EgoModel::Ev4;
+        if ev4 {
+            self.world.prepare_ev4(&mut self.gfx, &self.root);
+        }
+        if (self.world.model.is_some() || ev4 && self.world.ev4.is_some())
             && !marker
             && (vehicle.source.is_empty() || vehicle.primary || vehicle.cut_in)
         {
@@ -42,7 +46,12 @@ impl ClusterUiRenderer {
     /// # Errors
     /// Returns native drawing or coordinate conversion errors; restores culling.
     pub fn draw_vehicle_model(&mut self, vehicle: &VehicleBox) -> Result<()> {
-        let Some(model) = self.world.model.as_ref() else {
+        let ev4 = self
+            .world
+            .ev4
+            .as_ref()
+            .filter(|_| vehicle.ego_model == EgoModel::Ev4);
+        let Some(model) = ev4.or(self.world.model.as_ref()) else {
             return Ok(());
         };
         let tint = if vehicle.source == "radarPoint" {

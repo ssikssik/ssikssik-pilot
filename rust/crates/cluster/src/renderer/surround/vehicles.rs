@@ -61,6 +61,7 @@ impl VehicleModels {
         self.models.entry(name).or_insert_with(|| {
             let relative = match name {
                 "k8" => "k8/k8_cluster.obj".to_owned(),
+                "ev4" => "ev4/ev4_cluster.obj".to_owned(),
                 "ev6" => "ev6/ev6_cluster.obj".to_owned(),
                 "truck" | "person" | "bicycle" | "motorcycle" | "cone" => {
                     format!("road_users/{name}.obj")

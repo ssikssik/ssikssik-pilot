@@ -52,6 +52,8 @@ assets=(
   # P/R screens (renderer/gear): the EV6 fallback and the fingerprint families.
   openpilot/selfdrive/ssikssik/cluster/assets/models/ev6/ev6_cluster.obj
   openpilot/selfdrive/ssikssik/cluster/assets/models/ev6/ev6_cluster.mtl
+  openpilot/selfdrive/ssikssik/cluster/assets/models/ev4/ev4_cluster.obj
+  openpilot/selfdrive/ssikssik/cluster/assets/models/ev4/ev4_park_preview.png
   openpilot/selfdrive/ssikssik/cluster/assets/models/k8/k8_cluster.obj
   openpilot/selfdrive/ssikssik/cluster/assets/models/k8/k8_park_preview.png
   openpilot/selfdrive/ssikssik/cluster/assets/models/k8/k8_reverse.png

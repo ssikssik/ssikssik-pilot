@@ -30,6 +30,7 @@ pub(in crate::renderer) fn ego_model_name(fingerprint: &str) -> &'static str {
         "HYUNDAI_STARIA_4TH_GEN" | "HYUNDAI_STARIA_EV" => "staria",
         "HYUNDAI_TUCSON_4TH_GEN" => "tucson",
         "KIA_CARNIVAL_4TH_GEN" => "carnival",
+        "KIA_EV4" => "ev4",
         "KIA_EV9" => "ev9",
         "KIA_K8_HEV_PE" => "k8",
         "KIA_SPORTAGE_5TH_GEN" => "sportage",
@@ -177,7 +178,11 @@ fn shade(
 }
 
 /// Writes the lit colours into `mesh.colors` for the camera at `view`.
-fn bake(mesh: &mut ObjMesh, placement: ([f64; 3], [f64; 3]), view: [f64; 3]) {
+pub(in crate::renderer) fn bake(
+    mesh: &mut ObjMesh,
+    placement: ([f64; 3], [f64; 3]),
+    view: [f64; 3],
+) {
     let count = mesh.colors.len() / 4;
     for i in 0..count {
         let at = |values: &[f32]| {
@@ -280,6 +285,11 @@ impl ClusterUiRenderer {
             if path.is_file() {
                 return (path, "k8");
             }
+        } else if name == "ev4" {
+            let path = models.join("ev4/ev4_cluster.obj");
+            if path.is_file() {
+                return (path, "other");
+            }
         } else if name != "ev6" {
             let path = models.join("others").join(format!("{name}_cluster.obj"));
             if path.exists() {
@@ -364,8 +374,11 @@ impl ClusterUiRenderer {
         Ok((pixels, size.0))
     }
 
-    fn k8_gear_art(&mut self, view: View) -> Result<Option<Sprite>> {
+    fn gear_art(&mut self, model: &str, view: View) -> Result<Option<Sprite>> {
         let (name, placement) = match view {
+            View::Park if model == "ev4" => ("ev4_park_preview.png", (0., 0., 0., 0.)),
+            // The top view is rendered from the OBJ.
+            View::Reverse if model == "ev4" => return Ok(None),
             View::Park => ("k8_park_preview.png", (0., 0., 0., 0.)),
             View::Reverse => {
                 let scale = self.height / 480.;
@@ -380,7 +393,7 @@ impl ClusterUiRenderer {
                 )
             }
         };
-        let path = self.root.join(MODELS).join("k8").join(name);
+        let path = self.root.join(MODELS).join(model).join(name);
         if !path.is_file() {
             return Ok(None);
         }
@@ -401,18 +414,26 @@ impl ClusterUiRenderer {
     }
 
     fn try_render_vehicle_sprite(&mut self, name: &str, view: View) -> Result<Option<Sprite>> {
-        if name == "k8" {
-            match self.k8_gear_art(view) {
+        if matches!(name, "k8" | "ev4") {
+            match self.gear_art(name, view) {
                 Ok(Some(art)) => return Ok(Some(art)),
                 Ok(None) => {}
-                Err(error) => eprintln!("K8 P/R artwork unavailable: {error}"),
+                Err(error) => eprintln!("{name} P/R artwork unavailable: {error}"),
             }
         }
         let (path, key) = self.ego_model_path(name);
         if !path.exists() {
             return Ok(None);
         }
-        let (pixels, frame_width) = self.render_vehicle_pixels(&path, key, view)?;
+        let (pixels, frame_width) = match self.render_vehicle_pixels(&path, key, view) {
+            Ok(rendered) => rendered,
+            // A damaged family model falls back like a missing one.
+            Err(error) if key != "ev6" => {
+                eprintln!("{name} vehicle model unavailable: {error}");
+                return self.try_render_vehicle_sprite("ev6", view);
+            }
+            Err(error) => return Err(error),
+        };
         let width = usize::try_from(frame_width)
             .map_err(|_| crate::renderer::Error::Contract("sprite width"))?;
         let Some(bounds) = alpha_bounds(&pixels, width) else {
@@ -538,6 +559,7 @@ mod tests {
         assert_eq!(ego_model_name("HYUNDAI_IONIQ_6"), "ev6");
         assert_eq!(ego_model_name(""), "ev6");
         assert_eq!(ego_model_name("KIA_K8_HEV_PE"), "k8");
+        assert_eq!(ego_model_name("KIA_EV4"), "ev4");
         assert_eq!(park_material("rgb_cf2e2f"), [0xcf, 0x2e, 0x2f, 255]);
         assert_eq!(park_material("rgb_zz2e2f"), [142, 150, 156, 255]);
         assert_eq!(park_material("body"), [238, 239, 235, 255]);
