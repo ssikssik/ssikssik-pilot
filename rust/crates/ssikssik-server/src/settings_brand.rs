@@ -23,23 +23,14 @@ pub(crate) fn gap_times() -> Value {
 }
 
 fn ev4_preview(item: &mut Value) -> Result<(), Error> {
-    let descriptions = match item.get("name").string()?.as_str() {
-        "TFollowDecelBoost" => {
-            [
-                "EV4는 최소 20%를 적용합니다. 더 큰 값은 유지합니다. 감속 강도에 따른 여유를 한 번만 더하고 감속이 약해지면 서서히 줄입니다.",
-                "EV4 uses at least 20%, retaining higher settings. Braking margin is added once and released gradually.",
-                "EV4 至少应用 20%，包括设置为 0% 时。更高的设置保持不变。减速余量只增加一次，随后逐渐释放。"
-            ]
-        },
-        "AutoOvertakeMaxDropPct" => {
-            [
-                "설정 속도보다 이 비율 이상 느리면 자동 추월을 보류합니다. EV4는 0%나 40% 초과 시 40%를 적용합니다. 복귀는 그대로입니다.",
-                "Block new passes at this speed drop below cruise. EV4 uses 40% for 0% or values above 40%. Returns are unaffected.",
-                "当前车速比设定速度降低达到此比例时不开始自动超车。EV4 在设为 0% 或超过 40% 时使用 40%。不影响返回原车道。"
-            ]
-        },
-        _ => return Ok(()),
-    };
+    if item.get("name").string()? != "AutoOvertakeMaxDropPct" {
+        return Ok(());
+    }
+    let descriptions = [
+        "설정 속도보다 이 비율 이상 느리면 자동 추월을 보류합니다. EV4는 0%나 40% 초과 시 40%를 적용합니다. 복귀는 그대로입니다.",
+        "Block new passes at this speed drop below cruise. EV4 uses 40% for 0% or values above 40%. Returns are unaffected.",
+        "当前车速比设定速度降低达到此比例时不开始自动超车。EV4 在设为 0% 或超过 40% 时使用 40%。不影响返回原车道。",
+    ];
     for (key, value) in ["descr", "edescr", "cdescr"].into_iter().zip(descriptions) {
         set(item, key, Value::text(value))?;
     }
@@ -190,6 +181,7 @@ mod tests {
             Value::parse(
                 r#"{"params":[
             {"name":"TFollowPreset"},
+            {"name":"TFollowDecelBoost","group":"차간거리","default":0,"descr":"0%","edescr":"0%","cdescr":"0%"},
             {"name":"WideTurnGuide","group":"개발자 설정"},
             {"name":"CcncLaneTypeDetection","visible_hda1":true},
             {"name":"SoundVolumeAdjust","min":5},
@@ -243,6 +235,10 @@ mod tests {
             ..Vehicle::default()
         };
         let menus = source.for_device(&ev4, "mici").unwrap();
+        assert_eq!(
+            &array(menus.groups.get("차간거리")).unwrap()[0],
+            source.by_name.get("TFollowDecelBoost")
+        );
         assert!(!menus.groups.has("조향토크"));
         let items = array(menus.groups.get("기타")).unwrap();
         assert!(items

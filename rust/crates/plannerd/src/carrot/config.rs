@@ -144,8 +144,7 @@ impl CarrotPlanner {
                 self.config.gaps.speed_factor = parameters.integer("SpeedTFFactor")?.clamp(10, 30);
                 let boost = parameters.float("TFollowDecelBoost")?;
                 if boost.is_finite() && boost >= 0. {
-                    self.config.gaps.decel_boost =
-                        crate::following::decel_boost(boost, self.is_ev4);
+                    self.config.gaps.decel_boost = boost / 100.;
                 }
             }
             30 => self.config.cruise_max_accel = read_cruise_max_accel(parameters)?,
@@ -249,8 +248,9 @@ mod junction_assist_tests {
     }
 
     #[test]
-    fn ev4_keeps_the_gap_snapshot_and_minimum_decel_boost() {
-        struct Settings;
+    fn decel_boost_refreshes_without_changing_gap_snapshot() -> Result<(), Error> {
+        use crate::{following::FollowingInput, types::Personality};
+        struct Settings(f64);
         impl Parameters for Settings {
             fn integer(&mut self, key: &'static str) -> Result<i32, Error> {
                 Ok(match key {
@@ -260,18 +260,48 @@ mod junction_assist_tests {
                 })
             }
 
-            fn float(&mut self, _: &'static str) -> Result<f64, Error> {
-                Ok(0.)
+            fn float(&mut self, key: &'static str) -> Result<f64, Error> {
+                Ok(match key {
+                    "TFollowDecelBoost" => self.0,
+                    _ => 0.,
+                })
             }
         }
-        assert_eq!(crate::following::decel_boost(0., false), 0.);
-        let mut planner = CarrotPlanner::for_vehicle(&mut Settings, true).unwrap();
+        let mut planner = CarrotPlanner::new(&mut Settings(0.))?;
+        assert_eq!(planner.config.gaps.decel_boost, 0.);
         assert_eq!(planner.config.gaps.gaps, [0.55, 0.61, 0.66, 0.72]);
         for _ in 0..150 {
-            planner.parameters_update(&mut ZeroParams).unwrap();
+            planner.parameters_update(&mut ZeroParams)?;
         }
         assert_eq!(planner.config.gaps.gaps, [0.55, 0.61, 0.66, 0.72]);
-        assert_eq!(planner.config.gaps.decel_boost, 0.20);
+        let braking = FollowingInput {
+            personality: Personality::Standard,
+            speed: 20.,
+            acceleration: -1.,
+            mode_factor: 1.,
+        };
+        for percent in [0., 10., 19., 20., 50., 100.] {
+            planner.params_count = 19;
+            planner.parameters_update(&mut Settings(percent))?;
+            assert_eq!(planner.config.gaps.decel_boost, percent / 100.);
+            for _ in 0..100 {
+                planner.following.update(braking, &planner.config.gaps)?;
+            }
+            let expected = 0.61 + 0.25 * percent / 100.;
+            assert!((planner.following.value - expected).abs() < 1e-12);
+        }
+        // A live change to zero gradually releases the margin even while braking.
+        planner.params_count = 19;
+        planner.parameters_update(&mut ZeroParams)?;
+        assert_eq!(planner.config.gaps.decel_boost, 0.);
+        let before = planner.following.value;
+        let after = planner.following.update(braking, &planner.config.gaps)?;
+        assert!((after - (before - 0.005)).abs() < 1e-12);
+        for _ in 0..100 {
+            planner.following.update(braking, &planner.config.gaps)?;
+        }
+        assert_eq!(planner.following.value, 0.61);
+        Ok(())
     }
 
     #[test]

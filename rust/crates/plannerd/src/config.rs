@@ -6,7 +6,6 @@ use openpilot_control_policy::math::maximum;
 pub struct Config {
     pub brand: String,
     pub car_fingerprint: String,
-    pub is_ev4: bool,
     pub longitudinal: longitudinal_planner::Vehicle,
     pub lateral: lateral_planner::Vehicle,
     pub radar_unavailable: bool,
@@ -32,7 +31,6 @@ impl Config {
         Ok(Self {
             brand,
             car_fingerprint,
-            is_ev4,
             longitudinal: longitudinal_planner::Vehicle {
                 longitudinal_control: cp.get_openpilot_longitudinal_control(),
                 volkswagen_meb: meb,
@@ -79,21 +77,18 @@ mod tests {
     fn decode_populates_is_ev4_for_longitudinal_vehicle() -> Result<(), Error> {
         let ev4 = Config::decode(&encoded_car_params("KIA_EV4"))?;
         assert_eq!(ev4.car_fingerprint, "KIA_EV4");
-        assert!(ev4.is_ev4);
         assert!(ev4.longitudinal.is_ev4);
         assert!(ev4.longitudinal.smooth_lead_stop_car);
 
         for name in ["KIA_K8_HEV_1ST_GEN", "KIA_K8_HEV_PE"] {
             let k8 = Config::decode(&encoded_car_params(name))?;
             assert_eq!(k8.car_fingerprint, name);
-            assert!(!k8.is_ev4);
             assert!(!k8.longitudinal.is_ev4);
             assert!(k8.longitudinal.smooth_lead_stop_car);
         }
 
         let other = Config::decode(&encoded_car_params("HYUNDAI_IONIQ_5"))?;
         assert_eq!(other.car_fingerprint, "HYUNDAI_IONIQ_5");
-        assert!(!other.is_ev4);
         assert!(!other.longitudinal.is_ev4);
         assert!(!other.longitudinal.smooth_lead_stop_car);
         assert!(!other.longitudinal.passive);

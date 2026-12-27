@@ -78,7 +78,6 @@ pub struct Input<'a> {
 
 #[derive(Debug)]
 pub struct CarrotPlanner {
-    is_ev4: bool,
     pub config: Config,
     pub frame: u64,
     params_count: u32,
@@ -158,17 +157,13 @@ pub struct CarrotPlanner {
 
 impl CarrotPlanner {
     pub fn new(parameters: &mut impl Parameters) -> Result<Self, Error> {
-        Self::for_vehicle(parameters, false)
-    }
-    pub fn for_vehicle(parameters: &mut impl Parameters, is_ev4: bool) -> Result<Self, Error> {
         let driving_mode = DrivingMode::from_setting(parameters.integer("MyDrivingMode")?);
-        // A live web edit must never shorten a gap during the drive.
+        // Snapshot the preset and step at startup. The braking margin refreshes separately.
         let preset = parameters.integer("TFollowPreset").unwrap_or(0);
         let step = parameters.integer_or_default("TFollowStep", 0).unwrap_or(0);
         let config = Config {
             gaps: GapParameters {
                 gaps: crate::following::gap_seconds(preset, step),
-                decel_boost: crate::following::decel_boost(0., is_ev4),
                 ..Default::default()
             },
             automatic_mode: parameters.integer("MyDrivingModeAuto")?,
@@ -176,7 +171,6 @@ impl CarrotPlanner {
             ..Config::default()
         };
         Ok(Self {
-            is_ev4,
             config,
             frame: 0,
             params_count: 0,

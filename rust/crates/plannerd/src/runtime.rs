@@ -86,7 +86,7 @@ impl Planner {
         let signal_mode = crate::signal::transport::Mode::from_parameter(i64::from(
             parameters.integer("SignalAssistMode").unwrap_or(0),
         ));
-        let carrot = CarrotPlanner::for_vehicle(parameters, config.is_ev4)?;
+        let carrot = CarrotPlanner::new(parameters)?;
         Ok((
             Self {
                 config,

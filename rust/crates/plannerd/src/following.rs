@@ -30,14 +30,6 @@ pub fn gap_seconds(preset: i32, step: i32) -> [f64; 4] {
     })
 }
 
-pub fn decel_boost(percent: f64, ev4: bool) -> f64 {
-    if ev4 {
-        percent.max(20.) / 100.
-    } else {
-        percent / 100.
-    }
-}
-
 impl Default for GapParameters {
     fn default() -> Self {
         Self {
