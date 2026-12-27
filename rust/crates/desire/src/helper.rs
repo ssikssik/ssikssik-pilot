@@ -4791,7 +4791,7 @@ mod atc_lane_line_check_tests {
 mod non_ev4_auto_lane_tests {
     use super::{target_front_clear, DesireHelper};
     use crate::ev4::{Road, Settings, Track};
-    use crate::types::{Config, Input, State};
+    use crate::types::{Config, Input, State, DT};
 
     const N: usize = 33;
 
@@ -4843,6 +4843,53 @@ mod non_ev4_auto_lane_tests {
                 ..Settings::default()
             },
             ..Config::default()
+        }
+    }
+
+    #[test]
+    fn ev4_two_lane_return_requires_confirmed_counts_and_a_fresh_wait() {
+        for bsm in [false, true] {
+            let mut helper = DesireHelper::new(false, None)
+                .with_ev4(true)
+                .with_oem_bsm(bsm, false);
+            let mut cfg = base_config();
+            cfg.ev4.prefer_second = true;
+            cfg.ev4.keep_right_time = 20;
+            cfg.delay_tenths = 0.;
+            helper.config = cfg.clone();
+            let mut i = highway_input();
+            i.car.left_lane_line = 11;
+            i.car.right_lane_line = 10;
+            let r = i.ev4.as_mut().unwrap();
+            r.second_lane_road = true;
+            r.rear_available = true;
+            r.rear_object_clear = 2;
+            let mut step = |lane, count, mapped, frames| {
+                let r = i.ev4.as_mut().unwrap();
+                r.lane = lane;
+                r.count = count;
+                r.guidance.mapped = mapped;
+                let mut starts = 0;
+                for _ in 0..frames {
+                    i.indicator.now += DT;
+                    i.car.lane_line_info_mono_time = ((i.indicator.now - 0.01) * 1e9) as u64;
+                    let previous = helper.lane_change_state;
+                    helper.update(&i, || cfg.clone(), |_| None).unwrap();
+                    if helper.lane_change_state == State::Starting && previous != State::Starting {
+                        assert_eq!(helper.lane_change_direction, 2);
+                        assert!(helper.keep_right_lane_change);
+                        starts += 1;
+                    }
+                }
+                starts
+            };
+            assert_eq!(step(1, 2, 0, 500), 0); // Missing map.
+            assert_eq!(step(1, 3, 2, 500), 0); // Mismatched widening.
+            assert_eq!(step(1, 2, 2, 450), 0);
+            assert_eq!(step(1, 2, 0, 1), 0); // Lose confirmation just before the move.
+            assert_eq!(step(1, 2, 2, 459), 0); // Wait 20 s plus 3 s of clearance again.
+            assert_eq!(step(1, 2, 2, 10), i32::from(bsm));
+            assert_eq!(step(2, 2, 2, 250), 0);
         }
     }
 

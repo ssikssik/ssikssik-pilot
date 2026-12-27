@@ -1,5 +1,5 @@
 //! Timed return from lane 1, or one confirmed step toward lane 2 on EV4 mainlines.
-use super::Road;
+use super::{Move, Road};
 use crate::{
     side::SideState,
     types::{Config, Input, State, DT},
@@ -86,7 +86,7 @@ impl KeepRight {
         if cfg.ev4.prefer_second {
             let current = (r.lane, r.count);
             let turn = &r.guidance;
-            if !r.second_lane_valid()
+            if !r.second_lane_valid(Move::KeepRight)
                 || r.turn_unconfirmed
                 || (turn.distance > 0. && turn.distance <= 2000. && !matches!(turn.turn, -1 | 9))
             {

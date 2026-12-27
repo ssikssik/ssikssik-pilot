@@ -259,11 +259,16 @@ fn ev4_pass_speed_ok(speed: f64, cruise: f64, configured_drop: i32) -> bool {
 }
 
 impl Road {
-    fn second_lane_valid(&self) -> bool {
-        self.second_lane_road
-            && self.known()
-            && self.count >= 3
-            && (self.guidance.mapped == 0 || self.guidance.mapped == self.count)
+    fn second_lane_valid(&self, purpose: Move) -> bool {
+        if !self.second_lane_road || !self.known() {
+            return false;
+        }
+        match self.count {
+            // Also admit lane 2 here to confirm arrival. Keep the post-pass policy unchanged.
+            2 => purpose == Move::KeepRight && self.guidance.mapped == 2,
+            3.. => self.guidance.mapped == 0 || self.guidance.mapped == self.count,
+            _ => false,
+        }
     }
     pub(crate) fn known(&self) -> bool {
         self.lane > 0 && self.lane <= self.count && self.count < 15
@@ -1151,7 +1156,7 @@ impl Policy {
                 || (cfg.prefer_second
                     && cfg.keep_right_time > 0
                     && r.lane >= 2
-                    && r.second_lane_valid())
+                    && r.second_lane_valid(Move::Overtake))
             {
                 self.cancel();
                 return Request::default();
@@ -2561,9 +2566,30 @@ mod tests {
 
     #[test]
     fn second_lane_rechecks_queued_move_before_start() {
+        check_queued_second_lane(3, 4, 0);
+        check_queued_second_lane(1, 2, 1);
+    }
+
+    fn check_queued_second_lane(lane: u8, count: u8, side: usize) {
         for block in [
-            "road", "map", "position", "rear", "bsd", "junction", "exit", "stale", "solid", "blue",
-            "radar", "driver", "disabled",
+            "road",
+            "map",
+            "position",
+            "rear",
+            "bsd",
+            "junction",
+            "exit",
+            "stale",
+            "solid",
+            "blue",
+            "radar",
+            "driver",
+            "disabled",
+            "fork",
+            "unconfirmed",
+            "front",
+            "change",
+            "torque",
         ] {
             let (mut i, mut cfg, sides) = scene();
             cfg.ev4.pass = false;
@@ -2572,7 +2598,11 @@ mod tests {
             let r = i.ev4.as_mut().unwrap();
             r.second_lane_road = true;
             r.rear = [0.; 2];
-            r.lane = 3;
+            r.lane = lane;
+            r.count = count;
+            if count == 2 {
+                r.guidance.mapped = 2;
+            }
             let mut policy = Policy::default();
             let mut armed = false;
             for _ in 0..100 {
@@ -2581,28 +2611,45 @@ mod tests {
                 if policy
                     .update(&i, &cfg, [&sides[0], &sides[1]], State::Off, false, false)
                     .side
-                    == 1
+                    == side as u8 + 1
                 {
                     armed = true;
                     break;
                 }
             }
-            assert!(armed);
+            assert!(armed, "lane {lane}/{count}, {block}");
             let r = i.ev4.as_mut().unwrap();
+            let line = if side == 0 {
+                &mut i.car.left_lane_line
+            } else {
+                &mut i.car.right_lane_line
+            };
             match block {
                 "road" => r.second_lane_road = false,
                 "map" => r.guidance.mapped = 3,
                 "position" => r.lane = 2,
-                "rear" => r.rear_block[0] = true,
-                "bsd" => r.oem_blind[0] = true,
+                "rear" => r.rear_block[side] = true,
+                "bsd" => r.oem_blind[side] = true,
+                "front" => r.front[side] = 5.,
+                "change" => {
+                    r.lane = 1;
+                    r.count = 3;
+                    r.guidance.mapped = 3;
+                }
+                "fork" => {
+                    r.guidance.turn = 4;
+                    r.guidance.distance = 2000.;
+                }
+                "unconfirmed" => r.turn_unconfirmed = true,
+                "torque" => cfg.need_torque = 1,
                 "junction" => r.junction = true,
                 "exit" => {
                     i.navigation.atc_type = "fork right prepare".into();
                     i.navigation.x_dist_to_turn = 900.;
                 }
                 "stale" => i.car.lane_line_info_mono_time = 0,
-                "solid" => i.car.left_lane_line = 11,
-                "blue" => i.car.left_lane_line = 30,
+                "solid" => *line = 11,
+                "blue" => *line = 30,
                 "radar" => r.radar_valid = false,
                 "driver" => i.car.steering_pressed = true,
                 "disabled" => cfg.ev4.prefer_second = false,
@@ -2617,7 +2664,10 @@ mod tests {
                 false,
                 false,
             );
-            assert!(!req.passing && !policy.keep_right.active, "{block}");
+            assert!(
+                !req.passing && !policy.keep_right.active,
+                "lane {lane}/{count}, {block}"
+            );
         }
     }
 
