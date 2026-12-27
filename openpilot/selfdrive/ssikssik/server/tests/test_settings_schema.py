@@ -673,6 +673,7 @@ def test_vehicle_settings_visibility(settings, brand, model, steering, tuning, c
   menu_names = {k for cat in menu for group in cat["groups"] for section in group["sections"] for k in section["items"]}
   assert names == menu_names == set(by_name) - hidden
   assert tuple(sum(k.startswith(prefix) for k in names) for prefix in ("Tesla", "EV4Shudder", "LateralTorque")) == counts
+  assert ("EV4TurnGuide" in names) == ("EV4ShudderDamping" in names)
   limits_and_nnff = {"NNFF", "CustomSteerMax", "CustomSteerDeltaUp", "CustomSteerDeltaDown",
                      "CustomSteerDeltaUpLC", "CustomSteerDeltaDownLC"}
   assert names & limits_and_nnff == (set() if steering == "angle" and model else limits_and_nnff)

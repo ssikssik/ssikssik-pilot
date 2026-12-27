@@ -131,7 +131,7 @@ Ignoring `x0.01`, `x0.001`, `cm`, `km/h`, or `%` can make a value appear one hun
 
 ssikssik Web lists 285 settings. All settings are organized in the four existing categories. The visible settings depend on the vehicle and device.
 
-After identification, Tesla settings and EV4 shudder damping appear only on the corresponding vehicles. Vehicles with angle control hide the entire **Advanced Torque** menu and its entries in search results and favorites. Custom torque coefficients appear on vehicles that use or can switch to torque control. These settings stay visible while identification is pending. Hiding them preserves saved values.
+After identification, Tesla settings, EV4 shudder damping and EV4 left-turn guide assist appear only on the corresponding vehicles. Vehicles with angle control hide the entire **Advanced Torque** menu and its entries in search results and favorites. Custom torque coefficients appear on vehicles that use or can switch to torque control. These settings stay visible while identification is pending. Hiding them preserves saved values.
 
 Park and select **Car Select → Kia → EV4 GT 2026** for the GT (1,990 kg curb weight and 2.82 m wheelbase). Select **EV4 2025** for the regular EV4 and GT-Line. Restart comma after selection. Automatic identification does not distinguish the GT and the previous GT toggle is ignored. Enable **Steering Feel → [EV4] Shudder reduction** for additional 9–10 Hz command filtering below 40 km/h on the GT.
 
