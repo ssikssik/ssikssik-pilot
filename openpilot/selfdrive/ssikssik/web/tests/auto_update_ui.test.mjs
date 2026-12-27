@@ -648,7 +648,7 @@ test("direct Get renders one measured card progress bar and blocks a second Get"
   step({ message: "git:receive 32 1.24 MiB | 12.00 KiB/s" });
   assert.equal(get("gitPullProgressPercent").textContent, "32%");
   assert.equal(get("gitPullProgressBar").style.width, "32%");
-  assert.equal(get("gitPullProgressBytes").textContent, "1.24 MiB | 12.00 KiB/s");
+  assert.equal(get("gitPullProgressBytes").textContent, "1.24 MB | 12.00 KB/s");
   step({ message: "git:retry 1" });
   assert.match(get("gitPullProgressLabel").textContent, /1\/2/);
   assert.equal(get("gitPullProgressTrack").hidden, true);
