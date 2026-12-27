@@ -56,6 +56,8 @@ pub struct IndicatorConfig {
     pub kick: bool,
     /// `AutoBlinkerControl` is 2.
     pub auto_blinker_mode2: bool,
+    #[serde(default)]
+    pub external_lane_signal: bool,
     /// `city_lane_signal_enabled` (refreshed every 20 frames on supported/Kick cars).
     #[serde(default)]
     pub city_signal: Option<bool>,
@@ -287,6 +289,8 @@ pub struct Indicator {
     /// `physical-hold.json`, read only while an observation is active.
     #[serde(skip)]
     pub feedback: Option<serde_json::Value>,
+    #[serde(skip)]
+    pub lane_feedback: Option<serde_json::Value>,
     /// `boundary-indicator.json` `(time, mask)`, read every frame.
     pub journal: Option<(f64, i64)>,
     /// The journalled lamp was lit without moving the lever (SPAS), so a lever
