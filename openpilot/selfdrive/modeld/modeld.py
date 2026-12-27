@@ -488,7 +488,7 @@ def main(demo=False):
   else:
     CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   cloudlog.info("modeld got CarParams: %s", CP.brand)
-  turn_guide = TurnGuide() if use_extra_client else None
+  turn_guide = TurnGuide(CP.minSteerSpeed) if use_extra_client else None
 
   # TODO this needs more thought, use .2s extra for now to estimate other delays
   # TODO Move smooth seconds to action function

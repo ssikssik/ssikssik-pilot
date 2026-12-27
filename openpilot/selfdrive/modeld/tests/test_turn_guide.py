@@ -72,8 +72,8 @@ def test_no_bad_projection():
 
 
 class Sequence:
-  def __init__(self, mode=2):
-    self.tracker = TurnGuide()
+  def __init__(self, mode=2, min_steer_speed=0.):
+    self.tracker = TurnGuide(min_steer_speed)
     self.tracker.select(mode)
     self.frame = 0
     self.straight = rows()
@@ -173,6 +173,36 @@ def test_sensor_estimate_can_arm_without_oem_lane_data():
     out = seq.step(road(), speed=0., yaw=0., scan=seq.straight)
   assert (out.entryLane, out.entryCount) == (2, 3)
   assert seq.turn().curvature < 0
+
+
+def test_min_steer_speed_keeps_observation_only_until_lateral_begins():
+  seq = Sequence(min_steer_speed=3.1)
+  seq.stop()
+  for v in np.linspace(.6, 3.2, 30):
+    out = seq.step(road(), speed=v, active=False, yaw=0., steer=0., scan=seq.straight)
+    assert out.entryLane == 2 and out.matches and out.support == 0 and out.curvature == 0.
+  for k in range(1, 5):
+    out = seq.step(speed=3.5, scan=rows(bend=.015*k/4))
+    assert out.entryLane == 2 and out.curvature == 0.
+  assert seq.turn().curvature < 0
+  assert seq.step(speed=2.9, active=False).curvature == 0.
+  assert seq.turn().curvature == 0.
+
+
+@pytest.mark.parametrize('v,yaw', [(3.5, 0.), (2.9, -.25), (2.9, 0.)])
+def test_late_activation_or_turn_before_min_speed_disarms(v, yaw):
+  seq = Sequence(min_steer_speed=3.1)
+  seq.stop()
+  for _ in range(102):
+    out = seq.step(road(), speed=v, active=False, yaw=yaw, steer=0., scan=seq.straight)
+    assert out.curvature == 0.
+  assert seq.turn().curvature == 0.
+
+
+def test_speed_limit_above_guide_range_never_allows_assistance():
+  seq = Sequence(min_steer_speed=13.4)
+  seq.stop()
+  assert seq.turn().curvature == 0.
 
 
 @pytest.mark.parametrize('change', [{'override': True}, {'skip': 1}, {'dt': -.05}, {'dt': .4},

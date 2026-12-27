@@ -148,8 +148,9 @@ class Sample:
 
 
 class TurnGuide:
-  def __init__(self):
+  def __init__(self, min_steer_speed=0.):
     self.mode = 0
+    self.min_steer_speed = max(.3, min_steer_speed) if math.isfinite(min_steer_speed) else math.inf
     self.reset()
 
   def reset(self):
@@ -159,7 +160,7 @@ class TurnGuide:
     self.support = 0
     self.lost_time = self.lost_distance = 0.
     self.last_entry = self.stop = self.start = self.distance = self.angle = 0.
-    self.seen_left = False
+    self.seen_left = self.was_active = False
 
   def select(self, mode):
     mode = mode if mode in (1, 2) else 0
@@ -245,10 +246,15 @@ class TurnGuide:
 
     self.distance += s.speed * dt
     self.angle -= s.yaw_rate * dt
+    # On cars with a minimum steering speed, track the original paint on
+    # the straight rollout only. Never re-enable after a lateral disengagement.
+    waiting_for_speed = not self.was_active and s.speed <= min(8.33, self.min_steer_speed + .25)
     if (s.speed < .2 or s.stamp - self.start > 18 or self.distance > 80. or not -.08 <= self.angle <= 2.36
-        or not s.active or (not s.left and self.angle < .35)):
+        or (not self.was_active and (self.distance > 14. or abs(self.angle) > .06))
+        or (not s.active and not waiting_for_speed) or (not s.left and self.angle < .35)):
       self.reset()
       return
+    self.was_active = s.active
     out.phase = FOLLOWING
     rows = scan()
     if rows is None:
@@ -293,7 +299,7 @@ class TurnGuide:
     out.pathError = error
     # Never generate a turn. Require an actual bend in the tracked stripe,
     # a leftward model departure at two distances and a weak ego lane pair.
-    if (not s.left or s.blocked or not 2.5 <= s.speed <= 8.33
+    if (not s.active or s.speed <= self.min_steer_speed or not s.left or s.blocked or not 2.5 <= s.speed <= 8.33
         or not .025 < self.angle < 1.45 or s.yaw_rate >= -.04 or not 10. <= s.steering <= 175.
         or model.meta.desire != log.Desire.turnLeft or self.pair_votes
         or len(model.laneLineProbs) < 3 or not all(0 <= model.laneLineProbs[i] < .35 for i in (1, 2))

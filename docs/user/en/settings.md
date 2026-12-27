@@ -576,6 +576,8 @@ In **Settings → System → Developer settings → Experimental features**, cho
 
 **Wide-camera left-turn guide assist (experimental)** in the same menu defaults to **Off** for all vehicles. It requires synchronized road and wide camera frames and a reliable approach lane estimate. **Record only** logs the approach lane, guide colour, path difference and exit lane match in `modelV2.turnGuide` with steering unchanged. It leaves the model field of view and video recording settings unchanged.
 
+Below the vehicle’s minimum steering speed, the camera can keep tracking the stripe during the initial straight roll. If lateral control first activates after turn-in or disengages during the turn, guide assistance stays off for the rest of that turn.
+
 **Assist** tracks a green or pink stripe with the wide camera during a left turn after a stop in the second lane from the left or farther right. At about 9–30 km/h it can reduce the existing left turn request by up to 10% when lane confidence is low and the predicted path consistently cuts inside the stripe. It stops correcting on driver intervention, loss of the stripe or confirmation of the exit lane. It cannot guarantee the intended exit lane. This feature is unverified on the road. Steer manually through intersections.
 
 Check storage use for recording and network use, heat, and privacy before enabling live streaming.
