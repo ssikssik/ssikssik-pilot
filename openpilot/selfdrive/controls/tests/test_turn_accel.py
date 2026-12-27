@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from opendbc.car.drive_profiles import drive_profile
 from openpilot.selfdrive.controls.lib.turn_accel import get_future_curvature, limit_accel_in_turns
 from openpilot.selfdrive.controls.lib.cutin_predecel import apply_cutin_predecel_accel_limit
 from openpilot.selfdrive.controls.lib.lead2_predecel import Lead2PreDecelTracker, apply_lead2_predecel_accel_limit
@@ -163,7 +164,7 @@ def test_planner_passes_preview_ceiling_to_mpc_with_existing_slew_limit(previous
   cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'LongitudinalPlanner')
   update = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == 'update')
   namespace = {'np': np, 'CV': SimpleNamespace(KPH_TO_MS=1/3.6), 'V_CRUISE_MAX': 145., 'V_CRUISE_UNSET': 255.,
-               'LongCtrlState': SimpleNamespace(off='off'), 'ACCEL_MAX': 2., 'A_CRUISE_MIN': -2.,
+               'drive_profile': drive_profile, 'LongCtrlState': SimpleNamespace(off='off'), 'ACCEL_MAX': 2., 'A_CRUISE_MIN': -2.,
                'get_future_curvature': get_future_curvature, 'limit_accel_in_turns': limit_accel_in_turns,
                'get_cutin_predecel_accel_limit': lambda _: None,
                'apply_lead2_predecel_accel_limit': apply_lead2_predecel_accel_limit,
