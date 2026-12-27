@@ -392,6 +392,8 @@ struct CarState {
 
   rearGapCheckRequired @190 :Bool; # Apply directional object clearance before assisted lane changes.
 
+  rearGapBlocked @191 :UInt8; # Additional signed rear radar veto only. Left 1, right 2.
+
   struct StockDisplayFork {
     distanceM @0 :Float32;
     selectedDeg @1 :Float32;

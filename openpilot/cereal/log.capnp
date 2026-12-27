@@ -755,6 +755,7 @@ struct RadarState @0x9a185389d6fdd05f {
   closingMerge @23 :Bool;
   # Confirmed right-lane front radar track, for EV4 automatic return veto only.
   ev4ReturnLead @24 :LeadData;
+  rearGapBlocked @25 :UInt8; # Measured rear radar veto only, independent of lead selection.
 
   struct LeadData {
     dRel @0 :Float32;

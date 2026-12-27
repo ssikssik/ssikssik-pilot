@@ -5,6 +5,7 @@ import math
 import time
 
 from opendbc.car.drive_profiles import drive_profile
+from opendbc.car.rear_opening import SignedRearGap
 from openpilot.cereal import log
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
@@ -273,6 +274,8 @@ class DesireHelper:
     self.tbt_lane_input = False
     self.bluetooth_lane_signal = BLINKER_NONE
     self.manual_indicator_minimum = 0.
+    self.rear_gaps = [SignedRearGap(), SignedRearGap()]
+    self.rear_gap_blocked = 0
     self.frame = 0
 
     # FSM core
@@ -813,6 +816,21 @@ class DesireHelper:
     diag.cityNoLineFrames = self.city_no_line_frames
     diag.cityRecoveryMask = int(self.city_recovery[0] > 0) | (int(self.city_recovery[1] > 0) << 1)
 
+  def _update_rear_gaps(self, cs, radar):
+    mask = getattr(cs, "rearGapBlocked", 0) | getattr(radar, "rearGapBlocked", 0)
+    self.rear_gap_blocked = mask if mask in (0, 1, 2, 3) else 3
+    stamp = getattr(radar, "mdMonoTime", 0)
+    for side, name in enumerate(("Left", "Right")):
+      gap = self.rear_gaps[side]
+      if stamp and not radar_fault(radar) and 0 <= time.monotonic_ns() - stamp <= 200_000_000:
+        objects = ((getattr(t, "radarTrackId", -1), t.dRel, abs(t.dPath), t.vRel)
+                   for t in adjacent_tracks(radar, name) if getattr(t, "radar", False))
+        blocked = gap.update(stamp, objects)
+      else:
+        blocked = gap.invalidate()
+      if blocked:
+        self.rear_gap_blocked |= 1 << side
+
   def _auto_lane_rear_blocked(self, distance, relative):
     if -AUTO_OVERTAKE_RETURN_REAR_BLOCK_M <= distance <= 5.0:
       return True
@@ -825,6 +843,8 @@ class DesireHelper:
   def _auto_overtake_return_right_safe(self, carstate, modeldata, radarState, *, check_rear_approach=False) -> bool:
     """Confirm the right adjacent lane is clear using both vision and radar before auto-return."""
     if not self.right.lane_change_available or not self.right.lane_available:
+      return False
+    if self.rear_gap_blocked & 2:
       return False
     if self.ev4_lane_checks and (self.ev4_traffic.right_changed or self._navi_confirms_last_lane(carstate, self.right)):
       return False
@@ -973,6 +993,8 @@ class DesireHelper:
 
   def _auto_overtake_left_safe(self, carstate, modeldata, radarState, *, passing=True) -> bool:
     """Confirm the target lane is clear before an automatic overtake."""
+    if self.rear_gap_blocked & 1:
+      return False
     left_rear_dist = float(getattr(carstate, "leftRearLongDist", 0.0) or 0.0)
     # HDA-off object evidence applies only to zero slots on the observed side.
     # saturated (>=24.85 m) slots clear only on a confirmed receding track while active.
@@ -2473,6 +2495,7 @@ class DesireHelper:
     self.frame += 1
     self.ev4_cancel_reason = 0
     self._update_params_periodic()
+    self._update_rear_gaps(carstate, radarState)
     # A transient BSD loss inhibits new requests, without interrupting an ongoing crossing.
     crossing = self.lane_change_state in (LaneChangeState.laneChangeStarting, LaneChangeState.laneChangeFinishing)
     self.auto_lane_allowed = self.has_rear_bsm and (
@@ -3333,8 +3356,8 @@ class DesireHelper:
               if can_start and new_automatic_move and not driver_enabled and not torque_applied:
                 can_start = atc_dashed_ready and self.lane_change_delay == 0
               # Recheck every assisted entry, including lever and navigation requests.
-              if can_start and self.ev4_lane_checks and not torque_applied:
-                can_start = _object_gap_ready(carstate, target_left)
+              if can_start and not torque_applied:
+                can_start = not (self.rear_gap_blocked & (1 if target_left else 2)) and _object_gap_ready(carstate, target_left)
               if can_start and (atc_lane_change_only or self.atc_pre_lane_move) and not driver_enabled and not torque_applied:
                 oem_bsd = getattr(carstate, "leftBlindspotOem" if target_left else "rightBlindspotOem", False)
                 solid_hold_clear = (not self.ev4_lane_checks or exit_ready or prepared_ready or

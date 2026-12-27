@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from opendbc.car.rear_opening import SignedRearGap
 from openpilot.cereal import car, log
 
 
@@ -36,7 +37,7 @@ def load_publisher(source=None):
     event.init(service)
     return event
 
-  namespace = {'time': time, 'log': log, 'messaging': SimpleNamespace(new_message=new_message)}
+  namespace = {'boottime_ns': lambda: 1_000_000_000, 'time': time, 'log': log, 'messaging': SimpleNamespace(new_message=new_message)}
   exec(compile(ast.fix_missing_locations(ast.Module(body=body, type_ignores=[])), str(path), 'exec'), namespace)
   return namespace['DPathRadarD'], namespace['empty_lead']
 
@@ -44,7 +45,7 @@ def load_publisher(source=None):
 class Inputs(dict):
   def __init__(self):
     super().__init__(modelV2=SimpleNamespace(timestampEof=1_000_000_000),
-                     carState=SimpleNamespace(vEgo=10.0), livePose=SimpleNamespace())
+                     carState=SimpleNamespace(vEgo=10.0, canValid=True), livePose=SimpleNamespace())
     self.logMonoTime = {'modelV2': 1_050_000_000, 'liveTracks': 1_000_000_000, 'carState': 1_000_000_000}
     self.valid = True
 
@@ -60,6 +61,7 @@ def publisher_fixture(source=None):
   radar.load_shed = SimpleNamespace(active=False, update=lambda now: False)
   radar.ev4_corner = False
   radar.return_tracker = None
+  radar.rear_gaps = [SignedRearGap(), SignedRearGap()]
   radar.controller = SimpleNamespace(update=lambda **kwargs: output)
   radar.radar_state = log.RadarState.new_message()
   radar.radar_state_valid = False
@@ -130,3 +132,15 @@ def test_publication_replaces_lists_leads_errors_and_validity():
   with log.Event.from_bytes(published[0]) as first:
     assert first.radarState.leadOne.dRel == 10.0
     assert len(first.radarState.leadsLeft) == 3
+
+
+def test_signed_points_are_separate_from_lead_selection():
+  radar, _, sm, rr, _ = publisher_fixture()
+  rr.points = [dict(trackId=7, dRel=-40., yRel=-3.5, vRel=4., measured=True)]
+  radar.update(sm, rr)
+  assert radar.radar_state.rearGapBlocked == 2
+  assert not radar.radar_state.leadRight.status and not radar.radar_state.leadOne.status
+  rr.points[0].yRel = 3.5
+  rr.points[0].measured = False
+  radar.update(sm, rr)
+  assert radar.radar_state.rearGapBlocked == 2

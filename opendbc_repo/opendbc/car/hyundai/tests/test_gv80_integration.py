@@ -342,3 +342,21 @@ def test_stock_camera_bsd_keeps_the_last_value_through_a_gap(monkeypatch):
     assert sample(ms) == (False, True, True), ms
   assert sample(1800, {"BCA_LEFT": 1}) == (True, False, False)
   assert sample(1850, {}) == (False, False, False)
+
+
+@pytest.mark.parametrize("side,bit,addr", [(1, 1, 0x241), (-1, 2, 0x279)])
+def test_signed_rear_gap_uses_live_complete_banks(monkeypatch, side, bit, addr):
+  cs, parsers = _setup(monkeypatch)
+  parser = parsers[Bus.radar]
+  from opendbc.car import structs
+  ret = structs.CarState()
+  for i in range(42):
+    frames = [_frame(addr=a, obj=0) if a != addr else
+              _frame(addr=a, x=-28-i*.1, speed=-2 if i <= 40 else 4, y=side*3.5) for a in CORNER_OBJECT_241_ADDRS]
+    now = (100 + i) * 50_000_000
+    parser.update([(now, frames)])
+    cs.gv80_radar.update(parser, ret, now)
+    assert ret.rearGapBlocked == (0 if i == 40 else bit)
+  parser.update([(now + 100_000_000, [])])
+  cs.gv80_radar.update(parser, ret, now + 100_000_000)
+  assert ret.rearGapBlocked == bit

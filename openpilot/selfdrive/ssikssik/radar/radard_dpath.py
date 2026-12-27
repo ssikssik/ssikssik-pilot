@@ -14,6 +14,7 @@ from openpilot.common.runtime_diagnostics import RuntimeDiagnostics
 from openpilot.selfdrive.ssikssik.radar_motion.native import BACKEND as MOTION_BACKEND
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import boottime_ns
+from opendbc.car.rear_opening import SignedRearGap
 from opendbc.car.hyundai.values import CAR, HyundaiExtFlags
 from openpilot.selfdrive.ssikssik.radar import effective_radar_track_mode
 from openpilot.selfdrive.ssikssik.radar.ev4_return import ReturnTracker
@@ -123,6 +124,7 @@ class DPathRadarD:
       production_live_tracks=True,
     )
     self.radar_state = log.RadarState.new_message()
+    self.rear_gaps = [SignedRearGap(), SignedRearGap()]
     self.radar_state_valid = False
     self.load_shed = CutInLoadShed(params.get_int("RadarCutInLoadShed") > 0)
 
@@ -136,6 +138,23 @@ class DPathRadarD:
     self.radar_state.mdMonoTime = sm.logMonoTime["modelV2"]
     self.radar_state.carStateMonoTime = sm.logMonoTime["carState"]
     self.radar_state.radarErrors = rr.errors
+    # Inspect measured points before the forward motion/lead filters. Do not use displayPoints.
+    stamp = sm.logMonoTime["liveTracks"]
+    err = rr.errors
+    healthy = (self.radar_state_valid and sm["carState"].canValid and
+               not (err.canError or err.wrongConfig or err.radarFault or err.radarUnavailableTemporary) and
+               0 < stamp <= boottime_ns() <= stamp + 200_000_000)
+    sides = ([], [])
+    if healthy:
+      for p in rr.points:
+        if p.measured and -80 <= p.dRel < 0 and .5 <= abs(p.yRel) <= 5.5:
+          sides[int(p.yRel < 0)].append(((p.trackId * 8 + p.radarSource.raw) if p.trackId < (1 << 60) else -1, p.dRel, abs(p.yRel), p.vRel))
+    mask = 0
+    for side, gap in enumerate(self.rear_gaps):
+      blocked = gap.update(stamp, sides[side]) if healthy else gap.invalidate()
+      if blocked:
+        mask |= 1 << side
+    self.radar_state.rearGapBlocked = mask
 
     model_time_s = _model_measurement_time_s(sm)
     radar_time_s = float(sm.logMonoTime["liveTracks"]) * 1e-9

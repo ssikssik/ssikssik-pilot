@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 
 from opendbc.car import DT_CTRL
+from opendbc.car.rear_opening import SignedRearGap
 
 
 # 20 Hz nominal. A missed report breaks confirmation, even if another slot is alive.
@@ -55,6 +56,8 @@ def _observation(ts, msg, v_ego):
 
 class Gv80CornerRadar:
   def __init__(self):
+    self.gaps = [SignedRearGap(), SignedRearGap()]
+    self.gap_scans = {}
     self.slots: dict[int, _Slot] = {}
     self.last_rx: dict[int, int] = {}
     self.hold_until = {True: 0, False: 0}
@@ -96,10 +99,29 @@ class Gv80CornerRadar:
     for slot in right:
       yield slot.left, slot.near, slot.confirmed_at
 
+  def _rear_gap(self, parser, updates, now):
+    for addr in updates:
+      msg = parser.vl[addr]
+      key = int(msg["OBJECT_ID"])
+      self.gap_scans[addr] = (self.last_rx[addr], key, msg["LONG_DIST"], msg["LAT_DIST"], msg["REL_SPEED"])
+    if (len(self.gap_scans) != 30 or any(not 0 <= now - row[0] <= MAX_AGE_NS for row in self.gap_scans.values())
+        or any(len(parser.vl_all[a]["OBJECT_ID"]) != 1 for a in updates)):
+      for gap in self.gaps:
+        gap.invalidate()
+      return sum(1 << s for s, gap in enumerate(self.gaps) if gap.blocked)
+    if updates:
+      for s, gap in enumerate(self.gaps):
+        # Keep sensor banks distinct. A simultaneous second observation is ambiguous.
+        objects = (((a >= RIGHT_BANK_START) * 128 + key, x, abs(y), v)
+                   for a, (_, key, x, y, v) in self.gap_scans.items() if key and (y < 0) == bool(s))
+        gap.update(now, objects)
+    return sum(1 << s for s, gap in enumerate(self.gaps) if gap.blocked)
+
   def update(self, parser, ret, now):
     # A completely empty CAN update freezes the parser clock. Let evidence
     # expire in that case, but never confirm an object by polling.
     if now < self.last_time:
+      self.gap_scans.clear()
       self.slots.clear()
       self.last_rx.clear()
       self.hold_until = {True: 0, False: 0}
@@ -117,6 +139,8 @@ class Gv80CornerRadar:
         if self.last_rx.get(addr, 0) < ts and 0 <= now - ts <= MAX_AGE_NS:
           self.last_rx[addr] = ts
           updates[addr] = _observation(ts, parser.vl[addr], ret.vEgo)
+
+    ret.rearGapBlocked = self._rear_gap(parser, updates, now)
 
     for addr, slot in updates.items():
       if slot is None or not slot.approach_count or len(parser.vl_all[addr]["OBJECT_ID"]) != 1:
