@@ -130,7 +130,8 @@ class NetworkLayoutMici(NavScroller):
   def _refresh_data_limit(self):
     limit = ui_state.params.get("GsmDataLimit") or 0
     used = month_used()
-    self._data_limit_btn.set_value(usage_text(limit, used) + (" reached" if 0 < limit * 1_000_000 <= used else ""))
+    # The button has room for one short line
+    self._data_limit_btn.set_value(f"{limit_text(limit)} GB reached" if 0 < limit * 1_000_000 <= used else usage_text(limit, used))
 
   def _edit_data_limit(self):
     def update_limit(text: str):
