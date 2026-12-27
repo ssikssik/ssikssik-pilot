@@ -546,6 +546,19 @@ mod tests {
     }
 
     #[test]
+    fn wide_turn_guide_defaults_to_assist_and_preserves_saved_modes() {
+        let fresh = Store::with(&[]);
+        set_defaults(&fresh, false).unwrap();
+        assert_eq!(fresh.value("WideTurnGuide").as_deref(), Some(&b"2"[..]));
+
+        for mode in [b"0", b"1", b"2"] {
+            let saved = Store::with(&[("WideTurnGuide", mode)]);
+            set_defaults(&saved, false).unwrap();
+            assert_eq!(saved.value("WideTurnGuide").as_deref(), Some(&mode[..]));
+        }
+    }
+
+    #[test]
     fn jetlink_join_defaults_off_and_preserves_explicit_opt_in() {
         let new = Store::with(&[]);
         set_defaults(&new, false).unwrap();
