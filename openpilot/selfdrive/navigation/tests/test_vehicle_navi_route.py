@@ -749,3 +749,76 @@ def test_clock_direction_without_matching_turn_class_can_only_tighten_a_supporte
     synth = VehicleNaviRouteSynthesizer()
     synth.synthesize(_gps(), _inst('notification', 'slight left', 80.), renderer, now=10.)
     assert ('curve' in synth.turn_status) == (radius < 25.)
+
+
+@pytest.mark.parametrize('east,distance', [(13., 80.), (0., 100.)])
+def test_city_curve_recovers_after_a_poor_first_fix(east, distance):
+  # The first fix is off to the side, or the stock distance does not match yet. The route locks anyway.
+  renderer = MapRenderer(_FakeMapboxArchive(_city_arc(16., 90.)))
+  synth = VehicleNaviRouteSynthesizer()
+  assert synth.synthesize(_gps(east=east), _inst('turn', 'right', distance), renderer, now=10.) is not None
+  assert synth._locked is not None and 'curve' not in synth.turn_status
+  assert synth.synthesize(_gps(north=10., t=11.), _inst('turn', 'right', 70.), renderer, now=11.) is not None
+  assert synth.turn_status['curve'] == [pytest.approx(70., abs=1.), pytest.approx(16., rel=.18)]
+  # Measured again at most once a second, and every later fix still has to qualify by itself.
+  synth.synthesize(_gps(east=13., north=20., t=12.), _inst('turn', 'right', 60.), renderer, now=12.)
+  assert 'curve' not in synth.turn_status
+
+
+def test_city_curve_never_moves_to_another_junction():
+  # Right turns at 65 m and 80 m. The first distance selected the far one, the corrected one means the near one.
+  renderer = MapRenderer(_FakeMapboxArchive(_city_arc(12., 90.) + [([(0, 65), (170, 65)], 'secondary', 'none', False)]))
+  synth = VehicleNaviRouteSynthesizer()
+  synth.synthesize(_gps(), _inst('turn', 'right', 105.), renderer, now=10.)
+  for i in range(1, 5):
+    synth.synthesize(_gps(north=10.*i, t=10. + i), _inst('turn', 'right', 66. - 10*i), renderer, now=10. + i)
+    assert 'curve' not in (synth.turn_status or {})
+
+
+def test_city_curve_does_not_accept_a_repeated_bad_heading():
+  renderer = MapRenderer(_FakeMapboxArchive(_city_arc(16., 90.)))
+  synth = VehicleNaviRouteSynthesizer()
+  for i in range(30):
+    synth.synthesize(_gps(north=48., bearing=35., t=10. + i*.1), _inst('turn', 'right', 32.), renderer, now=10. + i*.1)
+    assert 'curve' not in (synth.turn_status or {})
+
+
+def test_city_curve_recovers_after_a_short_first_distance():
+  renderer = MapRenderer(_FakeMapboxArchive(_city_arc(16., 90.)))
+  synth = VehicleNaviRouteSynthesizer()
+  synth.synthesize(_gps(), _inst('turn', 'right', 55.), renderer, now=10.)
+  assert 'curve' not in synth.turn_status
+  for i in (1, 2, 3):
+    synth.synthesize(_gps(north=5.*i, t=10. + i), _inst('turn', 'right', 80. - 5*i), renderer, now=10. + i)
+  assert synth.turn_status['curve'] == [pytest.approx(65., abs=1.), pytest.approx(16., rel=.18)]
+
+
+def test_city_curve_recovers_after_a_first_distance_far_beyond_the_junction():
+  renderer = MapRenderer(_FakeMapboxArchive(_city_arc(16., 90.)))
+  synth = VehicleNaviRouteSynthesizer()
+  synth.synthesize(_gps(), _inst('turn', 'right', 120.), renderer, now=10.)
+  assert 'curve' not in (synth.turn_status or {})
+  synth.synthesize(_gps(north=10., t=11.), _inst('turn', 'right', 70.), renderer, now=11.)
+  assert synth.turn_status['curve'] == [pytest.approx(70., abs=1.), pytest.approx(16., rel=.18)]
+
+
+def test_city_curve_rejects_the_same_distance_on_a_parallel_road():
+  parallel = [([(x + 18., y) for x, y in points], *rest) for points, *rest in _city_arc(12., 90.)]
+  renderer = MapRenderer(_FakeMapboxArchive(_city_arc(16., 90.) + parallel))
+  synth = VehicleNaviRouteSynthesizer()
+  synth.synthesize(_gps(), _inst('turn', 'right', 100.), renderer, now=10.)
+  assert synth._locked is not None
+  synth.synthesize(_gps(east=18., north=10., t=11.), _inst('turn', 'right', 70.), renderer, now=11.)
+  assert synth._locked is None or synth._locked['city_curve'] is None
+
+
+def test_city_curve_measures_each_fix_once(monkeypatch):
+  renderer = MapRenderer(_FakeMapboxArchive(_city_arc(16., 90.)))
+  synth = VehicleNaviRouteSynthesizer()
+  calls = []
+  measure = synth._remeasure_city_curve
+  monkeypatch.setattr(synth, '_remeasure_city_curve', lambda *args: calls.append(args[-1]) or measure(*args))
+  for now, distance in ((10., 100.), (11., 80.), (11.1, 70.), (11.2, 89.), (11.3, 70.), (11.4, 89.)):
+    gps = _gps(t=10.)
+    synth.synthesize(gps, _inst('turn', 'right', distance), renderer, now=now)
+  assert not calls

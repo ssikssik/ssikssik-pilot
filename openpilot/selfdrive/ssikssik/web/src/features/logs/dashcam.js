@@ -446,15 +446,20 @@ function mergeDashcamSegments(existing, incoming, sort = dashcamSortDirection())
   return merged.sort((a, b) => sign * (dashcamSegmentIndex(a) - dashcamSegmentIndex(b)));
 }
 
-function mergeDashcamRoutePage(entry, existing) {
+function mergeDashcamRoutePage(entry, existing, sort = dashcamSortDirection()) {
   if (!entry || !existing) return entry;
   const route = String(entry.route || "");
   if (!route || route !== existing.route) return entry;
   const incomingSegments = dashcamSegmentsForRoute(entry);
-  const existingSegments = dashcamSegmentsForRoute(existing);
+  // The page covers one end of the drive up to its last segment. Anything missing inside it was deleted.
+  const sign = sort === "desc" ? -1 : 1;
+  const incomingNames = new Set(incomingSegments);
+  const pageEnd = Math.max(...incomingSegments.map((segment) => sign * dashcamSegmentIndex(segment)));
+  const existingSegments = dashcamSegmentsForRoute(existing)
+    .filter((segment) => incomingNames.has(segment) || sign * dashcamSegmentIndex(segment) > pageEnd);
   if (existingSegments.length <= incomingSegments.length) return entry;
 
-  const mergedSegments = mergeDashcamSegments(incomingSegments, existingSegments);
+  const mergedSegments = mergeDashcamSegments(incomingSegments, existingSegments, sort);
   const total = Math.max(dashcamSegmentCountForRoute(entry), mergedSegments.length);
   return {
     ...entry,
@@ -465,6 +470,30 @@ function mergeDashcamRoutePage(entry, existing) {
       ? Math.max(dashcamSegmentNextOffset(entry), dashcamSegmentNextOffset(existing), mergedSegments.length)
       : null,
     segmentsHasMore: mergedSegments.length < total,
+  };
+}
+
+// The device deletes segments by itself. Once one of the loaded ones is gone the page offsets no longer fit,
+// and a page cannot tell which one outside it was deleted: the whole drive has to be read again.
+function dashcamRouteNeedsFullList(entry, existing, sort) {
+  const loaded = dashcamSegmentsForRoute(existing);
+  const merged = mergeDashcamRoutePage(entry, existing, sort);
+  if (merged === entry && loaded.length <= dashcamSegmentsForRoute(entry).length) return false;
+  if (dashcamSegmentCountForRoute(entry) < dashcamSegmentCountForRoute(existing)) return true;
+  const kept = new Set(dashcamSegmentsForRoute(merged));
+  return kept.size > dashcamSegmentCountForRoute(entry) || loaded.some((segment) => !kept.has(segment));
+}
+
+function refreshDashcamRoutePage(entry, existing, sort, names) {
+  if (!names) return mergeDashcamRoutePage(entry, existing, sort);
+  if (!names.length) return entry;
+  return {
+    ...entry,
+    segmentFolders: mergeDashcamSegments(names, [], sort),
+    segmentTimes: { ...(existing.segmentTimes || {}), ...(entry.segmentTimes || {}) },
+    segmentCount: names.length,
+    segmentsNextOffset: null,
+    segmentsHasMore: false,
   };
 }
 
@@ -1064,7 +1093,19 @@ async function loadDashcamRoutes({ silent = false, append = false } = {}) {
     const currentCount = dashcamState.routes.length || 0;
     const routePageSize = dashcamRoutePageSize();
     const limit = append ? routePageSize : Math.max(routePageSize, currentCount || 0);
-    const json = await getJson(`/api/dashcam/routes?offset=${offset}&limit=${limit}&segment_limit=${DASHCAM_SEGMENT_PAGE_SIZE}&sort=${dashcamSortDirection()}`);
+    const sort = dashcamSortDirection();
+    const json = await getJson(`/api/dashcam/routes?offset=${offset}&limit=${limit}&segment_limit=${DASHCAM_SEGMENT_PAGE_SIZE}&sort=${sort}`);
+    const incoming = Array.isArray(json.routes) ? json.routes : [];
+    const fullLists = new Map();
+    if (!append) {
+      const loaded = new Map((dashcamState.routes || []).map((entry) => [entry.route, entry]));
+      await Promise.all(incoming.map(async (entry) => {
+        const existing = loaded.get(entry.route);
+        if (existing && dashcamRouteNeedsFullList(entry, existing, sort)) {
+          fullLists.set(entry.route, await fetchAllDashcamSegmentNames(entry.route));
+        }
+      }));
+    }
     if (seq !== dashcamState.loadSeq) {
       if (append) {
         dashcamState.loadingMore = false;
@@ -1078,10 +1119,21 @@ async function loadDashcamRoutes({ silent = false, append = false } = {}) {
       setDashcamLoadingMoreUi(false);
       return;
     }
-    const incoming = Array.isArray(json.routes) ? json.routes : [];
+    if (sort !== dashcamSortDirection()) {
+      // The order changed while this was on its way: its pages and offsets no longer apply.
+      dashcamState.loading = false;
+      dashcamState.loadingMore = false;
+      setDashcamLoadingMoreUi(false);
+      if (!silent || append) return loadDashcamRoutes({ silent, append });
+      return;
+    }
     const existingRoutes = new Map((dashcamState.routes || []).map((entry) => [entry.route, entry]));
-    const nextIncoming = append ? incoming : incoming.map((entry) => mergeDashcamRoutePage(entry, existingRoutes.get(entry.route)));
-    const routes = append ? dashcamState.routes.concat(nextIncoming) : nextIncoming;
+    // Merge into what is loaded now: a drive may have been selected or paged while another was read again.
+    const routes = append ? dashcamState.routes.concat(incoming) : incoming.map((entry) => (
+      existingRoutes.has(entry.route)
+        ? refreshDashcamRoutePage(entry, existingRoutes.get(entry.route), sort, fullLists.get(entry.route))
+        : entry
+    ));
     const nextSignature = dashcamRoutesSignature(routes);
     if (silent && nextSignature === dashcamState.signature) {
       dashcamState.loading = false;
@@ -1935,13 +1987,26 @@ function parseDashcamRangeInput(input) {
 // Pull every segment folder name for a route (paged), so range selection works
 // even for not-yet-loaded segments and skips gaps (missing indices).
 async function fetchAllDashcamSegmentNames(route) {
+  // A deletion between two pages shifts the rest, so that list is not the drive.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const names = await fetchDashcamSegmentNamesOnce(route);
+    if (names) return names;
+  }
+  throw new Error(getUIText("dashcam_load_failed", "Failed to load dashcam list"));
+}
+
+async function fetchDashcamSegmentNamesOnce(route) {
   const all = [];
   const seen = new Set();
   const segmentTimes = {};
+  const sort = dashcamSortDirection();
   let offset = 0;
+  let total = null;
   for (let guard = 0; guard < 1000; guard += 1) {
-    const json = await getJson(`/api/dashcam/segments/${encodeURIComponent(route)}?offset=${offset}&limit=${DASHCAM_SEGMENT_NAME_LIMIT_MAX}&sort=${dashcamSortDirection()}`);
+    const json = await getJson(`/api/dashcam/segments/${encodeURIComponent(route)}?offset=${offset}&limit=${DASHCAM_SEGMENT_NAME_LIMIT_MAX}&sort=${sort}`);
     const segs = Array.isArray(json.segments) ? json.segments : [];
+    if (total !== null && json.total !== total) return null;
+    total = json.total;
     Object.assign(segmentTimes, json.segmentTimes || {});
     for (const segment of segs) {
       if (segment && !seen.has(segment)) {
@@ -2099,23 +2164,25 @@ async function toggleDashcamRouteSelectAll(route, shouldClear) {
     return;
   }
 
-  let names;
+  let names = [];
   try {
     names = await fetchAllDashcamSegmentNames(route);
-  } catch {
-    names = dashcamSegmentsForRoute(entry);
-  }
+  } catch {}
   const current = (dashcamState.routes || []).find((item) => item.route === route);
   if (!current) return;
-  if (!names.length) names = dashcamSegmentsForRoute(current);
-
-  if (names.length > dashcamSegmentsForRoute(current).length) {
-    current.segmentFolders = mergeDashcamSegments(dashcamSegmentsForRoute(current), names);
-    current.segmentCount = Math.max(dashcamSegmentCountForRoute(current), current.segmentFolders.length);
-    current.segmentsHasMore = current.segmentFolders.length < current.segmentCount;
-    current.segmentsNextOffset = current.segmentsHasMore ? current.segmentFolders.length : null;
-    dashcamState.signature = dashcamRoutesSignature(dashcamState.routes);
+  if (!names.length) {
+    // Never pass off the loaded part of a drive as all of it.
+    showAppToast(getUIText("dashcam_load_failed", "Failed to load dashcam list"), { tone: "error" });
+    if (!renderDashcamRoute(route)) renderDashcamRoutes({ animate: false });
+    return;
   }
+
+  // The device deletes old segments by itself. Its list replaces the loaded one, or the upload would ask for them.
+  current.segmentFolders = mergeDashcamSegments(names, []);
+  current.segmentCount = current.segmentFolders.length;
+  current.segmentsHasMore = false;
+  current.segmentsNextOffset = null;
+  dashcamState.signature = dashcamRoutesSignature(dashcamState.routes);
 
   for (const item of dashcamSegmentsForRoute(current)) dashcamState.selected.add(item);
   if (!renderDashcamRoute(route)) renderDashcamRoutes({ animate: false });

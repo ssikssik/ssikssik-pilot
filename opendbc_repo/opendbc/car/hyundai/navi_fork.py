@@ -29,6 +29,7 @@ class ForkReceiver:
     self.last_time = 0
     self.distance = 0.
     self.route_time = 0
+    self.reset_time = 0
 
   def clear(self):
     self.route_time = 0
@@ -97,8 +98,13 @@ class ForkReceiver:
         return
       packets.extend((t, addr, values) for t, values in samples)
     self.last_time = now
+    if turn.reset_time != self.reset_time:
+      # A cancelled route and its replacement can share one CAN batch. Forget the old forks before reading it.
+      self.reset_time = turn.reset_time
+      self.clear()
     for stamp, addr, values in sorted(packets, key=lambda x: x[0]):
-      if stamp > turn.reset_time or addr == self.signals.segment:
+      # The SEGMENT that starts a route carries the reset time itself.
+      if stamp > turn.reset_time or (addr == self.signals.segment and stamp == turn.reset_time):
         self._consume(stamp, addr, values)
 
     if (not self.route_time or now - self.route_time > 600 * SECOND or ret.vEgo < 15 / 3.6 or

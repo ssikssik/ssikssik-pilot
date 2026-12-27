@@ -278,7 +278,7 @@ GV80은 전용 NNFF v4 모델을 지원합니다. 이 모델은 평지 직진 �
 | 세부 구역 | 파라미터 | 용도 |
 |---|---|---|
 | [단속·스쿨존·방지턱](speed-deceleration.md#speed-camera) | `VehicleNaviCanControl`, `VehicleSpeedCameraControlMode`, `VehicleSpeedCameraDistanceTime`, `VehicleNaviSectionAvgControl`, `VehicleNaviSchoolZoneControl`, `VehicleNaviDecelCancel`(`VehicleNaviDecelCancelBox`, `VehicleNaviDecelCancelMobileZone`, `VehicleNaviDecelCancelBump`, `VehicleNaviDecelCancelUnknown`, `VehicleNaviDecelCancelEarlyWarning`) | 동일 CAN 형식의 차종 공통 지원, 순정 카메라 거리 연결·가상거리, EV4 카메라·방지턱·구간단속 지원, PV5 단속 유지·해제 및 감속 취소 세부 항목 |
-| [커브·램프 감속](speed-deceleration.md#curve-turn) | `VehicleNaviCurveControl`, `VehicleNaviCurveMppControl`, `VehicleNaviRampCurveControl`, `VehicleNaviCurveSpeedFactor`, `VehicleNaviCurveCtrlEnd` | 순정 내비 본선 커브 및 조건부 진출 램프 사전 감속 |
+| [커브·램프 감속](speed-deceleration.md#curve-turn) | `VehicleNaviCurveControl`, `VehicleNaviCurveMppControl`, `VehicleNaviRampCurveControl`, `VehicleNaviCurveSpeedFactor`, `VehicleNaviCurveCtrlEnd` | 순정 내비 본선 커브 및 조건부 진출 램프 사전 감속. 본선과 램프는 각각 켜고 끄며, 본선에서 방향지시등만으로는 램프 감속을 시작하지 않음 |
 | [분기·합류부 보조](speed-deceleration.md#curve-turn) | `VehicleNaviJunctionAssist` | 분기·합류부에서 가속 완화 |
 
 외부 내비 연결 중에는 감속·카운트다운·내비 속도 표시에 외부 내비만 사용합니다. 외부 내비의 안내 항목이 없어도 순정 내비는 제외하며, 연결 종료 또는 수신 시간 초과가 확인되면 순정 내비 설정을 다시 적용합니다.
@@ -515,6 +515,7 @@ P/R 차량 그림은 인식된 지원 차종을 따르며 일치하는 모델이
 - `5`는 주행 리포트를 항상 표시합니다.
 - `6`은 외부 내비를 전체화면으로 표시합니다.
 - `7`은 왼쪽 주행 화면과 오른쪽 Nav 모델 흑백 지도를 함께 표시합니다. 카메라/3D 주행 화면, 속도·조향 정보와 경고를 유지하며 공유 렌더링 이미지를 사용합니다. 경로·GPS·지도 데이터가 없으면 검은 화면 또는 대기 문구를 표시합니다. 지도 표시는 최대 초당 2회 갱신하며, 이 설정은 주행 모델 선택을 바꾸지 않습니다.
+- `8`과 `9`는 `main`(Python) 버전에서만 나옵니다. `ssikssik-rust`에서는 아직 지원하지 않아 메뉴에 표시되지 않습니다. 전에 고른 값이 남아 있으면 `0` 화면이 나옵니다.
 - `8` 서라운드에는 내 차와 주변 교통, 차로와 갈림길 안내, 깜빡이와 제동등, 사각지대와 앞차 출발 표시가 나옵니다. 표시할 수 있는 항목은 차량 신호에 따라 다릅니다. 차로 번호와 경로선은 참고용입니다. K8 하이브리드 PE는 주행·주차·후진에서 K8 그림을 씁니다.
 - `9`는 8번의 배치를 유지하면서 주변 차량의 움직임을 부드럽게 표시합니다. 같은 차량의 레이더 번호가 잠깐 바뀌어도 위치와 속도가 이어지면 차종을 유지합니다. 차량 감지가 끊기면 화면에서도 사라집니다. 실제 조향과 가감속에는 영향을 주지 않습니다.
   - 기본 색상에서는 오른쪽에 거리가 표시되는 앞차가 파란색입니다. 차량 밑에는 그림자가 생기고 도로 경계 바깥은 배경색으로 보입니다.

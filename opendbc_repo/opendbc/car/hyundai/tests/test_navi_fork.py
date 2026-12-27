@@ -23,9 +23,9 @@ def _setup(monkeypatch, car=CAR.KIA_K8_HEV_PE):
   state.monitor_fingerprint(parsers, True)
   cp = parsers[Bus.pt]
 
-  def step(ms, frames=(), *, distance=0., valid=True, gear="drive", live=True):
-    packets = [*HEARTBEAT, *frames] if live else list(frames)
-    cp.update([(ms * 1_000_000, [(address, bytes.fromhex(data), cp.bus) for address, data in packets])])
+  def step(ms, frames=(), *, distance=0., valid=True, gear="drive", live=True, later=()):
+    batches = [(ms, [*HEARTBEAT, *frames] if live else list(frames)), *later]
+    cp.update([(t * 1_000_000, [(address, bytes.fromhex(data), cp.bus) for address, data in packets]) for t, packets in batches])
     state.totalDistance = distance
     ret = structs.CarState(canValid=valid, gearShifter=gear, vEgo=16.)
     state._update_vehicle_navi_events(cp, ret, False)
@@ -123,3 +123,25 @@ def test_common_matcher_expiry_contradiction_and_nearby_forks():
     matcher.clear()
     add(matcher, 500., b=angle)
     assert matcher.guidance(2 * SECOND, 10.) is None
+
+
+@pytest.mark.parametrize("same_batch", [False, True])
+def test_branch_cancel_then_new_route_forgets_the_old_fork(monkeypatch, same_batch):
+  state, step = _setup(monkeypatch)
+  step(1000, RIGHT[:1])
+  step(1100, RIGHT)
+  step(1600)
+  assert step(2200).vehicleNaviAdasisForkSide == 2
+  # The chosen branch loses its guidance bit, then a new route starts on the same path 10 ms later.
+  cancel = (0x4BF, "ce0719a9a10225e3")
+  if same_batch:
+    ret = step(2300, [cancel], later=[(2310, [RIGHT[0]])])
+  else:
+    assert not step(2300, [cancel]).vehicleNaviAdasisForkSide
+    ret = step(2310, [RIGHT[0]])
+  assert not ret.vehicleNaviAdasisForkSide and state.navi_turn.path == 8 and state.fork_receiver.route_time
+  assert not step(3000).vehicleNaviAdasisForkSide
+  # The new route describes its own fork again.
+  step(3100, RIGHT)
+  step(3700)
+  assert step(4200).vehicleNaviAdasisForkSide == 2

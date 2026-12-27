@@ -363,6 +363,8 @@ class _ProjectedTurn(NamedTuple):
   confirmed: bool
   notice_limit: float
   speed_point: float | None = None  # odometer + raw distance at the start of the approach
+  speed_origin: float | None = None  # first confirmed point of this notice, kept while its speed is rejected
+  passed: bool = False  # the car already covered a confirmed 0x44 distance; never slow for this notice again
 
   def live_speed_point(self, now: int, odometer: float) -> float | None:
     # Near the stop line the HU can send the same distance for several
@@ -2326,10 +2328,10 @@ class CarState(CarStateBase):
     tbt_suppresses_blinker = tbt_pending or (tbt_has_guidance and not tbt_matches_exit)
 
     in_ramp_zone = frw_info in VEHICLE_NAVI_RAMP_FRWINFO_VALUES
-    # On the EV4 mainline a matching blinker can also be a lane change. Wait
+    # On a highway mainline a matching blinker can also be a lane change. Wait
     # for a ramp link before using the blinker alone to admit a ramp profile.
     on_ramp = link_class in (2, 3)
-    blinker_matches_exit = ((on_ramp or not self.canfd_ev4_navi) and not tbt_suppresses_blinker and single_blinker and
+    blinker_matches_exit = (on_ramp and not tbt_suppresses_blinker and single_blinker and
                             expected_exit_side in (1, 2) and blinker_side == expected_exit_side)
 
     # Compare odometer-relative turn points so the countdown alone cannot invalidate the hold.
@@ -2342,7 +2344,7 @@ class CarState(CarStateBase):
        (tbt_anchor is not None and tbt_anchor == self.vehicleNaviRampHoldTbtAnchor))
     )
 
-    manual_hold_left_ramp = self.canfd_ev4_navi and not on_ramp and self.vehicleNaviRampHoldTbtPosition is None
+    manual_hold_left_ramp = not on_ramp and self.vehicleNaviRampHoldTbtPosition is None
     if not self.vehicleNaviRampCurveControl or both_blinkers or manual_hold_left_ramp:
       self.vehicleNaviRampHoldSide = 0
       self.vehicleNaviRampHoldUntilNanos = 0
@@ -2592,9 +2594,15 @@ class CarState(CarStateBase):
     left = icon == 0x45
     approach = left or link_class == 5
     final_m = VEHICLE_NAVI_TBT_CARPLAY_FINAL_DISTANCE_M
+    origin, passed = None, False
     if previous is not None and previous.icon == icon:
       meters, confirmed = previous.meters, previous.confirmed
       travel = self.totalDistance - previous.odometer
+      # Still the same notice, whatever its next anchor. The odometer can step back slightly at standstill.
+      if travel >= -1. and raw <= meters + (5 if left else 0):
+        origin = previous.speed_origin
+        passed = previous.passed or (not left and confirmed and travel >= meters)
+        previous = previous._replace(passed=passed)
       age = now - previous.changed
       live_hold = (confirmed and 0 <= age <= VEHICLE_NAVI_PROJECTED_TAIL_NS and 0 <= travel <= VEHICLE_NAVI_PROJECTED_TAIL_M)
       # An EV4 left countdown can briefly back up one step (551 -> 556 -> 549).
@@ -2626,16 +2634,17 @@ class CarState(CarStateBase):
           speed_point = None
           if left and raw <= VEHICLE_NAVI_TBT_CARPLAY_TRANSITION_DISTANCE_M and abs(drop - travel) <= 5.:
             point = self.totalDistance + raw
-            prior = previous.live_speed_point(now, self.totalDistance)
-            if prior is not None:
-              if abs(point - prior) <= final_m:
-                speed_point = prior
-            elif age <= VEHICLE_NAVI_TBT_TIMEOUT_NS and progress and raw > final_m:
-              speed_point = point
-          self.vehicleNaviProjectedTurn = _ProjectedTurn(icon, raw, ts, self.totalDistance, True, limit, speed_point)
+            live = previous.live_speed_point(now, self.totalDistance) is not None
+            if live or (age <= VEHICLE_NAVI_TBT_TIMEOUT_NS and progress and raw > final_m):
+              if origin is None:
+                origin = point
+              # A rejected countdown can only return to its first point, never restart from a drifted one.
+              if abs(point - origin) <= final_m:
+                speed_point = origin
+          self.vehicleNaviProjectedTurn = _ProjectedTurn(icon, raw, ts, self.totalDistance, True, limit, speed_point, origin, passed)
           return self.vehicleNaviProjectedTurn
     if approach and raw > final_m:
-      self.vehicleNaviProjectedTurn = _ProjectedTurn(icon, raw, ts, self.totalDistance, False, raw)
+      self.vehicleNaviProjectedTurn = _ProjectedTurn(icon, raw, ts, self.totalDistance, False, raw, None, origin, passed)
     return None
 
   def _update_vehicle_navi_tbt(self, cp, ret, link_class, *, hda_fresh=False):
@@ -2677,6 +2686,7 @@ class CarState(CarStateBase):
     ret.vehicleNaviTurnSource = 1  # Explicit TBT owns even unknown/cancel/pending icons.
     sign = self._roundabout_sign(now) if self.canfd_ev4_navi else None
     sharp_right_m = None
+    sharp_right_passed = False
     if (self.canfd_ev4_navi and self.vehicleNaviCarPlayTbtKey is not None and self.vehicleNaviCarPlayTbtKey[0] in (0x44, 0x45) and
         not pending and not cp.bus_timeout and hda_fresh and link_class in (0, 5) and sign is False and
         (not self.vehicleNaviRoundaboutSignTime or now - self.vehicleNaviRoundaboutSignTime > VEHICLE_NAVI_TBT_TIMEOUT_NS)):
@@ -2690,6 +2700,9 @@ class CarState(CarStateBase):
           )
         else:
           sharp_right_m = anchor.meters
+          # The icon may stay for a few seconds after its last confirmed drop. Once the
+          # car has covered that remaining distance, keep it on screen without a slowdown.
+          sharp_right_passed = anchor.passed or self.totalDistance - anchor.odometer >= anchor.meters
     decoded = self._decode_vehicle_navi_tbt(navi_tbt, link_class, ev4=self.canfd_ev4_navi, sharp_right_m=sharp_right_m)
     if decoded is not None and decoded["display_type"] in VEHICLE_NAVI_STOCK_ROUNDABOUT_TYPES and not self.canfd_ev4_navi:
       decoded = None
@@ -2704,7 +2717,8 @@ class CarState(CarStateBase):
       return pending
     ret.vehicleNaviTurnDistanceUnconfirmed = ((self.vehicleNaviCarPlayTbtKey is not None and
                                                self.vehicleNaviCarPlayTurnDistanceUnconfirmed) or
-                                              (sharp_right_m is not None and (link_class == 0 or sharp_right_m != self.vehicleNaviCarPlayTbtKey[1])))
+                                              (sharp_right_m is not None and (
+                                                link_class == 0 or sharp_right_passed or sharp_right_m != self.vehicleNaviCarPlayTbtKey[1])))
     raw_dist = decoded["dist_m"]
     previous = self.vehicleNaviTbtAnchorKey
     if previous is not None and previous[3] != decoded["carplay"]:
