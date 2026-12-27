@@ -170,3 +170,38 @@ def test_unverified_blinker_tail_cannot_retry_but_a_fresh_stalk_can(monkeypatch)
   for _ in range(4):
     _step(h, car, radar)
   assert h.lane_change_state == State.laneChangeStarting and h.lane_change_direction == Direction.right
+
+
+@pytest.mark.parametrize("direction,expected", [
+  ("pass", Direction.left),
+  ("return", Direction.right),
+  ("keep", Direction.right),
+])
+def test_auto_overtake_and_keep_right_emit_auto_turn_signal(direction, expected):
+  h, car, radar = _start(direction)
+  assert h.auto_turn_signal == expected
+  assert h.auto_turn_signal_lane_change is True
+  # Echoing our own physical blinker (e.g. B1/Jetson AutoBlinkerControl=2) must not cancel the maneuver.
+  if expected == Direction.left:
+    car.leftBlinker = True
+  else:
+    car.rightBlinker = True
+  _step(h, car, radar)
+  assert h.lane_change_state == State.laneChangeStarting
+  assert h.auto_turn_signal == expected
+  assert h.auto_turn_signal_lane_change is True
+
+
+def test_atc_pre_lane_move_emits_auto_turn_signal(drive):
+  d = drive
+  d.nav.atcType = "fork right prepare"
+  d.nav.xDistToTurn = 1200.0
+  d.cs.vehicleNaviControlledAccessRoad = True
+  d.cs.vehicleNaviCurrentLane = 1
+  d.cs.vehicleNaviLaneCount = 3
+  d.cs.rightLaneLine = 10
+  d.h.atcPreLaneChange = True
+  assert d.step(28) == State.laneChangeStarting
+  assert d.h.atc_lane_change
+  assert d.h.auto_turn_signal == Direction.right
+  assert d.h.auto_turn_signal_lane_change is True

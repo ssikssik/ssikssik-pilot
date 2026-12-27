@@ -2514,6 +2514,7 @@ class DesireHelper:
 
     prev_lane_change_state = self.lane_change_state
     overtake_completed = False
+    second_lane_admitted = False
     second_lane_right_admitted = False
     lever_decided_turn = False
 
@@ -3393,6 +3394,7 @@ class DesireHelper:
               if can_start:
                 if self.second_lane_queued:
                   origin, count = self.second_lane_origin
+                  second_lane_admitted = True
                   second_lane_right_admitted = origin == 1
                   self.second_lane_expected = (origin - 1 if origin > 2 else 2, count)
                   self.second_lane_origin = self.second_lane_clear = None
@@ -3604,9 +3606,21 @@ class DesireHelper:
       if turning and self.atc_type in ("turn left", "turn right"):
         self.auto_turn_signal = self.lane_change_direction
         self.auto_turn_signal_lane_change = False
-      elif city_waiting or (self.lane_change_state == LaneChangeState.laneChangeStarting and (atc_lane_change_only or city_direction)):
+      elif city_waiting or (self.lane_change_state == LaneChangeState.laneChangeStarting and
+                            (atc_lane_change_only or city_direction or self.atc_pre_lane_move)):
         self.auto_turn_signal = self.lane_change_direction
         self.auto_turn_signal_lane_change = True
+    auto_lc_signal = (
+      self.auto_turn_signal == LaneChangeDirection.none and
+      self.lane_change_state == LaneChangeState.laneChangeStarting and
+      self.lane_change_direction in (LaneChangeDirection.left, LaneChangeDirection.right) and
+      not (driver_enabled or physical_stalk_press or remote or assistant_direction or self._auto_app_direction) and
+      (self.auto_overtake_direction != LaneChangeDirection.none or
+       self.keep_right_lane_change or second_lane_admitted or self.merge_lane_change_in_progress)
+    )
+    if auto_lc_signal:
+      self.auto_turn_signal = self.lane_change_direction
+      self.auto_turn_signal_lane_change = True
 
     self._update_kick_tbt_turn_blinker(
       carstate, carrotMan, v_ego, lateral_active, turn_hold_allowed, driver_enabled, trailer_maneuver_blocked, nav_allowed=nav_allowed
