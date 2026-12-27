@@ -3,6 +3,7 @@ from enum import Enum
 
 from openpilot.cereal import log
 from openpilot.common.params import Params
+from openpilot.selfdrive.ssikssik.drive_mode_profile import NEUTRAL_PROFILE, get_drive_mode_profile
 import numpy as np
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.constants import CV
@@ -231,6 +232,11 @@ class SsikssikPlanner:
     self.myDrivingMode = DrivingMode(self.params.get_int("MyDrivingMode"))
     self.myDrivingMode_last = self.myDrivingMode
     self.myDrivingModeAuto = self.params.get_int("MyDrivingModeAuto")
+    try:
+      self.vehicle_drive_mode_profile = bool(self.params.get_bool("VehicleDriveModeProfile"))
+    except (AttributeError, KeyError, AssertionError, TypeError, ValueError):
+      self.vehicle_drive_mode_profile = False
+    self.drive_mode_profile = NEUTRAL_PROFILE
     self.myDrivingMode_disable_auto = False
     self.myEcoModeFactor = 0.9
     self.mySafeModeFactor = 0.8
@@ -324,12 +330,17 @@ class SsikssikPlanner:
         self.vehicle_navi_junction_assist = bool(self.params.get_bool("VehicleNaviJunctionAssist"))
       except (KeyError, AssertionError, TypeError, ValueError):
         self.vehicle_navi_junction_assist = False
+      try:
+        self.vehicle_drive_mode_profile = bool(self.params.get_bool("VehicleDriveModeProfile"))
+      except (AttributeError, KeyError, AssertionError, TypeError, ValueError):
+        self.vehicle_drive_mode_profile = False
     elif self.params_count >= 100:
 
       self.params_count = 0
 
   def get_ssikssik_accel(self, v_ego):
-    factor = self.myHighModeFactor if self.myDrivingMode == DrivingMode.High else self.mySafeFactor
+    factor = (self.myHighModeFactor * self.drive_mode_profile.accel
+              if self.myDrivingMode == DrivingMode.High else self.mySafeFactor)
     accel = np.interp(v_ego, A_CRUISE_MAX_BP_SSIKSSIK, self.cruise_max_accel or A_CRUISE_MAX_V_SSIKSSIK) * factor
     accel = lane_change_accel_limit(accel, getattr(self, '_lane_change_accel_scale', 1.0))
     if self.vehicle_navi_junction_accel_limited:
@@ -856,7 +867,11 @@ class SsikssikPlanner:
     # v^2 term; 2.4 left 7.5 m extra at 108 km/h (02_logs/measurements.md §38). Only the red-light hold branch below
     # still caps it at comfortBrake 2.4 * 0.9.
     comfort_brake = 2.5
-    mode_comfort_brake = comfort_brake * get_driving_mode_comfort_brake_factor(self.myDrivingMode)
+    self.drive_mode_profile = get_drive_mode_profile(
+      getattr(carstate, "vehicleDriveMode", 0), enabled=self.vehicle_drive_mode_profile,
+    )
+    mode_comfort_brake = (comfort_brake * get_driving_mode_comfort_brake_factor(self.myDrivingMode)
+                          * self.drive_mode_profile.comfort_brake)
     self.comfort_brake = mode_comfort_brake
 
     v_ego = carstate.vEgo
@@ -885,6 +900,8 @@ class SsikssikPlanner:
     self.mySafeFactor, self.myTFollowFactor = get_driving_mode_factors(
       self.myDrivingMode, self.myEcoModeFactor, self.mySafeModeFactor,
     )
+    self.mySafeFactor *= self.drive_mode_profile.accel
+    self.myTFollowFactor *= self.drive_mode_profile.t_follow
 
 
     # Paddle stop request: card publishes vCruise 0 while it is active. Latch it until standstill or a pedal so the

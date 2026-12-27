@@ -38,6 +38,7 @@ from opendbc.car.pedal_interceptor import (PEDAL_INTERCEPTOR_BUS,
                                          PEDAL_INTERCEPTOR_RX_FREQUENCY, PedalInterceptorState)
 
 from openpilot.common.params import Params
+from openpilot.selfdrive.ssikssik.drive_mode_profile import EV4_DRIVE_MODE_MSG, decode_ev4_drive_mode
 from openpilot.common.swaglog import cloudlog
 
 from datetime import datetime
@@ -4695,6 +4696,10 @@ class CarState(CarStateBase):
 
     if self.stock_can is not None and self.stock_can.enabled:
       self.stock_can.publish(now, ret)
+    if self.CP.carFingerprint == CAR.KIA_EV4:
+      drive_mode_msg = cp.vl.get(EV4_DRIVE_MODE_MSG)
+      if drive_mode_msg is not None and cp.can_valid and cp.ts_nanos.get(EV4_DRIVE_MODE_MSG, {}).get("DRIVE_MODE", 0) > 0:
+        ret.vehicleDriveMode = int(decode_ev4_drive_mode(drive_mode_msg["DRIVE_MODE"]))
     return ret
 
   def get_can_parsers_canfd(self, CP):
@@ -4714,6 +4719,8 @@ class CarState(CarStateBase):
               (CANFD_NAVI_SEGMENT_MSG, math.nan), (CANFD_NAVI_PROFILE_MSG, math.nan),
               (CANFD_NAVI_PROSHORT_MSG, math.nan), (CANFD_NAVI_RAMP_MSG, math.nan),
               (CANFD_NAVI_STUB_MSG, math.nan), (CANFD_NAVI_TBT_MSG, math.nan)]
+      if CP.carFingerprint == CAR.KIA_EV4:
+        msgs.append((EV4_DRIVE_MODE_MSG, math.nan))
       alt_msgs = [(CANFD_NAVI_STATUS_MSG, math.nan)]
     else:
       msgs = [

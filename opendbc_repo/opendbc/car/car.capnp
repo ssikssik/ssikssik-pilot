@@ -592,6 +592,18 @@ struct CarState {
     }
   }
 
+  vehicleDriveMode @192 :VehicleDriveMode;
+
+  enum VehicleDriveMode {
+    unknown @0;
+    eco @1;
+    normal @2;
+    sport @3;
+    snow @4;
+    gt @5;
+    myDrive @6;
+  }
+
   # deprecated
   errorsDEPRECATED @0 :List(OnroadEventDEPRECATED.EventName);
   brakeLights @19 :Bool;

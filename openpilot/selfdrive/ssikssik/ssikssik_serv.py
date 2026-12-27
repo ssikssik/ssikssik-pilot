@@ -15,7 +15,8 @@ from openpilot.cereal import log
 import openpilot.cereal.messaging as messaging
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.time_helpers import MAX_DATE, MIN_DATE
-from openpilot.common.params import Params, UnknownKeyName
+from openpilot.common.params import Params
+from openpilot.selfdrive.ssikssik.drive_mode_profile import get_drive_mode_profile, UnknownKeyName
 from openpilot.common.filter_simple import MyMovingAverage
 from openpilot.system.hardware import PC, TICI
 from openpilot.system.timezone_helper import apply_timezone
@@ -431,6 +432,7 @@ class SsikssikServ:
     self.autoNaviCountDownMode = self.params.get_int("AutoNaviCountDownMode")
     self.turnSpeedControlMode= self.params.get_int("TurnSpeedControlMode")
     self.mapTurnSpeedFactor= self.params.get_float("MapTurnSpeedFactor") * 0.01
+    self.vehicle_drive_mode_profile = self._get_bool_param("VehicleDriveModeProfile", False)
 
     self.autoTurnControlSpeedTurn = self.params.get_int("AutoTurnControlSpeedTurn")
     self.autoTurnControlHighwaySpeed = min(120, max(0, self._get_int_param("AutoTurnControlHighwaySpeed", 0)))
@@ -2638,7 +2640,13 @@ class SsikssikServ:
     if self.turnSpeedControlMode in [1,2]:
       speed_n_sources.append((max(abs(vturn_speed), self.autoCurveSpeedLowerLimit), "vturn"))
 
-    route_speed = max(route_speed * self.mapTurnSpeedFactor, self.autoCurveSpeedLowerLimit)
+    drive_mode_curve_scale = math.sqrt(
+      get_drive_mode_profile(
+        getattr(CS, "vehicleDriveMode", 0) if CS is not None else 0,
+        enabled=self.vehicle_drive_mode_profile,
+      ).curve_lat_accel
+    )
+    route_speed = max(route_speed * self.mapTurnSpeedFactor * drive_mode_curve_scale, self.autoCurveSpeedLowerLimit)
     if self.turnSpeedControlMode == 2:
       if -500 < self.xDistToTurn < 500:
         speed_n_sources.append((route_speed, "route"))

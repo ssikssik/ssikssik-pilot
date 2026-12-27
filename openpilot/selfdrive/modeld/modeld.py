@@ -32,6 +32,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import (
   LANELESS_CURVATURE_SMOOTH_TAU, get_accel_from_plan, get_curvature_from_plan,
   is_volkswagen_meb, laneless_curvature_smooth_tau, smooth_value,
 )
+from openpilot.selfdrive.ssikssik.drive_mode_profile import get_drive_mode_profile
 from openpilot.selfdrive.modeld.parse_model_outputs import DTR6Parser, Parser
 from openpilot.selfdrive.modeld.compile_modeld import make_input_queues, WARP_INPUTS, POLICY_INPUTS
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
@@ -512,6 +513,7 @@ def main(demo=False):
   is_vw_meb = is_volkswagen_meb(CP)
   custom_lat_delay = params.get_float("SteerActuatorDelay") * 0.01
   lat_smooth_seconds = params.get_float("LatSmoothSec") * 0.01
+  vehicle_drive_mode_profile = params.get_bool("VehicleDriveModeProfile")
   long_delay = params.get_float("LongActuatorDelay") * 0.01
   vEgoStopping = get_stopping_speed(params)
   camera_yaw_trim_deg = params.get_float("CameraYawTrimDeg") * 0.01
@@ -526,6 +528,7 @@ def main(demo=False):
     if frame % 100 == 0:
       custom_lat_delay = params.get_float("SteerActuatorDelay") * 0.01
       lat_smooth_seconds = params.get_float("LatSmoothSec") * 0.01
+      vehicle_drive_mode_profile = params.get_bool("VehicleDriveModeProfile")
       long_delay = params.get_float("LongActuatorDelay")*0.01
       vEgoStopping = get_stopping_speed(params)
       camera_yaw_trim_deg = params.get_float("CameraYawTrimDeg") * 0.01
@@ -727,7 +730,11 @@ def main(demo=False):
 
       # controlsd 레인리스 경로는 기본 0.10초(저속 직진 최대 0.26초) 스무딩을 이미 수행하므로,
       # modeld 중복 스무딩을 제거하고 실제 controlsd 필터 지연을 action_t(lat_delay_dynamic)에 반영한다.
-      base_model_smooth = lat_smooth_seconds if is_vw_meb else max(0.0, lat_smooth_seconds - LANELESS_CURVATURE_SMOOTH_TAU)
+      eff_lat_smooth = lat_smooth_seconds * get_drive_mode_profile(
+        getattr(sm["carState"], "vehicleDriveMode", 0) if sm.seen["carState"] else 0,
+        enabled=vehicle_drive_mode_profile,
+      ).lat_smooth
+      base_model_smooth = eff_lat_smooth if is_vw_meb else max(0.0, eff_lat_smooth - LANELESS_CURVATURE_SMOOTH_TAU)
       lat_smooth_seconds_dynamic, y_std_1s, lat_smooth_extra = get_lat_smooth_seconds_dynamic(
           model_output,
           base_model_smooth,
