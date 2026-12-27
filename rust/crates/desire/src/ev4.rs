@@ -11,10 +11,13 @@ mod keep_right;
 pub(crate) mod lane;
 mod mainline_exit;
 mod merge;
+mod ramp;
 pub(crate) mod rear;
 pub mod route;
 mod traffic;
 pub(crate) mod turn_signal;
+
+const SOLID_HOLD_S: f64 = 1.0;
 
 fn default_pre_lane_distance() -> i32 {
     2000
@@ -370,6 +373,7 @@ pub struct Policy {
     short_exit_dashes: Option<mainline_exit::ShortExitDashes>,
     dashed_observed: [bool; 2],
     pub(crate) ramp_open_count: u8,
+    prepared_ramp: Option<ramp::Preparation>,
     pub(crate) city_pre_lane_start: i16,
     approach: [rear::Approach; 2],
     position: lane::Position,
@@ -394,7 +398,7 @@ pub struct Policy {
 enum Move {
     Navigation,
     Opening,
-    RampOpening,
+    RampOpening(ramp::Opening),
     Dashed,
     Overtake,
     KeepRight,
@@ -680,6 +684,7 @@ impl Policy {
     // without letting a new attempt bypass the normal post-move cooldown.
     // The marker cannot request a move or arm the return leg.
     fn interrupt(&mut self, state: State) {
+        self.prepared_ramp = None;
         if matches!(state, State::Starting | State::Finishing) {
             if self.keep_right.timed_active() {
                 self.cooldown_after_loss = Some(Move::KeepRight);
@@ -855,6 +860,7 @@ impl Policy {
         }
     }
     pub fn finished(&mut self, completed: bool, crossed: bool, i: &Input, cfg: &Settings) {
+        self.finish_ramp_preparation(i, completed, crossed);
         self.merge.finish();
         match self.cooldown_after_loss.take() {
             Some(Move::KeepRight) => self.keep_right.start_cooldown(cfg.keep_right_time, false),
@@ -884,6 +890,7 @@ impl Policy {
         }
     }
     pub fn driver_cancel(&mut self, now: f64, preparing: bool) {
+        self.prepared_ramp = None;
         self.cancel();
         if preparing {
             self.retry_after = now + 10.;
@@ -919,11 +926,14 @@ impl Policy {
             self.short_exit_dashes = None;
             self.ramp_open_count = 0;
         }
+        if self.last_now == Some(now) {
+            self.prepared_ramp = None;
+        }
         self.last_now = Some(now);
         let lines = [i.car.left_lane_line, i.car.right_lane_line];
         for s in 0..2 {
             if lines[s] % 10 == 1 {
-                self.solid_until[s] = now + 1.;
+                self.solid_until[s] = now + SOLID_HOLD_S;
             }
             if cfg.pass || (s == 1 || cfg.prefer_second) && cfg.keep_right_time > 0 {
                 self.approach[s].update(now, r.rear[s]);
@@ -1059,6 +1069,7 @@ impl Policy {
                 self.prepare_side = 0;
             }
         }
+        self.track_ramp(i, r, state);
         let route_blocks = !(matches!(
             kind,
             "" | "none" | "straight" | "none prepare" | "straight prepare"
@@ -1667,10 +1678,13 @@ impl Policy {
         self.solid_until[s]
     }
     pub(crate) fn right_ramp_opening(m: &crate::types::Model) -> bool {
+        Self::ramp_shape(m, 0.8)
+    }
+    fn ramp_shape(m: &crate::types::Model, max_std: f64) -> bool {
         let std = m.road_edge_stds[1];
         let p2 = m.lane_line_probs[2];
         let p3 = m.lane_line_probs[3];
-        if !(0.0..0.8).contains(&std)
+        if !(0.0..max_std).contains(&std)
             || !(0.2..=1.0).contains(&p2)
             || !(0.0..0.2).contains(&p3)
         {
@@ -1691,20 +1705,9 @@ impl Policy {
             && (2.75..5.0).contains(&far)
             && far - near >= 0.8
     }
-    pub(crate) fn update_ramp_opening(&mut self, i: &Input, side: &SideState, clear: bool) -> bool {
-        self.ramp_open_count = if clear && Self::right_ramp_opening(&i.model) {
-            self.ramp_open_count.saturating_add(1)
-        } else {
-            0
-        };
-        self.ramp_open_count > 4
-            && side.edge_count.true_count >= 2
-            && side.dist_to_edge > 2.5
-            && side.dist_to_edge_far > 2.5
-    }
     /// Recheck active fork requests as well as the advance preparation phase.
     pub fn atc_clear(&self, i: &Input, side: &SideState, direction: u8, opening: bool) -> bool {
-        self.atc_clear_for(i, side, direction, opening, false)
+        self.atc_clear_for(i, side, direction, opening, None)
     }
     pub(crate) fn atc_clear_for(
         &self,
@@ -1712,10 +1715,11 @@ impl Policy {
         side: &SideState,
         direction: u8,
         opening: bool,
-        ramp_ready: bool,
+        ramp: Option<ramp::Opening>,
     ) -> bool {
         let Some(r) = &i.ev4 else { return false };
         let s = usize::from(direction - 1);
+        let ramp = ramp.filter(|_| s == 1 && side.lane_line_info_raw == 12);
         let outer = !r.known()
             || matches!(side.lane_line_info_raw, 15 | 25)
             || if s == 0 {
@@ -1725,7 +1729,9 @@ impl Policy {
             };
         i.car.can_valid
             && i.indicator.now >= self.retry_after
-            && (!r.controlled || self.previous_crossed(r, direction))
+            && (!r.controlled
+                || self.previous_crossed(r, direction)
+                || ramp == Some(ramp::Opening::AfterPreparation))
             && i.indicator.navigation_valid
             && i.indicator.assistant_valid
             && !r.prohibited
@@ -1737,8 +1743,8 @@ impl Policy {
                 r,
                 side,
                 s,
-                if ramp_ready && s == 1 && side.lane_line_info_raw == 12 {
-                    Move::RampOpening
+                if let Some(kind) = ramp {
+                    Move::RampOpening(kind)
                 } else if opening
                     && s == 1
                     && (r.controlled || side.lane_line_info_raw == 12)
@@ -1784,7 +1790,7 @@ impl Policy {
         let passing = matches!(purpose, Move::Overtake | Move::KeepRight);
         let now = i.indicator.now;
         let check_approach = ev4_strict || purpose == Move::Overtake;
-        if (!side.lane_change_available && purpose != Move::RampOpening)
+        if (!side.lane_change_available && !matches!(purpose, Move::RampOpening(_)))
             || (purpose == Move::Opening && !side.lane_change_available_geom)
             || passing && !side.lane_available
             || passing && r.prohibited
@@ -1818,10 +1824,11 @@ impl Policy {
         let line = side.lane_line_info_raw;
         if ev4_strict {
             if (!matches!(line, 10 | 15 | 20 | 25 | 30 | 35)
-                && !matches!(purpose, Move::Opening | Move::RampOpening))
+                && !matches!(purpose, Move::Opening | Move::RampOpening(_)))
                 || (!passing
                     && ((purpose != Move::Dashed
                         && now < self.solid_until[s]
+                        && purpose != Move::RampOpening(ramp::Opening::AfterPreparation)
                         && !(purpose == Move::Navigation && self.exit_ready(i, s)))
                         || s == 0 && line / 10 == 3))
             {

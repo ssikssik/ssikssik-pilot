@@ -2047,9 +2047,9 @@ impl DesireHelper {
                     && r.junction_distance > 0.
                     && r.junction_distance <= 35.0_f64.min(car.v_ego * 1.7)
                     && !r.earlier_exit(input.navigation.x_dist_to_turn, 2)
-                    && self.ev4.previous_crossed(r, 2)
             });
-        let ramp_ready = side.is_some_and(|s| self.ev4.update_ramp_opening(input, s, ramp_clear));
+        let ramp = self.ev4.update_ramp_opening(input, side, ramp_clear);
+        let ramp_ready = ramp.is_some();
         self.atc_dashed_time = now;
         self.atc_dashed_count = if atc_dashed_clear {
             self.atc_dashed_count.saturating_add(1)
@@ -2485,7 +2485,7 @@ impl DesireHelper {
                                             side,
                                             blinker,
                                             opening,
-                                            ramp_ready,
+                                            ramp,
                                         );
                                 }
                                 if can_start && self.ev4_enabled && !torque {
@@ -2619,6 +2619,10 @@ impl DesireHelper {
                                     self.ev4.watch = self.ev4_enabled
                                         && !torque
                                         && crate::ev4::Policy::inside_lane(input);
+                                    self.ev4.begin_ramp_preparation(
+                                        input,
+                                        freeway_pre && blinker == 2 && !torque,
+                                    );
                                     if ev4_automatic {
                                         self.ev4.admitted(ev4, input);
                                     }
@@ -5920,6 +5924,208 @@ mod domain3_parity_tests {
         assert!(helper.atc_lane_change);
         assert!(!helper.right.edge_available);
         assert!(!helper.right.lane_available);
+    }
+
+    fn ramp_config() -> Config {
+        let mut cfg = Config::default();
+        cfg.ev4.pre_lane = true;
+        cfg.line_check = 1;
+        cfg
+    }
+
+    fn ramp_input(distance: u16) -> Input {
+        let mut i = open_road_input(10.0 + f64::from(200 - distance) * DT);
+        i.navigation.atc_type = if distance > 65 {
+            "fork right prepare"
+        } else {
+            "fork right"
+        }
+        .into();
+        i.navigation.x_dist_to_turn = f64::from(distance);
+        i.navigation.x_turn_info = 4;
+        let r = i.ev4.as_mut().unwrap();
+        r.controlled = true;
+        r.stock = true;
+        r.turn_source = 1;
+        r.turn_display_type = 0x42;
+        r.guidance.turn = 4;
+        r.road_limit_speed = 50;
+        r.is_exit = true;
+        r.junction_side = 2;
+        r.junction_distance = f64::from(distance);
+        r.isolated_right_fork = distance <= 120;
+        i.model.road_edge_stds = [0.3, 0.65];
+        if distance <= 110 {
+            i.car.right_lane_line = 11;
+            i.model.lane_line_probs = [0., 0.9, 0.5, 0.];
+            i.model.road_edges[1] = vec![3.8; N];
+        }
+        if distance <= 108 {
+            i.lane_change_prob = 0.;
+        }
+        if distance <= 32 {
+            i.car.right_lane_line = 12;
+            let mut edge = if distance > 26 {
+                [vec![3.8; 11], vec![4.1, 4.3, 4.5, 4.6, 4.7]].concat()
+            } else {
+                [vec![4.1; 9], vec![4.25, 4.45, 4.55, 4.65, 4.75, 4.85, 4.95]].concat()
+            };
+            edge.resize(N, if distance > 26 { 4.9 } else { 5.05 });
+            i.model.road_edges[1] = edge;
+        }
+        i
+    }
+
+    fn prepared_ramp(crossed: bool, change: impl Fn(u16, &mut Input)) -> DesireHelper {
+        let mut h = DesireHelper::new(false, None)
+            .with_oem_bsm(true, false)
+            .with_ev4(true);
+        let mut started = false;
+        let mut finished = false;
+        for d in (26..=160).rev() {
+            let mut i = ramp_input(d);
+            if crossed && d == 116 {
+                i.model.lane_lines[2][0] = 0.3;
+            } else if d == 115 {
+                i.model.lane_lines[2][0] = 2.1;
+            }
+            change(d, &mut i);
+            h.update(&i, ramp_config, |_| None).unwrap();
+            started |= h.lane_change_state == State::Starting && h.atc_lane_change;
+            finished |= h.lane_change_state == State::Finishing;
+            if d <= 32 {
+                assert_eq!(h.lane_change_state, State::PreLaneChange, "distance {d}");
+            }
+        }
+        assert!(started && finished);
+        assert!(!h
+            .ev4
+            .previous_crossed(ramp_input(25).ev4.as_ref().unwrap(), 2));
+        h
+    }
+
+    #[test]
+    fn prepared_ic_requires_two_current_width_checks_after_crossing() {
+        for (std, repeat) in [(0.68, false), (0.852, false), (0.852, true)] {
+            let mut h = prepared_ramp(true, |d, i| {
+                if repeat && d == 30 {
+                    i.car.lane_line_info_mono_time = ramp_input(31).car.lane_line_info_mono_time;
+                }
+            });
+            let mut i = ramp_input(25);
+            i.model.road_edge_stds[1] = std;
+            h.update(&i, ramp_config, |_| None).unwrap();
+            assert_eq!(h.lane_change_state, State::Starting);
+            assert!(h.atc_lane_change && h.lane_change_direction == 2);
+            assert!(!h.ev4.previous_crossed(i.ev4.as_ref().unwrap(), 2));
+            // The same opening must not launch another lane change.
+            let mut finished = false;
+            for _ in 0..55 {
+                i.indicator.now += DT;
+                i.car.lane_line_info_mono_time += 50_000_000;
+                h.update(&i, ramp_config, |_| None).unwrap();
+                finished |= h.lane_change_state == State::Finishing;
+                if finished {
+                    assert_ne!(h.lane_change_state, State::Starting);
+                }
+            }
+            assert!(finished && matches!(h.lane_change_state, State::Off | State::PreLaneChange));
+        }
+    }
+
+    #[test]
+    fn prepared_ic_discards_a_changed_approach_even_if_guidance_recovers() {
+        let faults: [fn(&mut Input); 12] = [
+            |i| i.ev4.as_mut().unwrap().turn_source = 0,
+            |i| i.ev4.as_mut().unwrap().turn_display_type = 0,
+            |i| i.ev4.as_mut().unwrap().turn_unconfirmed = true,
+            |i| i.ev4.as_mut().unwrap().mainline = true,
+            |i| i.ev4.as_mut().unwrap().junction_side = 1,
+            |i| i.ev4.as_mut().unwrap().count = 2,
+            |i| i.ev4.as_mut().unwrap().lane = 15,
+            |i| i.ev4.as_mut().unwrap().isolated_right_fork = false,
+            |i| i.ev4.as_mut().unwrap().junction_distance += 20.,
+            |i| i.ev4.as_mut().unwrap().guidance.external = true,
+            |i| i.car.steering_pressed = true,
+            |i| i.car.vehicle_sensors_invalid = true,
+        ];
+        for (n, fault) in faults.into_iter().enumerate() {
+            let mut h = prepared_ramp(true, |d, i| {
+                if d == 75 {
+                    fault(i);
+                }
+            });
+            for d in (23..=25).rev() {
+                h.update(&ramp_input(d), ramp_config, |_| None).unwrap();
+                assert_ne!(h.lane_change_state, State::Starting, "interruption {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn prepared_ic_requires_a_crossing_during_the_completed_move() {
+        for late in [false, true] {
+            let mut h = prepared_ramp(false, |d, i| {
+                if late && d == 75 {
+                    i.model.lane_lines[2][0] = 0.3;
+                } else if late && d == 74 {
+                    i.model.lane_lines[2][0] = 2.1;
+                }
+            });
+            h.update(&ramp_input(25), ramp_config, |_| None).unwrap();
+            assert_eq!(h.lane_change_state, State::PreLaneChange);
+        }
+    }
+
+    #[test]
+    fn prepared_ic_rechecks_clearance_and_rejects_stale_or_noisy_probes() {
+        let faults: [fn(&mut Input); 17] = [
+            |i| i.car.right_lane_line = 11,
+            |i| i.car.right_lane_line = 22,
+            |i| i.car.right_lane_line = 0,
+            |i| i.car.lane_line_info_mono_time = 0,
+            |i| i.car.lane_line_info_mono_time = ramp_input(26).car.lane_line_info_mono_time,
+            |i| i.indicator.now += 0.2,
+            |i| i.model.road_edge_stds[1] = f64::from(0.9_f32),
+            |i| {
+                i.model.road_edge_stds[1] = 0.85;
+                for y in &mut i.model.road_edges[1] {
+                    *y -= 0.04;
+                }
+            },
+            |i| i.model.lane_line_probs[3] = 0.8,
+            |i| i.ev4.as_mut().unwrap().radar_valid = false,
+            |i| {
+                i.objects[1].push(crate::types::Lead {
+                    status: true,
+                    d_rel: 18.,
+                    v_rel: Some(-6.),
+                    ..Default::default()
+                })
+            },
+            |i| i.ev4.as_mut().unwrap().oem_blind[1] = true,
+            |i| i.ev4.as_mut().unwrap().rear_block[1] = true,
+            |i| i.ev4.as_mut().unwrap().rear_available = false,
+            |i| i.ev4.as_mut().unwrap().vision_blind[1] = true,
+            |i| i.car.steering_pressed = true,
+            |i| i.lateral_active = false,
+        ];
+        for (n, fault) in faults.into_iter().enumerate() {
+            let mut h = prepared_ramp(true, |_, _| {});
+            let mut i = ramp_input(25);
+            fault(&mut i);
+            h.update(&i, ramp_config, |_| None).unwrap();
+            assert_ne!(h.lane_change_state, State::Starting, "final check {n}");
+            assert!(!h.atc_lane_change);
+        }
+        // The first width probe, unlike the confirming frame, must be strict.
+        let mut h = prepared_ramp(true, |d, i| {
+            if d == 26 {
+                i.model.road_edge_stds[1] = 0.85;
+            }
+        });
+        h.update(&ramp_input(25), ramp_config, |_| None).unwrap();
+        assert_eq!(h.lane_change_state, State::PreLaneChange);
     }
 
     #[test]
