@@ -173,3 +173,69 @@ test("re-reading one drive keeps a selection finished meanwhile on another", asy
   assert.equal([...context.dashcamState.selected].length, 31);
   assert.deepEqual([...context.dashcamState.routes[0].segmentFolders], of("a", 1, 19));
 });
+
+test("a page requested before a selection cannot remove the newest selected segment", async () => {
+  const entry = (route, from, to, count = to + 1) => ({
+    route, segmentFolders: names(from, to).map((name) => name.replace("drive", route)).reverse(),
+    segmentCount: count, segmentsHasMore: from > 0,
+  });
+  let finish;
+  const context = vm.createContext({
+    dashcamState: { routes: [entry("other", 0, 19), entry("drive", 21, 30)], selected: new Set(), expanded: new Set(), loadSeq: 0, signature: "" },
+    DASHCAM_SEGMENT_PAGE_SIZE: 10,
+    dashcamTimelines: { refresh() {} },
+    dashcamSortDirection: () => "desc",
+    dashcamRoutePageSize: () => 10,
+    dashcamRoutesSignature: (routes) => JSON.stringify(routes),
+    isLogsPageActive: () => true,
+    setDashcamLoadingMoreUi: () => {},
+    renderDashcamRoute: () => true,
+    renderDashcamRoutes: () => {},
+    updateDashcamRouteSelectionUi: () => true,
+    requestAnimationFrame: () => {},
+    getUIText: (_key, fallback) => fallback,
+    showAppToast: (message) => assert.fail(message),
+    getJson: async () => ({ routes: [entry("other", 10, 19, 19), entry("drive", 21, 30)], total: 2, nextOffset: null }),
+    // The drive is still being recorded: segment 31 appeared after the page was read, while another drive is read again.
+    fetchAllDashcamSegmentNames: (route) => (
+      route === "other" ? new Promise((resolve) => { finish = () => resolve(entry("other", 1, 19).segmentFolders); })
+        : Promise.resolve(names(0, 31).reverse())
+    ),
+  });
+  vm.runInContext([FUNCTIONS, functionSource("loadDashcamRoutes")].join("\n"), context);
+  const loading = context.loadDashcamRoutes({ silent: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  await context.toggleDashcamRouteSelectAll("drive", false);
+  finish();
+  await loading;
+  assert.equal([...context.dashcamState.selected].length, 32);
+  assert.equal(context.dashcamState.routes[1].segmentFolders.length, 32);
+});
+
+test("a page loaded while its drive is read again does not discard the full list", async () => {
+  const server = names(0, 30).filter((name) => name !== "drive--15");
+  const entry = (list, count) => ({ route: "drive", segmentFolders: list, segmentCount: count, segmentsHasMore: list.length < count });
+  let finish;
+  const context = vm.createContext({
+    dashcamState: { routes: [entry(names(0, 19), 31)], selected: new Set(), expanded: new Set(), loadSeq: 0, signature: "" },
+    DASHCAM_SEGMENT_PAGE_SIZE: 10,
+    dashcamTimelines: { refresh() {} },
+    dashcamSortDirection: () => "asc",
+    dashcamRoutePageSize: () => 10,
+    dashcamRoutesSignature: (routes) => JSON.stringify(routes),
+    isLogsPageActive: () => true,
+    setDashcamLoadingMoreUi: () => {},
+    renderDashcamRoutes: () => {},
+    requestAnimationFrame: () => {},
+    getJson: async () => ({ routes: [entry(names(0, 9), 30)], total: 1, nextOffset: null }),
+    fetchAllDashcamSegmentNames: () => new Promise((resolve) => { finish = () => resolve(server); }),
+  });
+  vm.runInContext([FUNCTIONS, functionSource("loadDashcamRoutes")].join("\n"), context);
+  const loading = context.loadDashcamRoutes({ silent: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  // Offset 20 of the shorter drive: segment 20 slipped into the page before it.
+  context.dashcamState.routes[0].segmentFolders = [...names(0, 19), ...names(21, 30)];
+  finish();
+  await loading;
+  assert.deepEqual([...context.dashcamState.routes[0].segmentFolders], server);
+});

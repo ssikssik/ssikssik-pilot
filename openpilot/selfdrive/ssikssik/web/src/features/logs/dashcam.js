@@ -1094,6 +1094,7 @@ async function loadDashcamRoutes({ silent = false, append = false } = {}) {
     const routePageSize = dashcamRoutePageSize();
     const limit = append ? routePageSize : Math.max(routePageSize, currentCount || 0);
     const sort = dashcamSortDirection();
+    const requested = new Map((dashcamState.routes || []).map((entry) => [entry.route, new Set(dashcamSegmentsForRoute(entry))]));
     const json = await getJson(`/api/dashcam/routes?offset=${offset}&limit=${limit}&segment_limit=${DASHCAM_SEGMENT_PAGE_SIZE}&sort=${sort}`);
     const incoming = Array.isArray(json.routes) ? json.routes : [];
     const fullLists = new Map();
@@ -1128,12 +1129,20 @@ async function loadDashcamRoutes({ silent = false, append = false } = {}) {
       return;
     }
     const existingRoutes = new Map((dashcamState.routes || []).map((entry) => [entry.route, entry]));
-    // Merge into what is loaded now: a drive may have been selected or paged while another was read again.
-    const routes = append ? dashcamState.routes.concat(incoming) : incoming.map((entry) => (
-      existingRoutes.has(entry.route)
-        ? refreshDashcamRoutePage(entry, existingRoutes.get(entry.route), sort, fullLists.get(entry.route))
-        : entry
-    ));
+    const routes = append ? dashcamState.routes.concat(incoming) : incoming.map((entry) => {
+      const existing = existingRoutes.get(entry.route);
+      if (!existing) return entry;
+      const names = fullLists.get(entry.route);
+      const known = requested.get(entry.route);
+      const current = dashcamSegmentsForRoute(existing);
+      const changed = !known || current.length !== known.size || current.some((segment) => !known.has(segment));
+      // Selected or paged in while this was on its way: newer than this page. The next refresh compares it again.
+      if (changed && !names) return existing;
+      const merged = refreshDashcamRoutePage(entry, existing, sort, names);
+      if (!changed || !names?.length) return merged;
+      const segmentFolders = mergeDashcamSegments(names, current.filter((segment) => !known?.has(segment)), sort);
+      return { ...merged, segmentFolders, segmentCount: segmentFolders.length };
+    });
     const nextSignature = dashcamRoutesSignature(routes);
     if (silent && nextSignature === dashcamState.signature) {
       dashcamState.loading = false;

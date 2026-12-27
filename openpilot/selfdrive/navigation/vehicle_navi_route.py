@@ -945,15 +945,18 @@ class VehicleNaviRouteSynthesizer:
     edge, t_ego, ego_proj = match
     remaining = (1.0 - t_ego) * edge.length
     angle, curve = graph.measure_city_turn(edge, remaining, mdist, side, turn_spec('turn', mmod))
-    self._update_turn_status((mtype, mmod), mdist, angle, now)
-    if curve is None or self.turn_status['angle'] > angle + 5.:
-      return None
+    if curve is None:
+      return None  # Without a radius nothing tells which junction the angle belongs to.
     # Compare positions: a parallel road can have a junction at the same distance.
     locked = mercator_to_enu(mercator(np.array([lock['junction']], dtype=np.float64)), origin_merc, scale)[0]
     if math.hypot(*(graph.edges[curve.branch].p0 - locked)) > CITY_CURVE_RETRY_JUNCTION_M:
       return None
     turn = graph.trace_with_turn(edge, ego_proj, remaining, spec, mdist)
     if graph.turn_candidates and (turn is None or turn[2] != curve.branch):
+      return None
+    # The angle of another junction must not touch the one measured for this maneuver.
+    self._update_turn_status((mtype, mmod), mdist, angle, now)
+    if self.turn_status['angle'] > angle + 5.:
       return None
     self._publish_city_curve(curve.entry, curve.radius, gps, now, math.hypot(*ego_proj), angle_diff_deg(bearing, edge.heading))
     return curve if 'curve' in self.turn_status else None

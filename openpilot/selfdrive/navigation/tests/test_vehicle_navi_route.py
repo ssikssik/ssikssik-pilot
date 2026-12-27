@@ -812,6 +812,29 @@ def test_city_curve_rejects_the_same_distance_on_a_parallel_road():
   assert synth._locked is None or synth._locked['city_curve'] is None
 
 
+def test_city_turn_angle_never_comes_from_an_earlier_fork():
+  fork = ([(0, 60), (240*math.sin(math.radians(15.)), 60 + 240*math.cos(math.radians(15.)))], 'secondary', 'none', False)
+  renderer = MapRenderer(_FakeMapboxArchive([*_cross_roads(), fork]))
+  synth = VehicleNaviRouteSynthesizer()
+  synth.synthesize(_gps(), _inst('turn', 'right', 120.), renderer, now=10.)
+  assert synth._locked is not None
+  for i in range(1, 5):
+    synth.synthesize(_gps(north=10.*i, t=10. + i), _inst('turn', 'right', 65. - 10.*i), renderer, now=10. + i)
+    assert (synth.turn_status or {}).get('angle') in (None, pytest.approx(90., abs=1.))
+
+
+@pytest.mark.parametrize('real, other', ((90., 20.), (60., 120.)))
+def test_city_turn_angle_never_comes_from_a_parallel_road(real, other):
+  parallel = [([(x + 18., y) for x, y in points], *rest) for points, *rest in _city_arc(12., other)]
+  renderer = MapRenderer(_FakeMapboxArchive(_city_arc(16., real) + parallel))
+  synth = VehicleNaviRouteSynthesizer()
+  synth.synthesize(_gps(), _inst('turn', 'right', 100.), renderer, now=10.)
+  angle = synth.turn_status['angle']
+  synth.turn_status['angle'] = None if other < real else angle
+  synth.synthesize(_gps(east=18., north=10., t=11.), _inst('turn', 'right', 70.), renderer, now=11.)
+  assert synth.turn_status is None or synth.turn_status['angle'] in (None, angle)
+
+
 def test_city_curve_measures_each_fix_once(monkeypatch):
   renderer = MapRenderer(_FakeMapboxArchive(_city_arc(16., 90.)))
   synth = VehicleNaviRouteSynthesizer()
