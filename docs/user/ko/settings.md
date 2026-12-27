@@ -675,7 +675,7 @@ USB 주차 절전은 호스트 전용 젯슨과 페어링된 EV4에서 별도로
 
 기본값은 꺼짐입니다. 씩씩 크루즈 모드 0에서도 경로 보정을 요청할 수 있습니다. 조향 결과가 달라질 수 있으며 실제 도로에서 검증하지 않았습니다. 기존 **Springbok NOO v8** 모델 항목은 서명된 JetLink V2용입니다. eGPU는 일반 Springbok을 실행합니다.
 
-**JetLink V3 · NOO v8 S2b (실험)**은 기본 꺼짐입니다. Springbok NOO v8이 켜져 있고 젯슨 0.9.9 서버에 현재 TensorRT용 검증 엔진이 등록돼 있으면 다음 USB 연결에서 S2b를 사용합니다. 주차 후 옵션을 켜고 콤마를 재시작하세요. 검증 기록이 없거나 엔진 파일이 바뀌면 기존 NOO v8을 사용합니다. [S2b 엔진 등록 안내](https://github.com/ssikssik/ssikssik-jetson/blob/main/noo-v8/README.md#s2b-실험-옵션)
+**JetLink V3 · NOO v8 S2b (실험)**은 기본 꺼짐입니다. Springbok NOO v8이 켜져 있고 젯슨 0.9.8a 서버에 현재 TensorRT용 검증 엔진이 등록돼 있으면 다음 USB 연결에서 S2b를 사용합니다. 주차 후 옵션을 켜고 콤마를 재시작하세요. 검증 기록이 없거나 엔진 파일이 바뀌면 기존 NOO v8을 사용합니다. [S2b 엔진 등록 안내](https://github.com/ssikssik/ssikssik-jetson/blob/main/noo-v8/README.md#s2b-실험-옵션)
 
 # 앞차 브레이크등 관찰 (시험)
 
