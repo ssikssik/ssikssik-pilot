@@ -23,6 +23,7 @@ EGO_MODEL_FINGERPRINTS = {
     "HYUNDAI_STARIA_EV": "staria",
     "HYUNDAI_TUCSON_4TH_GEN": "tucson",
     "KIA_CARNIVAL_4TH_GEN": "carnival",
+    "KIA_EV4": "ev4",
     "KIA_EV9": "ev9",
     "KIA_K8_HEV_PE": "k8",
     "KIA_SPORTAGE_5TH_GEN": "sportage",

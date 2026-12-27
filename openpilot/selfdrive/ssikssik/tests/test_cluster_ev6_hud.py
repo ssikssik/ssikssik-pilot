@@ -67,7 +67,7 @@ def test_imported_driving_layout_cannot_be_enabled_by_environment(monkeypatch, o
 @pytest.mark.parametrize("fingerprint,name", list(EGO_MODEL_FINGERPRINTS.items()) + [
   ("KIA_EV6", "ev6"), ("KIA_EV6_PE", "ev6"), ("HYUNDAI_IONIQ_6", "ev6"), ("", "ev6"), ("unknown", "ev6"),
 ])
-def test_only_k8_park_identity_replaces_the_driving_ego(fingerprint, name):
+def test_only_dedicated_models_replace_the_driving_ego(fingerprint, name):
   parser = RouteLogParser(recompute_cutins=False)
   parser._update_car_params(SimpleNamespace(brand="hyundai", carFingerprint=fingerprint))
   frame = parser._frame_from_car_state(SimpleNamespace(), 1.0)
@@ -79,7 +79,7 @@ def test_only_k8_park_identity_replaces_the_driving_ego(fingerprint, name):
     assert ego.model_name == "k8"
     assert (ego.width_m, ego.length_m, ego.height_m) == pytest.approx(tuple(dimension * 0.85 for dimension in K8_EGO_SCALE))
   else:
-    assert ego.model_name == "cybertruck"
+    assert ego.model_name == ("ev4" if name == "ev4" else "cybertruck")
     assert ego.length_m != cluster_scene.EV6_EGO_LENGTH_M
 
 
@@ -349,6 +349,23 @@ def test_k8_park_prepares_the_3d_model(monkeypatch, gear, expected):
 
   renderer._prepare_trip_report_cache(state)
   assert calls == expected
+
+
+@pytest.mark.parametrize("gear", ["P", "R"])
+@pytest.mark.parametrize("model,expected", [(object(), []), (None, ["others"])])
+def test_ev4_gear_screens_load_other_cars_only_as_a_fallback(monkeypatch, model, expected, gear):
+  calls = []
+  renderer = ClusterUiRenderer()
+  monkeypatch.setattr(renderer, "_load_ev4_vehicle_model", lambda: setattr(renderer, "_ev4_vehicle_model", model))
+  monkeypatch.setattr(renderer, "_load_park_vehicle_models", lambda: calls.append("others"))
+  monkeypatch.setattr(renderer, "_prepare_park_model_texture", lambda state: None)
+  monkeypatch.setattr(renderer, "_ev6_prepare_reverse_sprite", lambda state: None)
+  state = replace(standby_state(), onroad=True, gear_text=gear, car_fingerprint="KIA_EV4")
+  renderer._prepare_trip_report_cache(state)
+  assert calls == expected
+  # A loaded EV4 must not stop another car from preparing its own model.
+  renderer._prepare_trip_report_cache(replace(state, car_fingerprint="KIA_EV9"))
+  assert calls == [*expected, "others"]
 
 
 def test_k8_park_caches_its_own_preview_without_mesh_or_offscreen_target(monkeypatch):

@@ -151,6 +151,8 @@ VEHICLE_MODEL_PATH = CLUSTER_DIR / "assets" / "models" / "cybertruck" / "cybertr
 PARK_VEHICLE_MODEL_PATH = CLUSTER_DIR / "assets" / "models" / "ev6" / "ev6_cluster.obj"
 K8_ASSET_DIR = CLUSTER_DIR / "assets" / "models" / "k8"
 K8_VEHICLE_MODEL_PATH = K8_ASSET_DIR / "k8_cluster.obj"
+EV4_VEHICLE_MODEL_PATH = CLUSTER_DIR / "assets" / "models" / "ev4" / "ev4_cluster.obj"
+EV4_PARK_PREVIEW_PATH = EV4_VEHICLE_MODEL_PATH.with_name("ev4_park_preview.png")
 K8_PARK_PREVIEW_PATH = K8_ASSET_DIR / "k8_park_preview.png"
 # Fit the overhead image, including its transparent margin, to the reverse guide.
 K8_REVERSE_CAR_RECT = (436.5, 141.5, 465.8, 183.4)
@@ -1341,6 +1343,8 @@ class ClusterUiRenderer:
     _other_vehicle_paint = ()
     _vehicle_shaders = ()
     _k8_vehicle_model = None
+    _ev4_vehicle_model = None
+    _ev4_vehicle_model_load_attempted = False
     _road_filters = None
     _road_frame = None
     _cutin_hold = None
@@ -1861,6 +1865,10 @@ class ClusterUiRenderer:
             rl.unload_model(self._k8_vehicle_model)
             self._k8_vehicle_model = None
         self._k8_vehicle_model_load_attempted = False
+        if self._ev4_vehicle_model is not None:
+            rl.unload_model(self._ev4_vehicle_model)
+            self._ev4_vehicle_model = None
+        self._ev4_vehicle_model_load_attempted = False
         if self._park_vehicle_model is not None:
             rl.unload_model(self._park_vehicle_model)
             self._park_vehicle_model = None
@@ -2135,6 +2143,8 @@ class ClusterUiRenderer:
     def _ego_model(self, name: str):
         if name == "k8" and self._k8_vehicle_model is not None:
             return self._k8_vehicle_model, name
+        if name == "ev4" and self._ev4_vehicle_model is not None:
+            return self._ev4_vehicle_model, name
         names = getattr(self, "_other_vehicle_names", ())
         if name in names:
             index = names.index(name)
@@ -2256,6 +2266,13 @@ class ClusterUiRenderer:
                 except (ImportError, OSError, RuntimeError) as exc:
                     print(f"K8 parking shadow unavailable: {exc}", flush=True)
             return
+        if key == "ev4":
+            preview = self._load_k8_gear_texture(EV4_PARK_PREVIEW_PATH, mipmaps=False)
+            if preview is not None:
+                self._park_model_texture = preview
+                self._park_model_key = key
+                self._park_model_retry_t = 0.0
+                return
         target = image = texture = None
         try:
             position, look_at = (-6.5, 7.5, 4.0), (0.0, 0.0, 0.75)
@@ -2799,15 +2816,21 @@ class ClusterUiRenderer:
         k8_reverse_png = k8 and reverse and self._prepare_k8_reverse_image()
         if k8 and not park and not k8_reverse_png:
             self._load_k8_vehicle_model()
+        ev4_ready = False
+        if ego_model_name(getattr(state, "car_fingerprint", "")) == "ev4":
+            self._load_ev4_vehicle_model()
+            ev4_ready = self._ev4_vehicle_model is not None
         if park:
-            if not k8:
+            # The EV4 needs neither the fallback nor the other cars in P/R.
+            if not k8 and not ev4_ready:
                 self._load_park_vehicle_models()
             self._prepare_park_model_texture(state)
             self._trip_report_cache_visible = False
             return
         if reverse:
             if not k8_reverse_png:
-                self._load_park_vehicle_models()
+                if not ev4_ready:
+                    self._load_park_vehicle_models()
                 self._ev6_prepare_reverse_sprite(state)
             self._trip_report_cache_visible = False
             return
@@ -2949,6 +2972,11 @@ class ClusterUiRenderer:
             k8_available = self._k8_vehicle_model is not None
             cache_key = (*cache_key, k8_available)
             if not k8_available:
+                state = replace(state, car_fingerprint="")
+        elif ego_model_name(state.car_fingerprint) == "ev4":
+            ev4_available = self._ev4_vehicle_model is not None
+            cache_key = (*cache_key, ev4_available)
+            if not ev4_available:
                 state = replace(state, car_fingerprint="")
         if self._scene_cache is not None and cache_key == self._scene_cache_key:
             return self._scene_cache
@@ -4304,6 +4332,15 @@ class ClusterUiRenderer:
         except Exception as exc:
             print(f"K8 vehicle model load failed: {exc}", flush=True)
 
+    def _load_ev4_vehicle_model(self) -> None:
+        if self._ev4_vehicle_model_load_attempted:
+            return
+        self._ev4_vehicle_model_load_attempted = True
+        try:
+            self._ev4_vehicle_model = self._load_shaded_vehicle_model(EV4_VEHICLE_MODEL_PATH)
+        except Exception as exc:
+            print(f"EV4 vehicle model load failed: {exc}", flush=True)
+
     def _load_shaded_vehicle_model(self, path: Path, *, attach_shading: bool = True, use_texcoords: bool = False):
         mesh = self._load_obj_mesh(path, park_materials=True, use_texcoords=use_texcoords)
         try:
@@ -4670,8 +4707,10 @@ class ClusterUiRenderer:
             for vehicle in scene.vehicles:
                 if vehicle.source and vehicle.object_kind in SURROUND_OBJECT_SIZES:
                     self._surround_object_model(vehicle.object_kind)
-        shade_k8 = self._k8_vehicle_model is not None and ego_model_name(state.car_fingerprint) == "k8"
-        if (shade_k8 or surround_theme is not None or clean_ui_enabled()) and self._vehicle_shaders:
+        ego_name = ego_model_name(state.car_fingerprint)
+        shade_ego = ((self._k8_vehicle_model is not None and ego_name == "k8")
+                     or (self._ev4_vehicle_model is not None and ego_name == "ev4"))
+        if (shade_ego or surround_theme is not None or clean_ui_enabled()) and self._vehicle_shaders:
             view_pos = rl.ffi.new("float[]", [float(camera.position.x), float(camera.position.y), float(camera.position.z)])
             for vehicle_shader, view_loc in self._vehicle_shaders:
                 if view_loc >= 0:
@@ -5101,8 +5140,9 @@ class ClusterUiRenderer:
                 return
         source_marker = vehicle.source.startswith("modelV2") or vehicle.source in ("radarState", "radarPoint", "cornerRadar")
         k8_ego = vehicle.model_name == "k8" and not vehicle.source and self._k8_vehicle_model is not None
+        ev4_ego = vehicle.model_name == "ev4" and not vehicle.source and self._ev4_vehicle_model is not None
         use_model = (
-            (k8_ego or self._vehicle_model is not None)
+            (k8_ego or ev4_ego or self._vehicle_model is not None)
             and not source_marker
             and (not vehicle.source or vehicle.primary or vehicle.cut_in)
         )
@@ -5350,7 +5390,8 @@ class ClusterUiRenderer:
     def _draw_vehicle_model(self, vehicle: VehicleBox, *, surround: bool = False) -> None:
         is_ego = not vehicle.source and not vehicle.primary and not vehicle.cut_in
         k8_ego = is_ego and vehicle.model_name == "k8" and self._k8_vehicle_model is not None
-        model = self._k8_vehicle_model if k8_ego else self._vehicle_model
+        ev4_ego = is_ego and vehicle.model_name == "ev4" and self._ev4_vehicle_model is not None
+        model = self._k8_vehicle_model if k8_ego else self._ev4_vehicle_model if ev4_ego else self._vehicle_model
         if model is None:
             return
         yaw_deg = math.degrees(math.atan2(-vehicle.forward_x, vehicle.forward_y))
@@ -5364,7 +5405,7 @@ class ClusterUiRenderer:
         try:
             rl.rl_disable_backface_culling()
             alpha = int(92 + 163 * clamp(vehicle.confidence, 0.0, 1.0))
-            if k8_ego or not clean_ui_enabled():
+            if k8_ego or ev4_ego or not clean_ui_enabled():
                 tint = rl_color(vehicle.body_color) if vehicle.source == "radarPoint" else rl_color(WHITE, alpha)
             elif vehicle.source == "radarPoint":
                 tint = rl_color(vehicle.body_color)

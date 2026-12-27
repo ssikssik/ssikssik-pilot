@@ -4229,6 +4229,8 @@ def build_cluster_scene(
     if model_name == "k8":
         scale = K8_EGO_SCALE if state.gear_text in ("P", "R") else K8_DRIVING_EGO_SCALE
         ego_vehicle = _scale_ego_vehicle_box(ego_vehicle, scale, model_name)
+    elif model_name == "ev4":
+        ego_vehicle = replace(ego_vehicle, model_name=model_name)
     elif clean_ui_enabled():
         if model_name == "ev6":
             ego_vehicle = _scale_ego_vehicle_box(ego_vehicle, (EV6_EGO_WIDTH_M, EV6_EGO_LENGTH_M, EV6_EGO_HEIGHT_M), model_name)
