@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from opendbc.car.drive_profiles import drive_profile
 from openpilot.selfdrive.controls.lib.cutin_predecel import (
   apply_cutin_predecel_accel_limit,
   get_cutin_predecel_accel_limit,
@@ -86,7 +87,7 @@ def closing_merge_step():
   from openpilot.selfdrive.controls.lib import cutin_predecel
   path = Path(cutin_predecel.__file__).with_name("longitudinal_planner.py")
   node = next(n for n in ast.walk(ast.parse(path.read_text())) if isinstance(n, ast.FunctionDef) and n.name == "apply_closing_merge_coast")
-  scope = {}
+  scope = {"drive_profile": drive_profile}
   exec(compile(ast.Module([node], []), str(path), "exec"), scope)
   return scope["apply_closing_merge_coast"]
 
