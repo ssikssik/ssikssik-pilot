@@ -297,9 +297,9 @@ Shared by vehicles receiving the supported Hyundai/Kia/Genesis CAN-FD stock-navi
 
 | Setting | Behavior |
 |---|---|
-| `VehicleNaviCurveControl` | Main switch for main-road and ramp curve deceleration; off by default |
-| `VehicleNaviCurveMppControl` | Also permits a predicted path without a destination; default on, requires the main switch |
-| `VehicleNaviRampCurveControl` | Permits ramp curves with a confirmed nearby exit and one matching turn signal; default on, requires the main switch |
+| `VehicleNaviCurveControl` | Main-road curve deceleration; off by default. Ramp curves have their own switch below |
+| `VehicleNaviCurveMppControl` | Also permits a predicted path without a destination; default on, applies while main-road or ramp curve deceleration is on |
+| `VehicleNaviRampCurveControl` | Permits ramp curves when guidance matches a confirmed nearby exit, or when one turn signal matches it once the car is on the ramp. A turn signal alone on the main road may be a lane change and does not slow the car; default on, works even when main-road curve deceleration is off |
 | `VehicleNaviCurveSpeedFactor` | Target-speed scale 50–200%, default 100%; lower values lower the target |
 | `VehicleNaviCurveCtrlEnd` | Completion lead time 0–10 seconds before the curve point, default 3; higher finishes earlier |
 | `VehicleNaviJunctionAssist` | Separate switch, default off. Within 300 m of a junction and above 36 km/h, caps acceleration at 0.8 m/s²; the accelerator releases it |

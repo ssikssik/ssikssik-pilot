@@ -495,6 +495,11 @@ def test_gv80_4b5_burst_keeps_exit_without_synthesizing_turn(monkeypatch, blink)
   assert len(cs.vehicleNaviJunctions) == 1
   assert cs.vehicleNaviJunctions[0]["side"] == 2
   assert ret.vehicleNaviTurnSource != 1 and ret.vehicleNaviTurnInfo == -1
+  # On the mainline the blinker can be a lane change. It selects the exit only once the car is on the ramp link.
+  assert not ret.vehicleNaviCurveIsRamp and ret.vehicleNaviCurveTargetSpeed == 0.
+  ret = _step(cs, parsers, 1.2, [
+    (Bus.pt, packer.make_can_msg("HDA_INFO_4A3", bus, {"LinkClass": 2, "Frwinfo": 2, "SPEED_LIMIT": 100})),
+  ], v_ego=28., left_blinker=blink == "left", right_blinker=blink == "right")
   assert ret.vehicleNaviCurveIsRamp == (blink == "right")
   assert ret.vehicleNaviCurveTargetSpeed == pytest.approx(47.83 if blink == "right" else 0., abs=.01)
 
@@ -564,12 +569,25 @@ def test_gv80_4b0_conditional_ramp_with_frwinfo_and_blinker(monkeypatch):
   assert ret_straight.vehicleNaviCurveIsRamp is False
   assert ret_straight.vehicleNaviCurveTargetSpeed == 0.0
 
-  # With matching right blinker + Frwinfo=2 -> ramp curve activates
-  ret_exit = _step(CS, parsers, 1.2, [
+  # Mainline lane-change blinker (LinkClass=1) without TBT exit guidance must stay suppressed
+  ret_mainline_blinker = _step(CS, parsers, 1.2, [
     (Bus.pt, packer.make_can_msg("HDA_INFO_4A3", bus, {"LinkClass": 1, "Frwinfo": 2, "SPEED_LIMIT": 100})),
+  ], v_ego=28.0, right_blinker=True)
+  assert ret_mainline_blinker.vehicleNaviCurveIsRamp is False
+  assert ret_mainline_blinker.vehicleNaviCurveTargetSpeed == 0.0
+
+  # Entering the ramp link (LinkClass=2) with matching right blinker + Frwinfo=2 -> ramp curve activates
+  ret_exit = _step(CS, parsers, 1.4, [
+    (Bus.pt, packer.make_can_msg("HDA_INFO_4A3", bus, {"LinkClass": 2, "Frwinfo": 2, "SPEED_LIMIT": 100})),
   ], v_ego=28.0, right_blinker=True)
   assert ret_exit.vehicleNaviCurveIsRamp is True
   assert 35.0 < ret_exit.vehicleNaviCurveTargetSpeed < 70.0
+
+  # Returning to mainline (LinkClass=1) without TBT exit guidance releases the manual ramp hold
+  ret_back_mainline = _step(CS, parsers, 1.6, [
+    (Bus.pt, packer.make_can_msg("HDA_INFO_4A3", bus, {"LinkClass": 1, "Frwinfo": 0, "SPEED_LIMIT": 100})),
+  ], v_ego=28.0, right_blinker=False)
+  assert ret_back_mainline.vehicleNaviCurveIsRamp is False
 
 
 @pytest.mark.parametrize('fault', ['no_side', 'zero_angle', 'far_exit', 'wrong_path'])

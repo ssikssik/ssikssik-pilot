@@ -2180,3 +2180,44 @@ def test_ev4_expire_only_a_passed_frozen_carplay_roundabout(roundabout_frames, b
   # New distance is an independent maneuver, even if the icon stays the same.
   assert step(10.2, 0x66, 100, carplay=True, odom=140).vehicleNaviTurnInfo == 10
   assert step(10.4, 0x46, 30, carplay=True, odom=140).vehicleNaviTurnInfo == 1
+
+
+def test_ev4_sharp_right_frozen_distance_stops_the_slowdown_after_the_turn(roundabout_frames):
+  step = roundabout_frames
+  for i, distance in enumerate((25, 20, 15, 10)):
+    ret = step(1. + i, 0x44, distance, carplay=True, odom=25. - distance)
+  assert ret.vehicleNaviTurnInfo == 12 and not ret.vehicleNaviTurnDistanceUnconfirmed
+  assert not step(4.5, 0x44, 10, carplay=True, odom=24.).vehicleNaviTurnDistanceUnconfirmed
+  # The icon stays for the bounded tail, but the 10 m it last confirmed are behind the car.
+  for sec, odom in ((5., 25.), (6., 32.), (8., 47.)):
+    ret = step(sec, 0x44, 10, carplay=True, odom=odom)
+    assert ret.vehicleNaviTurnInfo == 12 and ret.vehicleNaviTurnDistanceUnconfirmed
+
+
+def test_ev4_ten_oclock_speed_cannot_restart_from_a_drifted_point(roundabout_frames):
+  def left(sec, meters, odom):
+    return roundabout_frames(sec, 0x45, meters, link=0, carplay=True, odom=odom).vehicleNaviTurnNoticeSpeedValid
+
+  # 10 m driven for every 6 m counted down.
+  assert [left(1. + i, 100 - 6*i, 10.*i) for i in range(9)] == [False, True, True, True, *[False]*5]
+
+
+def test_ev4_sharp_right_slowdown_does_not_return_with_a_late_countdown_step(roundabout_frames):
+  step = roundabout_frames
+  for i, distance in enumerate((25, 20, 15, 10)):
+    step(1. + i, 0x44, distance, carplay=True, odom=25. - distance)
+  assert step(5., 0x44, 10, carplay=True, odom=25.).vehicleNaviTurnDistanceUnconfirmed
+  assert step(5.2, 0x44, 5, carplay=True, odom=27.).vehicleNaviTurnDistanceUnconfirmed
+  # A longer distance is another turn.
+  for i, distance in enumerate((60, 55, 50)):
+    ret = step(6. + i, 0x44, distance, carplay=True, odom=30. + 5*i)
+  assert ret.vehicleNaviTurnInfo == 12 and not ret.vehicleNaviTurnDistanceUnconfirmed
+
+
+def test_ev4_ten_oclock_rejected_point_survives_a_correction_at_standstill(roundabout_frames):
+  def left(sec, meters, odom):
+    return roundabout_frames(sec, 0x45, meters, link=0, carplay=True, odom=odom).vehicleNaviTurnNoticeSpeedValid
+
+  assert not [left(1. + i, 100 - 6*i, 10.*i) for i in range(5)][-1]
+  assert not left(6., 75, 39.999)  # the odometer can step back slightly at standstill
+  assert not left(7., 70, 45.) and not left(8., 65, 50.)

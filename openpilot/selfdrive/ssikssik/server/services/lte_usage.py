@@ -39,15 +39,28 @@ def counters():
   return links
 
 
+def _total(record):
+  if date.fromisoformat(record["since"]).isoformat() != record["since"]:
+    raise ValueError
+  if any(type(record[k]) is not int or not 0 <= record[k] < 2**64 for k in ("rx", "tx")):
+    raise ValueError
+  return {k: record[k] for k in ("since", "rx", "tx")}
+
+
 def _read(path):
   try:
     state = json.loads(path.read_bytes())
-    if date.fromisoformat(state["since"]).isoformat() != state["since"] or not state["links"]:
+    _total(state)
+    if not state["links"]:
       return None
+    try:
+      state["before"] = _total(state["before"])
+    except (ValueError, TypeError, KeyError, AttributeError):
+      state.pop("before", None)  # Absent in older checkpoints. Never discard the current month for it.
     for name, link in state["links"].items():
       if name not in INTERFACES or not isinstance(link["id"], str) or not link["id"]:
         return None
-    if all(type(record[k]) is int and 0 <= record[k] < 2**64 for record in (state, *state["links"].values()) for k in ("rx", "tx")):
+    if all(type(link[k]) is int and 0 <= link[k] < 2**64 for link in state["links"].values() for k in ("rx", "tx")):
       return state
   except (FileNotFoundError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
     pass
@@ -87,17 +100,28 @@ class Meter:
         return  # Never replace a checkpoint we could not access.
     previous = self.state
     month = today[:7]
-    if previous and previous["since"][:7] > month:
-      self.summary = None  # A clock rollback must not erase the more recent month.
-      return
-
     new_month = not previous or previous["since"][:7] != month
+    if new_month and previous:
+      # The clock can jump to another month and back. Keep the total it left behind.
+      before = previous.get("before")
+      # A record that starts later than today came from a wrong clock.
+      if before and before["since"][:7] == month and before["since"] <= today:
+        previous = {**before, "links": previous["links"], "before": _total(previous)}
+        new_month = False
+      elif previous["since"][:7] > month:
+        self.summary = None  # A clock rollback must not erase the more recent month.
+        return
+    changed_month = self.state is None or self.state["since"][:7] != month
     if new_month:
       if not links:
         self.summary = None
         return
       # The first sample cannot tell how much was used before installation or midnight.
       state = {"since": today, "rx": 0, "tx": 0, "links": links}
+      if previous:
+        # A link that is briefly absent now must not count last month's bytes when it returns.
+        state["links"] = {**previous["links"], **links}
+        state["before"] = _total(previous)
     else:
       state = {**previous, "links": {**previous["links"], **links}}
       for name, link in links.items():
@@ -108,7 +132,7 @@ class Meter:
 
     self.state = state
     reconnected = any(previous["links"].get(k, {}).get("id") != v["id"] for k, v in links.items()) if previous else False
-    if state != self.saved and (new_month or reconnected or flush or not links or now - self.saved_at >= SAVE_SECONDS):
+    if state != self.saved and (changed_month or reconnected or flush or not links or now - self.saved_at >= SAVE_SECONDS):
       try:
         _save(self.path, state)
         self.saved = state

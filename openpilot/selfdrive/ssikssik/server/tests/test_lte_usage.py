@@ -32,9 +32,11 @@ def test_month_reconnect_and_restart(tmp_path):
   meter.update("2027-01-01", sample(70, 77, "next:13"), 50)
   assert meter.summary["since"] == "2027-01-01" and meter.summary["rxBytes"] == 0
   meter.update("2026-12-31", sample(88, 88, "next:13"), 55)
+  assert meter.summary["since"] == "2026-12-27" and meter.summary["rxBytes"] == 1955
+  meter.update("2026-10-31", sample(88, 88, "next:13"), 56)
   assert meter.summary is None
   meter.update("2027-01-01", sample(120, 100, "next:13"), 61)
-  assert meter.summary["rxBytes"] == 50 and meter.summary["txBytes"] == 23
+  assert meter.summary["rxBytes"] == 32 and meter.summary["txBytes"] == 12
   meter.update("2027-02-01", {}, 65)
   assert meter.summary is None
 
@@ -70,3 +72,54 @@ def test_shared_checkpoint_and_storage_retry(tmp_path):
   meter = usage.Meter(path)
   meter.update("2026-12-25", sample(99, 99), 0)
   assert meter.summary["rxBytes"] == 0
+
+
+def test_wrong_future_date_keeps_the_real_month(tmp_path):
+  path = tmp_path / "lte_usage.json"
+  meter = usage.Meter(path)
+  meter.update("2026-12-01", sample(0, 0), 0)
+  meter.update("2026-12-27", sample(4000, 400), 100)
+  for wrong in ("2027-01-02", "2031-05-05"):
+    meter.update(wrong, sample(4100, 410), 200)
+    assert meter.summary["rxBytes"] == 0
+    meter = usage.Meter(path)  # also across a restart
+    meter.update("2026-12-27", sample(4100, 410), 210)
+    assert meter.summary["since"] == "2026-12-01" and meter.summary["rxBytes"] == 4000
+    meter.update("2026-12-27", {}, 220)
+    assert meter.summary["rxBytes"] == 4000
+  meter.update("2027-01-01", sample(4300, 430), 300)
+  assert meter.summary["since"] == "2027-01-01" and meter.summary["rxBytes"] == 0
+  meter.update("2027-01-01", sample(4350, 430), 400)
+  assert meter.summary["rxBytes"] == 50
+  assert json.loads(path.read_bytes())["before"] == {"since": "2026-12-01", "rx": 4000, "tx": 400}
+
+
+def test_link_missing_at_month_change_keeps_its_baseline(tmp_path):
+  meter = usage.Meter(tmp_path / "lte_usage.json")
+  both = {**sample(100, 10), **sample(3000, 300, "boot:9", "wwan0")}
+  meter.update("2026-12-31", both, 0)
+  meter.update("2027-01-01", sample(100, 10), 100)
+  meter.update("2027-01-01", both, 105)
+  assert meter.summary["rxBytes"] == 0 and meter.summary["txBytes"] == 0
+  meter.update("2027-01-01", {**both, **sample(3007, 300, "boot:9", "wwan0")}, 110)
+  assert meter.summary["rxBytes"] == 7
+
+
+def test_damaged_previous_month_does_not_lose_the_current_one(tmp_path):
+  path = tmp_path / "lte_usage.json"
+  for before in ("null", "[]", '{"since":"bad","rx":1,"tx":1}', '{"since":"2026-11-01","rx":-1,"tx":1}'):
+    path.write_text('{"since":"2026-12-01","rx":5,"tx":6,"links":{"ppp0":{"id":"boot:7","rx":1,"tx":1}},"before":%s}' % before)
+    meter = usage.Meter(path)
+    meter.update("2026-12-25", sample(1, 1), 0)
+    assert meter.summary["rxBytes"] == 5
+
+
+def test_bytes_counted_on_a_wrong_future_date_do_not_open_the_real_month(tmp_path):
+  meter = usage.Meter(tmp_path / "lte_usage.json")
+  meter.update("2026-12-01", sample(0, 0), 0)
+  meter.update("2027-01-15", sample(0, 0), 100)
+  meter.update("2027-01-15", sample(200, 20), 200)
+  meter.update("2026-12-27", sample(200, 20), 300)
+  assert meter.summary["since"] == "2026-12-01"
+  meter.update("2027-01-01", sample(200, 20), 400)
+  assert meter.summary["since"] == "2027-01-01" and meter.summary["rxBytes"] == 0
