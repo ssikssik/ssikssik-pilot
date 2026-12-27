@@ -281,7 +281,12 @@ impl<'a> Updater<'a> {
         let output = self
             .context
             .commands
-            .run(&args(&["git", "fetch", "origin", &branch]), Some(&merged))?;
+            // Keep full commit/tree history for counts and prebuilt ancestor resolution,
+            // while deferring blobs until checkout so intermediate builds are not downloaded.
+            .run(
+                &args(&["git", "fetch", "--filter=blob:none", "origin", &branch]),
+                Some(&merged),
+            )?;
         report::info(self.context.logger, &format!("git fetch success: {output}"))?;
         let checkout_target = if self.is_prebuilt_runtime() {
             let base = self.context.paths.base.clone();
@@ -632,6 +637,10 @@ mod tests {
             assert_eq!(fetched, expect_finalize);
             let branch_val = updater.branches.get("ssikssik-rust").cloned().flatten();
             drop(updater);
+
+            assert!(commands.calls.iter().any(|(argv, _)| {
+                argv == &args(&["git", "fetch", "--filter=blob:none", "origin", "ssikssik-rust"])
+            }));
 
             let stage_call = commands
                 .calls
