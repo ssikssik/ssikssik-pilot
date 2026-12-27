@@ -164,6 +164,8 @@ pub struct DesireHelper {
     pub auto_turn_signal: u8,
     #[serde(skip)]
     pub auto_turn_signal_lane_change: bool,
+    #[serde(skip)]
+    lane_echo: crate::indicator::echo::LaneEcho,
     /// carrot 1aebc9dc4: latched at a maneuver start the ATC itself began;
     /// for its audio only, never steering or lamp admission.
     #[serde(skip)]
@@ -304,6 +306,7 @@ impl Default for DesireHelper {
             indicator_journal_time: 0.,
             auto_turn_signal: 0,
             auto_turn_signal_lane_change: false,
+            lane_echo: Default::default(),
             atc_lane_change: false,
             tbt_lane_signal: false,
             bluetooth_lane_signal: 0,
@@ -1482,7 +1485,28 @@ impl DesireHelper {
         } else {
             self.boundary_indicator.filter_lamp(physical_stalk_press)
         };
-        let lever = car.blinker_lever;
+        let signal = self.lane_echo.filter(
+            car,
+            input.indicator.now,
+            self.indicator_config.external_lane_signal
+                && !self.indicator_config.kick
+                && !self.config.ev4.kick_model
+                && !self.tesla.enabled,
+            input.indicator.lane_feedback.as_ref(),
+            crate::indicator::echo::Signal {
+                driver,
+                changed: driver_changed,
+                enabled: driver_enabled,
+                physical: physical_stalk_press,
+                press: stalk_press,
+                lever: car.blinker_lever,
+            },
+        );
+        driver = signal.driver;
+        driver_changed = signal.changed;
+        driver_enabled = signal.enabled;
+        let (physical_stalk_press, stalk_press, lever) =
+            (signal.physical, signal.press, signal.lever);
         const DOUBLE_TAP_S: f64 = 0.3;
         if stalk_press != 0 {
             if stalk_press == self.last_press_side
@@ -2954,6 +2978,11 @@ impl DesireHelper {
                 &self.config.ev4,
             );
         }
+        self.lane_echo.update(
+            now,
+            self.auto_turn_signal,
+            self.auto_turn_signal_lane_change,
+        );
         self.city_lane_signal_request_ns = self.ev4.city.request_ns();
         Ok(self.desire)
     }
@@ -5116,6 +5145,56 @@ mod non_ev4_auto_lane_tests {
             .unwrap();
         assert_eq!(slow_helper.lane_change_state, State::Starting);
         assert_eq!(slow_helper.auto_overtake_direction, 1);
+    }
+
+    #[test]
+    fn b1_confirmed_lane_pulses_do_not_queue_a_second_change() {
+        let mut helper = DesireHelper::new(false, None).with_oem_bsm(true, false);
+        let mut cfg = base_config();
+        cfg.delay_tenths = 0.0;
+        helper.config = cfg.clone();
+        let mut input = highway_input();
+        for _ in 0..25 {
+            input.indicator.now += 0.05;
+            helper.update(&input, || cfg.clone(), |_| None).unwrap();
+        }
+        {
+            let r = input.ev4.as_mut().unwrap();
+            r.lead = true;
+            r.radar = true;
+            r.id = 55;
+            r.distance = 55.0;
+            r.speed = 20.0;
+            r.accel = 0.0;
+        }
+        for _ in 0..20 {
+            input.indicator.now += 0.05;
+            helper.update(&input, || cfg.clone(), |_| None).unwrap();
+            if helper.lane_change_state == State::Starting {
+                break;
+            }
+        }
+        assert_eq!(helper.lane_change_state, State::Starting);
+        assert_eq!(helper.auto_overtake_direction, 1);
+
+        assert_eq!(helper.auto_turn_signal, 1);
+        helper.indicator_config.external_lane_signal = true;
+        let sent = input.indicator.now + 0.01;
+        input.car.left_blinker = true;
+        input.car.blinker_lever = 1;
+        for _ in 0..2 {
+            input.indicator.now += 0.05;
+            input.car.stalk_counts[0] += 1;
+            input.indicator.lane_feedback = Some(serde_json::json!({
+                "time": input.indicator.now, "source_ready":true, "state":"sending",
+                "last_command":{"time":sent,"lane":"left"}
+            }));
+            helper.update(&input, || cfg.clone(), |_| None).unwrap();
+            assert_eq!(helper.auto_overtake_direction, 1);
+            assert_eq!(helper.double_tap_side, 0);
+            assert_eq!(helper.queued_lane_change, 0);
+            assert_eq!(helper.last_press_side, 0);
+        }
     }
 
     #[test]

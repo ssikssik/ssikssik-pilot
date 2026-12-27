@@ -650,7 +650,16 @@ impl Monitor {
                 .await?;
         }
         if let Some(ident) = ident {
-            self.last_command = Some(json!({"id": ident, "seq": self.intent.seq, "time": now}));
+            let lane = self
+                .source
+                .as_ref()
+                .filter(|s| s.indicator_origin.as_deref() == Some("lane"))
+                .and_then(|s| s.hold.as_ref())
+                .filter(|hold| hold.id == ident)
+                .map(|hold| hold.direction.name());
+            self.last_command =
+                Some(json!({"id": ident, "seq": self.intent.seq, "time": now, "lane": lane}));
+            self.next_badge = 0.;
             self.intent.inflight = Some((self.intent.seq, ident, now));
         }
         self.set_state(&if authenticated {

@@ -135,6 +135,7 @@ fn config(params: &Params, support: Support, ev4: bool) -> Result<IndicatorConfi
     Ok(IndicatorConfig {
         kick,
         auto_blinker_mode2: mode == 2,
+        external_lane_signal: support.external && mode == 2 && !kick && !legacy_control,
         city_signal: Some(city_signal),
         manual_minimum: if (support.kick || support.kick_no_lever) && kick {
             2.
@@ -313,6 +314,11 @@ pub fn inputs(
         curvature: Some(f64::from(control.get_actuators()?.get_curvature())),
         yaw_rate: yaw_rate(state, now)?,
         feedback: need_feedback.then(|| read("physical-hold.json")),
+        lane_feedback: (helper.indicator_config.external_lane_signal
+            && !helper.tesla.enabled
+            && helper.auto_turn_signal != 0
+            && helper.auto_turn_signal_lane_change)
+            .then(|| read("/dev/shm/carrot-b1-link.json")),
         // Every frame: the comma's own lamp (SPAS solo) lights ~40 ms after
         // the card records it, well inside one 20-frame config period.
         journal,
