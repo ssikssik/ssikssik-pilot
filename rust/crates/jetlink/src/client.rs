@@ -74,6 +74,8 @@ pub struct Client<T: Transport> {
     last_n16_map: Option<Vec<u8>>,
     n16_image: fn() -> Option<Vec<u8>>,
     ssikssik_n16: bool,
+    prefer_noo_s2b: bool,
+    noo_s2b_active: bool,
     idle_at: u64,
     sc7_quiet_until: u64,
     hello_timeout: Duration,
@@ -181,6 +183,9 @@ impl<T: Transport> Client<T> {
         if self.transport.gadget() && self.transport.version() == wire::Version::V3 {
             if capability == crate::noo_v8::V3_CAPABILITY {
                 hello["client"][capability] = json!(crate::parallax::PARALLAX_SHA);
+                if self.prefer_noo_s2b {
+                    hello["client"]["ssikssik_noo_v8_s2b"] = json!(update::S2B);
+                }
             }
             hello["client"]["ssikssik_n16"] = json!(1);
             hello["client"]["ssik_n16"] = json!(1);
@@ -223,6 +228,8 @@ impl<T: Transport> Client<T> {
             last_n16_map: None,
             n16_image: route_map::image,
             ssikssik_n16: false,
+            prefer_noo_s2b: false,
+            noo_s2b_active: false,
             idle_at: 0,
             sc7_quiet_until: 0,
             hello_timeout: Duration::from_secs(5),
@@ -298,6 +305,7 @@ impl<T: Transport> Client<T> {
             value["state"] = json!(state);
             let noo_v8 = self.session.as_ref().is_some_and(|session| session.noo_v8);
             value["noo_v8"] = json!(noo_v8);
+            value["noo_s2b"] = json!(noo_v8 && self.noo_s2b_active);
             if let Some(sha256) = self
                 .session
                 .as_ref()
@@ -311,7 +319,8 @@ impl<T: Transport> Client<T> {
                     .as_ref()
                     .map_or(crate::parallax::HEAD, |session| session.parallax_head());
                 value["model"] = if noo_v8 {
-                    json!(format!("Springbok NOO v8 / Parallax {head}"))
+                    let variant = if self.noo_s2b_active { " S2b" } else { "" };
+                    json!(format!("Springbok NOO v8{variant} / Parallax {head}"))
                 } else {
                     json!(crate::status::model_name(sha256).replace(crate::parallax::HEAD, head))
                 };
@@ -713,7 +722,10 @@ impl<T: Transport> Client<T> {
         if hello["protocol"].as_u64() != Some(self.transport.version() as u64) {
             return Err(Error::Contract("fresh App HELLO protocol"));
         }
-        if self.session_contract().orin_noo_v8() && !update::supports_noo(&hello, false) {
+        if self.session_contract().orin_noo_v8()
+            && (!update::supports_noo_variant(&hello, false, self.prefer_noo_s2b)
+                || self.noo_s2b_active != (hello["ssikssik_noo_v8_graph"] == update::S2B))
+        {
             return Err(Error::Contract("fresh HELLO lost V3 NOO v8 support"));
         }
         crate::selection::check_loaded(&self.session_contract().spec, &hello)?;
@@ -988,6 +1000,11 @@ impl<T: Transport> Client<T> {
         } else {
             false
         };
+        self.prefer_noo_s2b = noo
+            && v3
+            && openpilot_params::Params::for_runtime()
+                .and_then(|params| params.get_bool("JetlinkOrinNooS2b"))
+                .unwrap_or(false);
         let capability = if noo && v3 {
             crate::noo_v8::V3_CAPABILITY
         } else if noo {
@@ -1048,11 +1065,16 @@ impl<T: Transport> Client<T> {
             }
         }
         // A server update never authorizes preparing an incompatible model.
-        if noo && v3 && (!orin_peer || !update::supports_noo(&hello, false)) {
+        if noo
+            && v3
+            && (!orin_peer || !update::supports_noo_variant(&hello, false, self.prefer_noo_s2b))
+        {
             return Err(Error::Contract(
                 "Springbok NOO v8 requires a compatible V3 Orin server and matching engines",
             ));
         }
+        self.noo_s2b_active =
+            noo && v3 && self.prefer_noo_s2b && hello["ssikssik_noo_v8_graph"] == update::S2B;
         // A peer capability by itself never requests or authorizes sharing.
         let wifi_eligible = self.wifi_eligible(&hello);
         if hello["carrot_host"] == "jetson"

@@ -79,7 +79,20 @@ const INTEGRATED: &str = "0e42a00ec008efcce119cbafecf3f4924102316671b2625ca919a4
 
 // 0.7 through 0.9 omit their version outside provisioning. Only ordinary
 // sessions may reuse a legacy sidecar or the original integrated graph.
-pub(super) fn supports_noo(hello: &Value, require_integrated: bool) -> bool {
+pub(super) const S2B: &str = "7bd6da6408e755266b1d326aebbdefec6e7415dd5ca923777cda03cb3c9b16e5";
+
+pub(super) fn supports_noo_variant(
+    hello: &Value,
+    require_integrated: bool,
+    prefer_s2b: bool,
+) -> bool {
+    (prefer_s2b
+        && hello[crate::noo_v8::V3_CAPABILITY] == crate::parallax::PARALLAX_SHA
+        && hello["ssikssik_noo_v8_graph"] == S2B)
+        || supports_noo(hello, require_integrated)
+}
+
+fn supports_noo(hello: &Value, require_integrated: bool) -> bool {
     if hello[crate::noo_v8::V3_CAPABILITY] != crate::parallax::PARALLAX_SHA {
         return false;
     }
@@ -469,7 +482,9 @@ impl<T: Transport> Client<T> {
         self.serve_jetpack(version, trt11_peer(hello))?;
         let integrated = noo.filter(|_| jetson_version::integrated_noo(version));
         if let Some(params) = integrated {
-            self.prepare_noo(params, jetson_version::noo_progress(version))?;
+            if !(self.prefer_noo_s2b && probe["ssikssik_noo_v8_s2b_ready"] == S2B) {
+                self.prepare_noo(params, jetson_version::noo_progress(version))?;
+            }
         }
         // Every provision HELLO clears the peer's model and NOO request.
         // Re-send the complete original selection, including its pick.
@@ -485,7 +500,7 @@ impl<T: Transport> Client<T> {
         }
         if let Some(params) = integrated {
             self.require_noo(params)?;
-            if !supports_noo(&restored, true) {
+            if !supports_noo_variant(&restored, true, self.prefer_noo_s2b) {
                 return self.restore_v3(params, "missing capability");
             }
         }
@@ -712,6 +727,15 @@ mod tests {
     use std::io::Cursor;
 
     const OLD: &str = "0.10.4-ssikssik-0.6";
+
+    #[test]
+    fn s2b_requires_explicit_opt_in_and_noo_capability() {
+        let mut hello = json!({"ssikssik_noo_v8_graph": S2B});
+        assert!(!supports_noo_variant(&hello, true, true));
+        hello[crate::noo_v8::V3_CAPABILITY] = json!(crate::parallax::PARALLAX_SHA);
+        assert!(supports_noo_variant(&hello, true, true));
+        assert!(!supports_noo_variant(&hello, false, false));
+    }
 
     #[test]
     fn bridge_and_downgrade_policy() {
