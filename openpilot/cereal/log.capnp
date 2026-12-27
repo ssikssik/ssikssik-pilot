@@ -1284,7 +1284,7 @@ struct ModelDataV2 {
       returnEnabled @15 :Bool;
       minSpeedKph @16 :UInt8;
       dropPercent @17 :UInt8;
-      maxDropPercent @18 :UInt8; # Configured value, before the EV4 cap.
+      maxDropPercent @18 :UInt8; # Configured speed drop cutoff. Zero disables this check.
       fastDiffKph @19 :UInt8;
       slowTimeSec @20 :UInt8;
       cooldownSec @21 :UInt8;

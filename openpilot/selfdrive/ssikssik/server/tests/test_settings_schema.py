@@ -266,7 +266,7 @@ def test_gap_preset_catalog_shows_all_four_times():
     assert item["gap_times_cs"][item["min"] + i] == tuple(base * percent // 100 for base in (110, 120, 140, 160))
 
 
-def test_ev4_limit_preview_is_scoped_to_the_vehicle():
+def test_gap_and_pass_speed_settings_are_shared_across_vehicles():
   from openpilot.selfdrive.ssikssik.server.services.settings import read_settings_file
   from openpilot.selfdrive.ssikssik.t_follow import read_gap_times_cs
   from types import SimpleNamespace
@@ -275,18 +275,18 @@ def test_ev4_limit_preview_is_scoped_to_the_vehicle():
   for fingerprint in ("KIA_EV4", "GENESIS_GV80", ""):
     catalog, *_ = filter_settings_catalog_for_brand(groups, group_list, None, "hyundai", fingerprint=fingerprint)
     items = {item["name"]: item for group in catalog.values() for item in group}
-    ev4 = fingerprint == "KIA_EV4"
     assert items["TFollowPreset"] == by_name["TFollowPreset"]
     assert items["TFollowStep"]["detail_parent"] == "TFollowPreset"
     for preset in (-2, -1, 0, 1):
       params = SimpleNamespace(get=lambda key, value=preset, **kwargs: value if key == "TFollowPreset" else 0)
       assert items["TFollowPreset"]["gap_times_cs"][preset] == read_gap_times_cs(params)
     assert items["TFollowDecelBoost"] == by_name["TFollowDecelBoost"]
+    assert items["AutoOvertakeMaxDropPct"] == by_name["AutoOvertakeMaxDropPct"]
     for field in ("descr", "edescr", "cdescr"):
       assert "EV4" not in items["TFollowDecelBoost"][field]
-      assert ("EV4" in items["AutoOvertakeMaxDropPct"][field]) == ev4
-      assert "EV4" not in by_name["AutoOvertakeMaxDropPct"][field]
-    assert items["AutoOvertakeMaxDropPct"]["default"] == by_name["AutoOvertakeMaxDropPct"]["default"]
+      assert "EV4" not in items["AutoOvertakeMaxDropPct"][field]
+    cutoff = items["AutoOvertakeMaxDropPct"]
+    assert (cutoff["min"], cutoff["max"], cutoff["default"]) == (0, 70, 30)
 
 
 @pytest.mark.asyncio

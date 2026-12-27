@@ -2,7 +2,7 @@
 
 Automatic passes and returns remain available during curve slowing. The passing speed difference uses the lower of set speed and the current route, vision, or stock navigation curve or ramp target. During a lane change and for 1.5 seconds afterward, acceleration tapers near the live curve target and positive acceleration is blocked at or above it. A return requires a normally completed left pass and either a detected lane crossing or a one-lane decrease in the navigation lane number with the same lane count. A cancelled or unconfirmed pass does not schedule a return.
 
-EV4 holds new and pending passes when speed falls at least 40% below cruise. A stored `AutoOvertakeMaxDropPct` from 1% through 40% takes precedence. A value of 0% or above 40% uses the 40% limit. Return decisions stay unchanged.
+The EV4 uses the saved `AutoOvertakeMaxDropPct` value, which defaults to 30%. When the speed drop below the cruise setting reaches or exceeds this percentage, the EV4 blocks new passes and cancels pending passes. Setting it to 0% disables only this check. Lane changes already in progress and returns to the right are unaffected.
 
 Open **ATC · vNAVI** under **Driving**. Ordinary lane-change torque, delay, lane-line and BSD settings remain under **Driving → Steering → Lane Change**. Moving the menus does not change saved values or defaults.
 

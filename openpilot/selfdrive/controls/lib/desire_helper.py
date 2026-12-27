@@ -129,7 +129,6 @@ AUTO_OVERTAKE_FAST_MIN_LEAD_SPEED_KPH = 30.0
 AUTO_OVERTAKE_FAST_MIN_LEAD_ACCEL_MPS2 = -1.5
 AUTO_OVERTAKE_BLUE_LANE_HOLD_S = 10.0
 EV4_PASS_HEADWAY_S = 2.5
-EV4_PASS_MAX_DROP_PCT = 40
 EV4_PASS_LOOKAHEAD_S = 8.0
 EV4_PASS_LEFT_GAP_S = 1.7
 EV4_PASS_SPEED_TOLERANCE_MS = 0.5
@@ -719,11 +718,8 @@ class DesireHelper:
 
   def _too_slow_to_pass(self, v_ego, cruise_ms):
     drop = int(getattr(self, "autoOvertakeMaxDropPct", 0))
-    if self.ev4_lane_checks:
-      # Keep stricter user limits. A stored 0 disables only the optional cutoff.
-      drop = min(drop, EV4_PASS_MAX_DROP_PCT) if drop > 0 else EV4_PASS_MAX_DROP_PCT
-      if not (math.isfinite(cruise_ms) and cruise_ms > 0. and math.isfinite(v_ego)):
-        return True
+    if self.ev4_lane_checks and not (math.isfinite(cruise_ms) and cruise_ms > 0. and math.isfinite(v_ego)):
+      return True
     return drop > 0 and v_ego <= cruise_ms * (1.0 - drop * 0.01) + 1e-6
 
   def _ev4_queued_pass_valid(self, radar, cs):

@@ -67,7 +67,7 @@ def describe(car, meta):
   if 0 < observed <= d.sampleMonoTime:
     parts.append(f"후방 신호 경과 {(d.sampleMonoTime - observed) // 1_000_000}ms")
   parts.append(f"추월 {int(d.passEnabled)} / 복귀 {int(d.returnEnabled)} / 최저 {d.minSpeedKph}km/h / " +
-               f"속도 저하 {d.dropPercent}% / 상한 {min(40, d.maxDropPercent or 40)}% / 속도 차 {d.fastDiffKph}km/h / " +
+               f"속도 저하 {d.dropPercent}% / 제한 설정 {d.maxDropPercent}% / 속도 차 {d.fastDiffKph}km/h / " +
                f"저속 {d.slowTimeSec}초 / 대기 {d.cooldownSec}초 / 남은 시간 {d.cooldownRemainingSec:.0f}초 / 우측 유지 {d.keepRightSec}초")
   return " | ".join(parts)
 

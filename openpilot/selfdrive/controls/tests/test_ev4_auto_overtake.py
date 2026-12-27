@@ -126,11 +126,11 @@ def test_speed_limit_is_not_evidence_of_a_slow_lead(source):
   assert h.auto_overtake_in_progress
 
 
-@pytest.mark.parametrize("setting, cutoff", [(0, 66.), (40, 66.), (50, 66.), (70, 66.), (30, 77.)])
+@pytest.mark.parametrize("setting, cutoff", [(30, 77.), (40, 66.), (50, 55.), (70, 33.)])
 @pytest.mark.parametrize("fast", [False, True])
-def test_ev4_limits_pass_at_large_speed_drop_without_overwriting_stricter_cutoff(setting, cutoff, fast):
+def test_ev4_pass_uses_configured_speed_drop(setting, cutoff, fast):
   h, car = _helper(), _car(v_kph=cutoff, v_cruise_kph=110.)
-  radar = _radar(v_lead_kph=60., d_rel=30.)
+  radar = _radar(v_lead_kph=cutoff - 3., d_rel=25.)
   h.autoOvertakeMaxDropPct = setting
   h.autoOvertakeFastSpeedDiffKph = 20 if fast else 0
   for _ in range(110):
@@ -146,21 +146,47 @@ def test_ev4_limits_pass_at_large_speed_drop_without_overwriting_stricter_cutoff
   assert h.auto_overtake_in_progress
 
 
-@pytest.mark.parametrize("direction", ["pass", "return", "keep"])
-def test_ev4_rechecks_speed_drop_only_before_starting_a_pass(direction):
+@pytest.mark.parametrize("fast", [False, True])
+def test_ev4_zero_disables_speed_drop_cutoff(fast):
+  h, car = _helper(), _car(v_kph=35., v_cruise_kph=120.)
+  h.autoOvertakeMaxDropPct = 0
+  h.autoOvertakeFastSpeedDiffKph = 20 if fast else 0
+  radar = _radar(v_lead_kph=32., d_rel=25.)
+  for _ in range(25 if fast else 110):
+    _step(h, car, radar)
+    if h.auto_overtake_in_progress:
+      break
+  assert h.auto_overtake_in_progress
+
+
+@pytest.mark.parametrize("speed, cruise", [(float("nan"), 30.), (float("inf"), 30.), (22., float("nan")), (22., float("inf")), (22., 0.)])
+def test_ev4_zero_cutoff_still_rejects_invalid_speed(speed, cruise):
+  h = _helper()
+  h.autoOvertakeMaxDropPct = 0
+  assert h._too_slow_to_pass(speed, cruise)
+
+
+@pytest.mark.parametrize("direction, setting, expected", [
+  ("pass", 0, log.LaneChangeDirection.left),
+  ("pass", 40, log.LaneChangeDirection.none),
+  ("pass", 50, log.LaneChangeDirection.left),
+  ("return", 40, log.LaneChangeDirection.right),
+  ("keep", 40, log.LaneChangeDirection.right),
+])
+def test_ev4_rechecks_speed_drop_only_before_starting_a_pass(direction, setting, expected):
   h, car, radar = _queue(direction)
-  h.autoOvertakeMaxDropPct = 50
+  h.autoOvertakeMaxDropPct = setting
   car.vCruise = 255  # Unset, use stock cruise in m/s.
   car.cruiseState.speed = 110. / 3.6
   car.vEgo = 63.82 / 3.6
   radar.leadOne.dRel, radar.leadOne.vLead = 15.9, car.vEgo - .1
   _step(h, car, radar)
-  if direction == "pass":
+  if expected == log.LaneChangeDirection.none:
     assert h.lane_change_state == State.off and not h.auto_overtake_in_progress
     assert not h.ssikssik_lane_change_count and not h.auto_overtake_return_pending
   else:
     assert h.lane_change_state == State.laneChangeStarting
-    assert h.lane_change_direction == log.LaneChangeDirection.right
+    assert h.lane_change_direction == expected
 
 
 @pytest.mark.parametrize("loss", ["invalid", "can", "missing"])

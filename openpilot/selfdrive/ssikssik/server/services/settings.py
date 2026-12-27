@@ -261,16 +261,6 @@ def build_menu_categories(data: Dict[str, Any], by_name: Dict[str, Dict[str, Any
   return cats
 
 
-def _ev4_setting(item: dict) -> dict:
-  """Show effective EV4 limits without mutating shared metadata or saved preferences."""
-  if item.get("name") == "AutoOvertakeMaxDropPct":
-    return dict(item,
-                descr="설정 속도보다 이 비율 이상 느리면 자동 추월을 보류합니다. EV4는 0%나 40% 초과 시 40%를 적용합니다. 복귀는 그대로입니다.",
-                edescr="Block new passes at this speed drop below cruise. EV4 uses 40% for 0% or values above 40%. Returns are unaffected.",
-                cdescr="当前车速比设定速度降低达到此比例时不开始自动超车。EV4 在设为 0% 或超过 40% 时使用 40%。不影响返回原车道。")
-  return item
-
-
 def filter_settings_catalog_for_brand(
   groups: Dict[str, list],
   groups_list: List[Dict[str, Any]],
@@ -332,8 +322,6 @@ def filter_settings_catalog_for_brand(
       hidden_names.update(item["name"] for item in groups.get("조향토크", []))
     elif torque_available is False:
       hidden_names.update(item["name"] for items in groups.values() for item in items if item["name"].startswith("LateralTorque"))
-  if normalized_brand == "hyundai" and fingerprint == "KIA_EV4":
-    groups = {group: [_ev4_setting(item) for item in items] for group, items in groups.items()}
   if not hidden_names:
     return dict(groups), list(groups_list), categories, set()
 

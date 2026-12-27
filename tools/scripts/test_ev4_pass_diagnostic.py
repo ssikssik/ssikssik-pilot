@@ -59,12 +59,15 @@ def test_recorded_uses_sampled_car_and_distinguishes_the_right_request(tmp_path)
   assert "레버 0" in message and "시스템 2" in message and "우측 유지" in message and "자동복귀" not in message
   assert "우측 후보 34" in message and "접근 예상" in message and "대기 10초" in message and "취소 주변 위험" in message
 
-def test_sparse_recording_keeps_decision_inputs_even_without_separate_car_state(tmp_path):
+
+@pytest.mark.parametrize("cutoff", [0, 30, 50, 70])
+def test_sparse_recording_keeps_decision_inputs_even_without_separate_car_state(tmp_path, cutoff):
   model = log.Event.new_message(logMonoTime=240_000_000, valid=True)
   meta = model.init("modelV2").init("meta")
   d = meta.init("ev4LaneDecision")
   d.blinkerLever = 2
   d.rearDiagnostic = 3
+  d.maxDropPercent = cutoff
   d.driverBlinker = 1
   d.commandedLamps = 0
   path = tmp_path / "sample.zst"
@@ -72,6 +75,7 @@ def test_sparse_recording_keeps_decision_inputs_even_without_separate_car_state(
   [(_, message)] = list(recorded(path))
   assert "왼쪽 순정 BSD 감지" in message
   assert "레버 2 / 입력 1 / 시스템 0" in message
+  assert f"제한 설정 {cutoff}%" in message
   assert "입력 유효성 미충족" in message
 
 
