@@ -231,3 +231,48 @@ def test_same_lane_rear_and_far_lateral_do_not_veto_on_empty_front():
   # Near-centerline rear vehicle (-3.0 m, +0.2 m) blocks both sides.
   o.update(scan_objs(24, [(-30, 2)]))
   assert o.mask(o.stamp) == 0
+
+
+@pytest.mark.parametrize("side,bit", [(1, 1), (-1, 2)])
+@pytest.mark.parametrize("fault", ["closer", "stopped", "jump", "lateral", "slow", "missing", "bsd", "corner", "second", "partial", "crc"])
+def test_single_opening_track(side, bit, fault):
+  o = Ev4RearObjects()
+  for i in range(21):
+    p = scan(i, witness=False, other=(-280-2*i, side*35))
+    o.update(p)
+    assert bool(o.mask(p[-1][0]) & bit) == (i == 20)
+  assert not o.mask(p[-1][0] + 150_000_001)
+  x, y = {"closer": (-319, 35), "stopped": (-320, 35), "jump": (-350, 35), "lateral": (-322, 42)}.get(fault, (-322, 35))
+  p = scan(21, witness=False, other=None if fault == "missing" else (x, side*y))
+  if fault in ("bsd", "corner"):
+    idx = int(fault == "corner")
+    addr, data, bus = p[0][1][idx]
+    d = bytearray(data)
+    if idx:
+      d[3] |= 16 if side == 1 else 8
+    else:
+      d[3 if side == 1 else 4] |= 64 if side == 1 else 1
+    p[0][1][idx] = frame(addr, d, bus)
+  elif fault == "second":
+    addr, data, bus = p[-1][1][1]
+    z = int.from_bytes(data, 'little') & ~(((1 << 30) - 1) << 24)
+    z |= 42 << 24 | (-180 & 4095) << 31 | (side*36 & 2047) << 43
+    p[-1][1][1] = frame(addr, z.to_bytes(32, 'little'), bus)
+  elif fault == "partial":
+    p[-1][1].pop()
+  elif fault == "crc":
+    p[-1][1][-1] = (478, bytes(32), 0)
+  o.update(p)
+  if fault == "slow":
+    for i in range(22, 27):
+      p = scan(i, witness=False, other=(-322-(i-21), side*35))
+      o.update(p)
+  assert not o.mask(p[-1][0]) & bit
+
+
+def test_short_history_and_floor():
+  o = Ev4RearObjects()
+  for i in range(30):
+    p = scan(i, witness=False, other=(-260-2*i, 34))
+    o.update(p)
+    assert not o.mask(p[-1][0]) & 1

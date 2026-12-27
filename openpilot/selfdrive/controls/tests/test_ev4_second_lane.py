@@ -242,3 +242,16 @@ def test_nearby_target_blocks_then_requires_three_seconds(drive):
   radar.leadLeft.status = False
   assert step(59) == State.off
   assert step(5) == State.laneChangeStarting
+
+
+@pytest.mark.parametrize("lane,bit", [(1, 2), (3, 1)])
+def test_object_gap_required_on_both_sides(drive, lane, bit):
+  h, cs, _, _, step = drive
+  cs.vehicleNaviCurrentLane, cs.vehicleNaviLaneCount = lane, 4
+  cs.rearGapCheckRequired = True
+  cs.ev4RearDisplayActive = False
+  cs.ev4RearObjectClear = 3 - bit
+  assert step(165) == State.off
+  cs.ev4RearObjectClear = bit
+  assert step(65) == State.laneChangeStarting
+  assert h.lane_change_direction == (Direction.left if bit == 1 else Direction.right)
