@@ -307,6 +307,7 @@ pub fn inputs(
         u8::from(control.get_left_blinker()) | (u8::from(control.get_right_blinker()) << 1);
     Ok(Indicator {
         navigation_valid,
+        long_active: control.get_long_active(),
         now,
         valid,
         curvature: Some(f64::from(control.get_actuators()?.get_curvature())),

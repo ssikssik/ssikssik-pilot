@@ -26,6 +26,8 @@ pub const ATC_TURN_MODERATE_KPH: f64 = 40.0;
 pub const ATC_TURN_STATUS_MAX_AGE_S: f64 = 2.0;
 pub const ATC_TURN_STATUS_MAX_DIST_ERR_M: f64 = 60.0;
 pub const ATC_TURN_STATUS_READ_INTERVAL_S: f64 = 0.2;
+/// Inferred fork guidance ends here; the driver finishes the split.
+const INFERRED_FORK_END_M: f64 = 80.;
 const CITY_CURVE_MAX_ALIGNMENT_M: f64 = 15.;
 const CITY_CURVE_LOOKAHEAD_M: f64 = 225.;
 pub const MAP_RAMP_STATUS_MAX_AGE_S: f64 = 2.0;
@@ -487,6 +489,34 @@ pub fn vehicle_navi_tbt_maneuver(display_type: u8, turn_info: i64) -> (&'static 
 }
 
 impl CarrotServ {
+    /// Inferred geometry is only an ATC input. Never promote it to an explicit turn
+    /// icon, a target lane, a speed limit or a request to operate a lamp.
+    fn selected_fork(&self, car: &CarState, now: f64) -> Option<(i64, f64)> {
+        let turn_info = match car.vehicle_navi_adasis_fork_side {
+            1 => 3,
+            2 => 4,
+            _ => return None,
+        };
+        let distance = car.vehicle_navi_adasis_fork_distance;
+        (matches!(self.settings.auto_turn_control, 1..=3)
+            && car.can_valid
+            && !car.can_timeout
+            && car.gear_drive
+            && car.v_ego.is_finite()
+            && car.v_ego >= 15. / 3.6
+            && car.vehicle_navi_curve_road_allowed
+            && car.vehicle_navi_curve_route_active
+            && car.vehicle_navi_curve_route_state == 1
+            && !car.vehicle_navi_turn_distance_unconfirmed
+            && car.vehicle_navi_turn_display_type == 0
+            && car
+                .engaged_at
+                .is_some_and(|at| at > 0. && (0. ..0.35).contains(&(now - at)))
+            && distance > INFERRED_FORK_END_M
+            && distance <= 2000.)
+            .then_some((turn_info, distance))
+    }
+
     pub fn apply_vehicle_navi_tbt(&mut self, car: Option<&CarState>, delta_dist: f64, now: f64) {
         self.vehicle_navi_tbt_distance_unconfirmed = false;
         self.vehicle_navi_guidance = None;
@@ -509,8 +539,8 @@ impl CarrotServ {
             return;
         };
 
-        let turn_info = i64::from(car.vehicle_navi_turn_info);
-        let turn_dist = car.vehicle_navi_turn_distance;
+        let mut turn_info = i64::from(car.vehicle_navi_turn_info);
+        let mut turn_dist = car.vehicle_navi_turn_distance;
         let display_type = car.vehicle_navi_turn_display_type;
         let horizon_turn = car.vehicle_navi_turn_source == 2;
         let sharp_right =
@@ -533,6 +563,11 @@ impl CarrotServ {
             // ADASIS owns its bounded intersection hold and route-reset lifecycle.
             // Never extend an old explicit TBT across this source transition.
             self.vehicle_navi_tbt_hold = None;
+            if turn_info == -1 {
+                if let Some(fork) = self.selected_fork(car, now) {
+                    (turn_info, turn_dist) = fork;
+                }
+            }
         }
 
         let prev_hold = if let Some(mut hold) = self.vehicle_navi_tbt_hold.take() {
@@ -1807,6 +1842,7 @@ mod tests {
             gps: Default::default(),
             nav_instruction: None,
             lane_change_wait: 0,
+            long_active_at: None,
             v2_motorway: None,
         })
     }

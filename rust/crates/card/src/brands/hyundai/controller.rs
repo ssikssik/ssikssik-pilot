@@ -139,6 +139,7 @@ pub struct Controller {
     /// True when the carrot-wip KickOutput lease (`safetyParam & 32768`) owns CAN-FD SPAS.
     pub kick_configured: bool,
     pub aprk: super::aprk_blinkers::AprkBlinkers,
+    pub reverse_bvm: super::bvm::ReverseBvm,
     pub ev4_park_dtc: super::aprk_blinkers::Ev4ParkDtcClear,
     /// Comma Pedal command source on configured cars (carrot `PedalInterceptor`).
     pub pedal: Option<super::pedal::Interceptor>,
@@ -186,6 +187,7 @@ impl Controller {
             steering_template_ready: false,
             kick_configured: false,
             aprk: super::aprk_blinkers::AprkBlinkers::default(),
+            reverse_bvm: Default::default(),
             ev4_park_dtc: super::aprk_blinkers::Ev4ParkDtcClear::new(
                 &state.config.candidate,
                 state.config.flags,
@@ -373,7 +375,7 @@ impl Controller {
         if let Some(stopping) = &mut self.stopping {
             stopping.smooth_lead = matches!(
                 state.config.candidate.as_str(),
-                "KIA_EV4" | "KIA_K8_HEV_1ST_GEN"
+                "KIA_EV4" | "KIA_K8_HEV_1ST_GEN" | "KIA_K8_HEV_PE"
             ) && cc.get_actuators()?.get_smooth_lead_stop();
         }
         self.settings

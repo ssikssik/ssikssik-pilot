@@ -44,6 +44,7 @@ pub struct NavigationData {
     stub_timestamp: u64,
     position_4b4_raw: Option<[u8; 8]>,
     segment_4b5_raw: Option<[u8; 8]>,
+    segment_batch: Vec<(u64, [u8; 8])>,
     segment_4b5_batch: Vec<(u64, [u8; 8])>,
     stub_batch: Vec<(u64, Option<DecodedJunction>)>,
     profile_slot1_raw: Option<[u8; 8]>,
@@ -95,6 +96,7 @@ impl NavigationData {
             stub_timestamp: self.stub_timestamp,
             position_4b4_raw: self.position_4b4_raw,
             segment_4b5_raw: self.segment_4b5_raw,
+            segment_batch: &self.segment_batch,
             segment_4b5_batch: &self.segment_4b5_batch,
             stub_batch: &self.stub_batch,
             profile_slot1_raw: self.profile_slot1_raw,
@@ -258,6 +260,13 @@ pub fn data(state: &State) -> Result<NavigationData, Error> {
                 .get(&0x4B5)
                 .and_then(|d| d.as_slice().try_into().ok())
         },
+        // Only a mode 2 route can hide behind padding. PV5 keeps 0x099 for curves.
+        segment_batch: if state.navigation.mode != 2 || state.navigation.wrapped {
+            Vec::new()
+        } else {
+            let address = if state.navigation.ev4 { 0x099 } else { 0x4b9 };
+            extract_byte_batch(&state.inputs, address)
+        },
         segment_4b5_batch: if wrapped_or_ev4 {
             Vec::new()
         } else {
@@ -312,44 +321,46 @@ pub fn data(state: &State) -> Result<NavigationData, Error> {
 
 fn extract_4b5_batch(inputs: &Inputs) -> Vec<(u64, [u8; 8])> {
     let pt = &inputs.pt;
-    let (Some(state), Some(msg)) = (pt.states.get(&0x4b5), pt.dbc.messages.get(&0x4b5)) else {
+    if pt.dbc.messages.get(&0x4b5).is_none_or(|msg| msg.size != 8) {
+        return Vec::new();
+    }
+    let mut batch = extract_byte_batch(inputs, 0x4b5);
+    batch.retain(|(stamp, _)| {
+        let age = i128::from(pt.last_update) - i128::from(*stamp);
+        *stamp > 0 && (0..=HDA_TIMEOUT_NS).contains(&age)
+    });
+    batch
+}
+
+/// `BYTE_1..BYTE_8` of every frame accepted in this update, with its receive time.
+fn extract_byte_batch(inputs: &Inputs, address: u32) -> Vec<(u64, [u8; 8])> {
+    let pt = &inputs.pt;
+    let (Some(state), Some(msg)) = (pt.states.get(&address), pt.dbc.messages.get(&address)) else {
         return Vec::new();
     };
-    let signal_index = |name: &str| msg.signals.iter().position(|s| s.name == name);
-    let Some(byte1_idx) = signal_index("BYTE_1") else {
+    let Some(indices): Option<[usize; 8]> = [
+        "BYTE_1", "BYTE_2", "BYTE_3", "BYTE_4", "BYTE_5", "BYTE_6", "BYTE_7", "BYTE_8",
+    ]
+    .into_iter()
+    .map(|name| msg.signals.iter().position(|s| s.name == name))
+    .collect::<Option<Vec<_>>>()
+    .and_then(|v| v.try_into().ok()) else {
         return Vec::new();
     };
-    let count = state.all_values.get(byte1_idx).map_or(0, Vec::len);
-    if msg.size != 8
-        || count == 0
+    let count = state.all_values.get(indices[0]).map_or(0, Vec::len);
+    if count == 0
         || count > state.timestamps.len()
         || state.all_values.iter().any(|v| v.len() != count)
     {
         return Vec::new();
     }
-    let Some(indices): Option<[usize; 8]> = [
-        "BYTE_1", "BYTE_2", "BYTE_3", "BYTE_4", "BYTE_5", "BYTE_6", "BYTE_7", "BYTE_8",
-    ]
-    .into_iter()
-    .map(signal_index)
-    .collect::<Option<Vec<_>>>()
-    .and_then(|v| v.try_into().ok()) else {
-        return Vec::new();
-    };
     let start = state.timestamps.len() - count;
-    let mut batch = Vec::with_capacity(count);
-    for i in 0..count {
-        let stamp = state.timestamps[start + i];
-        let age = i128::from(pt.last_update) - i128::from(stamp);
-        if stamp > 0 && (0..=HDA_TIMEOUT_NS).contains(&age) {
-            let mut raw = [0u8; 8];
-            for (dst, idx) in raw.iter_mut().zip(indices) {
-                *dst = state.all_values[idx][i].trunc() as u8;
-            }
-            batch.push((stamp, raw));
-        }
-    }
-    batch
+    (0..count)
+        .map(|i| {
+            let raw = indices.map(|index| state.all_values[index][i].trunc() as u8);
+            (state.timestamps[start + i], raw)
+        })
+        .collect()
 }
 
 fn extract_stub_batch(

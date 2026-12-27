@@ -28,6 +28,8 @@ struct ProjectedTurn {
     confirmed: bool,
     notice_limit: f64,
     speed_point: Option<f64>, // odometer + raw distance at the start of the approach
+    speed_origin: Option<f64>, // first confirmed point of this notice, kept while its speed is rejected
+    passed: bool, // the car already covered a confirmed 0x44 distance; never slow for this notice again
 }
 
 impl ProjectedTurn {
@@ -146,6 +148,15 @@ impl Turn {
     pub(in crate::brands::hyundai) fn tbt_anchor(&self) -> Option<((i8, u8, u32, bool), f64)> {
         self.anchor.map(|key| (key, self.odometer))
     }
+    /// The selected route `(path, reset time)`, while the stream is live and the car has
+    /// never sent an explicit turn.
+    pub(in crate::brands::hyundai) fn implicit_route(&self) -> Option<(u8, u64)> {
+        let route = &self.adasis;
+        (route.live && !route.explicit_tbt_seen)
+            .then_some(route.path.map(|path| (path, route.reset_time)))
+            .flatten()
+    }
+
     pub(super) fn anchor_odometer(&self) -> f64 {
         self.odometer
     }
@@ -241,7 +252,7 @@ impl Turn {
         const FINAL_M: u32 = 10;
         let left = icon == 0x45;
         let approach = left || link == 5;
-        let sample = ProjectedTurn {
+        let mut sample = ProjectedTurn {
             icon,
             meters: raw,
             changed: stamp,
@@ -249,9 +260,18 @@ impl Turn {
             confirmed: false,
             notice_limit: f64::from(raw),
             speed_point: None,
+            speed_origin: None,
+            passed: false,
         };
-        if let Some(prev) = self.projected_turn.take().filter(|p| p.icon == icon) {
+        if let Some(mut prev) = self.projected_turn.take().filter(|p| p.icon == icon) {
             let travel = odom - prev.odometer;
+            if travel >= -1. && raw <= prev.meters + if left { 5 } else { 0 } {
+                // Still the same notice, whatever its next anchor. The odometer can step
+                // back slightly at standstill.
+                prev.passed |= !left && prev.confirmed && travel >= f64::from(prev.meters);
+                sample.passed = prev.passed;
+                sample.speed_origin = prev.speed_origin;
+            }
             let age = now.checked_sub(prev.changed)?;
             let live_hold =
                 prev.confirmed && age <= 8_000_000_000 && (0.0..=35.0).contains(&travel);
@@ -298,11 +318,14 @@ impl Turn {
                     let mut speed_point = None;
                     if left && raw <= 100 && (f64::from(drop) - travel).abs() <= 5. {
                         let point = odom + f64::from(raw);
-                        if let Some(prior) = prev.live_speed_point(now, odom) {
+                        if prev.live_speed_point(now, odom).is_some()
+                            || (age <= 2_000_000_000 && progress && raw > FINAL_M)
+                        {
+                            // A rejected countdown can only return to its first
+                            // point, never restart from a drifted one.
+                            let origin = *sample.speed_origin.get_or_insert(point);
                             speed_point =
-                                ((point - prior).abs() <= f64::from(FINAL_M)).then_some(prior);
-                        } else if age <= 2_000_000_000 && progress && raw > FINAL_M {
-                            speed_point = Some(point);
+                                ((point - origin).abs() <= f64::from(FINAL_M)).then_some(origin);
                         }
                     }
                     self.projected_turn = Some(ProjectedTurn {
@@ -441,6 +464,7 @@ impl Turn {
         if !fresh {
             self.projected_turn = None;
         }
+        let mut sharp_right_passed = false;
         if allow_stock_roundabout
             && matches!(key, Some((0x44 | 0x45, _)))
             && !pending
@@ -460,6 +484,11 @@ impl Turn {
                 } else {
                     turn = Some(12); // Guidance and approach speed only.
                     dist = Some(anchor.meters);
+                    // The icon may stay for a few seconds after its last confirmed
+                    // drop. Once the car has covered that remaining distance, keep
+                    // it on screen without a slowdown.
+                    sharp_right_passed =
+                        anchor.passed || odom - anchor.odometer >= f64::from(anchor.meters);
                 }
             }
         } else {
@@ -478,7 +507,7 @@ impl Turn {
         let (dist, mut turn) = decoded.unwrap();
         out.set_vehicle_navi_turn_distance_unconfirmed(
             (self.carplay_key.is_some() && self.turn_distance_unconfirmed)
-                || (turn == 12 && (link == 0 || raw != dist)),
+                || (turn == 12 && (link == 0 || sharp_right_passed || raw != dist)),
         );
         let wait = self.exit_wait.take();
         let prev = self.anchor.filter(|a| a.3 == carplay);
@@ -646,6 +675,7 @@ struct NaviTurn {
     last_time: Option<u64>,
     last_distance: Option<f64>,
     explicit_tbt_seen: bool,
+    live: bool,
 }
 
 enum AdasisPacket {
@@ -699,6 +729,7 @@ impl NaviTurn {
             (0x4b9u32, 0x4bfu32, 0x4b4u32)
         };
         let now = pt.last_update;
+        self.live = false;
         self.explicit_tbt_seen |= tbt_present;
         let tbt_present = self.explicit_tbt_seen;
         if !distance.is_finite() {
@@ -731,6 +762,7 @@ impl NaviTurn {
                 .is_some_and(|age| age <= 1_000_000_000)
             && pos_offset != 8191
             && pos_range_avg < 510;
+        self.live = live;
         if !live {
             self.points.clear();
         }
@@ -1201,6 +1233,49 @@ mod tests {
             }
             assert!(!moving);
         }
+    }
+
+    #[test]
+    fn ten_oclock_speed_cannot_restart_from_a_drifted_point() {
+        // 10 m driven for every 6 m counted down.
+        let mut step = turn_steps_with_speed();
+        let live: Vec<_> = (0..9u16)
+            .map(|i| {
+                let (ms, odo) = (1000 + u64::from(i) * 1000, f64::from(i) * 10.);
+                step(ms, 0x45, 100 - 6 * i, Some(0), Some(false), odo).1
+            })
+            .collect();
+        assert_eq!(live, [false, true, true, true, false, false, false, false, false]);
+
+        // Nor after a correction at standstill, where the odometer can step back slightly.
+        let mut step = turn_steps_with_speed();
+        for i in 0..5u16 {
+            let (ms, odo) = (1000 + u64::from(i) * 1000, f64::from(i) * 10.);
+            step(ms, 0x45, 100 - 6 * i, Some(0), Some(false), odo);
+        }
+        for (ms, raw, odo) in [(6000, 75, 39.999), (7000, 70, 45.), (8000, 65, 50.)] {
+            assert!(!step(ms, 0x45, raw, Some(0), Some(false), odo).1);
+        }
+    }
+
+    #[test]
+    fn sharp_right_stops_slowing_once_its_last_distance_is_covered() {
+        let mut step = turn_steps();
+        let mut at = |ms, raw, odo| {
+            let (turn, _, unconfirmed, _) = step(ms, 0x44, raw, Some(5), Some(false), odo);
+            (turn, unconfirmed)
+        };
+        for (i, raw) in [25u16, 20, 15, 10].into_iter().enumerate() {
+            at(1000 + i as u64 * 1000, raw, f64::from(25 - raw));
+        }
+        assert_eq!(at(4500, 10, 24.), (12, false));
+        assert_eq!(at(5000, 10, 25.), (12, true));
+        // A late countdown step does not bring the slowdown back.
+        assert_eq!(at(5200, 5, 27.), (12, true));
+        // A longer distance is another turn.
+        at(6000, 60, 30.);
+        at(7000, 55, 35.);
+        assert_eq!(at(8000, 50, 40.), (12, false));
     }
 
     #[test]

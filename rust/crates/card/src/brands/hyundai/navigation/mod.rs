@@ -1,6 +1,7 @@
 pub mod curve;
 pub(super) mod ev4;
 mod events;
+pub(super) mod fork;
 mod gv80;
 mod limits;
 pub mod policy;
@@ -127,6 +128,8 @@ pub struct Input<'a> {
     pub stub_timestamp: u64,
     pub position_4b4_raw: Option<[u8; 8]>,
     pub segment_4b5_raw: Option<[u8; 8]>,
+    /// Every segment frame of this update, for a route hidden behind trailing padding.
+    pub segment_batch: &'a [(u64, [u8; 8])],
     pub segment_4b5_batch: &'a [(u64, [u8; 8])],
     pub stub_batch: &'a [(u64, Option<curve::DecodedJunction>)],
     pub profile_slot1_raw: Option<[u8; 8]>,

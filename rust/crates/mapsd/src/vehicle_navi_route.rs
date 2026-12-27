@@ -44,6 +44,8 @@ pub const TURN_MEASURE_WINDOW_M: f64 = 35.0;
 pub const TURN_MEASURE_MIN_DEG: f64 = 5.0;
 pub const TURN_MEASURE_MAX_DEG: f64 = 170.0;
 const CITY_CURVE_MAX_ALIGNMENT_M: f64 = 15.;
+const CITY_CURVE_RETRY_S: f64 = 1.0;
+const CITY_CURVE_RETRY_JUNCTION_M: f64 = 5.0;
 const CITY_CURVE_MAX_FIX_AGE_S: f64 = 1.5;
 const CITY_CURVE_MAX_MATCH_M: f64 = 12.;
 const CITY_CURVE_MAX_BEARING_DEG: f64 = 30.;
@@ -1116,10 +1118,8 @@ impl LocalRoadGraph {
             cur_idx = nxt_idx;
         }
         if let ([(incoming, branch, entry)], Some(spec)) = (candidates.as_slice(), spec) {
-            if maneuver_dist > 0.
-                && maneuver_dist <= TURN_LOOKAHEAD_M
-                && (entry - maneuver_dist).abs() <= CITY_CURVE_MAX_ALIGNMENT_M
-            {
+            // The caller checks the entry against the instruction before publishing it.
+            if maneuver_dist > 0. && maneuver_dist <= TURN_LOOKAHEAD_M {
                 // Short chords preserve compact turns. Quantization must never relax ATC.
                 let measure =
                     |span| self.city_curve_radius(incoming, branch, f64::from(side), spec, span);
@@ -1445,7 +1445,11 @@ struct LockedRoute {
     route: Vec<[f64; 2]>,
     tracker: RouteTracker,
     junction_progress: f64,
+    /// Only a curve that qualified for publishing.
     city_curve: Option<CityCurve>,
+    curve_retry: f64,
+    curve_fix: f64,
+    junction: [f64; 2],
     last_mdist: f64,
     expires: f64,
     ramp_curves: Vec<(f64, f64)>,
@@ -1660,7 +1664,10 @@ impl VehicleNaviRouteSynthesizer {
         if mdist > lock.last_mdist + 60.0 {
             return None;
         }
-        if lock.last_mdist <= 0. || mdist > lock.last_mdist + CITY_CURVE_MAX_ALIGNMENT_M {
+        if lock.last_mdist <= 0. {
+            lock.city_curve = None;
+            lock.curve_retry = f64::INFINITY;
+        } else if mdist > lock.last_mdist + CITY_CURVE_MAX_ALIGNMENT_M {
             lock.city_curve = None;
         }
         let dt = if gps.time.is_finite() {
@@ -1696,6 +1703,67 @@ impl VehicleNaviRouteSynthesizer {
         let route = lock.route.clone();
         self.locked = Some(lock);
         Some((route, pose))
+    }
+
+    /// The first fix or distance was too far off to publish a radius. Never trust that
+    /// measurement later: measure again from this fix, with every check of a first fix,
+    /// and only at the junction already locked.
+    fn remeasure_city_curve(
+        &mut self,
+        gps: &NavigationPosition,
+        (mtype, mmod, mdist): (&str, &str, f64),
+        side: i8,
+        spec: TurnSpec,
+        view: &mut dyn RoadView,
+        now: f64,
+    ) -> Result<Option<CityCurve>, Error> {
+        let Some(junction) = self.locked.as_ref().map(|lock| lock.junction) else {
+            return Ok(None);
+        };
+        let (merc_roads, complete) = view.view_roads(gps.longitude, gps.latitude)?;
+        if !complete || merc_roads.is_empty() {
+            return Ok(None);
+        }
+        let origin_merc = mercator(gps.longitude, gps.latitude);
+        let scale = EARTH_CIRCUMFERENCE * gps.latitude.to_radians().cos();
+        let enu_roads: Vec<(Vec<[f64; 2]>, Road)> = merc_roads
+            .into_iter()
+            .map(|(pts, road)| (mercator_to_enu(&pts, origin_merc, scale), road))
+            .collect();
+        let mut graph = LocalRoadGraph::new(&enu_roads);
+        let Some((edge_idx, t_ego, ego_proj)) = graph.match_ego(gps.bearing) else {
+            return Ok(None);
+        };
+        let remaining = (1.0 - t_ego) * graph.edges[edge_idx].length;
+        let (angle, curve) =
+            graph.measure_city_turn(edge_idx, remaining, mdist, side, turn_spec("turn", mmod));
+        self.update_turn_status(mtype, mmod, mdist, angle, now);
+        let (Some(curve), Some(angle)) = (curve, angle) else {
+            return Ok(None);
+        };
+        if self.turn_status.as_ref().is_none_or(|s| s.angle > angle + 5.) {
+            return Ok(None);
+        }
+        // Compare positions: a parallel road can have a junction at the same distance.
+        let locked = mercator_to_enu(&[mercator(junction[0], junction[1])], origin_merc, scale)[0];
+        let found = graph.edges[curve.branch].p0;
+        if (found[0] - locked[0]).hypot(found[1] - locked[1]) > CITY_CURVE_RETRY_JUNCTION_M {
+            return Ok(None);
+        }
+        let turn = graph.trace_with_turn(edge_idx, ego_proj, remaining, spec, mdist);
+        if graph.turn_candidates && turn.is_none_or(|t| t.2 != curve.branch) {
+            return Ok(None);
+        }
+        self.publish_city_curve(
+            curve.entry,
+            curve.radius,
+            gps,
+            now,
+            ego_proj[0].hypot(ego_proj[1]),
+            angle_diff_deg(gps.bearing, graph.edges[edge_idx].heading),
+        );
+        let published = self.turn_status.as_ref().is_some_and(|s| s.curve.is_some());
+        Ok(published.then_some(curve))
     }
 
     pub fn synthesize_with_renderer(
@@ -1750,7 +1818,7 @@ impl VehicleNaviRouteSynthesizer {
             self.turn_status = None;
         }
         let spec = turn_spec(mtype, mmod);
-        if spec.is_some() {
+        if let Some(spec) = spec {
             if let Some(locked_result) = self.try_locked(gps, mtype, mmod, mdist, now) {
                 self.straight = None;
                 if side != 0 {
@@ -1778,6 +1846,28 @@ impl VehicleNaviRouteSynthesizer {
                             error,
                             angle_diff_deg(bearing, incoming),
                         );
+                    } else if mdist > 0. && mdist <= TURN_LOOKAHEAD_M {
+                        let due = self.locked.as_mut().is_some_and(|lock| {
+                            let due = now >= lock.curve_retry && gps.fix_time > lock.curve_fix;
+                            if due {
+                                lock.curve_retry = now + CITY_CURVE_RETRY_S;
+                                lock.curve_fix = gps.fix_time;
+                            }
+                            due
+                        });
+                        if due {
+                            let curve = self.remeasure_city_curve(
+                                gps,
+                                (mtype, mmod, mdist),
+                                side,
+                                spec,
+                                view,
+                                now,
+                            )?;
+                            if let Some(lock) = self.locked.as_mut() {
+                                lock.city_curve = curve;
+                            }
+                        }
                     }
                 }
                 return Ok(Some(locked_result));
@@ -1824,6 +1914,7 @@ impl VehicleNaviRouteSynthesizer {
         let initial_remaining = (1.0 - t_ego) * graph.edges[edge_idx].length;
 
         let mut curve = None;
+        let mut measured_angle = None;
         if side != 0 {
             let (angle, measured) = if mdist <= TURN_LOOKAHEAD_M {
                 graph.measure_city_turn(
@@ -1836,6 +1927,7 @@ impl VehicleNaviRouteSynthesizer {
             } else {
                 (None, None)
             };
+            measured_angle = angle;
             self.update_turn_status(mtype, mmod, mdist, angle, now);
             if let (Some(candidate), Some(angle)) = (measured, angle) {
                 if self
@@ -1872,6 +1964,7 @@ impl VehicleNaviRouteSynthesizer {
                 if let Some(status) = self.turn_status.as_mut() {
                     status.curve = None;
                 }
+                curve = None;
             }
             if let Some((pts, jpt, _)) = result {
                 junction_pt = Some(jpt);
@@ -1972,6 +2065,16 @@ impl VehicleNaviRouteSynthesizer {
                     route: route_lonlat.clone(),
                     tracker,
                     junction_progress: j_progress,
+                    // A poor first fix or distance publishes no radius. Measure it again
+                    // from a later one, unless this one already found an ambiguous or
+                    // contradicting junction.
+                    curve_retry: if curve.is_some() || measured_angle.is_none() {
+                        now + CITY_CURVE_RETRY_S
+                    } else {
+                        f64::INFINITY
+                    },
+                    curve_fix: gps.fix_time,
+                    junction: j_lonlat,
                     city_curve: curve
                         .filter(|_| self.turn_status.as_ref().is_some_and(|s| s.curve.is_some())),
                     last_mdist: mdist,
@@ -3323,6 +3426,93 @@ mod tests {
                 synth.turn_status().and_then(|s| s.curve).is_some(),
                 confirmed
             );
+        }
+    }
+
+    /// Feed (east, north, bearing, distance) samples one second apart; the last curve wins.
+    fn right_turn_curves(
+        roads: Vec<RoadSpec>,
+        samples: &[(f64, f64, f64, f64)],
+    ) -> (VehicleNaviRouteSynthesizer, Vec<Option<[f64; 2]>>) {
+        let mut renderer = MapRenderer::default();
+        let mut source = FakeMapboxSource::new(roads);
+        let mut synth = VehicleNaviRouteSynthesizer::new();
+        let mut curves = Vec::new();
+        for (i, &(east, north, bearing, distance)) in samples.iter().enumerate() {
+            let now = 10. + i as f64;
+            synth
+                .synthesize_with_renderer(
+                    Some(&gps(east, north, bearing, 10., now)),
+                    Some(&inst("turn", "right", distance)),
+                    &mut renderer,
+                    &mut source,
+                    now,
+                )
+                .unwrap();
+            curves.push(synth.turn_status().and_then(|s| s.curve));
+        }
+        (synth, curves)
+    }
+
+    #[test]
+    fn city_curve_recovers_after_a_poor_first_fix_or_distance() {
+        for (east, distance) in [(13., 80.), (0., 100.), (0., 120.), (0., 55.)] {
+            let samples = [
+                (east, 0., 0., distance),
+                (0., 10., 0., 70.),
+                (13., 20., 0., 60.),
+            ];
+            let (_, curves) = right_turn_curves(city_arc(16., 90., 1.), &samples);
+            assert!(curves[0].is_none(), "{east} {distance}");
+            let [entry, radius] = curves[1].unwrap_or_else(|| panic!("{east} {distance}"));
+            assert!((entry - 70.).abs() < 1. && (radius / 16. - 1.).abs() < 0.18);
+            // Every later fix still has to qualify by itself.
+            assert!(curves[2].is_none());
+        }
+    }
+
+    #[test]
+    fn city_curve_never_moves_to_another_junction() {
+        // The first distance selected the far turn at 80 m, the corrected one means 65 m.
+        let mut roads = city_arc(12., 90., 1.);
+        roads.push((vec![[0., 65.], [170., 65.]], "secondary", "none", 0));
+        let samples: Vec<_> = (0..5)
+            .map(|i| {
+                let i = f64::from(i);
+                (0., 10. * i, 0., if i == 0. { 105. } else { 66. - 10. * i })
+            })
+            .collect();
+        assert!(right_turn_curves(roads, &samples).1.iter().all(Option::is_none));
+
+        // A parallel road 18 m away has its own turn at the same distance.
+        let mut roads = city_arc(16., 90., 1.);
+        roads.extend(city_arc(12., 90., 1.).into_iter().map(|(pts, class, detail, oneway)| {
+            (pts.into_iter().map(|[x, y]| [x + 18., y]).collect(), class, detail, oneway)
+        }));
+        let (synth, _) = right_turn_curves(roads, &[(0., 0., 0., 100.), (18., 10., 0., 70.)]);
+        assert!(synth.locked.is_none_or(|lock| lock.city_curve.is_none()));
+    }
+
+    #[test]
+    fn city_curve_retry_needs_a_new_fix_and_a_plausible_heading() {
+        let bad = [(0., 48., 35., 32.); 4];
+        let (_, curves) = right_turn_curves(city_arc(16., 90., 1.), &bad);
+        assert!(curves.iter().all(Option::is_none));
+
+        let mut renderer = MapRenderer::default();
+        let mut source = FakeMapboxSource::new(city_arc(16., 90., 1.));
+        let mut synth = VehicleNaviRouteSynthesizer::new();
+        for (now, distance) in [(10., 100.), (11., 80.), (11.1, 70.), (11.2, 89.), (11.4, 80.)] {
+            synth
+                .synthesize_with_renderer(
+                    Some(&gps(0., 0., 0., 10., 10.)),
+                    Some(&inst("turn", "right", distance)),
+                    &mut renderer,
+                    &mut source,
+                    now,
+                )
+                .unwrap();
+            assert!(synth.turn_status().unwrap().curve.is_none(), "{now}");
         }
     }
 

@@ -404,6 +404,7 @@ mod vehicle_curve_tests {
             gps: Default::default(),
             nav_instruction: None,
             lane_change_wait: 0,
+            long_active_at: None,
             v2_motorway: None,
         }
     }
@@ -666,6 +667,7 @@ mod vehicle_curve_tests {
             gps: Default::default(),
             nav_instruction: None,
             lane_change_wait: 0,
+            long_active_at: None,
             v2_motorway: None,
         };
         let first = s.tick(input(&car, 1.));

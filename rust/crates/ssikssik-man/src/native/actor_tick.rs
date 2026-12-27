@@ -225,6 +225,7 @@ pub(super) fn tick(context: Tick<'_>) -> Result<(), Error> {
         gps: inputs.gps.clone(),
         nav_instruction: inputs.instruction.take(),
         lane_change_wait: inputs.lane_change_wait,
+        long_active_at: inputs.long_active_at,
         v2_motorway,
     });
     if !decision.vehicle_navi_atc_active {

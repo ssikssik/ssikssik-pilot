@@ -210,6 +210,9 @@ impl Lead {
 #[serde(default)]
 pub struct Navigation {
     pub atc_type: String,
+    /// Stock navigation may not start or keep a maneuver now: longitudinal
+    /// control is off (`navigation_allowed`). `atc_type` is then "none".
+    pub atc_blocked: bool,
     pub command_index: i64,
     pub command: String,
     pub argument: String,
@@ -308,6 +311,8 @@ pub struct Indicator {
     /// Live `carControl` blinker bitmask (`leftBlinker | (rightBlinker << 1)`),
     /// passed to `ForkCancel::mask_lamp` (modeld.py:662 / fork_cancel.py:74).
     pub commanded_lamps: u8,
+    /// `carControl.longActive`; only meaningful while `valid`.
+    pub long_active: bool,
 }
 
 impl Default for Input {

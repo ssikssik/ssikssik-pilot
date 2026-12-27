@@ -56,6 +56,10 @@ pub fn desire_input(
     let radar_extent = road.radar_lane_extent;
     let controlled = road.controlled;
     let ev4_controlled = ev4 && controlled;
+    // ssikssik-man can veto a maneuver; check the newer control sample as well.
+    let nav_allowed = !navigation.get_vehicle_navi_atc_blocked()
+        && (!navigation.get_vehicle_navi_atc_requires_long()
+            || (indicator.valid && indicator.long_active && !car.get_brake_pressed()));
     Ok(Input {
         lane_observation: openpilot_desire::types::LaneObservation {
             lane: if car.get_can_valid() {
@@ -135,7 +139,12 @@ pub fn desire_input(
             desire_prediction: floats(meta.get_desire_prediction()?),
         },
         navigation: Navigation {
-            atc_type: navigation.get_atc_type()?.to_str()?.to_owned(),
+            atc_type: if nav_allowed {
+                navigation.get_atc_type()?.to_str()?.to_owned()
+            } else {
+                "none".to_owned()
+            },
+            atc_blocked: !nav_allowed,
             command_index: navigation.get_carrot_cmd_index().into(),
             command: navigation.get_carrot_cmd()?.to_str()?.to_owned(),
             argument: navigation.get_carrot_arg()?.to_str()?.to_owned(),
@@ -773,6 +782,64 @@ mod tests {
         }
         assert!(started);
         assert_eq!(helper.lane_change_direction, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn stock_navigation_maneuver_needs_current_longitudinal_control() -> Result<(), Error> {
+        use capnp::message::Builder;
+
+        let mut model = Builder::new_default();
+        let mut data = model.init_root::<model_data_v2::Builder>();
+        let mut lanes = data.reborrow().init_lane_lines(4);
+        for i in 0..4 {
+            lanes.reborrow().get(i).set_y(&[0.; 33][..])?;
+        }
+        data.reborrow().set_lane_line_probs(&[1.; 4][..])?;
+        let mut edges = data.reborrow().init_road_edges(2);
+        edges.reborrow().get(0).set_y(&[-8.; 33][..])?;
+        edges.get(1).set_y(&[8.; 33][..])?;
+        data.reborrow().init_orientation_rate().init_z(33);
+        data.init_meta().init_desire_state(8);
+        let mut radar = Builder::new_default();
+        radar.init_root::<radar_state::Builder>();
+        // (requires long, man veto, indicator valid, long active, brake) -> allowed
+        for (requires, veto, valid, long, brake, allowed) in [
+            (false, false, false, false, true, true),
+            (true, false, true, true, false, true),
+            (true, false, true, false, false, false),
+            (true, false, false, true, false, false),
+            (true, false, true, true, true, false),
+            (false, true, true, true, false, false),
+        ] {
+            let mut car = Builder::new_default();
+            car.init_root::<car_state::Builder>().set_brake_pressed(brake);
+            let mut nav = Builder::new_default();
+            {
+                let mut n = nav.init_root::<carrot_man::Builder>();
+                n.set_atc_type("turn right");
+                n.set_vehicle_navi_atc_requires_long(requires);
+                n.set_vehicle_navi_atc_blocked(veto);
+            }
+            let input = desire_input(
+                false,
+                car.get_root_as_reader()?,
+                model.get_root_as_reader()?,
+                nav.get_root_as_reader()?,
+                None,
+                radar.get_root_as_reader()?,
+                true,
+                Indicator {
+                    now: 10.,
+                    valid,
+                    long_active: long,
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(input.navigation.atc_blocked, !allowed);
+            let expected = if allowed { "turn right" } else { "none" };
+            assert_eq!(input.navigation.atc_type, expected);
+        }
         Ok(())
     }
 }

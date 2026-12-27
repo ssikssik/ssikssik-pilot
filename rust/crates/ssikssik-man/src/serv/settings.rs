@@ -41,6 +41,8 @@ pub struct Settings {
     pub vehicle_junction_assist: bool,
     #[serde(default)]
     pub vehicle_navi_route_drive: bool,
+    #[serde(default)]
+    pub vehicle_navi_allow_without_long: bool,
     pub camera_control_mode: i64,
     pub safety_factor: f64,
     pub deceleration: f64,
@@ -205,6 +207,7 @@ impl Settings {
             vehicle_curve_control_end: value_or("VehicleNaviCurveCtrlEnd", 3)?.max(0.),
             vehicle_junction_assist: bool_or("VehicleNaviJunctionAssist", false)?,
             vehicle_navi_route_drive: opt_bool("VehicleNaviRouteDrive"),
+            vehicle_navi_allow_without_long: opt_bool("VehicleNaviAllowWithoutLong"),
             camera_control_mode: integer_or("VehicleSpeedCameraControlMode", 1)?.clamp(0, 3),
             safety_factor: value_or("AutoNaviSpeedSafetyFactor", 105)? * 0.01,
             deceleration: value_or("AutoNaviSpeedDecelRate", 120)? * 0.01,
@@ -308,6 +311,7 @@ mod tests {
         let defaults = Settings::read(&params).unwrap();
         assert!(!defaults.is_ev4);
         assert!(!defaults.vehicle_navi_route_drive);
+        assert!(!defaults.vehicle_navi_allow_without_long);
         assert_eq!(defaults.auto_turn_highway_speed, 0.0);
         assert!(!defaults.use_hipass);
         assert_eq!(defaults.stock_city_distance, 500.0);
@@ -315,6 +319,7 @@ mod tests {
 
         params.put("CarName", b"KIA_EV4").unwrap();
         params.put("VehicleNaviRouteDrive", b"1").unwrap();
+        params.put("VehicleNaviAllowWithoutLong", b"1").unwrap();
         params.put("AutoTurnControlHighwaySpeed", b"150").unwrap();
         params.put("UseHiPass", b"1").unwrap();
         params.put("AtcPreLaneChange", b"1").unwrap();
@@ -322,6 +327,7 @@ mod tests {
         let clamped_hi = Settings::read(&params).unwrap();
         assert!(clamped_hi.is_ev4);
         assert!(clamped_hi.vehicle_navi_route_drive);
+        assert!(clamped_hi.vehicle_navi_allow_without_long);
         assert_eq!(clamped_hi.auto_turn_highway_speed, 120.0);
         assert!(clamped_hi.use_hipass);
         assert_eq!(clamped_hi.stock_city_distance, 1000.0);

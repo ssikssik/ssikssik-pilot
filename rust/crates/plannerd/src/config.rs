@@ -27,7 +27,7 @@ impl Config {
         let is_ev4 = car_fingerprint == "KIA_EV4";
         let smooth_lead_stop_car = matches!(
             car_fingerprint.as_str(),
-            "KIA_K8_HEV_1ST_GEN" | "KIA_EV4"
+            "KIA_K8_HEV_1ST_GEN" | "KIA_K8_HEV_PE" | "KIA_EV4"
         );
         Ok(Self {
             brand,
@@ -83,11 +83,13 @@ mod tests {
         assert!(ev4.longitudinal.is_ev4);
         assert!(ev4.longitudinal.smooth_lead_stop_car);
 
-        let k8 = Config::decode(&encoded_car_params("KIA_K8_HEV_1ST_GEN"))?;
-        assert_eq!(k8.car_fingerprint, "KIA_K8_HEV_1ST_GEN");
-        assert!(!k8.is_ev4);
-        assert!(!k8.longitudinal.is_ev4);
-        assert!(k8.longitudinal.smooth_lead_stop_car);
+        for name in ["KIA_K8_HEV_1ST_GEN", "KIA_K8_HEV_PE"] {
+            let k8 = Config::decode(&encoded_car_params(name))?;
+            assert_eq!(k8.car_fingerprint, name);
+            assert!(!k8.is_ev4);
+            assert!(!k8.longitudinal.is_ev4);
+            assert!(k8.longitudinal.smooth_lead_stop_car);
+        }
 
         let other = Config::decode(&encoded_car_params("HYUNDAI_IONIQ_5"))?;
         assert_eq!(other.car_fingerprint, "HYUNDAI_IONIQ_5");

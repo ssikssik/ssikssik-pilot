@@ -354,6 +354,16 @@ impl Worker {
             event::Which::CarrotMan(v) => v.ok(),
             _ => None,
         });
+        // Independent TBT lamps also use the raw direction and distance.
+        // Recheck the newest control sample; manual and voice commands stay.
+        let nav_allowed = auto_fresh
+            && carrot.is_some_and(|cm| {
+                !cm.get_vehicle_navi_atc_blocked()
+                    && (!cm.get_vehicle_navi_atc_requires_long()
+                        || (ok
+                            && control.is_some_and(|cc| cc.get_long_active())
+                            && !cs.get_brake_pressed()))
+            });
         let snapshot = model_reader.map(snapshot::model).transpose()?;
         let heading = topic("livePose")
             .filter(|t| fresh_topic(t, now, 0.35))
@@ -383,7 +393,7 @@ impl Worker {
             auto = self.automatic.update(AutomaticInput {
                 now,
                 mode,
-                valid: auto_valid,
+                valid: auto_valid && nav_allowed,
                 cue: ss.get_atc_turn_start_mono_time() as f64 / 1e9,
                 direction: side(ss.get_atc_turn_direction()?),
                 atc_type: &atc_type,
@@ -437,7 +447,8 @@ impl Worker {
             crate::setting_int(settings, "AutoTurnControlRightLaneChange"),
             highway,
         );
-        let tbt_enabled = !spas
+        let tbt_enabled = nav_allowed
+            && !spas
             && mode == 2
             && matches!(crate::setting_int(settings, "AutoTurnControl"), 1 | 2)
             && tbt_distance > 0;

@@ -110,6 +110,10 @@ impl Segment {
                 .ok_or(Error::Numeric)?;
             raw = raw.wrapping_add(byte << (index * 8));
         }
+        Self::from_raw(raw)
+    }
+
+    fn from_raw(raw: u64) -> Result<Self, Error> {
         Ok(Self {
             offset: (raw & 0x1fff) as u16,
             route: u8::try_from((raw >> 22) & 3).map_err(|_| Error::Numeric)?,
@@ -283,6 +287,21 @@ impl Navigation {
         current.unwrap_or(self.road_class)
     }
 
+    /// The last real route frame of this update when padding came after it, with its own
+    /// receive time. Never borrow a frame from an older update.
+    fn segment_behind_padding(&self, input: &Input<'_>) -> Option<(u64, u64)> {
+        let (last, earlier) = input.segment_batch.split_last()?;
+        if last.0 != input.segment_timestamp {
+            return None;
+        }
+        earlier
+            .iter()
+            .rev()
+            .take_while(|(stamp, _)| *stamp > self.segment_timestamp && *stamp <= last.0)
+            .find(|(_, raw)| *raw != [0xff; 8])
+            .map(|(stamp, raw)| (*stamp, u64::from_le_bytes(*raw)))
+    }
+
     pub fn update_route(&mut self, input: &Input<'_>) -> Result<(), Error> {
         if let Some(data) = input.segment {
             // Both legacy 0x4B9 and wrapped 0x099 send all-FF padding after sparse
@@ -297,11 +316,26 @@ impl Navigation {
             if input.segment_timestamp > 0 && !padding && !self.ev4 && !self.wrapped {
                 self.segment_4b9_seen = true;
             }
-            if input.segment_timestamp > self.segment_timestamp && !padding {
-                self.segment_timestamp = input.segment_timestamp;
-                let segment = Segment::decode(data)?;
+            let sample = if input.segment_timestamp <= self.segment_timestamp {
+                None
+            } else if !padding {
+                Some((input.segment_timestamp, Segment::decode(data)?, false))
+            } else if self.mode == 2 {
+                self.segment_behind_padding(input)
+                    .map(|(stamp, raw)| Ok::<_, Error>((stamp, Segment::from_raw(raw)?, true)))
+                    .transpose()?
+            } else {
+                None
+            };
+            if let Some((stamp, segment, recovered)) = sample {
+                self.segment_timestamp = stamp;
+                if recovered && !self.ev4 && !self.wrapped {
+                    self.segment_4b9_seen = true;
+                }
                 let curve_age = i128::from(input.last_update) - i128::from(input.segment_timestamp);
-                if input.segment_timestamp > 0
+                // Curve control only reads the latest frame.
+                if !recovered
+                    && input.segment_timestamp > 0
                     && (0..=super::curve::HDA_TIMEOUT_NS).contains(&curve_age)
                 {
                     self.curve.apply_segment(&segment, input.segment_timestamp);
@@ -320,7 +354,7 @@ impl Navigation {
                         .road_segment(self.total_distance, &segment, path_changed);
                 }
                 if segment.route == 2 {
-                    self.route_reset_timestamp = input.segment_timestamp;
+                    self.route_reset_timestamp = stamp;
                     self.clear_events_with(true);
                     self.clear_speed_zone();
                     self.clear_school();

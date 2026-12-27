@@ -574,10 +574,16 @@ impl DesireHelper {
                 nav: &self.atc_type,
                 distance: Some(nav.x_dist_to_turn),
                 desire: turn_desire,
-                permitted: common && (input.lateral_active || stopped_hold),
+                permitted: !nav.atc_blocked
+                    && common
+                    && (input.lateral_active || stopped_hold),
                 lateral_active: input.lateral_active,
             });
-        let permitted = common && input.lateral_active;
+        let permitted = common
+            && input.lateral_active
+            && (!nav.atc_blocked
+                || self.tesla.app_direction != 0
+                || self.carrot_lane_change_count != 0);
         if !permitted || self.lane_change_state == State::Off || self.tesla.lane_completed {
             if !permitted && self.tesla.lane_direction != 0 {
                 self.tesla.lane_completed = true;
@@ -1376,7 +1382,7 @@ impl DesireHelper {
         } else {
             city_distance
         };
-        let mut pre_lane_enabled = prep_limit > 0.0;
+        let mut pre_lane_enabled = prep_limit > 0.0 && !input.navigation.atc_blocked;
         let city_signal_enabled = self
             .indicator_config
             .city_signal
@@ -1432,7 +1438,8 @@ impl DesireHelper {
             && self.atc_type == input.navigation.atc_type
             && !(self.next_lane_change && self.atc_repeat_crossed);
         let lane_satisfied = lane_satisfied || prep_hold.is_some();
-        let allow_tbt_lane = !(lane_satisfied
+        let allow_tbt_lane = !(input.navigation.atc_blocked
+            || lane_satisfied
             || city_side != 0
             || self.ev4.city.pending()
             || self.ev4.city.blocked_direction() != 0);
@@ -2854,7 +2861,10 @@ impl DesireHelper {
         } else {
             turning
         };
-        if !continuing || self.lane_change_direction != self.auto_turn_signal {
+        if input.navigation.atc_blocked
+            || !continuing
+            || self.lane_change_direction != self.auto_turn_signal
+        {
             self.auto_turn_signal = 0;
         }
         if self.auto_turn_signal == 0 && atc_enabled && !driver_enabled && self.atc_active == 1 {
@@ -5489,6 +5499,16 @@ mod domain3_parity_tests {
         assert_eq!(helper.auto_turn_signal, 2);
         assert!(helper.auto_turn_signal_lane_change);
         assert_eq!(helper.ev4.city_pre_lane_start, 1);
+        // Longitudinal control went away mid-change: the stock navigation lamp ends at once.
+        now += DT;
+        let mut input = open_road_input(now);
+        input.navigation.atc_type = "none".into();
+        input.navigation.atc_blocked = true;
+        input.navigation.x_turn_info = 2;
+        input.navigation.x_dist_to_turn = 240.0;
+        helper.update(&input, cfg, |_| None).unwrap();
+        assert_eq!(helper.lane_change_state, State::Starting);
+        assert_eq!(helper.auto_turn_signal, 0);
     }
 
     fn prep_config() -> Config {

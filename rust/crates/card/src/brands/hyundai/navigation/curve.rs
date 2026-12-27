@@ -941,10 +941,10 @@ impl CurveState {
             let tbt_suppresses_blinker = ctx.tbt_pending || (tbt_has_guidance && !tbt_matches_exit);
 
             let in_ramp_zone = matches!(frw_info, 1..=4);
-            // On the EV4 mainline a matching blinker can also be a lane change. Wait
+            // On a highway mainline a matching blinker can also be a lane change. Wait
             // for a ramp link before using the blinker alone to admit a ramp profile.
             let on_ramp = matches!(link_class, 2 | 3);
-            let blinker_matches_exit = (on_ramp || !ctx.is_ev4)
+            let blinker_matches_exit = on_ramp
                 && !tbt_suppresses_blinker
                 && single_blinker
                 && matches!(expected_exit_side, 1 | 2)
@@ -960,8 +960,7 @@ impl CurveState {
                             && ctx.tbt_anchor == self.ramp_hold_tbt_anchor))
             });
 
-            let manual_hold_left_ramp =
-                ctx.is_ev4 && !on_ramp && self.ramp_hold_tbt_position.is_none();
+            let manual_hold_left_ramp = !on_ramp && self.ramp_hold_tbt_position.is_none();
             if !self.config.ramp_control || both_blinkers || manual_hold_left_ramp {
                 self.ramp_hold_side = 0;
                 self.ramp_hold_until_ns = 0;
@@ -1188,8 +1187,13 @@ mod tests {
         let out_left = state.update_outputs(0.0, Some(&hda), 300, 400, [true, false]);
         assert!(!out_left.is_ramp);
 
-        // Matching right blinker -> ramp armed!
+        // A matching right blinker on the mainline can be a lane change -> not armed
         let out_right = state.update_outputs(0.0, Some(&hda), 300, 400, [false, true]);
+        assert!(!out_right.is_ramp);
+
+        // Matching right blinker on the ramp itself -> ramp armed!
+        let on_ramp = map(&[("LinkClass", 2.0), ("Frwinfo", 2.0)]);
+        let out_right = state.update_outputs(0.0, Some(&on_ramp), 300, 400, [false, true]);
         assert!(out_right.is_ramp);
         assert!(out_right.speed > 0.0);
     }
@@ -1373,7 +1377,8 @@ mod tests {
         assert!(!out_expired.is_ramp);
         assert_eq!(out_expired.speed, 0.0);
 
-        // Non-EV4 preserves mainline blinker arming and 6 s hold across blinker-off handoff.
+        // Other models follow the same rule: no mainline blinker arming, the ramp link arms it,
+        // and the 6 s hold survives the blinker going off.
         let mut legacy = CurveState::default();
         legacy.apply_segment_at(
             &Segment {
@@ -1390,14 +1395,19 @@ mod tests {
         legacy.consume_ramp(&ramp, 200, lreset, 0.0, false);
 
         let lt0 = 20_000_000_000u64;
-        let out_arm = legacy.update_outputs(0.0, Some(&hda_fork), lt0, lt0, [false, true]);
+        let out_main = legacy.update_outputs(0.0, Some(&hda_fork), lt0, lt0, [false, true]);
+        assert!(!out_main.is_ramp);
+        let lt0 = lt0 + 50_000_000;
+        let ramp_fork = map(&[("LinkClass", 2.0), ("Frwinfo", 2.0)]);
+        let ramp_clear = map(&[("LinkClass", 2.0), ("Frwinfo", 0.0)]);
+        let out_arm = legacy.update_outputs(0.0, Some(&ramp_fork), lt0, lt0, [false, true]);
         assert!(out_arm.is_ramp);
         let lt_hold = lt0 + 5_000_000_000;
         let out_handoff =
-            legacy.update_outputs(30.0, Some(&hda_clear), lt_hold, lt_hold, [false, false]);
+            legacy.update_outputs(30.0, Some(&ramp_clear), lt_hold, lt_hold, [false, false]);
         assert!(out_handoff.is_ramp);
         let lt_exp = lt0 + RAMP_HOLD_NS + 1;
-        let out_exp = legacy.update_outputs(40.0, Some(&hda_clear), lt_exp, lt_exp, [false, false]);
+        let out_exp = legacy.update_outputs(40.0, Some(&ramp_clear), lt_exp, lt_exp, [false, false]);
         assert!(!out_exp.is_ramp);
     }
 

@@ -86,6 +86,13 @@ pub struct CarState {
     pub vehicle_navi_turn_source: u8,
     #[serde(default)]
     pub vehicle_navi_isolated_right_fork: bool,
+    /// Fork inferred from the guided ADASIS route: 1 left, 2 right.
+    pub vehicle_navi_adasis_fork_side: u8,
+    pub vehicle_navi_adasis_fork_distance: f64,
+    pub gear_drive: bool,
+    /// Oldest receipt of carState, selfdriveState and carControl while all are
+    /// usable and openpilot is engaged or steering.
+    pub engaged_at: Option<f64>,
     #[serde(default)]
     pub car_state_invalid: bool,
     pub gas_pressed: bool,
@@ -150,6 +157,10 @@ impl Default for CarState {
             vehicle_navi_mainline: false,
             vehicle_navi_turn_source: 0,
             vehicle_navi_isolated_right_fork: false,
+            vehicle_navi_adasis_fork_side: 0,
+            vehicle_navi_adasis_fork_distance: 0.,
+            gear_drive: false,
+            engaged_at: None,
             car_state_invalid: false,
             gas_pressed: false,
             brake_pressed: false,
@@ -431,6 +442,9 @@ pub struct TickInput {
     /// The desire helper waiting in preLaneChange: 1 left, 2 right, 0 not (gap.rs).
     #[serde(default)]
     pub lane_change_wait: u8,
+    /// When the last valid carControl with longActive was received.
+    #[serde(default)]
+    pub long_active_at: Option<f64>,
     #[serde(default)]
     pub v2_motorway: Option<bool>,
 }

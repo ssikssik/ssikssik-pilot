@@ -33,6 +33,7 @@ pub struct Inputs {
     pub network_connected: bool,
     /// preLaneChange side from modelV2.meta: 1 left, 2 right, 0 not waiting.
     pub lane_change_wait: u8,
+    pub long_active_at: Option<f64>,
     pub speed_calib: crate::speed_calib::SpeedCalibInput,
 }
 
@@ -110,6 +111,12 @@ pub fn car(reader: car_state::Reader<'_>) -> Result<CarState, Error> {
         vehicle_navi_mainline: reader.get_vehicle_navi_mainline(),
         vehicle_navi_turn_source: reader.get_vehicle_navi_turn_source(),
         vehicle_navi_isolated_right_fork: reader.get_vehicle_navi_isolated_right_fork(),
+        vehicle_navi_adasis_fork_side: reader.get_vehicle_navi_adasis_fork_side(),
+        vehicle_navi_adasis_fork_distance: f64::from(
+            reader.get_vehicle_navi_adasis_fork_distance(),
+        ),
+        gear_drive: reader.get_gear_shifter().ok() == Some(car_state::GearShifter::Drive),
+        engaged_at: None,
         car_state_invalid: false,
         gas_pressed: reader.get_gas_pressed(),
         brake_pressed: reader.get_brake_pressed(),
@@ -145,7 +152,7 @@ pub fn fallback(state: &State) -> Result<Option<nav_instruction::Reader<'_>>, Er
 pub fn read(state: &State, gps_service: &str) -> Result<Inputs, Error> {
     let car_topic = state.topic("carState")?;
     let car_reader = topic!(state, "carState", CarState);
-    let car = if car_topic.alive {
+    let mut car = if car_topic.alive {
         let mut sample = car(car_reader)?;
         sample.can_valid &= car_topic.valid;
         sample.car_state_invalid = !car_topic.valid;
@@ -171,6 +178,24 @@ pub fn read(state: &State, gps_service: &str) -> Result<Inputs, Error> {
     } else {
         0
     };
+    let control_topic = state.topic("carControl")?;
+    let long_active_at = (control_topic.alive
+        && control_topic.valid
+        && topic!(state, "carControl", CarControl).get_long_active())
+    .then_some(control_topic.receive_time);
+    if let Some(car) = &mut car {
+        let engaged = [car_topic, selfdrive_topic, control_topic]
+            .iter()
+            .all(|topic| topic.alive && topic.valid)
+            && (selfdrive.get_enabled()
+                || topic!(state, "carControl", CarControl).get_lat_active());
+        car.engaged_at = engaged.then_some(
+            car_topic
+                .receive_time
+                .min(selfdrive_topic.receive_time)
+                .min(control_topic.receive_time),
+        );
+    }
     let xyz = model.get_position()?;
     let model_path = ModelPath {
         x: xyz.get_x()?.iter().map(f64::from).collect(),
@@ -290,6 +315,7 @@ pub fn read(state: &State, gps_service: &str) -> Result<Inputs, Error> {
         network_connected: device.get_network_type()?
             != openpilot_cereal::log_capnp::device_state::NetworkType::None,
         lane_change_wait,
+        long_active_at,
         speed_calib,
     })
 }

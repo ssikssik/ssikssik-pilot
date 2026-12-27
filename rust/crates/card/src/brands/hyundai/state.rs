@@ -74,6 +74,13 @@ pub struct State {
     pub cruise_buttons: VecDeque<u8>,
     pub main_buttons: VecDeque<u8>,
     pub paddle: u8,
+    /// `ModeLimiterSync`: the MODE switch's stock limiter also turns cruise main off (classic CAN).
+    pub limiter: Option<super::legacy_buttons::Limiter>,
+    /// Guided fork on cars that never send an explicit turn. None unless
+    /// `VehicleNaviRouteDrive` is on and the car uses the 8-byte messages.
+    pub fork: Option<super::navigation::fork::ForkReceiver>,
+    /// Stock `0x400` side-view frames for the reverse view request.
+    pub bvm_stock: super::bvm::Stock,
     /// Frames a released paddle still counts as held (carrot `paddle_hold_frames`).
     pub paddle_hold: u8,
     /// carrot PR580 restart hand-over (`_update_stock_adopt`).
@@ -106,6 +113,7 @@ pub struct State {
     pub time_zone: Option<&'static str>,
     pub zone: Option<super::local_time::Zone>,
     controls_ready_cache: Option<(bool, u64)>,
+    fork_checked: bool,
 }
 
 impl State {
@@ -151,6 +159,10 @@ impl State {
             tpms: contains(fingerprints, config.bus.ecan, 0x3a0),
             local_time: contains(fingerprints, config.bus.ecan, 1264),
         };
+        let limiter = (config.longitudinal
+            && !capabilities.alt_cruise_button
+            && setting_int(&settings, "ModeLimiterSync")? == 1)
+            .then(super::legacy_buttons::Limiter::default);
         let limits = TorqueLimits::new(&config.candidate, config.flags);
         let mut out = Builder::new_default();
         out.init_root::<car_state::Builder>();
@@ -214,6 +226,9 @@ impl State {
             cruise_buttons: VecDeque::from([0; 8]),
             main_buttons: VecDeque::from([0; 8]),
             paddle: 0,
+            limiter,
+            fork: None,
+            bvm_stock: Default::default(),
             paddle_hold: 0,
             stock_adopt,
             buttons_counter: 0.,
@@ -240,7 +255,46 @@ impl State {
             time_zone: None,
             zone: None,
             controls_ready_cache: None,
+            fork_checked: false,
         })
+    }
+
+    pub(super) fn update_fork(
+        &mut self,
+        packets: &[Packet],
+        mut ret: car_state::Builder<'_>,
+    ) -> Result<(), Error> {
+        let navigation = &self.navigation;
+        if self.config.flags & f::CANFD == 0 || navigation.wrapped || navigation.ev4 {
+            return Ok(());
+        }
+        if navigation.params_counter == 0 || !self.fork_checked {
+            self.fork_checked = true;
+            if !self.settings.get_bool("VehicleNaviRouteDrive")? {
+                self.fork = None;
+            } else if self.fork.is_none() {
+                self.fork = Some(Default::default());
+            }
+        }
+        let Some(fork) = &mut self.fork else {
+            return Ok(());
+        };
+        let guided = fork.update(
+            packets,
+            &super::navigation::fork::Context {
+                bus: self.config.bus.ecan,
+                now: self.inputs.pt.last_update,
+                distance: navigation.total_distance,
+                route: navigation.non_ev4.turn.implicit_route(),
+                curve_path: navigation.curve.path_index,
+            },
+            ret.reborrow_as_reader(),
+        )?;
+        if let Some((side, distance)) = guided {
+            ret.set_vehicle_navi_adasis_fork_side(side);
+            ret.set_vehicle_navi_adasis_fork_distance(super::state_fields::float32(distance)?);
+        }
+        Ok(())
     }
 
     pub fn commit(&mut self, reader: car_state::Reader<'_>) -> Result<(), Error> {
@@ -268,6 +322,7 @@ impl State {
             parser.update(packets)?;
         }
         if self.config.flags & f::CANFD != 0 {
+            self.bvm_stock.observe(packets, self.config.bus.ecan);
             let controls_ready = match self.controls_ready_cache {
                 Some((cached, checked_ns)) if now.saturating_sub(checked_ns) < 100_000_000 => {
                     cached
@@ -305,6 +360,7 @@ impl State {
         let [valid, timeout] = self.inputs.validity();
         ret.set_can_valid(valid);
         ret.set_can_timeout(timeout);
+        self.update_fork(packets, ret.reborrow())?;
         if let Some(profile) = &mut self.stock_can {
             profile.publish(now, ret.reborrow());
         }
