@@ -60,7 +60,14 @@ class TestManager:
     assert managed_processes["dmonitoringmodeld"].should_run(False, params, CP)
     assert managed_processes["dmonitoringd"].should_run(False, params, CP)
 
-  def test_ignition_reset_stops_dm_writer_before_clearing_session_params(self, monkeypatch):
+  @pytest.mark.parametrize("dongle_id, auto_disabled", [
+    ("c12f3d0cc306ec8d", True),
+    ("e0c2c7a8e704c70d", True),
+    ("c12f3d0cc306ec8e", False),
+    ("UnregisteredDevice", False),
+    (None, False),
+  ])
+  def test_ignition_reset_applies_dongle_session_policy(self, monkeypatch, dongle_id, auto_disabled):
     events = []
 
     class FakeDmProcess:
@@ -71,13 +78,23 @@ class TestManager:
       def clear_all(self, flag):
         events.append(("clear", flag))
 
+      def get(self, key):
+        assert key == "DongleId"
+        return dongle_id
+
+      def put_bool(self, key, value):
+        events.append(("put", key, value))
+
     monkeypatch.setitem(manager.managed_processes, "dmonitoringd", FakeDmProcess())
     manager.clear_ignition_on_params(FakeParams())
 
-    assert events == [
+    expected = [
       ("stop", True),
       ("clear", manager.ParamKeyFlag.CLEAR_ON_IGNITION_ON),
     ]
+    if auto_disabled:
+      expected.append(("put", "DriverMonitoringSessionDisabled", True))
+    assert events == expected
 
 
   def test_radard_is_always_ssikssik_radar(self):

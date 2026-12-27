@@ -2,6 +2,17 @@
 import os
 
 
+AUTO_DISABLE_DM_DONGLE_IDS = frozenset({
+  "c12f3d0cc306ec8d",
+  "e0c2c7a8e704c70d",
+})
+
+
+def configure_dongle_monitoring_session(params):
+  if params.get("DongleId") in AUTO_DISABLE_DM_DONGLE_IDS:
+    params.put_bool("DriverMonitoringSessionDisabled", True)
+
+
 def experimental_mode(params):
   return params.get_int("DriverMonitoringMode") == 1
 
