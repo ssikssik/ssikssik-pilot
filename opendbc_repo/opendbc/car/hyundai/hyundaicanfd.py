@@ -4,6 +4,7 @@ import math
 import time
 import numpy as np
 from opendbc.car.hyundai import ccnc_lane_marking
+from opendbc.car.hyundai.canfd_signals import fresh_values
 from opendbc.car.hyundai.scalar import clip_float, interp_float
 from opendbc.car import CanBusBase, DT_CTRL, structs
 from opendbc.car.carlog import carlog
@@ -1559,7 +1560,299 @@ class CameraSync:
     return button
 
 
-def create_alt2_adas_button_request(packer, CAN, frame, CC, CS, stopping, *, keep_stock_scc_main=False):
+ALT2_HUD_RECOVERY_DWELL_FRAMES = 500
+ALT2_HUD_RECOVERY_DRIVER_HOLD_FRAMES = 500
+ALT2_HUD_RECOVERY_COOLDOWN_FRAMES = 6000
+ALT2_HUD_RECOVERY_MAX_ATTEMPTS = 3
+ALT2_HUD_RECOVERY_HEALTHY_RESET_FRAMES = 100
+ALT2_HUD_RECOVERY_OUTSIDE_RESET_FRAMES = 3000
+ALT2_HUD_RECOVERY_MIN_SPEED = 10.0
+ALT2_HUD_RECOVERY_MAX_STEER_DEG = 30.0
+ALT2_HUD_RECOVERY_MAX_STEP_NS = 100_000_000
+ALT2_HUD_RECOVERY_CAN_STALL_FRAMES = 15
+ALT2_HUD_RECOVERY_CAN_STALL_NS = 150_000_000
+
+
+class Alt2HudRecovery:
+  """Bounded EV4 camera-side MAIN toggle when stock HUD/HDA_MODE2 stays 0 on a highway."""
+
+  def __init__(self):
+    self.reset()
+
+  def reset(self):
+    self.last_frame = None
+    self.last_now_ns = None
+    self.last_can_now_ns = None
+    self.last_can_progress_frame = None
+    self.last_can_progress_ns = None
+    self.last_driver_frame = None
+    self.last_attempt_frame = None
+    self.stuck_frames = 0
+    self.healthy_frames = 0
+    self.outside_frames = 0
+    self.attempts = 0
+    self.pulse_window = None
+    self.reengage_pulse = None
+    self.suppress_scc_window = None
+    self.pending_reengage = False
+
+  @staticmethod
+  def _camera_healthy(CS, camera_hud_fresh):
+    scc = getattr(CS, "scc_control", None)
+    adrv1ea = getattr(CS, "adrv_0x1ea", None)
+    ccnc162 = getattr(CS, "ccnc_0x162", None)
+    return (
+      bool(camera_hud_fresh)
+      and scc is not None and scc.get("SysFailState") == 0 and scc.get("InfoDisplay") != 4
+      and adrv1ea is not None and adrv1ea.get("HDA_MODE2") in (0, 1, 2, 3, 4)
+      and ccnc162 is not None and all(ccnc162.get(k) == 0 for k in ("FAULT_HDA", "FAULT_LCA", "FAULT_SCC", "FAULT_DAS"))
+    )
+
+  @staticmethod
+  def _reengage_safe(CC, CS, stopping, desire, *, ev4, model_present, lane_change_active, camera_hud_fresh):
+    out = CS.out
+    steer = getattr(out, "steeringAngleDeg", float("nan"))
+    gas_override = bool(getattr(getattr(CC, "cruiseControl", None), "override", False))
+    paddle = getattr(CS, "paddle_button_prev", 0) > 0 or getattr(CS, "paddle_hold_frames", 0) > 0
+    return (
+      ev4
+      and bool(getattr(out, "canValid", False))
+      and not bool(getattr(out, "canTimeout", False))
+      and str(getattr(out, "gearShifter", "")) == "drive"
+      and not bool(getattr(out, "brakePressed", False))
+      and not longitudinal_interlock_active(CS)
+      and not bool(getattr(out, "gasPressed", False))
+      and not gas_override
+      and not bool(getattr(out, "regenBraking", False))
+      and not paddle
+      and not stopping
+      and math.isfinite(out.vEgo) and out.vEgo > 3.0
+      and math.isfinite(steer) and abs(steer) < ALT2_HUD_RECOVERY_MAX_STEER_DEG
+      and model_present
+      and not lane_change_active
+      and not bool(getattr(out, "leftBlinker", False))
+      and not bool(getattr(out, "rightBlinker", False))
+      and desire == 0
+      and Alt2HudRecovery._camera_healthy(CS, camera_hud_fresh)
+    )
+
+  @staticmethod
+  def _base_eligible(CC, CS, stopping, desire, *, ev4, model_present, lane_change_active, camera_hud_fresh):
+    out = CS.out
+    lfahda = getattr(CS, "lfahda_cluster", None)
+    adrv1ea = getattr(CS, "adrv_0x1ea", None)
+    return (
+      Alt2HudRecovery._reengage_safe(CC, CS, stopping, desire, ev4=ev4, model_present=model_present,
+                                     lane_change_active=lane_change_active, camera_hud_fresh=camera_hud_fresh)
+      and bool(CC.enabled)
+      and bool(getattr(getattr(out, "cruiseState", None), "available", False))
+      and bool(getattr(out, "naviMotorway", False))
+      and out.vEgo >= ALT2_HUD_RECOVERY_MIN_SPEED
+      and lfahda is not None and lfahda.get("HDA_OptUsmSta") == 2
+      and adrv1ea is not None and adrv1ea.get("HDA_MODE2") == 0
+    )
+
+  def update(self, frame, CC, CS, stopping, driver_pressed, lfa_active, *,
+             desire=0, ev4=False, model_present=False, lane_change_active=False,
+             hud_1ea_fresh=False, camera_hud_fresh=False,
+             want_main=None, now_ns=None, can_now_ns=None):
+    if want_main is None:
+      want_main = bool(CC.enabled)
+    mono_stalled = (self.last_now_ns is not None and now_ns is not None
+                    and (now_ns < self.last_now_ns or now_ns - self.last_now_ns > ALT2_HUD_RECOVERY_MAX_STEP_NS))
+    if now_ns is not None:
+      self.last_now_ns = now_ns
+
+    if self.last_frame is not None and frame < self.last_frame:
+      # Non-monotonic / wrapped frame: clear continuity timers without
+      # lifting the attempt cap, cooldown, driver holdoff, or pending_reengage.
+      self.stuck_frames = 0
+      self.healthy_frames = 0
+      self.outside_frames = 0
+      self.pulse_window = None
+      self.reengage_pulse = None
+      self.suppress_scc_window = None
+      if self.last_driver_frame is not None:
+        self.last_driver_frame = frame
+      if self.last_attempt_frame is not None:
+        self.last_attempt_frame = frame
+      dt = 0
+    elif self.last_frame is not None and ((frame - self.last_frame) > 10 or mono_stalled):
+      # A forward gap >100 ms or real loop stall breaks continuous dwell/reset observation.
+      self.stuck_frames = 0
+      self.healthy_frames = 0
+      self.outside_frames = 0
+      self.pulse_window = None
+      self.reengage_pulse = None
+      dt = 0
+    else:
+      dt = (frame - self.last_frame) if self.last_frame is not None else 2
+    self.last_frame = frame
+
+    if can_now_ns is None:
+      batch_live = True
+    elif can_now_ns <= 0:
+      batch_live = False
+    elif self.last_can_now_ns is not None and can_now_ns < self.last_can_now_ns:
+      self.last_can_now_ns = can_now_ns
+      self.last_can_progress_frame = frame
+      self.last_can_progress_ns = now_ns
+      self.stuck_frames = 0
+      self.healthy_frames = 0
+      self.outside_frames = 0
+      self.pulse_window = None
+      self.reengage_pulse = None
+      batch_live = False
+    elif self.last_can_now_ns == can_now_ns:
+      frame_ok = (self.last_can_progress_frame is not None
+                  and frame >= self.last_can_progress_frame
+                  and frame - self.last_can_progress_frame <= ALT2_HUD_RECOVERY_CAN_STALL_FRAMES)
+      ns_ok = (True if (self.last_can_progress_ns is None or now_ns is None)
+               else (now_ns >= self.last_can_progress_ns
+                     and now_ns - self.last_can_progress_ns <= ALT2_HUD_RECOVERY_CAN_STALL_NS))
+      batch_live = frame_ok and ns_ok
+    else:
+      self.last_can_now_ns = can_now_ns
+      self.last_can_progress_frame = frame
+      self.last_can_progress_ns = now_ns
+      batch_live = True
+
+    hud_1ea_fresh = bool(hud_1ea_fresh) and batch_live
+    camera_hud_fresh = bool(camera_hud_fresh) and batch_live
+
+    window = frame // 200
+    sub = frame % 200
+    in_window = 20 < sub <= 26
+    at_window_start = 20 < sub <= 22
+
+    if self.suppress_scc_window is not None and self.suppress_scc_window != window:
+      self.suppress_scc_window = None
+    # Only clear pending_reengage on fresh, fault-free CAN confirmation that
+    # camera MAIN (and active ACCMode 1/2 when engaged) has finished restoring.
+    if (self.pending_reengage and self.suppress_scc_window != window
+        and self._camera_healthy(CS, camera_hud_fresh)
+        and bool(CS.MainMode_ACC) and (not bool(CC.enabled) or CS.ACCMode in (1, 2))):
+      self.pending_reengage = False
+
+    adrv1ea = getattr(CS, "adrv_0x1ea", None)
+    hud_healthy = hud_1ea_fresh and adrv1ea is not None and adrv1ea.get("HDA_MODE2") in (1, 2, 3, 4)
+    if hud_healthy:
+      self.healthy_frames += dt
+      if self.healthy_frames >= ALT2_HUD_RECOVERY_HEALTHY_RESET_FRAMES:
+        self.attempts = 0
+    else:
+      self.healthy_frames = 0
+
+    motorway = bool(getattr(CS.out, "naviMotorway", False))
+    if not motorway or not CC.enabled:
+      self.outside_frames += dt
+      if self.outside_frames >= ALT2_HUD_RECOVERY_OUTSIDE_RESET_FRAMES:
+        self.attempts = 0
+    else:
+      self.outside_frames = 0
+
+    if driver_pressed:
+      self.last_driver_frame = frame
+      self.stuck_frames = 0
+      self.pulse_window = None
+      self.reengage_pulse = None
+      return 0, (self.suppress_scc_window == window or self.pending_reengage)
+
+    driver_ready = self.last_driver_frame is None or (frame - self.last_driver_frame) >= ALT2_HUD_RECOVERY_DRIVER_HOLD_FRAMES
+    eligible = (
+      self._base_eligible(CC, CS, stopping, desire, ev4=ev4, model_present=model_present,
+                          lane_change_active=lane_change_active, camera_hud_fresh=camera_hud_fresh)
+      and bool(CS.MainMode_ACC) and CS.ACCMode == 1
+    )
+
+    if self.pulse_window is not None:
+      if self.pulse_window == window and in_window and eligible and driver_ready and not lfa_active:
+        return 8, True
+      self.pulse_window = None
+
+    if self.pending_reengage:
+      self.stuck_frames = 0
+      if not bool(CS.MainMode_ACC):
+        desired = 8 if want_main else 0
+      elif bool(CC.enabled) and CS.ACCMode in (0, 4):
+        desired = 2
+      else:
+        desired = 0
+      allowed = (
+        desired != 0
+        and not lfa_active
+        and driver_ready
+        and self._reengage_safe(CC, CS, stopping, desire, ev4=ev4, model_present=model_present,
+                                lane_change_active=lane_change_active, camera_hud_fresh=camera_hud_fresh)
+      )
+      if self.reengage_pulse is not None:
+        active_window, active_btn = self.reengage_pulse
+        if active_window == window and in_window and allowed and desired == active_btn:
+          return active_btn, True
+        self.reengage_pulse = None
+      elif self.suppress_scc_window != window and at_window_start and allowed:
+        self.reengage_pulse = (window, desired)
+        self.suppress_scc_window = window
+        return desired, True
+      return 0, True
+
+    suppress_scc = self.suppress_scc_window == window
+
+    if not eligible:
+      self.stuck_frames = 0
+      return 0, suppress_scc
+
+    self.stuck_frames += dt
+    cooldown_ready = self.last_attempt_frame is None or (frame - self.last_attempt_frame) >= ALT2_HUD_RECOVERY_COOLDOWN_FRAMES
+
+    if (not lfa_active and driver_ready and at_window_start and self.stuck_frames >= ALT2_HUD_RECOVERY_DWELL_FRAMES
+        and cooldown_ready and self.attempts < ALT2_HUD_RECOVERY_MAX_ATTEMPTS):
+      self.pulse_window = window
+      self.suppress_scc_window = window
+      self.pending_reengage = True
+      self.last_attempt_frame = frame
+      self.attempts += 1
+      self.stuck_frames = 0
+      return 8, True
+
+    return 0, suppress_scc
+
+
+def _ev4_parser_ready(parser):
+  return (parser is not None
+          and hasattr(parser, "bus_timeout")
+          and hasattr(parser, "dat")
+          and hasattr(parser, "ts_nanos")
+          and hasattr(parser, "vl")
+          and hasattr(parser, "_last_update_nanos"))
+
+
+def _ev4_hud_recovery_fresh(CS):
+  cp_cam = getattr(CS, "cp_cam", None)
+  cp_pt = getattr(CS, "cp", None)
+  cam_ready = _ev4_parser_ready(cp_cam)
+  pt_ready = _ev4_parser_ready(cp_pt)
+  cam_now = cp_cam._last_update_nanos if cam_ready else 0
+  pt_now = cp_pt._last_update_nanos if pt_ready else 0
+  can_now = max(cam_now, pt_now)
+  if can_now <= 0:
+    return False, False, 0
+  hud_1ea_fresh = cam_ready and fresh_values(cp_cam, "ADRV_0x1ea", 0x1EA, 32, can_now, 250_000_000) is not None
+  camera_hud_fresh = (
+    hud_1ea_fresh
+    and pt_ready
+    and fresh_values(cp_cam, "SCC_CONTROL", 0x1A0, 32, can_now, 150_000_000) is not None
+    and fresh_values(cp_cam, "LFAHDA_CLUSTER", 0x1E0, 16, can_now, 250_000_000) is not None
+    and fresh_values(cp_cam, "CCNC_0x162", 0x162, 32, can_now, 250_000_000) is not None
+    and fresh_values(cp_pt, "CRUISE_BUTTONS_ALT2", 0x10B, 16, can_now, 150_000_000) is not None
+  )
+  return hud_1ea_fresh, camera_hud_fresh, can_now
+
+
+def create_alt2_adas_button_request(packer, CAN, frame, CC, CS, stopping, *, keep_stock_scc_main=False,
+                                    recovery=None, desire=0, ev4=False, model_present=False,
+                                    lane_change_active=False, hud_1ea_fresh=False, camera_hud_fresh=False,
+                                    now_ns=None, can_now_ns=None):
   # This is a button request for Panda, not a replacement vehicle frame.
   # Panda overlays it on fresh 0x10B input, retaining all unknown fields,
   # the received counter, and the vehicle's original transmission cadence.
@@ -1572,16 +1865,28 @@ def create_alt2_adas_button_request(packer, CAN, frame, CC, CS, stopping, *, kee
     if lfa_off and 0 < frame % 200 < 12:
       lfa_button = 1
 
-    if (CC.enabled or keep_stock_scc_main) and not longitudinal_interlock_active(CS) and not lfa_button:
-      # Leave a release interval after the LFA pulse before requesting SCC.
-      scc_pulse = 20 < frame % 200 <= 26 and CS.out.vEgo > 3.
+  want_main = bool(CC.enabled or keep_stock_scc_main)
+  recovery_btn, suppress_scc_window = (
+    recovery.update(frame, CC, CS, stopping, driver_pressed, bool(lfa_button),
+                    desire=desire, ev4=ev4, model_present=model_present,
+                    lane_change_active=lane_change_active,
+                    hud_1ea_fresh=hud_1ea_fresh, camera_hud_fresh=camera_hud_fresh,
+                    want_main=want_main, now_ns=now_ns, can_now_ns=can_now_ns)
+    if recovery is not None else (0, False)
+  )
+
+  if not driver_pressed and want_main and not longitudinal_interlock_active(CS) and not lfa_button:
+    # Leave a release interval after the LFA pulse before requesting SCC.
+    scc_pulse = 20 < frame % 200 <= 26 and CS.out.vEgo > 3.
+    if recovery_btn:
+      cruise_button = recovery_btn
+    elif not suppress_scc_window:
       if not CS.MainMode_ACC:
         cruise_button = 8 if scc_pulse else 0
       elif CC.enabled and CS.ACCMode in (0, 4):
         cruise_button = 2 if scc_pulse else 0
-      elif CC.enabled and CS.scc_control is not None and CS.scc_control["InfoDisplay"] == 4 and not stopping:
+      elif CC.enabled and CS.scc_control is not None and CS.scc_control.get("InfoDisplay") == 4 and not stopping:
         cruise_button = 2 if 10 < frame % 30 <= 16 else 0
-      # Do not toggle MAIN merely because HDA is off: SCC is already active.
 
   address, data, bus = packer.make_can_msg("CRUISE_BUTTONS_ALT2", CAN.CAM,
                                           {"LFA_BTN": lfa_button, "CRUISE_BUTTONS": cruise_button})
@@ -1593,7 +1898,8 @@ def create_alt2_adas_button_request(packer, CAN, frame, CC, CS, stopping, *, kee
 
 def create_ccnc_messages(CP, packer, CAN, frame, CC, CS, hud_control,
                          disp_angle, left_lane_warning, right_lane_warning,
-                         enable_corner_radar, stopping, canfd_debug, paddle_mode, hud_lateral=None, now_nanos=None):
+                         enable_corner_radar, stopping, canfd_debug, paddle_mode, hud_lateral=None, now_nanos=None,
+                         alt2_hud_recovery=None):
   ret = []
   interlock_active = longitudinal_interlock_active(CS)
   display_lead = _display_lead(getattr(CS, "radarState", None))
@@ -1633,8 +1939,20 @@ def create_ccnc_messages(CP, packer, CAN, frame, CC, CS, hud_control,
       #  ret.append(packer.make_can_msg("ADRV_0x160", CAN.ECAN, values))
 
       if getattr(CS, "cruise_buttons_alt2", None) is not None:
+        ev4 = getattr(CP, "carFingerprint", None) == CAR.KIA_EV4
+        lane_change_active = (md is not None
+                              and str(getattr(getattr(md, "meta", None), "laneChangeState", "off")) != "off")
+        hud_1ea_fresh, camera_hud_fresh, can_now_ns = _ev4_hud_recovery_fresh(CS) if ev4 else (False, False, 0)
         ret.append(create_alt2_adas_button_request(packer, CAN, frame, CC, CS, stopping,
-                                                  keep_stock_scc_main=keep_stock_scc_main))
+                                                  keep_stock_scc_main=keep_stock_scc_main,
+                                                  recovery=alt2_hud_recovery,
+                                                  desire=desire, ev4=ev4,
+                                                  model_present=md is not None,
+                                                  lane_change_active=lane_change_active,
+                                                  hud_1ea_fresh=hud_1ea_fresh,
+                                                  camera_hud_fresh=camera_hud_fresh,
+                                                  now_ns=now_nanos if (now_nanos is not None and now_nanos > 0) else None,
+                                                  can_now_ns=can_now_ns if ev4 else None))
       elif CS.cruise_buttons_msg is not None:
         values = copy.copy(CS.cruise_buttons_msg)
         # Keep the physical long press on ECAN for CarState, but don't forward it to CAM.

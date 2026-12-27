@@ -173,3 +173,92 @@ def test_timer_wraparound(hooks):
   assert hooks.tx(command(0x80), 0xFFFFFF00) == 3
   assert hooks.fwd(stock(), 0x100)[1][10] == 0xF0
   assert hooks.fwd(stock(), 0xFFFFFF00 + 120000 & 0xFFFFFFFF)[1] == stock()
+
+
+@pytest.mark.parametrize("param", (189, 189 | 8192 | 16384))
+@pytest.mark.parametrize("phase", (0, 2))
+@pytest.mark.parametrize("early_acc_drop", (False, True))
+def test_hud_recovery_lfa_off_then_main_off_and_reengage_sequence_passes_panda(native, param, phase, early_acc_drop):
+  from types import SimpleNamespace
+  from opendbc.can import CANPacker
+  from opendbc.car.hyundai import hyundaicanfd
+
+  hooks = Hooks(native, param)
+  packer = CANPacker("hyundai_canfd_generated")
+  can = SimpleNamespace(CAM=2)
+  rec = hyundaicanfd.Alt2HudRecovery()
+  cs = SimpleNamespace(
+    cruise_buttons_alt2={"LFA_BTN": 0, "CRUISE_BUTTONS": 0},
+    lfahda_cluster={"HDA_OptUsmSta": 2, "HDA_LFA_SymSta": 0, "HDA_CntrlModSta": 0},
+    adrv_0x1ea={"HDA_MODE2": 0},
+    ccnc_0x162={"FAULT_LSS": 1, "FAULT_HDA": 0, "FAULT_LCA": 0, "FAULT_SCC": 0, "FAULT_DAS": 0},
+    scc_control={"SysFailState": 0, "InfoDisplay": 0},
+    MainMode_ACC=True, ACCMode=1, paddle_button_prev=0, paddle_hold_frames=0,
+    out=SimpleNamespace(
+      cruiseState=SimpleNamespace(available=True),
+      canValid=True, canTimeout=False, gearShifter="drive",
+      brakePressed=False, brakeHoldActive=False, parkingBrake=False,
+      gasPressed=False, regenBraking=False, naviMotorway=True,
+      vEgo=25., steeringAngleDeg=1., leftBlinker=False, rightBlinker=False,
+    ),
+  )
+  cc = SimpleNamespace(enabled=True, cruiseControl=SimpleNamespace(override=False))
+  overlaid_main_frames = []
+  overlaid_set_frames = []
+  overlaid_lfa_frames = []
+  counter = 0
+  # Simulate 50 Hz host + 25 Hz vehicle 0x10B across dwell, MAIN OFF (622..626), and MAIN ON (822..826).
+  for frame in range(0, 1060, 2):
+    now_us = frame * 10000
+    addr, data, bus = hyundaicanfd.create_alt2_adas_button_request(
+      packer, can, frame, cc, cs, False, recovery=rec,
+      ev4=True, model_present=True, hud_1ea_fresh=True, camera_hud_fresh=True,
+      now_ns=now_us * 1000, can_now_ns=now_us * 1000 + 36_000_000_000_000,
+    )
+    assert hooks.tx(data, now_us, bus=bus, address=addr) == 3
+    if early_acc_drop and frame == 622:
+      # ACCMode drops one tick before MainMode_ACC; host must NOT emit back-to-back SET (2).
+      cs.ACCMode = 0
+    if frame % 4 == phase:  # 25 Hz vehicle 0x10B
+      raw = stock(counter=counter)
+      counter = (counter + 2) & 0xFF
+      dest, out = hooks.fwd(raw, now_us + 5000)
+      assert dest == 2
+      assert out == checksum(out)
+      btn = out[10] & 0x8F
+      if btn == 8:
+        overlaid_main_frames.append(frame)
+        # Camera acknowledges MAIN OFF on the first overlaid MAIN pulse, then ON on the second.
+        if cs.MainMode_ACC and frame >= 620:
+          cs.MainMode_ACC, cs.ACCMode = False, 0
+        elif not cs.MainMode_ACC and frame >= 820:
+          # Simulate MainMode_ACC rising before ACCMode (must NOT trigger back-to-back SET 2).
+          cs.MainMode_ACC, cs.ACCMode = True, (0 if early_acc_drop else 1)
+          cs.lfahda_cluster["HDA_LFA_SymSta"] = 2
+          cs.lfahda_cluster["HDA_CntrlModSta"] = 2
+          cs.adrv_0x1ea["HDA_MODE2"] = 2
+      elif btn == 2:
+        overlaid_set_frames.append(frame)
+        cs.ACCMode = 1
+      elif btn == 0x80:
+        overlaid_lfa_frames.append(frame)
+      else:
+        assert btn == 0
+  assert len(overlaid_lfa_frames) >= 4
+  if early_acc_drop and phase == 0:
+    # Vehicle 0x10B at 624 saw neutral 0 (no 8->2 lockout), leaving MainMode_ACC=True, ACCMode=0.
+    # Panda stayed unblocked and cleanly overlaid SET (2) in the next window at 824.
+    assert overlaid_main_frames == []
+    assert overlaid_set_frames == [824]
+  else:
+    # Both 25 Hz phases overlap the 60 ms host window (622..626 and 822..826) cleanly.
+    assert len(overlaid_main_frames) == 2
+    assert 622 <= overlaid_main_frames[0] <= 626
+    assert 822 <= overlaid_main_frames[1] <= 826
+    if early_acc_drop:
+      # MainMode_ACC rose at 822 while ACCMode stayed 0: host suppressed SET in window 4,
+      # and cleanly overlaid SET (2) in window 5 without Panda 8->2 lockout.
+      assert len(overlaid_set_frames) == 1
+      assert 1022 <= overlaid_set_frames[0] <= 1026
+    else:
+      assert overlaid_set_frames == []

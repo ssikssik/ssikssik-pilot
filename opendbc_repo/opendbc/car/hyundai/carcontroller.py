@@ -397,6 +397,7 @@ class CarController(CarControllerBase):
     self.accel_last = 0
     self.accel_value_last = 0.0
     self.ev4_pedals = hyundaicanfd.Ev4Pedals() if self.CP.carFingerprint == CAR.KIA_EV4 and self.CP.flags & _HF.CAMERA_SCC else None
+    self.alt2_hud_recovery = hyundaicanfd.Alt2HudRecovery() if self.CP.carFingerprint == CAR.KIA_EV4 and self.CP.flags & _HF.CAMERA_SCC else None
     self.display_lead_lateral = hyundaicanfd.DisplayLeadLateralFilter()
     self.canfd_stopping = (CanfdStopping()
                            if CP.flags & _HF.CANFD and CP.openpilotLongitudinalControl else None)
@@ -1490,6 +1491,7 @@ class CarController(CarControllerBase):
             self.CP, self.packer, self.CAN, self.frame, CC, CS, hud_control, apply_angle,
             left_lane_warning, right_lane_warning, self.enable_corner_radar, stopping,
             self.canfd_debug, self.paddle_mode, hud_lateral=hud_lateral, now_nanos=now_nanos,
+            alt2_hud_recovery=self.alt2_hud_recovery,
           ))
           if hda2:
             can_sends.extend(hyundaicanfd.create_adrv_messages(self.CP, self.packer, self.CAN, self.frame))

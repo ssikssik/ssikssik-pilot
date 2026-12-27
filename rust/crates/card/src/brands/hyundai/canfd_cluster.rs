@@ -35,6 +35,7 @@ pub fn hazard_request(mode: i32, frame: u32) -> bool {
 #[derive(Default)]
 pub struct ClusterState {
     pub sync: CameraSync,
+    pub alt2_hud_recovery: super::cluster_buttons::Alt2HudRecovery,
     pub display: super::ccnc_display::CcncDisplay,
     pub tunnel_refusal: cluster_hud::TunnelRefusal,
     pub side_radar: super::side_radar::SideRadar,
@@ -59,6 +60,16 @@ pub struct ClusterInput<'a> {
     pub hud_lateral: Option<f64>,
     pub lane_warnings: [bool; 2],
     pub scc_main_ready: bool,
+    pub can_timeout: bool,
+    pub motorway: bool,
+    pub gas_pressed: bool,
+    pub regen_braking: bool,
+    pub paddle_hold: bool,
+    pub model_present: bool,
+    pub hud_1ea_fresh: bool,
+    pub camera_hud_fresh: bool,
+    pub now_ns: Option<u64>,
+    pub can_now_ns: Option<u64>,
     /// For the camera set-speed/gap sync (carrot PR580).
     pub set_kph: f64,
     pub v_ego_cluster: f64,
@@ -136,7 +147,7 @@ pub fn messages(
     let mut result = Vec::with_capacity(6);
     if frame.is_multiple_of(2) {
         if source.buttons_alt2.is_some() {
-            result.push(alt2_request(writer, i, source)?);
+            result.push(alt2_request(writer, &mut state.alt2_hud_recovery, i, source)?);
         } else if let Some(original) = source.buttons {
             let mut data = original.clone();
             let driver_pressed = get(original, "LFA_BTN")? != 0.
@@ -530,6 +541,16 @@ mod tests {
             hud_lateral: None,
             lane_warnings: [false; 2],
             scc_main_ready: false,
+            can_timeout: false,
+            motorway: false,
+            gas_pressed: false,
+            regen_braking: false,
+            paddle_hold: false,
+            model_present: false,
+            hud_1ea_fresh: false,
+            camera_hud_fresh: false,
+            now_ns: None,
+            can_now_ns: None,
             set_kph: 0.,
             v_ego_cluster: 10.,
             metric: true,
@@ -639,6 +660,16 @@ mod tests {
             hud_lateral: None,
             lane_warnings: [false; 2],
             scc_main_ready: true,
+            can_timeout: false,
+            motorway: false,
+            gas_pressed: false,
+            regen_braking: false,
+            paddle_hold: false,
+            model_present: false,
+            hud_1ea_fresh: false,
+            camera_hud_fresh: false,
+            now_ns: None,
+            can_now_ns: None,
             set_kph: 80.,
             v_ego_cluster: 22.,
             metric: true,

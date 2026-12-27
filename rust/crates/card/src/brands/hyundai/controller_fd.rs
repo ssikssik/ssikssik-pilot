@@ -225,6 +225,42 @@ pub fn messages(
             .pt
             .last_update
             .max(state.inputs.cam.last_update);
+        let hud_1ea_fresh = state.inputs.message_fresh(
+            super::parser_inputs::Channel::Cam,
+            "ADRV_0x1ea",
+            32,
+            latest,
+            250_000_000,
+        );
+        let camera_hud_fresh = hud_1ea_fresh
+            && state.inputs.message_fresh(
+                super::parser_inputs::Channel::Cam,
+                "SCC_CONTROL",
+                32,
+                latest,
+                150_000_000,
+            )
+            && state.inputs.message_fresh(
+                super::parser_inputs::Channel::Cam,
+                "LFAHDA_CLUSTER",
+                16,
+                latest,
+                250_000_000,
+            )
+            && state.inputs.message_fresh(
+                super::parser_inputs::Channel::Cam,
+                "CCNC_0x162",
+                32,
+                latest,
+                250_000_000,
+            )
+            && state.inputs.message_fresh(
+                super::parser_inputs::Channel::Pt,
+                "CRUISE_BUTTONS_ALT2",
+                16,
+                latest,
+                150_000_000,
+            );
         let ev4_side_display = config.candidate == "KIA_EV4";
         let ev4_rear_display = if ev4_side_display {
             state.rear_objects.display_targets(latest)
@@ -248,6 +284,16 @@ pub fn messages(
             scc_main_ready: cs.get_can_valid()
                 && cs.get_gear_shifter()? == car_state::GearShifter::Drive
                 && !cs.get_brake_pressed(),
+            can_timeout: cs.get_can_timeout(),
+            motorway: cs.get_navi_motorway(),
+            gas_pressed: cs.get_gas_pressed() || cc.get_cruise_control()?.get_override(),
+            regen_braking: cs.get_regen_braking(),
+            paddle_hold: state.paddle_hold > 0,
+            model_present: raw_model.is_some(),
+            hud_1ea_fresh,
+            camera_hud_fresh,
+            now_ns: (now_ns > 0).then_some(now_ns),
+            can_now_ns: Some(latest),
             corner_radar: c.settings.corner,
             debug: c.settings.debug,
             leads: &model.leads,
