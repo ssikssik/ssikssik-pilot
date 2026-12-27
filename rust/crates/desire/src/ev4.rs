@@ -36,6 +36,7 @@ const fn default_true() -> bool {
 pub struct Settings {
     pub keep_right_time: i32,
     pub prefer_second: bool,
+    pub sensor_lane_fallback: bool,
     pub lane_clear_s: f64,
     pub pre_lane: bool,
     #[serde(default = "default_pre_lane_distance")]
@@ -65,6 +66,7 @@ impl Default for Settings {
         Self {
             keep_right_time: 0,
             prefer_second: false,
+            sensor_lane_fallback: false,
             lane_clear_s: 0.8,
             pre_lane: false,
             pre_lane_distance: default_pre_lane_distance(),
@@ -271,14 +273,21 @@ impl Road {
             && self.rear_object_clear & direction != 0)
     }
 
-    fn second_lane_valid(&self, purpose: Move) -> bool {
-        if !self.second_lane_road || !self.known() {
+    fn estimated_lane(&self, sensor: (u8, u8, u8)) -> Option<u8> {
+        let (lane, count, confidence) = sensor;
+        (self.lane == 0 && self.count == 0 && (75..=100).contains(&confidence)
+            && (2..15).contains(&count) && count == self.guidance.mapped
+            && (1..=count).contains(&lane)).then_some(lane)
+    }
+
+    fn second_lane_valid(&self, purpose: Move, (lane, count): (u8, u8)) -> bool {
+        if !self.second_lane_road || lane == 0 || lane > count || count >= 15 {
             return false;
         }
-        match self.count {
+        match count {
             // Also admit lane 2 here to confirm arrival. Keep the post-pass policy unchanged.
             2 => purpose == Move::KeepRight && self.guidance.mapped == 2,
-            3.. => self.guidance.mapped == 0 || self.guidance.mapped == self.count,
+            3.. => self.guidance.mapped == 0 || self.guidance.mapped == count,
             _ => false,
         }
     }
@@ -1186,17 +1195,23 @@ impl Policy {
             self.reset_candidate();
             return Request::default();
         }
+        // Keep estimated lanes local to passing and second-lane preference.
+        let position = r.estimated_lane(self.sensor_lane_position())
+            .filter(|_| cfg.sensor_lane_fallback && i.car.can_valid)
+            .map_or((r.lane, r.count), |lane| (lane, r.guidance.mapped));
+        let (lane, count) = position;
+        let known = lane > 0 && lane <= count && count < 15;
         if self.return_pending || self.pass == 2 {
             if !cfg.return_after_pass
                 || (cfg.prefer_second
                     && cfg.keep_right_time > 0
-                    && r.lane >= 2
-                    && r.second_lane_valid(Move::Overtake))
+                    && lane >= 2
+                    && r.second_lane_valid(Move::Overtake, position))
             {
                 self.cancel();
                 return Request::default();
             }
-            let clear = !(r.known() && r.lane == r.count)
+            let clear = !(known && lane == count)
                 && self.clear_side(i, r, sides[1], 1, Move::Overtake, true);
             if self.pass == 2 {
                 if !clear {
@@ -1224,7 +1239,7 @@ impl Policy {
             && d > 0.
             && d <= window_for(remaining.saturating_add(1), route_prep_limit) + i.car.v_ego * 10.;
         if self.pass == 0 && !self.return_pending && config.need_torque == 0 {
-            let left = cfg.prefer_second && r.lane > 2;
+            let left = cfg.prefer_second && lane > 2;
             let s = usize::from(!left);
             let gap = cfg.keep_right_time > 0
                 && (!cfg.prefer_second
@@ -1234,7 +1249,7 @@ impl Policy {
                         && matches!(lines[s], 10 | 15)
                         && (!left || now >= self.blue_until)))
                 && self.clear_side(i, r, sides[s], s, Move::KeepRight, true);
-            if self.keep_right.update(i, r, config, sides, state, gap) {
+            if self.keep_right.update(i, r, position, config, sides, state, gap) {
                 return Request {
                     side: if left { 1 } else { 2 },
                     passing: true,
@@ -1247,12 +1262,22 @@ impl Policy {
             self.reset_candidate();
             return Request::default();
         }
-        let entering = !r.known() || r.lane <= 2;
+        if cfg.sensor_lane_fallback
+            && (!known || !matches!(lines[0], 10 | 15 | 20 | 25 | 30 | 35)
+                || (!r.controlled && !matches!(lines[0], 10 | 15))
+                || (lines[0] / 10 == 3 && restricted != Some(false)))
+        {
+            self.pass = 0;
+            self.fast_triggered = false;
+            self.reset_candidate();
+            return Request::default();
+        }
+        let entering = !known || lane <= 2;
         let bus = (entering && restricted == Some(true))
             || (restricted != Some(false) && (now < self.blue_until || (entering && r.bus_zone)));
         let allowed = !exit_reserved
             && !bus
-            && (!r.known() || r.lane > 1)
+            && (!known || lane > 1)
             && self.clear_side(i, r, sides[0], 0, Move::Overtake, true);
         if self.pass == 1 {
             if !allowed
@@ -1275,10 +1300,10 @@ impl Policy {
             || state != State::Off
             || exit_reserved
             || !matches!(lines[0] % 10, 0 | 5)
-            || (!r.controlled && (!matches!(lines[0], 10 | 15) || !r.known()))
+            || (!r.controlled && (!matches!(lines[0], 10 | 15) || !known))
             || lines[0] / 10 == 3 && restricted != Some(false)
             || bus
-            || (r.known() && r.lane == 1)
+            || (known && lane == 1)
         {
             self.reset_candidate();
             return Request::default();
@@ -1668,7 +1693,7 @@ impl Policy {
                 self.keep_right.clear_gap();
             } else {
                 let gap = self.clear_side(i, r, sides[1], 1, Move::KeepRight, false);
-                if self.keep_right.update(i, r, config, sides, state, gap) {
+                if self.keep_right.update(i, r, (r.lane, r.count), config, sides, state, gap) {
                     request = Request {
                         side: 2,
                         passing: true,
@@ -2642,6 +2667,42 @@ mod tests {
             assert_eq!(step(&mut policy, &mut i, &cfg), 0);
         }
         assert_eq!(step(&mut policy, &mut i, &cfg), 1);
+    }
+
+    #[test]
+    fn queued_pass_rejects_lost_lane_or_unknown_marking() {
+        for missing_lane in [false, true] {
+            let (mut input, mut cfg, sides) = scene();
+            cfg.ev4.sensor_lane_fallback = true;
+            let mut policy = Policy::default();
+            let step = |p: &mut Policy, i: &mut Input, state| {
+                i.indicator.now += DT;
+                p.update(i, &cfg, [&sides[0], &sides[1]], state, false, false).side
+            };
+            input.car.left_lane_line = 10;
+            let road = input.ev4.as_mut().unwrap();
+            road.lane = 2;
+            road.count = 3;
+            assert!((0..40).any(|_| step(&mut policy, &mut input, State::Off) == 1));
+            if missing_lane {
+                input.ev4.as_mut().unwrap().lane = 0;
+            } else {
+                input.car.left_lane_line = 0;
+            }
+            assert_eq!(step(&mut policy, &mut input, State::PreLaneChange), 0);
+        }
+    }
+
+    #[test]
+    fn estimated_lane_requires_missing_stock_and_matching_map() {
+        let mut r = Road::default();
+        r.guidance.mapped = 3;
+        assert_eq!(r.estimated_lane((2, 3, 75)), Some(2));
+        for invalid in [(2, 3, 74), (2, 4, 90), (0, 3, 80), (4, 3, 90)] {
+            assert_eq!(r.estimated_lane(invalid), None);
+        }
+        r.count = 3;
+        assert_eq!(r.estimated_lane((2, 3, 90)), None);
     }
 
     #[test]

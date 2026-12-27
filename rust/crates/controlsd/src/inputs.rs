@@ -40,6 +40,8 @@ pub struct CarState {
     pub navi_controlled_access: bool,
     pub navi_turn_info: i8,
     pub navi_turn_distance: f64,
+    pub navi_turn_source: u8,
+    pub navi_mainline: bool,
     pub navi_turn_display_type: u8,
     pub navi_turn_distance_unconfirmed: bool,
 }
@@ -178,6 +180,7 @@ pub struct Carrot {
     pub turn_info: i32,
     pub sdi: String,
     pub desired_source: String,
+    pub external_route_active: bool,
     pub vehicle_navi_atc_active: bool,
 }
 #[derive(Default)]

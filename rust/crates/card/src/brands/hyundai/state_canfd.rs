@@ -177,6 +177,7 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
     }
     // carrot 51058773: an admitted front-corner BSD adds to either rear side.
     let front = super::canfd_signals::front_bsd(&state.inputs, latest)?;
+    let extended_bsm = openpilot_drive_profiles::drive_profile(&state.config.candidate).lane_clear_s > 0.;
     if state.config.bsm {
         if state.bsm_channel.is_none() {
             if state.inputs.pt.seen_addresses.contains(&442) {
@@ -228,7 +229,7 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
                         "INDICATOR_RIGHT_FOUR",
                         now,
                     )?;
-            if state.config.candidate == "KIA_EV4" {
+            if extended_bsm {
                 left += state.inputs.signal(
                     channel,
                     "BLINDSPOTS_REAR_CORNERS",
@@ -280,7 +281,7 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
         if let Some(adrv) = state.inputs.captured("adrv_0x161")? {
             apply_bca_blindspot(&adrv, ret.reborrow());
         }
-        if state.config.candidate == "KIA_EV4" {
+        if extended_bsm {
             let reader = ret.reborrow_as_reader();
             let (left, right) = (reader.get_left_blindspot(), reader.get_right_blindspot());
             let rear_blocked = reader.get_tbt_right_rear_blocked() || right;
@@ -294,6 +295,13 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
     super::fd_corner::update(state, ret.reborrow())?;
     if let Some((parser, radar)) = &mut state.gv80_radar {
         radar.update(parser, ret.reborrow(), latest);
+        let reader = ret.reborrow_as_reader();
+        let available = reader.get_rear_gap_check_required()
+            && reader.get_tbt_rear_inputs_available()
+            && state.inputs.message_fresh(Channel::Cam, "LFAHDA_CLUSTER", 16, latest, 150_000_000)
+            && state.inputs.message_fresh(Channel::Cam, "ADRV_0x1ea", 32, latest, 150_000_000);
+        let blind = [reader.get_left_blindspot(), reader.get_right_blindspot()];
+        ret.set_ev4_rear_object_clear(radar.clearance_mask(latest, available, blind));
     }
     let mut camera = false;
     if let Some(data) = state.inputs.captured("hda_info_4a3")? {

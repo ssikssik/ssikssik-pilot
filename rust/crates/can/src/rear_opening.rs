@@ -57,6 +57,89 @@ pub struct SignedRearGap {
     previous: Option<(u64, Observation)>,
 }
 
+/// Clearance from complete multi-slot reports. A single occupied slot revokes
+/// the corresponding side immediately, even between staggered sensor banks.
+#[derive(Default)]
+pub struct ScanClearance {
+    end: u64,
+    clear: [u8; 2],
+    near_free: [u8; 2],
+}
+
+impl ScanClearance {
+    const REQUIRED: u8 = 21;
+
+    pub fn reset(&mut self, now: u64) {
+        *self = Self { end: now, ..Self::default() };
+    }
+
+    pub fn observe(
+        &mut self,
+        rows: impl Iterator<Item = (u64, Observation)>,
+        gaps: &[SignedRearGap; 2],
+        interval: std::ops::RangeInclusive<u64>,
+    ) {
+        let mut end = 0;
+        let mut advanced = true;
+        let mut full = true;
+        let mut occupied = 0u8;
+        let mut near = 0u8;
+        for (ts, (key, x, y, speed)) in rows {
+            end = end.max(ts);
+            advanced &= ts > self.end;
+            if key == 0 {
+                full = false;
+                continue;
+            }
+            if !x.is_finite() || !y.is_finite() || !speed.is_finite() {
+                occupied = 3;
+                near = 3;
+            } else if (-50.0..=12.0).contains(&x) {
+                if y.abs() < 0.5 {
+                    if x >= -4.0 {
+                        occupied = 3;
+                        near = 3;
+                    }
+                } else if y.abs() <= 5.5 {
+                    let bit = if y > 0. { 1 } else { 2 };
+                    occupied |= bit;
+                    if x >= -20. {
+                        near |= bit;
+                    }
+                }
+            }
+        }
+        if advanced {
+            if !interval.contains(&end.saturating_sub(self.end)) {
+                self.reset(0);
+            }
+            self.end = end;
+        }
+        for (s, gap) in gaps.iter().enumerate() {
+            let count = |previous: u8, blocked| {
+                if full || blocked { 0 } else { (previous + u8::from(advanced)).min(Self::REQUIRED) }
+            };
+            self.clear[s] = count(self.clear[s], occupied & (1 << s) != 0 || gap.blocked());
+            self.near_free[s] = count(self.near_free[s], near & (1 << s) != 0);
+        }
+    }
+
+    pub fn mask(&mut self, gaps: &[SignedRearGap; 2], blind: [bool; 2]) -> u8 {
+        let mut mask = 0;
+        for (s, gap) in gaps.iter().enumerate() {
+            if blind[s] {
+                self.clear[s] = 0;
+                self.near_free[s] = 0;
+            } else if !gap.blocked() && (self.clear[s] >= Self::REQUIRED
+                || (gap.active && gap.track.confirmed() && self.near_free[s] >= Self::REQUIRED))
+            {
+                mask |= 1 << s;
+            }
+        }
+        mask
+    }
+}
+
 impl SignedRearGap {
     pub fn blocked(&self) -> bool {
         self.blocked

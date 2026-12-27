@@ -68,6 +68,7 @@ impl KeepRight {
         &mut self,
         i: &Input,
         r: &Road,
+        current: (u8, u8),
         cfg: &Config,
         sides: [&SideState; 2],
         state: State,
@@ -84,9 +85,8 @@ impl KeepRight {
             return false;
         }
         if cfg.ev4.prefer_second {
-            let current = (r.lane, r.count);
             let turn = &r.guidance;
-            if !r.second_lane_valid(Move::KeepRight)
+            if !r.second_lane_valid(Move::KeepRight, current)
                 || r.turn_unconfirmed
                 || (turn.distance > 0. && turn.distance <= 2000. && !matches!(turn.turn, -1 | 9))
             {
@@ -94,7 +94,7 @@ impl KeepRight {
                 return false;
             }
             if let Some(expected) = self.expected {
-                if state != State::Off || (current != expected && r.lane != 2) {
+                if state != State::Off || (current != expected && current.0 != 2) {
                     self.reset();
                     return false;
                 }
@@ -103,7 +103,7 @@ impl KeepRight {
                     self.expected = None;
                 }
             }
-            if r.lane == 2 {
+            if current.0 == 2 {
                 self.origin = None;
                 self.active = false;
                 self.dwell = 0.;
@@ -227,7 +227,7 @@ mod tests {
         let mut armed = false;
         for _ in 0..480 {
             i.indicator.now += DT;
-            if kr.update(&i, &r, &cfg, sides, State::Off, true) {
+            if kr.update(&i, &r, (r.lane, r.count), &cfg, sides, State::Off, true) {
                 armed = true;
                 break;
             }
@@ -238,7 +238,7 @@ mod tests {
 
         // Abort during PreLaneChange when gap drops: dwell is preserved, clear resets.
         i.indicator.now += DT;
-        assert!(!kr.update(&i, &r, &cfg, sides, State::PreLaneChange, false));
+        assert!(!kr.update(&i, &r, (r.lane, r.count), &cfg, sides, State::PreLaneChange, false));
         assert!(!kr.active);
         assert_eq!(kr.clear, 0.);
         assert_eq!(kr.dwell(), dwell_at_arm);
@@ -248,7 +248,7 @@ mod tests {
         for _ in 0..70 {
             i.indicator.now += DT;
             frames += 1;
-            if kr.update(&i, &r, &cfg, sides, State::Off, true) {
+            if kr.update(&i, &r, (r.lane, r.count), &cfg, sides, State::Off, true) {
                 break;
             }
         }
@@ -261,7 +261,7 @@ mod tests {
         // Pulse timeout abort (now >= until) also preserves dwell.
         let dwell_before_timeout = kr.dwell();
         i.indicator.now += 1.0;
-        assert!(!kr.update(&i, &r, &cfg, sides, State::PreLaneChange, true));
+        assert!(!kr.update(&i, &r, (r.lane, r.count), &cfg, sides, State::PreLaneChange, true));
         assert!(!kr.active);
         assert_eq!(kr.clear, 0.);
         assert_eq!(kr.dwell(), dwell_before_timeout);

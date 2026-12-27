@@ -378,7 +378,7 @@ impl Controller {
         if let Some(stopping) = &mut self.stopping {
             stopping.smooth_lead = matches!(
                 state.config.candidate.as_str(),
-                "KIA_EV4" | "KIA_K8_HEV_1ST_GEN" | "KIA_K8_HEV_PE"
+                "GENESIS_GV80" | "KIA_EV4" | "KIA_K8_HEV_1ST_GEN" | "KIA_K8_HEV_PE"
             ) && cc.get_actuators()?.get_smooth_lead_stop();
         }
         self.settings

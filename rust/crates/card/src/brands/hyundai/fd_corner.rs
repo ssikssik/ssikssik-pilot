@@ -128,7 +128,10 @@ pub fn update(state: &State, mut ret: car_state::Builder<'_>) -> Result<(), Erro
     ret.set_right_long_dist(float32(front[1])?);
     ret.set_left_lat_dist(float32(maximum(&infos, "LF_DETECT_LATERAL")?)?);
     ret.set_right_lat_dist(float32(maximum(&infos, "RF_DETECT_LATERAL")?)?);
-    let rear = if state.config.candidate == "KIA_EV4" {
+    let paired_targets = state.config.candidate == "KIA_EV4";
+    if paired_targets || (state.gv80_radar.is_some()
+        && openpilot_drive_profiles::drive_profile(&state.config.candidate).lane_clear_s > 0.)
+    {
         let latest = state
             .inputs
             .pt
@@ -142,10 +145,10 @@ pub fn update(state: &State, mut ret: car_state::Builder<'_>) -> Result<(), Erro
             adrv.as_ref(),
         )?);
         let required = lfahda.as_ref().and_then(|v| v.get("HDA_CntrlModSta")) == Some(&0.)
-            && state.config.ext_flags & f::ext::CORNER_235 != 0
+            && (!paired_targets || state.config.ext_flags & f::ext::CORNER_235 != 0)
             && setting_int(&state.settings, "EnableCornerRadar")? > 0;
         ret.set_rear_gap_check_required(required);
-        if required && adrv.is_some()
+        if paired_targets && required && adrv.is_some()
             && state.inputs.message_fresh(Channel::Cam, "LFAHDA_CLUSTER", 16, latest, REAR_INPUT_MAX_AGE_NS)
             && state.inputs.message_fresh(Channel::Cam, "ADRV_0x1ea", 32, latest, REAR_INPUT_MAX_AGE_NS)
             && state.inputs.message_fresh(Channel::Cam, "BLINDSPOTS_REAR_CORNERS", 24, latest, REAR_INPUT_MAX_AGE_NS)
@@ -154,9 +157,11 @@ pub fn update(state: &State, mut ret: car_state::Builder<'_>) -> Result<(), Erro
             ret.set_ev4_rear_diagnostic(state.rear_objects.left_diagnostic(latest));
             ret.set_ev4_rear_observation_mono_time(state.rear_objects.observation_time(latest));
         }
+    }
+    let rear = if paired_targets {
         ev4_rear_targets(
             &state.inputs,
-            latest,
+            state.inputs.pt.last_update.max(state.inputs.cam.last_update),
             adrv.as_ref(),
             ccnc.as_ref(),
             ret.reborrow(),

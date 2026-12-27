@@ -108,21 +108,24 @@ impl EarlyRouteTurn {
         let raw = model.desired_curvature;
         // Match Python min(cs.vehicleNaviTurnDistance, nav.xDistToTurn),
         // preserving NaN if vehicleNaviTurnDistance is NaN.
-        let distance = if nav.turn_distance < cs.navi_turn_distance {
+        let distance = if !nav.vehicle_navi_atc_active || nav.turn_distance < cs.navi_turn_distance {
             nav.turn_distance
         } else {
             cs.navi_turn_distance
         };
-        let city_right = nav.vehicle_navi_atc_active
-            && nav.turn_info == 2
+        let stock = nav.vehicle_navi_atc_active
             && cs.navi_turn_info == 2
-            && cs.navi_turn_display_type == 0x43
-            && !cs.navi_turn_distance_unconfirmed
+            && (cs.navi_turn_display_type == 0x43
+                || (cs.navi_turn_display_type == 0 && cs.navi_turn_source == 2))
+            && !cs.navi_turn_distance_unconfirmed;
+        let external = !nav.vehicle_navi_atc_active && nav.external_route_active && nav.turn_distance > 0.;
+        let city_right = (stock || external)
+            && nav.turn_info == 2
             && matches!(
                 nav.turn_type.as_str(),
                 "turn right prepare" | "atc right" | "turn right"
             )
-            && !(cs.navi_motorway || cs.navi_controlled_access);
+            && !(cs.navi_motorway || cs.navi_controlled_access || cs.navi_mainline);
         let manual = cs.blinker
             || (cs.steering_pressed && cs.steer_torque < 0.)
             || cs.driver_signal;
@@ -203,6 +206,24 @@ mod tests {
         s.model.path_y.push(3.);
         s.model.path_t = (0..17).map(|i| 2.5 * f64::from(i) / 16.).collect();
         s
+    }
+
+    #[test]
+    fn require_active_guidance_and_reject_mainline() {
+        let mut s = approach();
+        let apply = |s: &Inputs| EarlyRouteTurn::default().update(s, true, 10.);
+        s.car.navi_turn_display_type = 0;
+        s.car.navi_turn_source = 2;
+        assert!((apply(&s) - 0.0025).abs() < 1e-12);
+        s.car.navi_turn_source = 1;
+        assert_eq!(apply(&s), 0.025);
+        s.carrot.vehicle_navi_atc_active = false;
+        s.car.navi_turn_distance = 0.;
+        assert_eq!(apply(&s), 0.025);
+        s.carrot.external_route_active = true;
+        assert!((apply(&s) - 0.0025).abs() < 1e-12);
+        s.car.navi_mainline = true;
+        assert_eq!(apply(&s), 0.025);
     }
 
     #[test]

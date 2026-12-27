@@ -26,7 +26,7 @@ impl Config {
         let profile = openpilot_drive_profiles::drive_profile(&car_fingerprint);
         let smooth_lead_stop_car = matches!(
             car_fingerprint.as_str(),
-            "KIA_K8_HEV_1ST_GEN" | "KIA_K8_HEV_PE" | "KIA_EV4"
+            "KIA_K8_HEV_1ST_GEN" | "KIA_K8_HEV_PE" | "KIA_EV4" | "GENESIS_GV80"
         );
         Ok(Self {
             brand,
@@ -79,6 +79,10 @@ mod tests {
         assert_eq!(ev4.car_fingerprint, "KIA_EV4");
         assert!(ev4.longitudinal.profile.lead_margin);
         assert!(ev4.longitudinal.smooth_lead_stop_car);
+
+        let gv80 = Config::decode(&encoded_car_params("GENESIS_GV80"))?;
+        assert!(gv80.longitudinal.profile.lead_margin);
+        assert!(gv80.longitudinal.smooth_lead_stop_car);
 
         for name in ["KIA_K8_HEV_1ST_GEN", "KIA_K8_HEV_PE"] {
             let k8 = Config::decode(&encoded_car_params(name))?;

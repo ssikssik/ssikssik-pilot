@@ -137,6 +137,7 @@ fn observation(ts: u64, parser: &Parser, addr: u32, v_ego: f64) -> Option<Slot> 
 
 #[derive(Default)]
 pub struct Gv80CornerRadar {
+    clearance: crate::rear_opening::ScanClearance,
     gaps: [crate::rear_opening::SignedRearGap; 2],
     gap_scans: BTreeMap<u32, (u64, crate::rear_opening::Observation)>,
     slots: BTreeMap<u32, Slot>,
@@ -148,6 +149,14 @@ pub struct Gv80CornerRadar {
 }
 
 impl Gv80CornerRadar {
+    pub(super) fn clearance_mask(&mut self, now: u64, available: bool, blind: [bool; 2]) -> u8 {
+        if !available {
+            self.clearance.reset(now);
+            return 0;
+        }
+        self.clearance.mask(&self.gaps, blind)
+    }
+
     fn handoff(
         &self,
         addr: u32,
@@ -232,6 +241,7 @@ impl Gv80CornerRadar {
         // expire in that case, but never confirm an object by polling.
         if now < self.last_time {
             self.gap_scans.clear();
+            self.clearance.reset(0);
             self.slots.clear();
             self.last_rx.clear();
             self.hold_until = [0, 0];
@@ -306,6 +316,15 @@ impl Gv80CornerRadar {
             if gap.blocked() {
                 blocked |= 1 << s;
             }
+        }
+        if !complete {
+            self.clearance.reset(if self.gap_scans.len() == 30 { now } else { 0 });
+        } else if !updates.is_empty() {
+            self.clearance.observe(
+                self.gap_scans.values().copied(),
+                &self.gaps,
+                MIN_INTERVAL_NS..=MAX_AGE_NS,
+            );
         }
         ret.set_rear_gap_blocked(blocked);
 
@@ -411,6 +430,27 @@ mod tests {
     }
 
     #[test]
+    fn clearance_requires_new_banks_and_resets_on_warning_or_missing_input() {
+        let mut parser = make_parser();
+        let mut radar = Gv80CornerRadar::default();
+        for i in 0..42 {
+            let ms = 1000 + i * 25;
+            let frames = addrs()
+                .filter(|&addr| (addr >= RIGHT_BANK_START) == (i % 2 == 1))
+                .map(|a| frame(-0.1, 0., 0., 0, a, 1))
+                .collect();
+            step(&mut parser, &mut radar, ms, frames);
+            let mask = radar.clearance_mask(ms * 1_000_000, true, [false; 2]);
+            assert_eq!(mask, if i == 41 { 3 } else { 0 });
+        }
+        let now = 2_025_000_000;
+        assert_eq!(radar.clearance_mask(now, true, [true, false]), 2);
+        assert_eq!(radar.clearance_mask(now, true, [false; 2]), 2);
+        assert_eq!(radar.clearance_mask(now, false, [false; 2]), 0);
+        assert_eq!(radar.clearance_mask(now, true, [false; 2]), 0);
+    }
+
+    #[test]
     fn signed_gap_uses_complete_banks_and_rechecks_on_reversal() {
         let mut parser = make_parser();
         let mut radar = Gv80CornerRadar::default();
@@ -427,6 +467,8 @@ mod tests {
             let mut msg = Builder::new_default();
             let mut ret = msg.init_root::<car_state::Builder>();
             radar.update(&parser, ret.reborrow(), now);
+            let mask = radar.clearance_mask(now, true, [false; 2]);
+            assert_eq!(mask & 2, if i == 40 { 2 } else { 0 });
             assert_eq!(ret.into_reader().get_rear_gap_blocked(), if i == 40 { 0 } else { 2 });
         }
     }

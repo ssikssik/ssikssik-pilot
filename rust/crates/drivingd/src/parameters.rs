@@ -145,6 +145,7 @@ pub fn desire_config_for_profile(
             )?,
             // Python shares AtcPreLaneChange across navigation sources.
             separate: false,
+            sensor_lane_fallback: profile.lane_clear_s > 0. && !profile.hyundai_wrapped_nav,
             lane_clear_s: profile.lane_clear_s,
             prefer_second: profile.prefer_second_lane
                 && bool_or_default(params, "PreferSecondLane", false)?,
@@ -195,6 +196,12 @@ mod tests {
         };
         let config = desire_config_for_profile(&params, profile, false).unwrap();
         assert_eq!(config.ev4.lane_clear_s, 1.1);
+        assert!(config.ev4.sensor_lane_fallback);
+        for (id, enabled) in [("GENESIS_GV80", true), ("KIA_EV4", false), ("", false)] {
+            let profile = openpilot_drive_profiles::drive_profile(id);
+            let cfg = desire_config_for_profile(&params, profile, false).unwrap();
+            assert_eq!(cfg.ev4.sensor_lane_fallback, enabled);
+        }
         assert!(!config.ev4.prefer_second);
         profile.prefer_second_lane = true;
         let config = desire_config_for_profile(&params, profile, false).unwrap();

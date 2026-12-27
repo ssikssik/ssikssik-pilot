@@ -278,6 +278,8 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         navi_controlled_access: car.get_vehicle_navi_controlled_access_road(),
         navi_turn_info: car.get_vehicle_navi_turn_info(),
         navi_turn_distance: f64::from(car.get_vehicle_navi_turn_distance()),
+        navi_turn_source: car.get_vehicle_navi_turn_source(),
+        navi_mainline: car.get_vehicle_navi_mainline(),
         navi_turn_display_type: car.get_vehicle_navi_turn_display_type(),
         navi_turn_distance_unconfirmed: car.get_vehicle_navi_turn_distance_unconfirmed(),
     };
@@ -432,6 +434,7 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
             turn_info: carrot.get_x_turn_info(),
             sdi: text(carrot.get_sz_sdi_descr()?)?,
             desired_source: text(carrot.get_desired_source()?)?,
+            external_route_active: carrot.get_external_route_active(),
             vehicle_navi_atc_active: carrot.get_vehicle_navi_atc_active(),
         }
     } else {
