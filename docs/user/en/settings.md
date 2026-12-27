@@ -470,7 +470,7 @@ With `SsikssikVisionEnabled` on, the external HUD and web camera view can be use
 | C4 driving screen | `NewUi`, `NewUiLeadInfo` | Driving view and lead relative speed and distance in Wayon mode |
 | C4 stop timer | `ShowStopTimer` | Time held by the parking brake or auto hold. Off hides the timer and the parking or hold notice it covers; other alerts still show. On by default, applies right away |
 | Information | `ShowTpms`, `ShowDateTime`, `ShowDeviceState`, `ShowRadarInfo`, `ParallaxHorn`, `ShowPathEnd`, `SsikssikTireTrajectory` | Vehicle and device information, web target following distance and tire trajectory |
-| Brightness/on-road view | `ShowCustomBrightness`, `ScreenOn`, `ShowModelView` | Brightness, screen power, camera and driving path display |
+| Brightness/on-road view | `ShowCustomBrightness`, `ScreenOn`, `ShowModelView`, `RealityView` | Brightness, screen power, camera and driving path display, Reality View |
 | Onroad graphics | `CarrotUiRenderer` | Legacy (0) is the default. Select Modern (1) to request the modern view. The legacy view returns if the modern view cannot start. Reboot to apply. |
 | External HUD | `ClusterHud`, `ShowCameraWithCluster`, `ClusterHudBrightness`, `ClusterHudOrientation`, and related `ClusterHud*` settings | Supported TURZX HUD layout, live brightness, screen rotation, camera, radar, and encoder options |
 
@@ -506,6 +506,14 @@ C4 hides the large-screen TPMS, device status, tire trajectory and C3X Lite opti
 `ShowCameraWithCluster=0` keeps the existing default: while the external HUD is connected, the on-device camera is hidden. Set it to `1` to show the on-device camera video.
 
 `ShowModelView` (Driving Screen Layout) selects the C4 view: `0` camera + lanes/path, `1` camera only, `2` lanes/path on a black background, or `3` hide both. Lane/path graphics include lead-vehicle markers. It applies at every brightness setting, including automatic and 100%, with no additional wait after entering driving mode. Changes while driving appear within about five seconds without rebooting. Speed, alerts, and driver status stay visible; camera capture, driving decisions, and vehicle control are unchanged. This setting does not apply to C3/C3X. While an external HUD is connected, `ShowCameraWithCluster=0` hides both the on-device camera and lane/path graphics regardless of this choice.
+
+`RealityView` replaces the camera on C4 with a drawing of the surrounding road, seen from behind and above the car. It is off by default and needs a reboot after changing. AI redraws what the driving model saw through the cameras, so it is not video. It shows where the car was about 1.6 seconds ago and can invent or miss things. Never drive by it. The picture changes about four times per second.
+
+- **Requirements** · Parallax must be running over JetLink V3. Signed JetLink V2, eGPU and the comma's internal model give no picture. Without one, or when no new picture arrives for seven seconds, the layout chosen in `ShowModelView` is shown.
+- **Controls** · Swipe sideways to move around the car, or down to raise the view. It returns about 3.5 seconds after you let go. To change pages, swipe from the left or right edge of the screen. The view does not move while the Mochi screensaver (`MochiScreensaver`) is on.
+- **Path color** · Green while driving assistance is engaged, turning yellow, orange and red where the car plans to slow down.
+- **Load** · It uses more of the comma's GPU, small CPU cores and memory. It stops until the next drive when less than 200 MB of memory is free. It does not affect steering or speed. It has not been checked in a real car yet.
+- **Renderer** · While it is on, the existing UI draws the driving screen instead of the native one (`CarrotUiRenderer=1`).
 
 **Brightness** · Set `ClusterHudBrightness` to 1–100 for a fixed level or 0 for automatic brightness. Choose the device screen (0) or vehicle light sensor (1) in `ClusterHudBrightnessSource`. The device screen is the fallback when sensor data is missing.
 

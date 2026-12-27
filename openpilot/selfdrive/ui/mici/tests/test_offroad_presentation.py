@@ -119,7 +119,7 @@ def main_class(ns):
   path = Path(__file__).parents[1] / 'layouts/main.py'
   tree = ast.parse(path.read_text())
   cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'MiciMainLayout')
-  for name, value in (('Scroller', object), ('Widget', object), ('ONROAD_DELAY', 2.5)):
+  for name, value in (('Scroller', object), ('Widget', object), ('ONROAD_DELAY', 2.5), ('native_active', lambda: False)):
     ns.setdefault(name, value)
   exec(compile(ast.Module(body=[cls], type_ignores=[]), str(path), 'exec'), ns)
   return ns['MiciMainLayout']
@@ -173,6 +173,11 @@ def layout():
 
 
 class Page:
+  swiping = False
+
+  def is_swiping_view(self):
+    return self.swiping
+
   def __init__(self, name):
     self.name, self._visible, self.shown = name, True, 0
 
@@ -278,6 +283,8 @@ def test_onroad_takes_touches_and_swipes_except_during_a_fade(paged):
   obj._render(None)
   assert obj._scroller.enabled() and obj._scroller.scrolling_enabled()
   assert obj._scroller.page().name == 'onroad'
+  obj._onroad_layout.swiping = True              # a finger turns the Reality View: the pages hold still
+  assert obj._scroller.enabled() and not obj._scroller.scrolling_enabled()
 
 
 def test_road_view_is_lined_up_at_the_fade_midpoint_both_ways(paged):

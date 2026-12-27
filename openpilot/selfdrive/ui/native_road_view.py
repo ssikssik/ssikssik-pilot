@@ -39,6 +39,9 @@ class NativeRoadView(Widget):
   def is_swiping_left(self) -> bool:
     return False
 
+  def is_swiping_view(self) -> bool:
+    return False
+
   def save_position(self) -> None:
     """장착 각도를 Carrot Web 이 읽는 DevicePosition 에 적는다. C3 는 설정 화면이 적고, C4 는 기존 주행 화면이 적던 것이다."""
     sm = ui_state.sm
