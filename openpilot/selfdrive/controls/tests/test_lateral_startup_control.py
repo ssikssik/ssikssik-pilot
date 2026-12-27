@@ -17,6 +17,7 @@ from openpilot.selfdrive.car.voice_indicator import set_lane_change_blinkers
 from openpilot.selfdrive.selfdrived.vehicle_faults import inhibit_faulted_controls
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.interfaces import CarInterfaceBase
+from openpilot.selfdrive.controls.lib.model_restart import ModelRestart
 from openpilot.selfdrive.controls.lib.carrot_cruise import candidate as carrot_cruise_candidate, decel_only
 from openpilot.selfdrive.controls.lib.drive_helpers import CameraOffsetCorrector, ClampSteerCorrector, clip_curvature, laneless_curvature_smooth_tau, read_lat_accel_limits
 from openpilot.selfdrive.controls.lib.early_route_turn import EarlyRouteTurn
@@ -74,6 +75,7 @@ def control_fixture(*, clock=None):
   sm = Messages()
   sm.update(longitudinalPlan=NS(), radarState=NS(), carrotMan=NS(vTurnSpeed=100), liveDelay=NS(lateralDelay=0.1))
   sm.frame = 1
+  sm.logMonoTime = {'modelV2': 9_950_000_000}
   sm.recv_frame = {'longitudinalPlan': 1, 'radarState': 1}
   sm.valid['radarState'] = sm.alive['radarState'] = sm.freq_ok['radarState'] = True
   sm['carState'].gearShifter = 'drive'
@@ -86,7 +88,7 @@ def control_fixture(*, clock=None):
                LoC=NS(reset=lambda: None, update=lambda *args, **kwargs: (0.0, 0.0, 0.0), long_control_state='off',
                       smooth_lead_stop=False),
                ssikssik_controls=NS(lat_suspend_control=lambda cs, active: active), is_vw_meb=False,
-               desired_curvature=0.0, ev4_recovery=None, lateral_startup=LateralStartupGate(), lateral_started=False,
+               desired_curvature=0.0, ev4_recovery=None, lateral_startup=LateralStartupGate(), model_restart=ModelRestart(), lateral_started=False,
                parallax_lat_active=False, px_steering=ParallaxSteering(),
                early_route_turn=None, narrow_curve=None, steer_limited_by_safety=False,
                clamp_steer_corrector=ClampSteerCorrector(params),
@@ -385,7 +387,7 @@ def test_ev4_gt_recovery_only_inhibits_lateral_and_cannot_enable_it():
   sm['selfdriveState'].active = sm['selfdriveState'].enabled = True
   cs = sm['carState']
   cs.vEgo = 5.
-  sm.logMonoTime = {"carState": 1_000_000_000}
+  sm.logMonoTime = {"carState": 1_000_000_000, "modelV2": 9_950_000_000}
   cc, _ = step()
   assert cc.latActive
   cs.steerFaultTemporary = True
@@ -400,3 +402,32 @@ def test_ev4_gt_recovery_only_inhibits_lateral_and_cannot_enable_it():
   assert not step()[0].latActive
   cs.latEnabled = True
   assert step()[0].latActive
+
+
+def test_always_lateral_waits_for_a_model_restarted_in_park():
+  clock = NS(now=10.)
+  clock.monotonic = lambda: clock.now
+  control, step = control_fixture(clock=clock)
+  sm = control.sm
+
+  def run(seconds, *, model=True):
+    for _ in range(round(seconds / DT_CTRL)):
+      clock.now += DT_CTRL
+      if model:
+        sm.logMonoTime['modelV2'] = int((clock.now - .05) * 1e9)
+      cc, _ = step()
+    return cc.latActive
+
+  assert run(1.)
+  # A model failure while driving is handled elsewhere.
+  assert run(2., model=False) and run(.1)
+  sm['carState'].gearShifter = 'park'
+  assert not run(1.)
+  # Shifted to D right after modeld stopped.
+  sm['carState'].gearShifter = 'drive'
+  run(.25, model=False)
+  assert not run(2., model=False)
+  sm['carState'].gearShifter = 'drive'
+  assert not run(.5, model=False)
+  assert not run(4.9)
+  assert run(.2)

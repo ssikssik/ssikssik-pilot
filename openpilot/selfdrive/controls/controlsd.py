@@ -40,6 +40,7 @@ from openpilot.selfdrive.controls.lib.parallax_steering import ParallaxSteering
 from openpilot.selfdrive.controls.lib.turn_guide import guide_target
 from openpilot.selfdrive.controls.lib.steer_ratio import resolve_vehicle_model_steer_ratio
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate, lateral_vehicle_parameters
+from openpilot.selfdrive.controls.lib.model_restart import ModelRestart
 
 
 from openpilot.common.realtime import DT_CTRL, DT_MDL
@@ -112,6 +113,7 @@ class Controls:
     self.ev4_recovery = Ev4Recovery() if self.CP.carFingerprint == "KIA_EV4" and self.CP.extFlags & HyundaiExtFlags.EV4_GT else None
     self.px_steering = ParallaxSteering()
     self.lateral_startup = LateralStartupGate()
+    self.model_restart = ModelRestart()
     self.lateral_started = False
     self.lat_active_last = False
     self.parallax_lat_active = False
@@ -210,6 +212,10 @@ class Controls:
     # Read directly: the Tesla three-finger gesture toggles this from selfdrived,
     # and turning it off must release steering on the next frame.
     lateral_enabled = driving_gear and getattr(self.params, "raw", self.params).get_bool("AlwaysLateral")
+    # Run every frame: an outage in Park must be seen before the driver shifts to D.
+    restarting = self.model_restart.update(lateral_ready, CS.gearShifter == gear.park, time.monotonic(),
+                                           self.sm.logMonoTime['modelV2'] * 1e-9, self.sm.all_checks(['modelV2']))
+    lateral_enabled = lateral_enabled and not restarting
     # The live switch can withdraw the startup permission, never add it.
     active = self.sm['selfdriveState'].active
     if getattr(self, "ev4_always_lateral", None) is not None:

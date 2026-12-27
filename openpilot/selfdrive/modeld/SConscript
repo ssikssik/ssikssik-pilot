@@ -99,7 +99,8 @@ model_builds = []
 regular_prefix = 'big_' if os.getenv('BIG_INTO_SMALL') else ''
 # CD210 is always built: it takes over for the boot when the chosen model cannot
 # load. The optional K model itself is prepared after SCons.
-regular_kind = internal_model.effective_id()
+# While parked, prepare_internal.py builds the next model with this variable.
+regular_kind = os.getenv('PREPARE_INTERNAL_MODEL') or internal_model.effective_id()
 if regular_kind == 'k-model':
   regular_kind = internal_model.FALLBACK
 regular_onnx = File(f"models/{regular_prefix}driving_supercombo.onnx" if regular_prefix else str(internal_model.onnx_path(regular_kind))).abspath

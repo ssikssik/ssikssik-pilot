@@ -81,6 +81,10 @@ def reality_view(started: bool, params: Params, CP: car.CarParams) -> bool:
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
 
+def prepare_internal_model(started: bool, params: Params, CP: car.CarParams) -> bool:
+  from openpilot.selfdrive.modeld.prepare_internal import needed
+  return not started and needed()
+
 def enable_updated(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started and params.get_bool("SoftwareMenu")
 
@@ -189,6 +193,8 @@ procs = [
   PythonProcess("timed", "openpilot.system.timed", always_run, enabled=not PC),
 
   PythonProcess("modeld", "openpilot.selfdrive.modeld.modeld", only_onroad),
+  # Compiles only after another internal model was chosen, and only while the car is off.
+  PythonProcess("prepare_internal", "openpilot.selfdrive.modeld.prepare_internal", prepare_internal_model, enabled=not PC),
   PythonProcess("signalcolord", "openpilot.selfdrive.modeld.signal_color_shadow", signal_color_observer, spawn=True),
   # Can start mid-drive, and has its own tinygrad: a fresh interpreter.
   PythonProcess("realityviewd", "openpilot.selfdrive.modeld.parallax.reality.realityviewd", reality_view,

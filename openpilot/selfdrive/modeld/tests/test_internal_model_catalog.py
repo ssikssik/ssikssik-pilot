@@ -20,7 +20,9 @@ def test_choice_is_independent_and_frozen_until_next_real_boot(store, monkeypatc
   C.select('flip-flop')
   assert I.freeze_boot() == I.effective_id() == 'springbock'
   assert C.effective_id() == 'n16'
-  assert model_library.status()['internal_selection']['reboot_required']
+  status = model_library.status()
+  assert status['internal_selection']['change'] == 'preparing' and not status['internal_selection']['reboot_required']
+  assert status['reboot_required']  # the external choice
   monkeypatch.setattr(C, 'boot_id', lambda: 'boot-two')
   assert I.freeze_boot() == 'cheddar'
   assert C.freeze_boot() == 'flip-flop'
@@ -69,7 +71,7 @@ def test_dtr6_pending_and_compiled_paths_are_independent(store, monkeypatch):
   I.select('dtr6')
   status = model_library.status()['internal_selection']
   assert {'id': 'dtr6', 'name': 'DTR6'} in status['models']
-  assert status['reboot_required'] and status['selected'] == 'dtr6'
+  assert status['change'] == 'preparing' and status['selected'] == 'dtr6'
   assert I.effective_id() == 'springbock'
   monkeypatch.setattr(C, 'boot_id', lambda: 'boot-two')
   assert I.freeze_boot() == 'dtr6' and C.freeze_boot() == 'flip-flop'

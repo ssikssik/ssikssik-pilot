@@ -335,7 +335,14 @@ If only video is missing, check whether another browser owns the stream, whether
 
 ### Driving model selection
 
-In **Tools → Change model**, choose Scarab (1.0), CD210, Cheddar, DTR6 or K-model Nav as the internal model for the next boot. Scarab is the default. Park, turn the ignition off and reboot comma to apply the choice. The first boot with a new choice may take longer while the device compiles the model.
+In **Tools → Change model**, choose Scarab (1.0), CD210, Cheddar, DTR6 or K-model Nav under **Internal model**. Scarab is the default. The change needs no reboot.
+
+- Prepared model: it changes shortly while stopped in Park with driving assistance off. Otherwise it applies at the next ignition-on.
+- Newly chosen model: comma may first compile it while the ignition is off, which can take a while. Turning the ignition on stops the compilation, keeps the current model for that drive and starts it again at the next ignition-off.
+- Driving on Jetson or eGPU: it applies at the next ignition-on.
+- If the screen asks for a reboot, turn the ignition off and reboot comma. A model that could not be prepared or loaded is tried again after a reboot.
+
+After a change in Park, always-on steering stays off until the new model has run normally for five seconds.
 
 K-model Nav uses route maps on comma and accepts turn instructions when `NavModelCommand` is enabled. The external JetLink choice stays unchanged. If the selected internal model fails to load, comma uses CD210 for that boot. Your choice is kept and tried again on the next boot.
 

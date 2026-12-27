@@ -10,11 +10,13 @@ import traceback
 
 from openpilot.common.ssikssik_param_aliases import migrate_ssikssik_params
 from openpilot.jetlink_adapter import DriveModelSelection, migrate_jetlink_params
+from openpilot.jetlink_park import in_park
 from openpilot.cereal import log
 import openpilot.cereal.messaging as messaging
 import openpilot.system.sentry as sentry
 from openpilot.common.utils import atomic_write
 from openpilot.common.basedir import BASEDIR
+from openpilot.common import internal_model_switch
 from openpilot.common.params import Params, ParamKeyFlag
 from openpilot.common.atc_params import migrate_atc_params
 from openpilot.common.cluster_hud_params import migrate_cluster_hud_fps
@@ -190,6 +192,33 @@ def read_rss_kb(pid: int) -> int:
     pass
   return 0
 
+def panda_reported(sm) -> bool:
+  """Without a report, as after a manager restart in D, the ignition is unknown rather than off."""
+  return (sm.alive['pandaStates'] and sm.valid['pandaStates'] and
+          any(ps.pandaType != log.PandaState.PandaType.unknown for ps in sm['pandaStates']))
+
+
+def switch_internal_model(sm, params: Params, started: bool, ignition_off: bool) -> bool:
+  """Move to the saved internal model. Returns whether modeld has to restart.
+
+  controlsd holds AlwaysLateral until the new model has run for a while.
+  """
+  if not (sm.updated['deviceState'] and sm.valid['deviceState']):
+    return False
+  try:
+    if started:
+      allowed = in_park() and internal_model_switch.parked(sm) and internal_model_switch.internal_alone(sm, params)
+    else:
+      # Onroad processes can also stop with the ignition on, even in D.
+      allowed = ignition_off
+    if not allowed:
+      return False
+    return internal_model_switch.apply() and started
+  except (OSError, ValueError):
+    cloudlog.exception("Could not apply the internal model")
+    return False
+
+
 def manager_thread(update_status: UpdateStatus) -> None:
   cloudlog.bind(daemon="manager")
   cloudlog.info("manager start")
@@ -212,9 +241,14 @@ def manager_thread(update_status: UpdateStatus) -> None:
   pm = messaging.PubMaster(['managerState'])
   xiaoge_startup = XiaogeStartupGate()
   jetlink_selection = DriveModelSelection()
+  try:
+    internal_model_switch.reset()
+  except (OSError, ValueError):
+    cloudlog.exception("Could not record the prepared internal model")
 
   write_onroad_params(False, params)
-  ensure_running(managed_processes.values(), False, params=params, CP=sm['carParams'], not_run=ignore)
+  # The ignition is not known yet: do not start compiling a model.
+  ensure_running(managed_processes.values(), False, params=params, CP=sm['carParams'], not_run=[*ignore, 'prepare_internal'])
 
   print_timer = 0
 
@@ -249,9 +283,16 @@ def manager_thread(update_status: UpdateStatus) -> None:
 
     started_prev = started
     ignition_prev = ignition
+    ignition_off = not ignition and panda_reported(sm)
 
     xiaoge_ready = xiaoge_startup.update(started, sm, sm['carParams'], params.get_bool('ControlsReady'), now)
     not_run = ignore if xiaoge_ready else [*ignore, 'xiaoge_data']
+    if switch_internal_model(sm, params, started, ignition_off):
+      # Left out for one pass, the old process stops. The next pass starts the new model.
+      not_run = [*not_run, 'modeld']
+    if not ignition_off:
+      # Free the GPU before the drive starts, and never compile after a thermal stop in traffic.
+      not_run = [*not_run, 'prepare_internal']
     ensure_running(managed_processes.values(), started, params=params, CP=sm['carParams'], not_run=not_run)
 
     running = ' '.join("{}{}\u001b[0m".format("\u001b[32m" if p.proc.is_alive() else "\u001b[31m", p.name)

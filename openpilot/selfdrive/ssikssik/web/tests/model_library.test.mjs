@@ -162,6 +162,16 @@ test('internal choices are independent, show pending state and survive polling w
   await internal.events.change();
   checkPendingInternal("DTR6");
   assert.equal(root.querySelector('strong').textContent, 'Flip Flop');
+  // A prepared or preparing model needs no reboot.
+  for (const [change, message] of [['ready', /No reboot needed/], ['preparing', /while the ignition is off/]]) {
+    renderLibrary({ ...payload, internal_selection: { ...payload.internal_selection, selected: 'cd210', change, reboot_required: false } });
+    const card = editor.querySelectorAll('section')[1];
+    assert.ok(card.querySelectorAll('span').some(e => e.textContent === 'Waiting'));
+    assert.ok(!card.querySelectorAll('span').some(e => e.textContent === 'Next boot'));
+    assert.ok(card.querySelectorAll('p').some(e => message.test(e.textContent)));
+  }
+  renderLibrary({ ...payload, internal_selection: { ...payload.internal_selection, change: '' } });
+  assert.ok(!editor.querySelectorAll('section')[1].querySelectorAll('span').some(e => /Waiting|Next boot/.test(e.textContent)));
 });
 
 test('Jetson options, next drive and running host use their own navigation capabilities', t => {
