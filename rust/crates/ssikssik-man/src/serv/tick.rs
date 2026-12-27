@@ -78,11 +78,7 @@ impl CarrotServ {
         let navigation_changed = self.update_external();
         if !self.speed.external_active {
             if let Some(car) = car {
-                let road = if car.vehicle_navi_road_limit == -1. {
-                    car.speed_limit
-                } else {
-                    car.vehicle_navi_road_limit
-                };
+                let road = super::vehicle_tbt::stock_road_limit(car);
                 if road > 0. {
                     self.nav.road_limit = road;
                 }
@@ -301,6 +297,7 @@ impl CarrotServ {
             || (self.vehicle_navi_tbt_active
                 && car.is_some_and(|c| !c.car_state_invalid && c.vehicle_navi_curve_road_allowed));
         self.speed.tick_now = input.now;
+        self.observe_city_cue(car, input.now);
         let mut atc = self.auto_turn_with_context(
             (self.nav.turn_info, self.nav.x_turn_distance),
             car,
@@ -442,7 +439,7 @@ impl CarrotServ {
             "atc"
         };
         let mut left_limit = None;
-        if let Some((c, notice)) = car
+        if let Some((c, modifier, distance)) = car
             .zip(self.vehicle_navi_guidance.as_ref())
             .filter(|(c, g)| {
                 g.nav_type == "notification"
@@ -457,17 +454,20 @@ impl CarrotServ {
                     && self.settings.auto_turn_speed > 0.
                     && self.settings.deceleration > 0.
             })
+            .map(|(c, g)| (c, g.modifier, g.distance))
         {
-            let target = self.settings.auto_turn_speed;
-            let end = self.settings.auto_turn_end * target / 3.6;
-            let approach = current_speed(
-                notice.distance - end,
-                (target, 2.),
-                self.settings.deceleration,
-            );
+            let configured = self.settings.auto_turn_speed;
+            let (target, end) = self
+                .atc_city_curve(
+                    c,
+                    ("notification", modifier),
+                    (i64::from(c.vehicle_navi_turn_info), distance),
+                )
+                .unwrap_or((configured, self.settings.auto_turn_end * configured / 3.6));
+            let approach = current_speed(distance - end, (target, 2.), self.settings.deceleration);
             if approach < atc.desired {
                 atc_target = target;
-                atc_distance = notice.distance;
+                atc_distance = distance;
                 if c.vehicle_navi_turn_info == -1 {
                     left_limit = Some(approach);
                 } else {
@@ -1034,6 +1034,243 @@ mod tick_tests {
             car.navi_roundabout = true;
             s.apply_vehicle_navi_tbt(Some(&car), 0., 105.);
             assert!(s.vehicle_navi_guidance.is_none());
+        }
+    }
+
+    #[test]
+    fn stock_turn_and_notice_speeds_follow_the_same_curve_without_changing_guidance() {
+        use crate::serv::{vehicle_tbt::parse_turn_status, CarState, TickInput};
+        for (info, display, kind, modifier) in [
+            (1, 0x46, "turn", "left"),
+            (2, 0x43, "turn", "right"),
+            (1, 0x47, "turn", "slight left"),
+            (-1, 0x45, "notification", "slight left"),
+            (12, 0x44, "notification", "sharp right"),
+        ] {
+            for (radius, target) in [(10., 25. * 0.4_f64.sqrt()), (25., 25.), (49., 35.)] {
+                let mut s = stock_vnavi_serv();
+                s.settings.auto_turn_speed = 25.;
+                s.settings.deceleration = 1.2;
+                for (i, distance) in [93., 75., 60., 25., 12.].into_iter().enumerate() {
+                    let now = 100. + i as f64;
+                    let status = serde_json::json!({"type": kind, "modifier": modifier, "distance": distance, "angle": 25.,
+                        "curve": [distance - 7., radius], "mono": now - 0.2});
+                    s.turn_status_reader.status_override =
+                        Some(parse_turn_status(&serde_json::to_vec(&status).unwrap()));
+                    let car = CarState {
+                        can_valid: true,
+                        vehicle_navi_available: true,
+                        vehicle_navi_turn_source: 1,
+                        vehicle_navi_road_limit: 60.,
+                        v_ego: 60. / 3.6,
+                        vehicle_navi_turn_info: info,
+                        vehicle_navi_turn_display_type: display,
+                        vehicle_navi_turn_distance: if info == -1 { 0. } else { distance },
+                        vehicle_navi_turn_notice_speed_valid: info == -1,
+                        vehicle_navi_turn_notice_distance: if info == -1 { distance } else { -1. },
+                        ..CarState::default()
+                    };
+                    let d = s.tick(TickInput {
+                        now,
+                        car: Some(car),
+                        selfdrive_alive: true,
+                        distance_traveled: 0.,
+                        vision_speed: 250.,
+                        route_speed: 250.,
+                        gps: Default::default(),
+                        nav_instruction: None,
+                        lane_change_wait: 0,
+                        v2_motorway: None,
+                    });
+                    assert_eq!(d.vehicle_navi_atc_active, kind == "turn");
+                    assert_eq!(
+                        s.nav.turn_info,
+                        if kind == "turn" { i64::from(info) } else { -1 }
+                    );
+                    if kind == "notification" {
+                        assert_eq!(d.atc_type, "none");
+                        assert!(s.vehicle_navi_tbt_hold.is_none());
+                    }
+                    let candidate = d
+                        .deceleration_candidates
+                        .iter()
+                        .find(|c| c.source == "hda_atc")
+                        .unwrap();
+                    let expected =
+                        super::current_speed(distance - 7. - 7. * 25. / 3.6, (target, 0.), 1.2);
+                    assert!(
+                        (candidate.target_kph - target).abs() < 1e-6,
+                        "{info} {radius} {}",
+                        candidate.target_kph
+                    );
+                    assert!((candidate.speed_kph - expected).abs() < 1e-6);
+                    assert_eq!(d.source, "hda_atc");
+                    assert!((d.desired_speed - expected).abs() < 1e-6);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn identical_city_notice_after_a_break_needs_new_map_evidence() {
+        use crate::serv::{vehicle_tbt::TurnStatus, CarState, TickInput};
+        let mut s = stock_vnavi_serv();
+        s.settings.auto_turn_speed = 25.;
+        let mut step = |now, distance, valid, mono, radius| {
+            let car = CarState {
+                can_valid: true,
+                vehicle_navi_available: true,
+                vehicle_navi_turn_source: 1,
+                v_ego: 12.,
+                vehicle_navi_turn_info: -1,
+                vehicle_navi_turn_display_type: 0x45,
+                vehicle_navi_turn_notice_speed_valid: valid,
+                vehicle_navi_turn_notice_distance: distance,
+                ..CarState::default()
+            };
+            s.turn_status_reader.status_override = Some(Some(TurnStatus {
+                nav_type: "notification".into(),
+                modifier: "slight left".into(),
+                mono,
+                angle: 24.,
+                distance: 47.,
+                curve: Some([47., radius]),
+            }));
+            s.tick(TickInput {
+                now,
+                car: Some(car),
+                selfdrive_alive: true,
+                distance_traveled: 0.,
+                vision_speed: 250.,
+                route_speed: 250.,
+                gps: Default::default(),
+                nav_instruction: None,
+                lane_change_wait: 0,
+                v2_motorway: None,
+            })
+            .deceleration_candidates
+            .iter()
+            .find(|c| c.source == "hda_atc")
+            .map(|c| c.target_kph)
+        };
+        assert!(step(100., 47., true, 99.9, 12.).unwrap() < 25.);
+        assert!(step(100.05, 47., false, 99.9, 12.).is_none());
+        assert_eq!(step(100.1, 47., true, 99.9, 12.), Some(25.));
+        assert_eq!(step(100.3, 47., true, 99.9, 12.), Some(25.));
+        assert!(step(100.6, 47., true, 100.6, 12.).unwrap() < 25.);
+        assert_eq!(step(102.2, 47., true, 100.6, 12.), Some(25.));
+        // Rounding corrections may only widen the distance window for tightening.
+        assert!(step(102.6, 56., true, 102.5, 12.).unwrap() < 25.);
+        assert_eq!(step(103., 56., true, 102.9, 55.), Some(25.));
+        assert_eq!(step(103.3, 47., true, 104., 12.), Some(25.));
+        assert_eq!(step(103.7, 47., true, 103.6, f64::NAN), Some(25.));
+    }
+
+    #[test]
+    fn held_turn_and_tunnel_cannot_reuse_old_city_radius() {
+        use crate::serv::{vehicle_tbt::TurnStatus, CarState, TickInput};
+        for (next, tunnel) in [(125., false), (25., true)] {
+            let mut s = stock_vnavi_serv();
+            s.settings.auto_turn_speed = 25.;
+            let mut step = |now, distance, navi_tunnel, mono, radius, speed, limit| {
+                s.turn_status_reader.status_override = Some(Some(TurnStatus {
+                    nav_type: "turn".into(),
+                    modifier: "left".into(),
+                    mono,
+                    angle: 90.,
+                    distance: 25.,
+                    curve: Some([25., radius]),
+                }));
+                let car = CarState {
+                    can_valid: true,
+                    vehicle_navi_available: true,
+                    vehicle_navi_turn_source: 1,
+                    vehicle_navi_turn_info: 1,
+                    vehicle_navi_turn_display_type: 0x46,
+                    vehicle_navi_turn_distance: distance,
+                    v_ego: speed / 3.6,
+                    speed_limit: 50.,
+                    vehicle_navi_road_limit: limit,
+                    navi_tunnel,
+                    ..CarState::default()
+                };
+                let d = s.tick(TickInput {
+                    now,
+                    car: Some(car),
+                    selfdrive_alive: true,
+                    distance_traveled: 0.,
+                    vision_speed: 250.,
+                    route_speed: 250.,
+                    gps: Default::default(),
+                    nav_instruction: None,
+                    lane_change_wait: 0,
+                    v2_motorway: None,
+                });
+                assert_eq!(s.nav.x_turn_distance, 25.);
+                d.deceleration_candidates
+                    .iter()
+                    .find(|c| c.source == "hda_atc")
+                    .unwrap()
+                    .target_kph
+            };
+            // With no limit feed at all, a gentle turn may only reach the bounded city fallback.
+            assert_eq!(step(99.5, 25., false, 99.4, 49., 50., 0.), 30.);
+            assert!(step(100., 25., false, 99.9, 12., 50., 50.) < 25.);
+            assert_eq!(step(100.05, next, tunnel, 99.9, 12., 28., 50.), 25.);
+            assert_eq!(step(100.3, 25., false, 99.9, 12., 28., 50.), 25.);
+            assert!(step(100.6, 25., false, 100.6, 12., 28., 50.) < 25.);
+            // Never reuse the old 50 km/h approach or a cached road limit / camera speed.
+            assert_eq!(step(101., 25., false, 101., 49., 28., 50.), 28.);
+            assert_eq!(step(101.3, 25., false, 101.3, 49., 50., 50.), 35.);
+            assert_eq!(step(101.6, 25., false, 101.6, 49., 30., 0.), 25.);
+            assert_eq!(step(101.9, 25., false, 101.9, 49., 30., -1.), 35.);
+            assert_eq!(step(102.2, 25., false, 102.2, 49., 30., 20.), 20.);
+            assert_eq!(step(102.5, 25., false, 102.5, 49., 30., 0.), 20.);
+        }
+    }
+
+    #[test]
+    fn stock_city_curve_cannot_reenable_disabled_turn_speed() {
+        use crate::serv::{vehicle_tbt::TurnStatus, CarState, TickInput};
+        for (mode, setting) in [(0, 25.), (1, 25.), (2, 0.), (3, 0.)] {
+            let mut s = stock_vnavi_serv();
+            s.settings.auto_turn_control = mode;
+            s.settings.auto_turn_speed = setting;
+            let car = CarState {
+                can_valid: true,
+                vehicle_navi_available: true,
+                vehicle_navi_turn_source: 1,
+                v_ego: 12.,
+                vehicle_navi_turn_info: 2,
+                vehicle_navi_turn_display_type: 0x42,
+                vehicle_navi_turn_distance: 60.,
+                ..CarState::default()
+            };
+            s.turn_status_reader.status_override = Some(Some(TurnStatus {
+                nav_type: "turn".into(),
+                modifier: "right".into(),
+                mono: 99.9,
+                angle: 18.,
+                distance: 60.,
+                curve: Some([60., 55.]),
+            }));
+            let d = s.tick(TickInput {
+                now: 100.,
+                car: Some(car),
+                selfdrive_alive: true,
+                distance_traveled: 0.,
+                vision_speed: 250.,
+                route_speed: 250.,
+                gps: Default::default(),
+                nav_instruction: None,
+                lane_change_wait: 0,
+                v2_motorway: None,
+            });
+            assert_ne!(d.source, "hda_atc");
+            assert!(d
+                .deceleration_candidates
+                .iter()
+                .all(|c| c.source != "hda_atc"));
         }
     }
 

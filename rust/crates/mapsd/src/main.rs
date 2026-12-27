@@ -20,8 +20,9 @@ use openpilot_mapsd::{
     tiles::{retry_delay, HybridTiles, Remote},
     vehicle_navi_route::{
         next_render_interval, ramp_status_path, stock_area_requested, stock_navi_map_active,
-        turn_status_path, write_ramp_status, write_turn_status, Maneuver, NavInstruction,
-        RampStatus, StockNaviInput, TurnStatus, VehicleNaviRouteSynthesizer, TURN_PROBE_INTERVAL_S,
+        stock_notice_probe_active, turn_status_path, write_ramp_status, write_turn_status,
+        Maneuver, NavInstruction, RampStatus, StockNaviInput, TurnStatus,
+        VehicleNaviRouteSynthesizer, TURN_PROBE_INTERVAL_S,
     },
     Error,
 };
@@ -363,6 +364,9 @@ fn stock_navi_input(state: &State) -> StockNaviInput {
                 topic.event().ok().and_then(|e| e.which().ok())
             {
                 input.can_valid = cs.get_can_valid();
+                input.can_timeout = cs.get_can_timeout();
+                input.turn_distance_unconfirmed = cs.get_vehicle_navi_turn_distance_unconfirmed();
+                input.turn_notice_speed_valid = cs.get_vehicle_navi_turn_notice_speed_valid();
                 input.vehicle_navi_turn_info = cs.get_vehicle_navi_turn_info();
                 input.vehicle_navi_turn_source = cs.get_vehicle_navi_turn_source();
                 input.vehicle_navi_turn_display_type = cs.get_vehicle_navi_turn_display_type();
@@ -686,16 +690,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             display,
             stock_navi_mode,
         );
-        if !stock_navi_mode {
+        let probe = stock_navi_mode
+            || stock_notice_probe_active(
+                &stock_input,
+                route_id,
+                tracker.is_some(),
+                instruction,
+                vehicle_navi_route_drive,
+            );
+        if !probe {
             synthesizer.reset();
         }
-        let ready = wanted && (tracker.is_some() || stock_navi_mode) && fix.is_some() && instruction;
-        if stock_navi_mode
-            && !ready
-            && fix.is_some()
-            && now >= next_turn_probe
-            && now >= retry_at
-        {
+        let ready =
+            wanted && (tracker.is_some() || stock_navi_mode) && fix.is_some() && instruction;
+        if probe && !ready && fix.is_some() && now >= next_turn_probe && now >= retry_at {
             next_turn_probe = now + TURN_PROBE_INTERVAL_S;
             let nav_inst = read_nav_instruction(&sub.state);
             if let Err(error) = synthesizer.synthesize_with_renderer(
@@ -938,7 +946,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 next_preview = finished + 0.5;
             }
         }
-        let turn_status = stock_navi_mode
+        let turn_status = (probe && fix.is_some())
             .then(|| synthesizer.turn_status().cloned())
             .flatten();
         if turn_status != last_turn_status {
@@ -1181,6 +1189,7 @@ mod tests {
             cs.set_vehicle_navi_turn_info(turn_info);
             cs.set_vehicle_navi_turn_source(source);
             cs.set_vehicle_navi_turn_display_type(display_type);
+            cs.set_vehicle_navi_turn_notice_speed_valid(display_type == 0x45);
             capnp::serialize::write_message_to_words(&msg)
         };
         let make_inst = |mtype: &str, mmod: &str, dist: f32| {
@@ -1230,6 +1239,13 @@ mod tests {
         assert_eq!(inst.all_maneuvers[0].maneuver_type, "turn");
         assert_eq!(inst.all_maneuvers[0].modifier, "right");
         assert!((inst.all_maneuvers[0].distance - 80.0).abs() < 1e-3);
+
+        state
+            .update(9.92, &[make_cm(true, -1, false), make_cs(-1, 1, 0x45)])
+            .unwrap();
+        let notice = stock_navi_input(&state);
+        assert!(stock_notice_probe_active(&notice, 777, false, true, true));
+        assert!(!stock_navi_map_active(&notice, 777, false, true, true));
 
         // Connected carrotNavi blocks both stock-navi synthesis and EV4 off-route area preview.
         state

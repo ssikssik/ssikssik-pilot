@@ -244,11 +244,13 @@ mod tests {
             modifier: "right".into(),
             distance: 80.0,
             angle: 45.5,
+            curve: Some([78.5, 24.]),
             mono: 12.25,
         };
         super::write_turn_status(Some(&turn), &turn_path).unwrap();
         let turn_json: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&turn_path).unwrap()).unwrap();
+        assert_eq!(turn_json["curve"], serde_json::json!([78.5, 24.]));
         assert_eq!(turn_json["type"].as_str(), Some("turn"));
         assert_eq!(turn_json["modifier"].as_str(), Some("right"));
         assert_eq!(turn_json["distance"].as_f64(), Some(80.0));

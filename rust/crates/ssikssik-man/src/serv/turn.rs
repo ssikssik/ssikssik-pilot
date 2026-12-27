@@ -1,8 +1,8 @@
 use super::{
     vehicle_tbt::{
         atc_city_turn_speed, is_off_ramp_display_type, is_slight_turn_display_type,
-        ATC_ADAPTIVE_KEEP_RATIO, ATC_ADAPTIVE_MAIN_LIMIT_RATIO, ATC_ADAPTIVE_MIN_KPH,
-        ATC_SLIGHT_TURN_ARTERIAL_LIMIT_KPH, ATC_SLIGHT_TURN_ARTERIAL_MIN_KPH,
+        vehicle_navi_tbt_maneuver, ATC_ADAPTIVE_KEEP_RATIO, ATC_ADAPTIVE_MAIN_LIMIT_RATIO,
+        ATC_ADAPTIVE_MIN_KPH, ATC_SLIGHT_TURN_ARTERIAL_LIMIT_KPH, ATC_SLIGHT_TURN_ARTERIAL_MIN_KPH,
         ATC_SLIGHT_TURN_MIN_KPH, ATC_TURN_MODERATE_DEG, RAMP_TAPER_LEAD_SEC,
     },
     CarState, CarrotServ, TurnResult,
@@ -141,6 +141,7 @@ impl CarrotServ {
         let mut fork_speed = road_speed;
         let highway_speed = self.settings.auto_turn_highway_speed;
         let mut ramp_fork_speed: Option<f64> = None;
+        let mut city_curve = None;
         let mut approach = v_ego_kph;
         if controlled_access && matches!(turn_info, 1 | 2 | 3 | 4 | 11) && check {
             let (app, _) = self.atc_approach_speed(turn_info, raw_distance, v_ego_kph, true);
@@ -171,7 +172,7 @@ impl CarrotServ {
             };
             turn_speed = target;
             fork_speed = target;
-        } else if matches!(turn_info, 1 | 2) && self.vehicle_navi_tbt_active {
+        } else if matches!(turn_info, 1 | 2) && self.vehicle_navi_tbt_active && turn_speed > 0. {
             let configured = turn_speed;
             let disp_type = self.vehicle_navi_tbt_display_type;
             let mut angle = None;
@@ -179,6 +180,13 @@ impl CarrotServ {
                 let (app, _) = self.atc_approach_speed(turn_info, raw_distance, v_ego_kph, true);
                 approach = app;
                 angle = self.atc_city_turn_angle(turn_info, raw_distance, self.speed.tick_now);
+                if let Some(car) = car {
+                    city_curve = self.atc_city_curve(
+                        car,
+                        vehicle_navi_tbt_maneuver(disp_type, turn_info),
+                        turn,
+                    );
+                }
             }
             if is_slight_turn_display_type(disp_type) {
                 let mut slight_floor = ATC_SLIGHT_TURN_MIN_KPH;
@@ -246,19 +254,11 @@ impl CarrotServ {
         // whatever the lanes to cross: three changes at 100 km/h in 350 m.
         let fork_lane_start =
             lane_changes_start(self.nav.road_limit.max(30.) / 3.6 * FORK_FINISH_S);
+        let (city_speed, city_end) =
+            city_curve.unwrap_or((turn_speed, self.settings.auto_turn_end * turn_speed / 3.6));
         let (kind, mut speed, end, start) = match turn_info {
-            1 => (
-                "turn left",
-                turn_speed,
-                self.settings.auto_turn_end * turn_speed / 3.6,
-                turn_lane_start,
-            ),
-            2 => (
-                "turn right",
-                turn_speed,
-                self.settings.auto_turn_end * turn_speed / 3.6,
-                turn_lane_start,
-            ),
+            1 => ("turn left", city_speed, city_end, turn_lane_start),
+            2 => ("turn right", city_speed, city_end, turn_lane_start),
             5 => (
                 "straight",
                 turn_speed,
@@ -746,6 +746,7 @@ mod vehicle_navi_turn_tests {
             modifier: "right".into(),
             distance: 180.,
             angle: 12.,
+            curve: None,
             mono: 100.2,
         }));
         let c62 = CarState { v_ego: 62. / 3.6, ..CarState::default() };

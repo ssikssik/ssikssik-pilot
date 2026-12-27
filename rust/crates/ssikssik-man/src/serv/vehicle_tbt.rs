@@ -26,6 +26,8 @@ pub const ATC_TURN_MODERATE_KPH: f64 = 40.0;
 pub const ATC_TURN_STATUS_MAX_AGE_S: f64 = 2.0;
 pub const ATC_TURN_STATUS_MAX_DIST_ERR_M: f64 = 60.0;
 pub const ATC_TURN_STATUS_READ_INTERVAL_S: f64 = 0.2;
+const CITY_CURVE_MAX_ALIGNMENT_M: f64 = 15.;
+const CITY_CURVE_LOOKAHEAD_M: f64 = 225.;
 pub const MAP_RAMP_STATUS_MAX_AGE_S: f64 = 2.0;
 pub const MAP_RAMP_READ_INTERVAL_S: f64 = 0.2;
 pub const MAP_RAMP_HOLD_M: f64 = 150.0;
@@ -145,6 +147,7 @@ pub struct TurnStatus {
     pub modifier: String,
     pub distance: f64,
     pub angle: f64,
+    pub curve: Option<[f64; 2]>,
     pub mono: f64,
 }
 
@@ -154,6 +157,10 @@ pub struct TurnStatusReader {
     pub cached: Option<TurnStatus>,
     pub path_override: Option<PathBuf>,
     pub status_override: Option<Option<TurnStatus>>,
+    city_cue: Option<(i8, u8, f64)>,
+    city_since: f64,
+    city_approach: f64,
+    city_had_limit: bool,
 }
 
 impl TurnStatusReader {
@@ -227,11 +234,25 @@ pub fn parse_turn_status(bytes: &[u8]) -> Option<TurnStatus> {
     let distance = json_f64(obj.get("distance")?)?;
     let angle = json_f64(obj.get("angle")?)?;
     let mono = json_f64(obj.get("mono")?)?;
+    // Old producers and malformed geometry retain the ordinary angle fallback.
+    let curve = obj.get("curve").and_then(|value| {
+        if !["distance", "angle", "mono"]
+            .iter()
+            .all(|&key| obj[key].is_number())
+        {
+            return None;
+        }
+        let [entry, radius] = value.as_array()?.as_slice() else {
+            return None;
+        };
+        Some([entry.as_f64()?, radius.as_f64()?])
+    });
     Some(TurnStatus {
         nav_type,
         modifier,
         distance,
         angle,
+        curve,
         mono,
     })
 }
@@ -294,6 +315,28 @@ pub fn curve_speed_for_radius(radius_m: f64) -> f64 {
         &CURVE_LOOKUP_BP,
         &CURVE_LOOKUP_VALS,
     )
+}
+
+pub(super) fn stock_road_limit(car: &CarState) -> f64 {
+    if car.vehicle_navi_road_limit == -1. {
+        car.speed_limit
+    } else {
+        car.vehicle_navi_road_limit
+    }
+}
+
+/// Use the configured speed at R=25 m and scale v² with the measured radius.
+fn atc_city_curve_speed(radius: f64, configured: f64, road_speed: f64, approach_kph: f64) -> f64 {
+    let scaled = configured * (radius / 25.).sqrt();
+    let ceiling = 40_f64
+        .min(1.6 * configured)
+        .min(3.6 * (2.5 * radius).sqrt());
+    let limit = if road_speed > 0. {
+        road_speed.min(configured.max(approach_kph))
+    } else {
+        configured
+    };
+    limit.min(10_f64.min(configured).max(scaled.min(ceiling)))
 }
 
 /// ATC target for a city turn whose junction angle is `angle_deg` (`None` = unknown).
@@ -639,12 +682,7 @@ impl CarrotServ {
         (state.speed_kph, state.main_limit)
     }
 
-    pub(super) fn atc_city_turn_angle(
-        &mut self,
-        turn_info: i64,
-        dist_to_turn: f64,
-        now: f64,
-    ) -> Option<f64> {
+    fn read_atc_turn_status(&mut self, now: f64) {
         let should_read = self.turn_status_reader.last_read.is_none_or(|last| {
             now - last >= ATC_TURN_STATUS_READ_INTERVAL_S || now < last
         });
@@ -652,6 +690,156 @@ impl CarrotServ {
             self.turn_status_reader.cached = self.turn_status_reader.read_status();
             self.turn_status_reader.last_read = Some(now);
         }
+    }
+
+    pub(super) fn observe_city_cue(&mut self, car: Option<&CarState>, now: f64) {
+        // A same-side replacement must not inherit the previous file or its read cache.
+        let cue = car
+            .filter(|c| {
+                !c.car_state_invalid
+                    && c.can_valid
+                    && !c.can_timeout
+                    && c.vehicle_navi_available
+                    && c.vehicle_navi_turn_source == 1
+                    && !c.vehicle_navi_turn_distance_unconfirmed
+                    && matches!(self.settings.auto_turn_control, 2 | 3)
+                    && self.settings.auto_turn_speed > 0.
+                    && self.settings.deceleration > 0.
+                    && !c.navi_roundabout
+                    && !c.navi_motorway
+                    && !c.navi_tunnel
+                    && !c.vehicle_navi_mainline
+                    && !c.vehicle_navi_controlled_access_road
+                    && !c.vehicle_navi_curve_road_allowed
+            })
+            .and_then(|c| {
+                let info = c.vehicle_navi_turn_info;
+                // A held turn can lag the live TBT, even on the same side.
+                let distance = if self.vehicle_navi_tbt_active
+                    && i64::from(info) == self.nav.turn_info
+                    && matches!(info, 1 | 2)
+                    && c.vehicle_navi_turn_display_type == self.vehicle_navi_tbt_display_type
+                    && c.vehicle_navi_turn_distance == self.nav.x_turn_distance
+                    && self.nav.x_turn_distance > 0.
+                    && self.nav.x_turn_distance <= CITY_CURVE_LOOKAHEAD_M
+                {
+                    self.nav.x_turn_distance
+                } else {
+                    self.vehicle_navi_guidance
+                        .as_ref()
+                        .filter(|g| {
+                            g.nav_type == "notification"
+                                && (info == 12 || c.vehicle_navi_turn_notice_speed_valid)
+                                && g.distance > 0.
+                                && g.distance <= 100.
+                        })?
+                        .distance
+                };
+                Some((info, c.vehicle_navi_turn_display_type, distance))
+            });
+        let reader = &mut self.turn_status_reader;
+        if cue.is_none()
+            || cue.zip(reader.city_cue).is_some_and(|(cur, prev)| {
+                cur.0 != prev.0 || cur.1 != prev.1 || cur.2 > prev.2 + CITY_CURVE_MAX_ALIGNMENT_M
+            })
+        {
+            reader.city_since = now;
+            reader.city_approach = 0.;
+            reader.city_had_limit = false;
+        }
+        if let Some(c) = car.filter(|_| cue.is_some()) {
+            reader.city_approach = reader.city_approach.max(c.v_ego * 3.6);
+            reader.city_had_limit |= stock_road_limit(c) > 0.;
+        }
+        reader.city_cue = cue;
+    }
+
+    /// Speed and braking lead for the live maneuver only. Never latch a radius.
+    pub(super) fn atc_city_curve(
+        &mut self,
+        car: &CarState,
+        maneuver: (&str, &str),
+        turn: (i64, f64),
+    ) -> Option<(f64, f64)> {
+        let (info, distance) = turn;
+        let configured = self.settings.auto_turn_speed;
+        if !self.settings.vehicle_navi_route_drive
+            || self.speed.external_active
+            || self.mapbox_nav_active
+            || !matches!(self.settings.auto_turn_control, 2 | 3)
+            || configured <= 0.
+            || self.settings.deceleration <= 0.
+            || !(distance > 0. && distance <= CITY_CURVE_LOOKAHEAD_M)
+            || !matches!(maneuver.0, "turn" | "notification")
+            || i64::from(car.vehicle_navi_turn_info) != info
+            || self.turn_status_reader.city_cue
+                != Some((
+                    car.vehicle_navi_turn_info,
+                    car.vehicle_navi_turn_display_type,
+                    distance,
+                ))
+        {
+            return None;
+        }
+        let now = self.speed.tick_now;
+        self.read_atc_turn_status(now);
+        let status = self.turn_status_reader.cached.as_ref()?;
+        let [entry, radius] = status.curve?;
+        let measured = status.distance;
+        if (status.nav_type.as_str(), status.modifier.as_str()) != maneuver
+            || status.mono < self.turn_status_reader.city_since
+            || !(0. ..=1.5).contains(&(now - status.mono))
+            || !(measured > 0. && measured <= CITY_CURVE_LOOKAHEAD_M)
+            || !(status.angle > 0. && status.angle < 180.)
+            || !(5. ..=150.).contains(&radius)
+            || !entry.is_finite()
+            || entry < 0.
+            || (entry - measured).abs() > CITY_CURVE_MAX_ALIGNMENT_M
+        {
+            return None;
+        }
+        // Distance corrections can straddle a probe. Only a tighter target gets the wider window.
+        let alignment = if radius < 25. {
+            -15. ..=20.
+        } else {
+            -3. ..=CITY_CURVE_MAX_ALIGNMENT_M
+        };
+        if !alignment.contains(&(measured - distance)) {
+            return None;
+        }
+        let mut road = stock_road_limit(car);
+        if road <= 0. {
+            // Some city approaches never carry a limit. Bound relief to +5 km/h and 30 km/h.
+            // A lost sign cannot grant relief, and a retained lower limit still wins.
+            let fallback = if self.turn_status_reader.city_had_limit {
+                configured
+            } else {
+                30_f64.min(configured + 5.)
+            };
+            road = self.nav.road_limit.min(fallback);
+        }
+        let target = atc_city_curve_speed(
+            radius,
+            configured,
+            road,
+            self.turn_status_reader.city_approach,
+        );
+        // Preserve the configured completion point including the existing 2 s response.
+        // A smaller target would otherwise shorten the lead and postpone braking.
+        let lead = (self.settings.auto_turn_end + 2.) * configured / 3.6 - 2. * target / 3.6;
+        Some((
+            target,
+            lead.max(0.) + (measured.max(distance) - entry).max(0.),
+        ))
+    }
+
+    pub(super) fn atc_city_turn_angle(
+        &mut self,
+        turn_info: i64,
+        dist_to_turn: f64,
+        now: f64,
+    ) -> Option<f64> {
+        self.read_atc_turn_status(now);
         let reset = self
             .atc_turn_angle
             .as_ref()
@@ -1471,6 +1659,40 @@ mod tests {
         assert_eq!(vehicle_navi_tbt_maneuver(0x47, 1), ("turn", "slight left"));
         assert_eq!(vehicle_navi_tbt_maneuver(0x2C, 2), ("off ramp", "right"));
         assert_eq!(vehicle_navi_tbt_maneuver(0x2C, 1), ("turn", "left"));
+    }
+
+    #[test]
+    fn measured_city_speed_bounds_and_fallback_on_bad_geometry() {
+        for setting in [15., 20., 25.] {
+            let speeds = [6., 12., 20., 25., 30., 45., 80., 150.]
+                .map(|r| atc_city_curve_speed(r, setting, 60., 55.));
+            assert!(speeds.is_sorted() && speeds[0] >= 10. && speeds[0] < setting);
+            assert!(
+                speeds[3] == setting
+                    && speeds[7] > setting
+                    && speeds[7] <= (1.6 * setting).min(40.)
+            );
+        }
+        assert_eq!(atc_city_curve_speed(75., 25., 30., 55.), 30.);
+        assert_eq!(atc_city_curve_speed(75., 25., 50., 28.), 28.);
+        assert_eq!(atc_city_curve_speed(75., 25., 0., 55.), 25.);
+        assert_eq!(atc_city_curve_speed(10., 60., 80., 60.), 18.);
+        assert_eq!(atc_city_curve_speed(75., 0., 50., 55.), 0.);
+        for invalid in [
+            "null",
+            "[]",
+            "[60]",
+            "[60,true]",
+            "[60,10,12]",
+            "[\"60\",10]",
+        ] {
+            let status = format!(
+                r#"{{"type":"turn","modifier":"right","angle":90,"mono":99,"distance":60,"curve":{invalid}}}"#
+            );
+            let parsed = parse_turn_status(status.as_bytes()).unwrap();
+            assert!(parsed.curve.is_none());
+            assert_eq!(parsed.angle, 90.);
+        }
     }
 
     #[test]
