@@ -23,6 +23,7 @@ pub mod recovery_task;
 pub mod runtime;
 pub mod ssikssik;
 pub mod state;
+pub mod turn_guide;
 pub mod usb_model;
 pub mod usb_selection;
 pub mod wire;

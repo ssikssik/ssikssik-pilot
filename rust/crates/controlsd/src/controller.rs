@@ -204,7 +204,13 @@ fn step_lateral_path(
     let (aim, filter) = if !lateral || !finite_target {
         (measured_curvature, None)
     } else if let Some(action) = parallax_lat {
-        (crate::parallax_steering::target(input, action.curvature, *state.desired), None)
+        let raw = crate::parallax_steering::target(input, action.curvature, *state.desired);
+        let target = if model_current {
+            crate::turn_guide::target(input, raw, params)
+        } else {
+            raw
+        };
+        (target, None)
     } else if lane_ready && (meb || requested) {
         let (delay, tau) = lane_timing(
             params.float("LatSmoothSec")?,
@@ -225,7 +231,13 @@ fn step_lateral_path(
         )?;
         (aim, Some(tau))
     } else if meb {
-        (input.model.desired_curvature, None)
+        let raw = input.model.desired_curvature;
+        let target = if model_current {
+            crate::turn_guide::target(input, raw, params)
+        } else {
+            raw
+        };
+        (target, None)
     } else if requested {
         (measured_curvature, None)
     } else if !model_current {
@@ -288,9 +300,7 @@ fn step_lateral_path(
         let lane_changing = model.maneuver || model.lane_change || cs.blinker;
         let offset_kappa = state.camera_offset.update(input, lane_changing, params)?;
         let target = model_curvature + boundary + offset_kappa + correction + boost + pocket;
-        let growing = *state.desired * target > 0. && state.desired.abs() < target.abs();
-        let clear = ev4
-            && cs.can_valid
+        let clear = cs.can_valid
             && !cs.can_timeout
             && boundary == 0.
             && offset_kappa == 0.
@@ -298,6 +308,12 @@ fn step_lateral_path(
             && boost == 0.
             && pocket == 0.
             && model_curvature == model.desired_curvature;
+        let target = if clear {
+            crate::turn_guide::target(input, target, params)
+        } else {
+            target
+        };
+        let growing = *state.desired * target > 0. && state.desired.abs() < target.abs();
         let damping = if ev4 {
             state.ev4_path.narrow.observe(input, clear, growing)
         } else {
@@ -1261,6 +1277,136 @@ mod tests {
         n_in.model.eof_ns = (n_in.now * 1e9).round() as u64;
         assert_eq!(with_offset.ev4_path.narrow.observe(&n_in, true, true), 0.);
         assert!(without_offset.ev4_path.narrow.observe(&n_in, true, true) > 0.);
+    }
+
+    #[test]
+    fn turn_guide_reduces_only_the_selected_request_across_brands() {
+        for px in [false, true] {
+            for case in [
+                "assist",
+                "monitor",
+                "driver",
+                "old_car",
+                "old_frame",
+                "override",
+                "no_permission",
+                "gear",
+                "can",
+                "direction",
+                "change",
+                "no_model",
+                "fast",
+            ] {
+                let mut s = Inputs::default();
+                s.now = 10.;
+                s.model_checks = case != "no_model";
+                s.startup.services.boundary.checks = true;
+                s.times.car = if case == "old_car" {
+                    9_850_000_000
+                } else {
+                    9_950_000_000
+                };
+                s.model.eof_ns = if case == "old_frame" {
+                    9_850_000_000
+                } else {
+                    9_940_000_000
+                };
+                s.car.can_valid = case != "can";
+                s.car.drive = case != "gear";
+                s.car.steer_angle = 80.;
+                s.car.steering_pressed = case == "driver";
+                s.car.speed = if case == "fast" { 9. } else { 5. };
+                s.car.blinker = true;
+                s.car.turn_guide_clear = case != "no_permission";
+                s.car.brake = case == "override";
+                s.model.desired_curvature = -0.05;
+                s.model.turn_sign = if case == "direction" { 1 } else { -1 };
+                s.model.lane_change = case == "change";
+                s.model.maneuver = true;
+                s.model.turn_guide = Some(crate::inputs::TurnGuide {
+                    curvature: -1.92 / (64. + 0.96 * 0.96),
+                    support: 10,
+                });
+                let mut params = TestParams::default();
+                params.0.insert("ClampEnable", "0".into());
+                params.0.insert(
+                    "WideTurnGuide",
+                    if case == "monitor" {
+                        "1".into()
+                    } else {
+                        "2".into()
+                    },
+                );
+                let para = px.then_some(crate::carrot_cruise::ParallaxAction {
+                    mode: 2,
+                    section: 0,
+                    curvature: -0.06,
+                    acceleration: 0.,
+                    should_stop: false,
+                });
+                for (brand, fingerprint, flags) in [
+                    ("hyundai", "KIA_EV4", 0),
+                    ("hyundai", "KIA_EV6", 0),
+                    ("hyundai", "GENESIS_GV80", 0),
+                    ("toyota", "TOYOTA_PRIUS", 0),
+                    ("tesla", "TESLA_MODEL_Y", 0),
+                    ("volkswagen", "VOLKSWAGEN_ID4", 16),
+                    ("other", "UNLISTED", 0),
+                ] {
+                    let mut h = Harness::new(fingerprint, brand, flags);
+                    h.step_with_parallax(&s, &mut params, true, para);
+                    let raw = if px { -0.06 } else { -0.05 };
+                    let expected = raw + if case == "assist" { 0.004 } else { 0. };
+                    assert!(
+                        (h.target - expected).abs() < 1e-10,
+                        "{fingerprint} {px} {case}: {} != {expected}",
+                        h.target
+                    );
+                    assert_eq!(s.model.desired_curvature, -0.05);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn turn_guide_never_adds_or_reverses_left_steering_and_respects_both_caps() {
+        let mut s = Inputs::default();
+        s.now = 10.;
+        s.times.car = 9_950_000_000;
+        s.model.eof_ns = 9_940_000_000;
+        s.startup.services.boundary.checks = true;
+        s.car.can_valid = true;
+        s.car.drive = true;
+        s.car.steer_angle = 80.;
+        s.car.turn_guide_clear = true;
+        s.model.turn_sign = -1;
+        let mut params = TestParams::default();
+        params.0.insert("WideTurnGuide", "2".into());
+        for speed in [2.5, 4., 5., 7., 8.3] {
+            s.car.speed = speed;
+            for raw in [
+                -0.074, -0.05, -0.035, -0.031, -0.014, -0.006, 0., 0.008, 0.045,
+            ] {
+                for support in [3, 4, 5, 9, 255] {
+                    s.model.turn_guide = Some(crate::inputs::TurnGuide {
+                        curvature: -1.92 / (64. + 0.96 * 0.96),
+                        support,
+                    });
+                    let result = crate::turn_guide::target(&s, raw, &mut params);
+                    if raw >= -0.032 || support < 4 {
+                        assert_eq!(result, raw);
+                    } else {
+                        assert!(raw < result && result <= raw * 0.9 + 1e-9);
+                        assert!(
+                            result - raw <= 0.0040001 && (result - raw) * speed * speed <= 0.120001
+                        );
+                        if support == 4 && raw == -0.05 && speed == 5. {
+                            assert!((result - raw - 0.004 / 6.).abs() < 1e-10);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -85,6 +85,10 @@ impl DrivingCalibration {
     pub fn extra(&self) -> [f32; 9] {
         self.extra
     }
+    /// Full wide camera geometry, independent of the selected model crop.
+    pub fn stock_extra(&self) -> [f64; 9] {
+        self.stock_extra
+    }
     pub fn seen(&self) -> bool {
         self.seen
     }

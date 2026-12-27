@@ -188,6 +188,7 @@ mod tests {
             Value::parse(
                 r#"{"params":[
             {"name":"TFollowPreset"},
+            {"name":"WideTurnGuide","group":"개발자 설정"},
             {"name":"CcncLaneTypeDetection","visible_hda1":true},
             {"name":"SoundVolumeAdjust","min":5},
             {"name":"SoundVolumeAdjustEngage","min":1},
@@ -202,6 +203,31 @@ mod tests {
             .unwrap(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn turn_guide_is_visible_across_brands() {
+        let source = catalog();
+        for (brand, fingerprint) in [
+            ("", ""),
+            ("hyundai", "KIA_EV4"),
+            ("hyundai", "KIA_EV6"),
+            ("toyota", "TOYOTA_PRIUS"),
+            ("tesla", "TESLA_MODEL_Y"),
+        ] {
+            let car = Vehicle {
+                brand: brand.into(),
+                fingerprint: fingerprint.into(),
+                ..Vehicle::default()
+            };
+            let catalog = source.for_device(&car, "mici").unwrap();
+            let visible = array(catalog.groups.get("개발자 설정")).is_ok_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item.get("name").text_eq("WideTurnGuide"))
+            });
+            assert!(visible);
+        }
     }
 
     #[test]

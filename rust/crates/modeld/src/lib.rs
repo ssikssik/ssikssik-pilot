@@ -14,4 +14,5 @@ pub mod parse;
 pub mod polyfit;
 pub mod prediction;
 pub mod publication;
+pub mod turn_guide;
 mod wire_helpers;

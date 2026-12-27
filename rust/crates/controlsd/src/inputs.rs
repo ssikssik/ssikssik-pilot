@@ -9,6 +9,8 @@ pub struct CarState {
     pub paddle_pause: bool,
     /// Either indicator lamp.
     pub blinker: bool,
+    /// Left lamp alone, both blind spots clear and no roundabout.
+    pub turn_guide_clear: bool,
     /// Valid driver stalk actuation (non-zero direction).
     pub driver_signal: bool,
     pub can_valid: bool,
@@ -59,8 +61,15 @@ pub struct Selfdrive {
     /// `alertType` ("eventName/eventType"), for the CCNC cluster texts.
     pub alert_type: String,
 }
+#[derive(Clone, Copy)]
+pub struct TurnGuide {
+    pub curvature: f64,
+    pub support: u8,
+}
+
 #[derive(Default)]
 pub struct Model {
+    pub turn_guide: Option<TurnGuide>,
     pub maneuver: bool,
     pub turn_sign: i8,
     pub eof: f64,

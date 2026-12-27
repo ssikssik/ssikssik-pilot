@@ -26,6 +26,7 @@ use openpilot_modeld::{
     camera::{receive_pair_traced, CameraSource},
     inputs::DropTracker,
     model_wire::ModelTiming,
+    turn_guide::TurnGuide,
 };
 use std::{
     env,
@@ -256,6 +257,9 @@ pub fn run(
         (brand == "tesla" && flags & 32 != 0, native) // TeslaFlags.AUTO_TURN_SIGNALS
     };
     let cp = car_params.get_root::<car_params::Reader>()?;
+    let mut turn_guide = extra
+        .as_ref()
+        .map(|_| TurnGuide::new(f64::from(cp.get_min_steer_speed())));
     let hda1 =
         openpilot_ssikssik::peripherals::hda1_ccnc(cp.get_brand()?.to_str()?, cp.get_flags());
     let mut lane_reader = openpilot_ssikssik::lane_input::LaneReader::default();
@@ -356,6 +360,9 @@ pub fn run(
             next_wide_fov_poll = loop_start + 0.25;
             calibration
                 .set_wide_fov_selection(parameters::integer(&params, "ModelWideFov").unwrap_or(0));
+            if let Some(guide) = turn_guide.as_mut() {
+                guide.select(parameters::integer(&params, "WideTurnGuide").unwrap_or(0));
+            }
         }
         sources.update_calibration(
             &subscribers.state,
@@ -810,6 +817,25 @@ pub fn run(
                 .model
                 .get_root_as_reader::<event::Reader>()?
                 .get_valid();
+            if let Some(guide) = turn_guide.as_mut().filter(|g| g.enabled()) {
+                if model_valid && px_calibrated {
+                    if let event::ModelV2(model) =
+                        messages.model.get_root::<event::Builder>()?.which()?
+                    {
+                        openpilot_driving_modeld::turn_guide::publish(
+                            guide,
+                            model?,
+                            &subscribers.state,
+                            &sources,
+                            frame.metadata,
+                            extra_frame,
+                            calibration.stock_extra(),
+                        );
+                    }
+                } else {
+                    guide.reset();
+                }
+            }
             let mut fresh = true;
             if let Some((aux, next, mut out, mono_ns, boot_ns)) = pending_aux {
                 fresh = external.valid_at_publish();
@@ -840,6 +866,9 @@ pub fn run(
             } else {
                 // Never smooth the next action against a rejected model frame.
                 state.previous_action = previous_action;
+                if let Some(guide) = turn_guide.as_mut() {
+                    guide.reset();
+                }
             }
             jetlink::persist(&params, &mut external_stored, &external.status)?;
             jetlink::publication(&mut messages, &external.status, fresh)?;

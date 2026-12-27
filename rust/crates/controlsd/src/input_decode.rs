@@ -54,6 +54,7 @@ pub fn decode_model(state: &State, centering: bool) -> Result<Model, Error> {
     let eof_ns = model.get_timestamp_eof();
     let action = model.get_action()?;
     let mut value = Model {
+        turn_guide: crate::turn_guide::decode(model),
         desired_curvature: f64::from(action.get_desired_curvature()),
         parallax: crate::carrot_cruise::ParallaxAction {
             mode: action.get_parallax_mode(),
@@ -240,6 +241,11 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         steering_pressed: car.get_steering_pressed(),
         paddle_pause: car.get_paddle_pause(),
         blinker: car.get_left_blinker() || car.get_right_blinker(),
+        turn_guide_clear: car.get_left_blinker()
+            && !car.get_right_blinker()
+            && !car.get_left_blindspot()
+            && !car.get_right_blindspot()
+            && !car.get_navi_roundabout(),
         driver_signal,
         can_valid: car.get_can_valid(),
         can_timeout: car.get_can_timeout(),
@@ -796,6 +802,85 @@ mod tests {
         assert!(starting.model.lane_change && starting.model.lane_change_active);
         assert!(starting.model.lane_left && !starting.model.lane_right);
         assert_eq!(starting.model.lane_probs_len, 2);
+    }
+
+    #[test]
+    fn turn_guide_decode_requires_real_lane_probabilities_and_driver_side_vetoes() {
+        for case in [
+            "clear",
+            "off",
+            "monitor",
+            "missing",
+            "short",
+            "strong",
+            "lane_one",
+            "continuity",
+            "mismatch",
+            "corrupt",
+            "connected",
+            "both",
+            "blind",
+            "roundabout",
+        ] {
+            let mut state = State::new(&crate::SERVICES, Default::default()).unwrap();
+            let make = |fill: &dyn Fn(&mut event::Builder<'_>)| {
+                let mut msg = capnp::message::Builder::new_default();
+                let mut ev = msg.init_root::<event::Builder>();
+                ev.set_valid(true);
+                ev.set_log_mono_time(10_000_000_000);
+                fill(&mut ev);
+                capnp::serialize::write_message_to_words(&msg)
+            };
+            let model = make(&|ev| {
+                let mut m = ev.reborrow().init_model_v2();
+                if case == "missing" {
+                    return;
+                }
+                if case != "short" {
+                    m.set_lane_line_probs(
+                        &[0., if case == "strong" { 0.6 } else { 0.05 }, 0.03, 0.][..],
+                    )
+                    .unwrap();
+                }
+                let mut g = m.init_turn_guide();
+                g.set_mode(match case {
+                    "off" => 0,
+                    "monitor" => 1,
+                    _ => 2,
+                });
+                g.set_phase(2);
+                g.set_matches(12);
+                g.set_support(if case == "continuity" { 3 } else { 10 });
+                g.set_entry_lane(if case == "lane_one" { 1 } else { 2 });
+                g.set_entry_count(4);
+                g.set_exit_pair(if case == "connected" { 2 } else { 0 });
+                g.set_color(1);
+                g.set_center_y(-0.96);
+                g.set_path_error(0.9);
+                g.set_curvature(match case {
+                    "mismatch" => -0.01,
+                    "corrupt" => f32::NAN,
+                    _ => -1.92 / (64. + 0.96 * 0.96),
+                });
+            });
+            let cs = make(&|ev| {
+                let mut c = ev.reborrow().init_car_state();
+                c.set_left_blinker(true);
+                c.set_right_blinker(case == "both");
+                c.set_right_blindspot(case == "blind");
+                c.set_navi_roundabout(case == "roundabout");
+            });
+            state.update(10.02, &[model, cs]).unwrap();
+            for centering in [false, true] {
+                let m = decode_model(&state, centering).unwrap();
+                let cs = decode_with_model(&state, 10.02, m).unwrap();
+                assert_eq!(
+                    cs.model.turn_guide.is_some() && cs.car.turn_guide_clear,
+                    case == "clear",
+                    "{case} centering={centering}"
+                );
+            }
+        }
     }
 
     #[test]
