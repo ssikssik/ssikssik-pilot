@@ -1,4 +1,4 @@
-use openpilot_ui_application::scheduling::{Native, Request, Scheduler};
+use openpilot_ui_application::scheduling::{Native, Request, Scheduler, CLUSTER_ONROAD_CORE};
 use std::io;
 pub(super) struct Placement {
     scheduler: Scheduler,
@@ -10,7 +10,7 @@ impl Placement {
             scheduler: Scheduler::new(board),
             native: Native { root: "/".into() },
         };
-        value.scheduler.core = 4;
+        value.scheduler.core = CLUSTER_ONROAD_CORE;
         value.update(false, true, None, 0.0)?;
         Ok(value)
     }

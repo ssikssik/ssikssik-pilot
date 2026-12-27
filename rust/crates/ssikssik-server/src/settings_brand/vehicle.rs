@@ -190,6 +190,7 @@ impl Vehicle {
                 "CommaPedalEnabled",
                 "Ioniq9ClusterTest",
                 "PalisadeBlinkerTest",
+                "CanfdReverseBvmSide",
             ]);
             return;
         }
@@ -203,6 +204,8 @@ impl Vehicle {
         }
         if canfd {
             self.hidden.push("IsLdwsCar");
+        } else {
+            self.hidden.push("CanfdReverseBvmSide");
         }
         if self.angle {
             self.hidden.push("MaxAngleFrames");

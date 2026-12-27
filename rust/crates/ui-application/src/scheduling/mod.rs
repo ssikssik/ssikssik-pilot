@@ -20,6 +20,8 @@ pub struct Request {
     pub child_pid: Option<i32>,
     pub now: f64,
 }
+/// The external HUD shares the model core at SCHED_OTHER / nice 19.
+pub const CLUSTER_ONROAD_CORE: usize = 7;
 const ACTIVE_CHECK_INTERVAL_S: f64 = 0.5;
 const STEADY_CHECK_INTERVAL_S: f64 = 2.0;
 

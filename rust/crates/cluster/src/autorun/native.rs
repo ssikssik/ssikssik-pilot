@@ -30,7 +30,7 @@ impl Native {
             scheduling.set_other(0)?;
         }
         let mut scheduler = Scheduler::new(board);
-        scheduler.core = 4;
+        scheduler.core = scheduling::CLUSTER_ONROAD_CORE;
         let started = Instant::now();
         scheduler.update(
             Request {

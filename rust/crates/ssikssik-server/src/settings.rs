@@ -14,6 +14,39 @@ pub struct Catalog {
     pub categories: Value,
 }
 
+/// The last external HUD screen the Rust renderer draws. Surround (8 and 9) exists only
+/// in the Python HUD; a stored 8 or 9 shows screen 0 here, so do not offer them.
+const LAST_HUD_SCREEN: i64 = 7;
+
+fn limit_hud_screens(item: &mut Value) -> Result<(), Error> {
+    set(item, "max", Value::integer(LAST_HUD_SCREEN))?;
+    if item.has("options") {
+        let mut options = fields(item.get("options"))?.clone();
+        for (_, choices) in &mut options {
+            // The first choice is screen -1.
+            let kept = array(choices)?.iter().take(9).cloned().collect();
+            *choices = Value::Array(kept);
+        }
+        set(item, "options", Value::Object(options))?;
+    }
+    for name in ["descr", "edescr", "cdescr"] {
+        if !item.has(name) {
+            continue;
+        }
+        let text = item.get(name).string()?;
+        let kept: Vec<_> = text
+            .lines()
+            .filter(|line| {
+                !["8:", "9:", "The Surround view", "环绕视图"]
+                    .iter()
+                    .any(|start| line.starts_with(start))
+            })
+            .collect();
+        set(item, name, Value::text(&kept.join("\n")))?;
+    }
+    Ok(())
+}
+
 impl Catalog {
     pub fn from_data(mut data: Value) -> Result<Self, Error> {
         fields(&data)?;
@@ -33,6 +66,8 @@ impl Catalog {
                     && item.get("min").number_eq(5)
                 {
                     set(item, "min", Value::integer(0))?;
+                } else if name.text_eq("ClusterHudScreenMode") {
+                    limit_hud_screens(item)?;
                 }
                 let group = if item.has("group") {
                     item.get("group").clone()
@@ -172,5 +207,41 @@ impl Catalog {
             ("has_params", Value::Bool(has_params)),
             ("has_param_type", Value::Bool(has_params)),
         ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hud_screens_the_rust_renderer_cannot_draw_are_not_offered() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../openpilot/selfdrive/ssikssik_settings.json"
+        );
+        let source = Value::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let catalog = Catalog::from_data(source)
+            .unwrap()
+            .for_brand("hyundai", false)
+            .unwrap();
+        let screen = catalog.by_name.get("ClusterHudScreenMode");
+        assert!(screen.get("max").number_eq(7));
+        for language in ["ko", "en", "zh"] {
+            let choices = array(screen.get("options").get(language)).unwrap();
+            assert_eq!(choices.len(), 9, "{language}");
+            assert!(choices[8].string().unwrap().contains("Nav"));
+        }
+        for name in ["descr", "edescr", "cdescr"] {
+            let text = screen.get(name).string().unwrap();
+            assert!(text.contains("7: ") && !text.contains("8: ") && !text.contains("9: "));
+        }
+        let listed = array(catalog.groups.get("외부 HUD")).unwrap();
+        assert!(listed
+            .iter()
+            .any(|item| item.get("name").text_eq("ClusterHudScreenMode")));
+        assert!(!listed
+            .iter()
+            .any(|item| item.get("name").text_eq("ClusterHudSurroundFps")));
     }
 }
