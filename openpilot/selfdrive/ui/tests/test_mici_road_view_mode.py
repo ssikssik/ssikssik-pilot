@@ -14,6 +14,12 @@ class CameraBase:
   def _render(self, rect):
     self.camera(rect)
 
+  def _handle_mouse_event(self, event):
+    pass
+
+  def _handle_mouse_release(self, pos):
+    self.tapped = True
+
 
 @pytest.fixture
 def screen():
@@ -21,12 +27,12 @@ def screen():
   cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "AugmentedRoadView")
   cls.bases = [ast.Name(id="CameraBase", ctx=ast.Load())]
   cls.body = [node for node in cls.body if isinstance(node, ast.FunctionDef)
-              and node.name in ("_road_view_mode", "_render", "set_cluster_hud_connected")]
+              and node.name in ("_road_view_mode", "_render", "set_cluster_hud_connected", "is_swiping_view", "_handle_mouse_event", "_handle_mouse_release")]
   state = SimpleNamespace(started=True, parallax_horn=False, show_lane_position=False, show_model_view=0, show_brightness_ratio=1.0, started_time=100.0, sm={})
   rl = Mock()
   rl.Rectangle.side_effect = lambda x, y, width, height: SimpleNamespace(x=x, y=y, width=width, height=height)
   namespace = {
-    "CameraBase": CameraBase, "ui_state": state, "rl": rl, "draw_navigation": Mock(), "draw_horn": Mock(),
+    "CameraBase": CameraBase, "MouseEvent": object, "MousePos": object, "ui_state": state, "rl": rl, "draw_navigation": Mock(), "draw_horn": Mock(),
     "time": SimpleNamespace(monotonic=lambda: 100.0),
     "gui_app": SimpleNamespace(is_recording=lambda: False), "messaging": Mock(),
     "native_draw": SimpleNamespace(active=lambda: False),
@@ -37,9 +43,10 @@ def screen():
   view = namespace["AugmentedRoadView"]()
   for name in ("camera", "_refresh_plot_mode", "_switch_stream_if_needed", "_update_calibration",
                "_model_renderer", "_hud_renderer", "_alert_renderer", "_wayon_driver_renderer",
-               "_bookmark_icon", "_offroad_label", "_pm", "_overlay_state", "client"):
+               "_bookmark_icon", "_reality_view", "_offroad_label", "_pm", "_overlay_state", "client"):
     setattr(view, name, Mock())
   view.stream_type = 0
+  view._reality_view.ready = False
   view.rect = SimpleNamespace(x=0, y=0, width=540, height=960)
   view._last_rect_dims = (0, 0, 540, 960)
   view._calc_frame_matrix = Mock()
@@ -136,3 +143,69 @@ def test_horn_indicator_uses_compact_camera_slot_and_yields_to_timer(screen, mod
     horn.assert_called_once_with(state, view._content_rect, compact=True)
   else:
     horn.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", range(4))
+def test_reality_view_takes_the_place_of_every_layout(screen, mode):
+  view, state, _ = screen
+  state.show_model_view = mode
+  view._reality_view.ready = True
+  view._render(None)
+  view._reality_view.render.assert_called_once_with(view._content_rect)
+  view.camera.assert_not_called()
+  view._model_renderer.render.assert_not_called()
+  view._hud_renderer.render.assert_called_once()
+  view._alert_renderer.render.assert_called_once()
+  view._render.__globals__["draw_navigation"].assert_called_once()
+
+
+@pytest.mark.parametrize("reason", ("cluster", "clock", "robot"))
+def test_reality_view_yields_to_the_other_screens(screen, reason):
+  view, state, _ = screen
+  view._reality_view.ready = True
+  view._clock, view._robot = Mock(), Mock()
+  view.set_cluster_hud_connected(reason == "cluster")
+  state.clock_ui, state.robot_ui = reason == "clock", reason == "robot"
+  view._render(None)
+  view._reality_view.render.assert_not_called()
+
+
+def test_the_layout_comes_back_without_a_picture(screen):
+  view, _, _ = screen
+  view._reality_view.ready = True
+  view._render(None)
+  view._reality_view.ready = False
+  view._render(None)
+  view.camera.assert_called_once()
+  view._model_renderer.render.assert_called_once()
+
+
+def test_a_swipe_of_the_view_is_no_tap(screen):
+  view, state, _ = screen
+  state.sm = {"obdData": SimpleNamespace(connected=False)}
+  state.obd_ble_dongle = False
+  view._bookmark_icon.interacting.return_value = False
+  view._reality_view.ready, view._reality_view.swiped = True, True
+  view._render(None)
+  event = SimpleNamespace(left_pressed=False)
+  view._handle_mouse_event(event)
+  view._reality_view.touched_without_view.assert_not_called()
+  view._handle_mouse_release(None)
+  assert not getattr(view, "tapped", False)
+  view._reality_view.ready = view._reality_view.swiped = False
+  state.sm = {}
+  view._render(None)
+  view._handle_mouse_event(event)
+  view._reality_view.touched_without_view.assert_called_once_with(event)   # it went away under the finger
+  view._handle_mouse_release(None)
+  assert view.tapped
+  assert view.is_swiping_view() is view._reality_view.swiping
+
+
+def test_a_mochi_gesture_does_not_turn_the_view(screen):
+  view, _, _ = screen
+  view._reality_view.ready = True
+  view._render(None)
+  view._mochi_screensaver.gestures_enabled = True
+  view._handle_mouse_event(event := SimpleNamespace(left_pressed=True))
+  view._reality_view.touched_without_view.assert_called_once_with(event)

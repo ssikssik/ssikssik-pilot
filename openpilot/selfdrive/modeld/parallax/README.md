@@ -47,6 +47,10 @@ V4.3.1 reads a calibrated 80×304 wide road picture at the source frame, 0.5 s e
 
 The strips are resampled with the integer steps used in training. The answer time on a comma has not been measured.
 
+## Reality View
+
+On JetLink V3 the camera reply also feeds an optional driving screen. See [reality/README.md](reality/README.md).
+
 ## Eligibility and offline checks
 
 A valid passive sample advances history without emitting a control candidate. Missing or stale input resets the stream. The first forecast needs 31 observations. A single skipped frame can be bridged without replaying its command. The existing JetLink deadlines still apply.

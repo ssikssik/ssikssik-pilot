@@ -149,6 +149,7 @@ class UIState:
     self.show_brightness_ratio: float = 1.0
     self.screen_off: bool = False
     self.show_model_view: int = 0
+    self.reality_view: bool = False
     self.show_camera_with_cluster: bool = False
     self.usbgpu_present: bool = False
     self.usbgpu_compiled: bool = False
@@ -307,6 +308,7 @@ class UIState:
       self.show_brightness_ratio = self.params.get_int("ShowCustomBrightness") / 100.0
       self.screen_off = IS_MICI and self.params.get("ScreenOn", return_default=True) is False  # unset key keeps the screen on
       self.show_model_view = self.params.get_int("ShowModelView")
+      self.reality_view = IS_MICI and self.params.get_bool("RealityView")
       self.show_camera_with_cluster = self.params.get_int("ShowCameraWithCluster") == 1
       self.obd_ble_dongle = self.params.get_bool("ObdBleDongle")
 

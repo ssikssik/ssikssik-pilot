@@ -20,6 +20,7 @@ from pathlib import Path
 
 ENV = 'CARROT_UI_RENDERER'
 PARAM = 'CarrotUiRenderer'
+REALITY_VIEW = 'RealityView'  # 이 화면은 기존 UI 만 그린다. C4 전용
 CLEAN_EXEC = 'CARROT_UI_CLEAN_EXEC'
 MAX_FAILED_BOOTS = 3
 MAX_DEVICE_DEATHS = 2
@@ -46,13 +47,22 @@ def _requested_by_env() -> bool | None:
   return None if value is None else value == 'native'
 
 
+def _reality_view_requested() -> bool:
+  try:
+    from openpilot.common.params import Params
+    from openpilot.system.hardware import HARDWARE
+    return HARDWARE.get_device_type() == 'mici' and Params().get(REALITY_VIEW, return_default=True) is True
+  except Exception:
+    return False
+
+
 def native_requested() -> bool:
   forced = _requested_by_env()
   if forced is not None:
     return forced
   try:
     from openpilot.common.params import Params
-    return Params().get(PARAM, return_default=True) == 1
+    return Params().get(PARAM, return_default=True) == 1 and not _reality_view_requested()
   except Exception:
     return False  # 새 키를 모르는 옛 params 바이너리로도 UI 는 떠야 한다
 

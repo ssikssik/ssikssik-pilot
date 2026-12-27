@@ -459,7 +459,7 @@ Jetson HUD에는 `jetSON` 아래에 Jetson 내부 센서의 최고 온도가 표
 | C4 주행 화면 | `NewUi`, `NewUiLeadInfo` | 주행 화면 모드와 Wayon 화면의 앞차 상대속도·거리 |
 | C4 정차 타이머 | `ShowStopTimer` | 주차 브레이크·오토홀드로 멈춘 시간. 끄면 타이머와 그 자리의 주차·홀드 안내를 숨기고 다른 경고는 그대로 표시. 기본값 켜짐, 바로 적용 |
 | 정보 표시 | `ShowTpms`, `ShowDateTime`, `ShowDeviceState`, `ShowRadarInfo`, `ParallaxHorn`, `ShowPathEnd`, `SsikssikTireTrajectory` | 차량·기기 정보, 웹 목표 차간거리 표시와 타이어 궤적 |
-| 밝기·주행화면 | `ShowCustomBrightness`, `ScreenOn`, `ShowModelView` | 밝기, 화면 켜기·끄기, 카메라와 주행 경로 표시 |
+| 밝기·주행화면 | `ShowCustomBrightness`, `ScreenOn`, `ShowModelView`, `RealityView` | 밝기, 화면 켜기·끄기, 카메라와 주행 경로 표시, 리얼리티뷰 |
 | 온로드 그래픽 | `CarrotUiRenderer` | 레거시(0)가 기본값입니다. 모던(1)을 선택하면 새 주행 화면을 사용하며 시작할 수 없으면 기존 화면으로 돌아갑니다. 재부팅 후 적용됩니다. |
 | 외부 HUD·기본 | `ClusterHud`, `ClusterHudBrightness`, `ClusterHudOrientation`, `ClusterHudMirror`, `ClusterHudTheme`, `ClusterNaviMapTheme`, `ClusterNaviMapType`, `ClusterNaviMapFps` | TURZX 외부 HUD, 밝기, 화면 회전, 미러링과 지도 테마 |
 | 외부 HUD·화면·카메라 | `ClusterHudEncoder`, `ClusterHudScreenMode`, `ClusterHudPanelLayout`, `ClusterHudCameraViewMode`, `ShowCameraWithCluster` | 인코더와 화면·카메라·좌우 패널 구성 |
@@ -496,6 +496,14 @@ C4에서는 대형 화면용 타이어 공기압, 기기 정보, 타이어 궤�
 `ShowCustomBrightness=0`은 주변 밝기에 따른 자동 조절입니다. `ShowCameraWithCluster=0`은 외부 HUD 연결 중 본체 카메라를 숨기는 기존 기본 동작이고, `1`은 본체 카메라 영상을 표시합니다. `ClusterHud` 계열은 지원되는 외부 HUD를 연결한 경우에만 사용하세요.
 
 `ShowModelView`(주행화면 구성)는 C4에서 `0` 카메라 + 차선·경로, `1` 카메라만, `2` 검은 배경에 차선·경로만, `3` 둘 다 숨김을 선택합니다. 차선·경로 그림에는 앞차 표시도 포함됩니다. 자동 밝기와 100%를 포함한 모든 밝기 설정에서 적용되며, 주행 시작 후 별도의 대기 시간은 없습니다. 주행 중 변경하면 재부팅 없이 약 5초 안에 반영됩니다. 속도·경고·운전자 상태는 계속 표시되고, 카메라 촬영·주행 판단·차량 제어는 바뀌지 않습니다. C3/C3X에는 적용되지 않습니다. 외부 HUD 연결 중 `ShowCameraWithCluster=0`이면 이 선택과 관계없이 본체의 카메라와 차선·경로를 모두 숨깁니다.
+
+`RealityView`(리얼리티뷰)는 C4에서 카메라 대신 차 뒤 위쪽에서 내려다본 주변 도로 그림을 표시합니다. 기본값은 꺼짐이고 변경 후 재부팅해야 합니다. 주행 모델이 카메라로 본 특징을 AI가 다시 그린 그림이며 실제 영상이 아닙니다. 약 1.6초 전 위치를 보여 주고 없는 것을 그리거나 있는 것을 빠뜨릴 수 있으므로 그림을 보고 운전하지 마세요. 초당 약 4장으로 바뀝니다.
+
+- **조건** · JetLink V3에서 Parallax가 실행 중이어야 합니다. 서명된 JetLink V2, eGPU와 콤마 내부 모델에서는 그림이 나오지 않습니다. 그림이 없거나 7초 넘게 새 그림이 오지 않으면 `ShowModelView`에서 고른 화면을 표시합니다.
+- **조작** · 화면을 좌우로 밀면 차 주위로 돌아가고, 아래로 밀면 시점이 높아집니다. 손을 떼고 약 3.5초 뒤 원래 위치로 돌아옵니다. 다른 페이지로 넘기려면 화면의 왼쪽이나 오른쪽 끝에서 밀어 주세요. 모찌 화면보호기(`MochiScreensaver`)를 켜면 시점은 움직이지 않습니다.
+- **경로 색** · 주행 보조 중에는 초록색이고, 감속할 구간은 노란색·주황색·빨간색으로 바뀝니다.
+- **부하** · 콤마의 GPU, 작은 CPU 코어와 메모리를 더 사용합니다. 여유 메모리가 200MB보다 적으면 다음 주행까지 스스로 멈춥니다. 조향·가감속에는 관여하지 않습니다. 실차에서는 아직 확인하지 않았습니다.
+- **화면 방식** · 켜져 있는 동안에는 네이티브 주행화면(`CarrotUiRenderer=1`) 대신 기존 UI가 그립니다.
 
 **밝기** · `ClusterHudBrightness`를 1~100으로 정하면 밝기가 고정됩니다. 0으로 두면 자동입니다. `ClusterHudBrightnessSource`에서 콤마 본체(0) 또는 차량 조도센서(1)를 고릅니다. 센서값을 받을 수 없으면 본체 밝기를 따릅니다.
 

@@ -69,8 +69,8 @@ def test_c4_only_hides_unused_display_and_lite_settings(settings, device_type):
     groups, counts, categories, "", hda1_ccnc=True, device_type=device_type,
   )
   expected = {"ShowTpms", "ShowDeviceState", "SsikssikTireTrajectory", "HardwareC3xLite"}
-  # tici/tizi have no stop timer to switch.
-  assert hidden == {"mici": expected, "tici": {"ShowStopTimer"}}.get(device_type, set())
+  # tici/tizi have no stop timer to switch and no Reality View.
+  assert hidden == {"mici": expected, "tici": {"ShowStopTimer", "RealityView"}}.get(device_type, set())
   names = {p["name"] for items in filtered.values() for p in items}
   menu_names = {k for cat in menu for g in cat["groups"] for section in g["sections"] for k in section["items"]}
   assert names == menu_names == set(by_name) - hidden
@@ -1328,6 +1328,7 @@ def test_cluster_camera_preference_is_separate_from_brightness(settings, params)
   assert brightness["params"] == [
     "ShowCustomBrightness",
     "ShowModelView",
+    "RealityView",
   ]
 
   params_keys = PARAMS_KEYS_PATH.read_text(encoding="utf-8")

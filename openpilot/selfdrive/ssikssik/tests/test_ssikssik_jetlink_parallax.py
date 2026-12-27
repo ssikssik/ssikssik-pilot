@@ -512,11 +512,13 @@ def test_model_state_parallax_reset_held_and_fault_isolation(monkeypatch):
 
   assert out["_parallax_scene"].shape == (144,)
   assert np.isfinite(out["_parallax_scene"]).all()
+  assert out["_parallax_row"].shape == (22040,)   # the Reality View's features are in it
 
   # Held frame MUST NOT reuse stale '_parallax' (even without caller popping previous frame's key).
   held_out = run_frame(31, mk_req(31), hold=True)
   assert state.held
   assert "_parallax" not in held_out and "_parallax_scene" not in held_out and "_parallax_horn" not in held_out
+  assert "_parallax_row" not in held_out
   assert state._parallax_req is None
 
   # Single held frame bridges smoothly via max_bridge=1 on frame 32.

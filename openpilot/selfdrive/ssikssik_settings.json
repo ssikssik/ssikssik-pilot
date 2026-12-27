@@ -659,7 +659,8 @@
           "zh": "亮度与视图",
           "params": [
             "ShowCustomBrightness",
-            "ShowModelView"
+            "ShowModelView",
+            "RealityView"
           ]
         },
         {
@@ -5648,6 +5649,30 @@
           "3 隐藏两者"
         ]
       }
+    },
+    {
+      "group": "화면",
+      "name": "RealityView",
+      "title": "리얼리티뷰(C4)",
+      "descr": "카메라 대신 차 뒤 위쪽에서 본 주변 도로 그림을 표시함.\n실제 영상이 아닌 AI 그림이며 약 1.6초 늦음. 그림만 보고 운전하지 말 것.\nJetLink V3와 Parallax 필요. 그림이 없으면 기존 주행화면을 표시함.\n변경 후 재부팅 필요.",
+      "related": [
+        "ShowModelView"
+      ],
+      "egroup": "DISPLAY",
+      "etitle": "Reality View (C4)",
+      "edescr": "Replace the camera with a drawing of the surrounding road, seen from behind and above the car.\nIt is AI-generated, not video, and about 1.6 s late. Never drive by it.\nNeeds JetLink V3 with Parallax. Without a picture, the usual driving screen is shown.\nReboot after changing.",
+      "cgroup": "显示",
+      "ctitle": "实景视图 (C4)",
+      "cdescr": "用从车后上方看到的周围道路图代替摄像头画面。\n这是 AI 生成的图像而非实拍，约延迟 1.6 秒。切勿依此驾驶。\n需要 JetLink V3 和 Parallax。没有图像时显示原行车画面。\n更改后需重启。",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "hidden_devices": [
+        "tici",
+        "tizi"
+      ],
+      "control": "toggle"
     },
     {
       "group": "외부 HUD",

@@ -77,6 +77,28 @@ def test_environment_wins_over_the_param_and_unknown_means_legacy(device, monkey
   assert rs.native_requested() is expected
 
 
+@pytest.mark.parametrize('kind, reality, env, expected', [
+  ('mici', True, None, False), ('mici', False, None, True), ('mici', None, None, True), ('tizi', True, None, True), ('mici', True, 'native', True),
+])
+def test_the_reality_view_is_drawn_by_the_legacy_ui(device, monkeypatch, kind, reality, env, expected):
+  monkeypatch.setitem(sys.modules, 'openpilot.common.params',
+                      NS(Params=lambda: NS(get=lambda key, return_default=False: {rs.PARAM: 1, rs.REALITY_VIEW: reality}[key])))
+  monkeypatch.setitem(sys.modules, 'openpilot.system.hardware', NS(HARDWARE=NS(get_device_type=lambda: kind)))
+  if env is not None:
+    monkeypatch.setenv(rs.ENV, env)
+  assert rs.native_requested() is expected
+
+
+def test_params_without_the_reality_view_key_keep_native(device, monkeypatch):
+  def get(key, return_default=False):
+    if key == rs.REALITY_VIEW:
+      raise KeyError(key)
+    return 1
+  monkeypatch.setitem(sys.modules, 'openpilot.common.params', NS(Params=lambda: NS(get=get)))
+  monkeypatch.setitem(sys.modules, 'openpilot.system.hardware', NS(HARDWARE=NS(get_device_type=lambda: 'mici')))
+  assert rs.native_requested()
+
+
 def test_params_without_the_new_key_mean_legacy(device, monkeypatch):
   def fail(key, return_default=False):
     raise KeyError(key)
