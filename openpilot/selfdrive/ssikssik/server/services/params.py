@@ -369,7 +369,7 @@ def put_typed(params: "Params", key: str, value: Any, p: Optional[Dict[str, Any]
 
 
 # Pairing and trust must only be written by the dedicated Jetlink flow, never by a backup or generic parameter edit.
-INTERNAL_SESSION_PARAMS = frozenset({"DriverMonitoringSessionDisabled", "JetsonLegacyUpdatePending",
+INTERNAL_SESSION_PARAMS = frozenset({"DriverMonitoringSessionDisabled", "JetsonLegacyUpdatePending", "GsmDataBlocked",
                                      "SsikssikJetlinkWifi", "SsikssikJetlinkWifiStatus"})
 SECRET_PARAMS = frozenset({
   "AccessToken",

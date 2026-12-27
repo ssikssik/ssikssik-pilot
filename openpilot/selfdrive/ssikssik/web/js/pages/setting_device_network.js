@@ -62,7 +62,7 @@ async function changeDeviceNetwork(change) {
   }
   deviceNetworkInfo = payload.network || deviceNetworkInfo;
   const job = deviceNetworkInfo?.job;
-  if (change.action !== "apn" && job) deviceNetworkPendingChange = job.id;
+  if (!["apn", "data_limit"].includes(change.action) && job) deviceNetworkPendingChange = job.id;
   await renderDeviceItems("Network", false, { preparedValues: deviceParamValues, silentRefresh: true });
 }
 
@@ -116,6 +116,37 @@ function bindDeviceNetworkControls(container) {
     placeholder: getUIText("apn_hint", "Leave blank for automatic"),
     onSave: (apn) => changeDeviceNetwork({ action: "apn", apn: String(apn || "") }),
   }));
+
+  container.querySelector("#btnDeviceDataLimit")?.addEventListener("click", async () => {
+    const current = deviceNetworkInfo?.data_limit_mb || 0;
+    let mb = null;
+    await openSettingFormDialog({
+      title: getUIText("data_limit_gb", "Monthly limit (GB)"),
+      defaultValue: current ? String(current / 1000) : "",
+      placeholder: getUIText("data_limit_hint", "Leave blank for no limit"),
+      onSave: (value) => {
+        const text = String(value || "").trim();
+        if (text && (!/^\d{1,4}(\.\d{1,3})?$/.test(text) || Number(text) > 1000)) {
+          throw new Error(getUIText("network_error_invalid_data_limit", "Enter up to 1000 GB, such as 5 or 1.5."));
+        }
+        mb = Math.round(Number(text) * 1000);
+      },
+    });
+    if (mb === null || mb === current) return;
+    try {
+      if (mb && (deviceNetworkInfo?.data_used || 0) >= mb * 1e6) {
+        const ok = await appConfirm(getUIText("data_limit_confirm", "This month's usage is already over this limit, so SIM data stops now. Without Wi-Fi, the comma loses internet and remote access. If you are connected over cellular now, this page disconnects too."), {
+          title: getUIText("data_limit", "Monthly Cellular Limit"),
+          confirmLabel: getUIText("ok", "OK"),
+          cancelLabel: getUIText("cancel", "Cancel"),
+        });
+        if (!ok) return;
+      }
+      await changeDeviceNetwork({ action: "data_limit", mb });
+    } catch (err) {
+      showAppToast(err.message, { tone: "error" });
+    }
+  });
 
   container.querySelector("#btnDeviceHiddenNetwork")?.addEventListener("click", async () => {
     let ssid = "";

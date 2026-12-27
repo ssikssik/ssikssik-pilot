@@ -1,6 +1,8 @@
 import json
 from unittest.mock import patch
 
+import pytest
+
 from openpilot.selfdrive.ssikssik.server.services import lte_usage as usage
 
 
@@ -123,3 +125,77 @@ def test_bytes_counted_on_a_wrong_future_date_do_not_open_the_real_month(tmp_pat
   assert meter.summary["since"] == "2026-12-01"
   meter.update("2027-01-01", sample(200, 20), 400)
   assert meter.summary["since"] == "2027-01-01" and meter.summary["rxBytes"] == 0
+
+
+class Settings(dict):
+  get_bool = dict.get
+
+  def put_bool(self, key, value):
+    self[key] = value
+
+
+@pytest.fixture
+def limited(tmp_path, monkeypatch):
+  """A meter with a 1 GB limit, driven by a fake clock and modem link."""
+  world = {"day": "2026-12-27", "links": sample(0, 0)}
+  monkeypatch.setattr(usage, "today", lambda: world["day"])
+  monkeypatch.setattr(usage, "counters", lambda: world["links"])
+  meter, params = usage.Meter(tmp_path / "lte_usage.json"), Settings(GsmDataLimit=1000, GsmDataBlocked=False)
+
+  def poll(day=None, links=None):
+    world.update({k: v for k, v in (("day", day), ("links", links)) if v is not None})
+    meter.poll(params=params)
+    return params["GsmDataBlocked"]
+
+  poll.meter, poll.params = meter, params
+  return poll
+
+
+def test_the_limit_stops_data_until_it_is_raised_or_the_month_changes(limited):
+  assert not limited()
+  assert not limited(links=sample(900_000_000, 99_999_999))
+  assert limited(links=sample(900_000_000, 100_000_000))
+  assert usage.month_used(limited.meter.path) == 1_000_000_000  # saved at once
+  assert limited(links={})  # hung up
+  limited.params["GsmDataLimit"] = 2000
+  assert not limited()
+  limited.params["GsmDataLimit"] = 500
+  assert limited()
+  limited.params["GsmDataLimit"] = 0
+  assert not limited()
+  limited.params["GsmDataLimit"] = 1000
+  assert limited()
+  # No link can open the new month while data is off, yet it must come back.
+  assert not limited(day="2027-01-01")
+  assert usage.month_used(limited.meter.path) == 0
+  assert not limited(links=sample(5, 5, "boot:8"))
+
+
+def test_a_clock_rollback_or_unreadable_storage_keeps_the_last_decision(limited):
+  limited()
+  assert limited(links=sample(1_000_000_000, 0))
+  assert limited(day="2026-10-01")
+  limited.meter.state = None
+  with patch.object(usage, "_read", side_effect=PermissionError):
+    assert limited(day="2026-12-27")
+  assert limited()
+
+
+def test_a_lost_checkpoint_does_not_keep_data_off(limited):
+  limited.params["GsmDataBlocked"] = True
+  assert not limited(links={})
+
+
+@pytest.mark.parametrize("text, limit", [
+  ("", 0), (" 0 ", 0), ("5", 5000), ("1.5", 1500), ("0.001", 1), ("1000", 1_000_000),
+  ("1001", None), ("-1", None), ("5GB", None), ("1.2345", None), (".", None), ("nan", None),
+])
+def test_limit_typed_on_the_device(text, limit):
+  assert usage.parse_limit(text) == limit
+  if limit:
+    assert usage.parse_limit(usage.limit_text(limit)) == limit
+
+
+def test_usage_text():
+  assert usage.usage_text(0, 1_234_000_000) == "1.23 GB"
+  assert usage.usage_text(1500, 0) == "0.00 / 1.5 GB"

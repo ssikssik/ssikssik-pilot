@@ -15,6 +15,7 @@ def fresh_job(monkeypatch):
 def test_accepts_what_the_device_page_accepts():
   assert nc.parse_change({"action": "apn", "apn": " lte.sktelecom.com "})["apn"] == "lte.sktelecom.com"
   assert nc.parse_change({"action": "apn", "apn": ""})["apn"] == ""
+  assert nc.parse_change({"action": "data_limit", "mb": 1500})["mb"] == 1500
   assert nc.parse_change({"action": "tethering", "enabled": True})["enabled"] is True
   assert nc.parse_change({"action": "hidden", "ssid": "우리집 5G", "password": ""})["ssid"] == "우리집 5G"
 
@@ -22,6 +23,10 @@ def test_accepts_what_the_device_page_accepts():
 @pytest.mark.parametrize("body, code", [
   ({"action": "apn", "apn": 'a","b'}, "invalid_apn"),
   ({"action": "apn", "apn": "a\rAT+CFUN=0"}, "invalid_apn"),
+  ({"action": "data_limit", "mb": -1}, "invalid_data_limit"),
+  ({"action": "data_limit", "mb": 1_000_001}, "invalid_data_limit"),
+  ({"action": "data_limit", "mb": 1.5}, "invalid_data_limit"),
+  ({"action": "data_limit", "mb": True}, "invalid_data_limit"),
   ({"action": "tethering", "enabled": 1}, "bad_request"),
   ({"action": "tethering_password", "password": "short"}, "invalid_password"),
   ({"action": "tethering_password", "password": "비밀번호비밀번호"}, "invalid_password"),

@@ -20,6 +20,7 @@ from openpilot.system.ui.widgets.list_view import ButtonAction, ListItem, Multip
 # These are only used for AdvancedNetworkSettings, standalone apps just need WifiManagerUI
 try:
   from openpilot.common.params import Params
+  from openpilot.selfdrive.ssikssik.server.services.lte_usage import limit_text, month_used, parse_limit, usage_text
   from openpilot.selfdrive.ui.ui_state import ui_state
   from openpilot.selfdrive.ui.lib.prime_state import PrimeType
 except Exception:
@@ -129,6 +130,13 @@ class AdvancedNetworkSettings(Widget):
     self._cellular_btn = ListItem(lambda: tr("Enable Cellular"), action_item=self._cellular_action, callback=self._toggle_cellular)
     self._cellular_btn.set_visible(not uses_qmi_modem(HARDWARE.get_device_type()))
 
+    # Monthly data limit
+    self._data_limit_action = ButtonAction(lambda: tr("EDIT"))
+    self._data_limit_btn = ListItem(lambda: tr("Monthly Cellular Limit"), description=lambda: tr("SIM data stops at this amount and returns next month"),
+                                    action_item=self._data_limit_action, callback=self._edit_data_limit)
+    self._data_limit_btn.set_visible(not uses_qmi_modem(HARDWARE.get_device_type()))
+    self._refresh_data_limit()
+
     # Roaming toggle
     roaming_enabled = self._params.get_bool("GsmRoaming")
     self._roaming_action = ToggleAction(initial_state=roaming_enabled)
@@ -155,6 +163,7 @@ class AdvancedNetworkSettings(Widget):
       tethering_password_btn,
       text_item(lambda: tr("IP Address"), lambda: self._wifi_manager.ipv4_address),
       self._cellular_btn,
+      self._data_limit_btn,
       self._roaming_btn,
       self._apn_btn,
       self._cellular_metered_btn,
@@ -189,6 +198,23 @@ class AdvancedNetworkSettings(Widget):
     self._cellular_action.set_state(self._params.get_bool("GsmEnabled"))
     self._roaming_action.set_state(self._params.get_bool("GsmRoaming"))
     self._cellular_metered_action.set_state(self._params.get_bool("GsmMetered"))
+    self._refresh_data_limit()
+
+  def _refresh_data_limit(self):
+    self._data_limit_action.set_value(usage_text(self._params.get("GsmDataLimit") or 0, month_used()))
+
+  def _edit_data_limit(self):
+    def update_limit(result: DialogResult):
+      limit = parse_limit(self._keyboard.text) if result == DialogResult.CONFIRM else None
+      if limit is not None:
+        self._params.put_int("GsmDataLimit", limit)
+        self._refresh_data_limit()
+
+    self._keyboard.reset(min_text_size=0)
+    self._keyboard.set_title(tr("Enter monthly limit in GB"), tr("leave blank for no limit"))
+    self._keyboard.set_text(limit_text(self._params.get("GsmDataLimit") or 0))
+    self._keyboard.set_callback(update_limit)
+    gui_app.push_widget(self._keyboard)
 
   def _toggle_cellular(self):
     self._params.put_bool("GsmEnabled", self._cellular_action.get_state())

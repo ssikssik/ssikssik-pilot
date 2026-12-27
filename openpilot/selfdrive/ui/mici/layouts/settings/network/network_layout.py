@@ -1,4 +1,5 @@
 from openpilot.system.ui.widgets.scroller import NavScroller
+from openpilot.selfdrive.ssikssik.server.services.lte_usage import limit_text, month_used, parse_limit, usage_text
 from openpilot.selfdrive.ui.mici.layouts.settings.network import WifiNetworkButton
 from openpilot.selfdrive.ui.mici.layouts.settings.network.wifi_ui import WifiUIMici
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigMultiToggle, BigParamControl, BigToggle
@@ -68,6 +69,11 @@ class NetworkLayoutMici(NavScroller):
     # ******** Cellular toggle ********
     self._cellular_btn = BigParamControl("enable cellular", "GsmEnabled")
 
+    # ******** Monthly data limit ********
+    self._data_limit_btn = BigButton("monthly cellular limit", "")
+    self._data_limit_btn.set_click_callback(self._edit_data_limit)
+    self._refresh_data_limit()
+
     # ******** Roaming toggle ********
     self._roaming_btn = BigParamControl("enable roaming", "GsmRoaming")
 
@@ -86,6 +92,7 @@ class NetworkLayoutMici(NavScroller):
       self._tethering_password_btn,
       # /* Advanced settings
       self._cellular_btn,
+      self._data_limit_btn,
       self._roaming_btn,
       self._apn_btn,
       self._cellular_metered_btn,
@@ -109,6 +116,7 @@ class NetworkLayoutMici(NavScroller):
     # These can also be changed from the web
     for button in (self._cellular_btn, self._roaming_btn, self._cellular_metered_btn):
       button.refresh()
+    self._refresh_data_limit()
 
     # Process wifi callbacks while at any point in the nav stack
     gui_app.add_nav_stack_tick(self._wifi_manager.process_callbacks)
@@ -118,6 +126,21 @@ class NetworkLayoutMici(NavScroller):
     self._wifi_manager.set_active(False)
 
     gui_app.remove_nav_stack_tick(self._wifi_manager.process_callbacks)
+
+  def _refresh_data_limit(self):
+    limit = ui_state.params.get("GsmDataLimit") or 0
+    used = month_used()
+    self._data_limit_btn.set_value(usage_text(limit, used) + (" reached" if 0 < limit * 1_000_000 <= used else ""))
+
+  def _edit_data_limit(self):
+    def update_limit(text: str):
+      limit = parse_limit(text)
+      if limit is not None:
+        ui_state.params.put_int("GsmDataLimit", limit)
+        self._refresh_data_limit()
+
+    current = limit_text(ui_state.params.get("GsmDataLimit") or 0)
+    gui_app.push_widget(BigInputDialog("GB, blank for no limit...", current, minimum_length=0, confirm_callback=update_limit))
 
   def _edit_apn(self):
     def update_apn(apn: str):

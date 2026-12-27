@@ -3,6 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 
@@ -15,6 +16,7 @@ KST = timezone(timedelta(hours=9))
 INTERFACES = ("ppp0", "wwan0")
 SAMPLE_SECONDS = 5
 SAVE_SECONDS = 60
+MAX_LIMIT_MB = 1_000_000
 
 
 def counters():
@@ -67,6 +69,39 @@ def _read(path):
   return None
 
 
+def today():
+  return datetime.now(KST).date().isoformat()
+
+
+def month_used(path=None):
+  """Bytes used this month, for the settings screens. They can be up to a minute old."""
+  try:
+    state = _read(path or STATE)
+  except OSError:
+    return 0
+  return state["rx"] + state["tx"] if state and state["since"][:7] == today()[:7] else 0
+
+
+def parse_limit(text):
+  """GB as typed on the device to MB. Blank or 0 is no limit, None is not a limit."""
+  text = text.strip()
+  if not text:
+    return 0
+  if not re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,3})?", text):
+    return None
+  limit = round(float(text) * 1000)
+  return limit if limit <= MAX_LIMIT_MB else None
+
+
+def limit_text(limit):
+  return f"{limit / 1000:g}" if limit > 0 else ""
+
+
+def usage_text(limit, used):
+  used = f"{used / 1e9:.2f}"
+  return f"{used} / {limit_text(limit)} GB" if limit > 0 else f"{used} GB"
+
+
 def _save(path, state):
   path.parent.mkdir(parents=True, exist_ok=True)
   with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
@@ -87,16 +122,43 @@ class Meter:
     self.saved_at = 0.0
     self.save_failed = False
     self.summary = None
+    self.readable = True
 
-  def poll(self, *, flush=False):
-    today = datetime.now(KST).date().isoformat()
-    self.update(today, counters(), time.monotonic(), flush=flush)
+  def poll(self, *, flush=False, params=None):
+    day = today()
+    self.update(day, counters(), time.monotonic(), flush=flush)
+    if params is None:
+      return
+    limit = params.get("GsmDataLimit") or 0
+    blocked = self.reached(day, limit)
+    if blocked is None or blocked == params.get_bool("GsmDataBlocked"):
+      return
+    if blocked:
+      # The screens read the checkpoint: show the usage that reached the limit.
+      self.update(day, counters(), time.monotonic(), flush=True)
+    params.put_bool("GsmDataBlocked", blocked)
+
+  def reached(self, today, limit_mb):
+    """Whether SIM data must stop. None: the clock or storage cannot tell, so keep the last decision."""
+    if limit_mb <= 0:
+      return False
+    if not self.readable:
+      return None
+    if self.state is None:
+      return False
+    month = self.state["since"][:7]
+    if month > today[:7]:
+      return None
+    # Without a link the meter does not open the new month, but last month's total must not hold it off.
+    return month == today[:7] and self.state["rx"] + self.state["tx"] >= limit_mb * 1_000_000
 
   def update(self, today, links, now, *, flush=False):
     if self.state is None:
       try:
         self.state = self.saved = _read(self.path)
+        self.readable = True
       except OSError:
+        self.readable = False
         return  # Never replace a checkpoint we could not access.
     previous = self.state
     month = today[:7]

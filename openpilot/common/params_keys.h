@@ -59,6 +59,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"GithubUsername", {PERSISTENT, STRING}},
     {"GitRemote", {PERSISTENT, STRING}},
     {"GsmApn", {PERSISTENT, STRING}},
+    {"GsmDataBlocked", {PERSISTENT, BOOL, "0"}},
+    {"GsmDataLimit", {PERSISTENT, INT, "0"}},
     {"GsmEnabled", {PERSISTENT, BOOL, "1"}},
     {"GsmMetered", {PERSISTENT, BOOL, "1"}},
     {"GsmRoaming", {PERSISTENT, BOOL}},
