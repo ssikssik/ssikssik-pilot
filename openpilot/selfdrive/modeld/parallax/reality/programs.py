@@ -26,8 +26,8 @@ def key() -> str:
 
 def activate(folder=RUNTIME_FOLDER):
   """the tinygrad that the programs were made with, for this process alone"""
-  from openpilot.selfdrive.modeld.cheddar_runtime import SPRINGBOCK, activate
-  return activate(folder, SPRINGBOCK)
+  from openpilot.selfdrive.modeld.cheddar_runtime import SCARAB, activate
+  return activate(folder, SCARAB)
 
 
 def file() -> Path:

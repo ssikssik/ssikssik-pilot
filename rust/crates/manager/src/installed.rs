@@ -36,7 +36,7 @@ pub fn check_services(installation: &Installation) -> Result<usize, Error> {
             )));
         }
     }
-    if names.len() != 64 {
+    if names.len() != 65 {
         return Err(Error::Contract("incomplete ssikssik service catalog"));
     }
     Ok(names.len())

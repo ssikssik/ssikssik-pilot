@@ -11,6 +11,7 @@ openpilot/system/hardware/tici/updater -diff -merge -text
 # The Reality View's programs fit only these exact bytes.
 openpilot/selfdrive/modeld/parallax/reality/*.npz -diff -merge -text
 openpilot/selfdrive/modeld/parallax/reality/*.zst -diff -merge -text
+openpilot/selfdrive/modeld/parallax/reality/*.bin -diff -merge -text
 openpilot/selfdrive/modeld/parallax/reality/*.py text eol=lf
 
 # Image / font / sound types are shipped as REAL blobs in this fork. Declaring

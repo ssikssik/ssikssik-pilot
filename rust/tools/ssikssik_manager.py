@@ -114,7 +114,7 @@ def full_commands(root, directory):
   def cmd(binary, *args):
     return [str(directory / binary), *map(str, args)]
 
-  direct = ("selfdrived", "radard", "dmonitoringd", "signalcolord", "camerad", "encoderd", "mapsd", "hardwared",
+  direct = ("selfdrived", "radard", "dmonitoringd", "signalcolord", "realityviewd", "camerad", "encoderd", "mapsd", "hardwared",
             "modem", "qcomgpsd", "updated", "joystick", "joystickd")
   dbc = directory / "radarcan-dbc"
   return {name: cmd(f"openpilot-{name}") for name in direct} | {

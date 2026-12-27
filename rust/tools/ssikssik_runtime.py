@@ -39,6 +39,7 @@ SOURCE_DATA = (
   "LICENSE", "RELEASES.md", "openpilot/common/version.h", "openpilot/system/hardware/tici/agnos*.json",
   "tools/agnos/c4_bluetooth/agnos-bt2.json", "openpilot/selfdrive/selfdrived/alerts_offroad.json",
   "openpilot/selfdrive/assets", "openpilot/selfdrive/ui/translations", "openpilot/selfdrive/modeld/model_catalog",
+  "openpilot/selfdrive/modeld/parallax/reality/view.bin",
   "openpilot/selfdrive/ssikssik_settings.json",
   "openpilot/selfdrive/ssikssik/cluster/assets", "openpilot/selfdrive/ssikssik/web",
   "openpilot/selfdrive/ssikssik/lane_type/assets", "openpilot/selfdrive/ssikssik/xiaoge/assets",

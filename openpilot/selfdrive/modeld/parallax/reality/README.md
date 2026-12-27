@@ -15,6 +15,10 @@ The setting is `RealityView`, off by default, comma four only. It needs JetLink 
 
 To update, copy these files and the programs from one upstream commit. Upstream keeps `view.npz` and the programs in Git LFS. Here they are ordinary Git blobs. `*.zst` is ignored by default, so add the new programs with `git add -f`.
 
+## The Rust runtime
+
+`openpilot-realityviewd` (`rust/crates/reality-view`) runs the same net without Python, from `view.bin`. That file holds the finished command streams of the official programs. After new programs run `python3 tools/reality_view/export_commands.py` to write it again, and `--check` to see that it still fits. `jetlinkd` writes the vision features, `openpilot-ui` draws the screen (`rust/crates/ui-application/src/mici/onroad/reality_view.rs`).
+
 ## Not checked here
 
 Upstream measured about 4 pictures per second on a comma four. The load beside JetLink, driver monitoring and the other ssikssik processes has not been measured.

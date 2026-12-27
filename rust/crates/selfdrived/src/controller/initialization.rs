@@ -55,11 +55,11 @@ impl Controller {
         }
         let personality = effects.personality()?;
         let dm_lockout_set = effects.boolean("DriverTooDistracted")?;
-        let ignored_processes = if mode.device_type == "tici" && mode.nvme_present {
-            ["loggerd".to_owned()].into()
-        } else {
-            BTreeSet::new()
-        };
+        // realityviewd only draws for the screen, which shows the camera without it.
+        let mut ignored_processes = BTreeSet::from(["realityviewd".to_owned()]);
+        if mode.device_type == "tici" && mode.nvme_present {
+            ignored_processes.insert("loggerd".to_owned());
+        }
         let mut startup_event = if mode.device_type == "mici" {
             None
         } else {

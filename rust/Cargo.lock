@@ -2811,6 +2811,7 @@ dependencies = [
  "openpilot-msgq",
  "openpilot-params",
  "openpilot-platform",
+ "openpilot-reality-view",
  "openpilot-runtime-core",
  "openpilot-ssikssik",
  "regex",
@@ -3114,6 +3115,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
+ "zstd",
 ]
 
 [[package]]
@@ -3489,6 +3491,25 @@ dependencies = [
  "signal-hook",
  "thiserror 2.0.21",
  "zstd",
+]
+
+[[package]]
+name = "openpilot-reality-view"
+version = "0.1.0"
+dependencies = [
+ "capnp",
+ "openpilot-cereal",
+ "openpilot-logging",
+ "openpilot-managed-entry",
+ "openpilot-messaging",
+ "openpilot-model-runtime",
+ "openpilot-msgq",
+ "openpilot-platform",
+ "rustix",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "tempfile",
 ]
 
 [[package]]
@@ -4121,6 +4142,7 @@ dependencies = [
  "openpilot-params",
  "openpilot-platform",
  "openpilot-process-supervision",
+ "openpilot-reality-view",
  "openpilot-registration",
  "openpilot-runtime-core",
  "openpilot-runtime-version",

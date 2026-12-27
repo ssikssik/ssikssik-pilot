@@ -181,6 +181,11 @@ pub fn resolve(entry: Descriptor, installation: &Installation) -> Option<Binding
                 ));
             }
         }
+        "realityviewd" => bound.requirements.push(Requirement::File(
+            installation
+                .root
+                .join("openpilot/selfdrive/modeld/parallax/reality/view.bin"),
+        )),
         "ssikssik_man" => bound.requirements.push(Requirement::Directory(
             installation.binaries.join("carrot-geos"),
         )),

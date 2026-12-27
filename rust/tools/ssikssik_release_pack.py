@@ -823,7 +823,7 @@ def verify_staged_release(stage: Path, output_dir: Path, release: Path, commit: 
       m = manifest_map.get(rel)
       if not m or m["sha256"] != info["sha256"] or m["executable"] != info["executable"]:
         raise ValueError(f"runtime-release.json delta entry disagrees with manifest: {rel}")
-    print(f"Verified packed schema-{descriptor['schema']} release for {commit}: {len(manifest_data['files'])} files, 64 services OK")
+    print(f"Verified packed schema-{descriptor['schema']} release for {commit}: {len(manifest_data['files'])} files, 65 services OK")
 
 
 def main() -> None:

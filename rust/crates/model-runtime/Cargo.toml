@@ -28,7 +28,7 @@ required-features = ["native-skip-miri"]
 
 [features]
 default = ["native-skip-miri"]
-native-skip-miri = ["dep:libloading", "dep:sha2", "dep:libc", "dep:tempfile"]
+native-skip-miri = ["dep:libloading", "dep:sha2", "dep:libc", "dep:tempfile", "dep:zstd"]
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -41,6 +41,7 @@ thiserror = "2"
 libloading = { version = "0.8", optional = true }
 libc = { version = "0.2", optional = true }
 tempfile = { version = "3", optional = true }
+zstd = { version = "=0.13.3", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

@@ -114,6 +114,11 @@ pub struct Road {
     robot: Option<compact::robot_face::RobotFace>,
     mochi: Option<compact::mochi::MochiScreensaver>,
     bookmark: Option<bookmark::BookmarkIcon>,
+    reality: Option<compact::reality_view::RealityView>,
+    /// The Reality View is drawn in place of the camera.
+    reality_shown: bool,
+    /// A finger turns it: the screens must not scroll.
+    reality_swiping: Rc<Cell<bool>>,
     /// Last frame was settled on this screen while onroad (the side
     /// column label trigger).
     side_shown: bool,
@@ -232,6 +237,9 @@ impl Road {
             } else {
                 Some(bookmark::BookmarkIcon::new(canvas, fps)?)
             },
+            reality: (!big).then(|| compact::reality_view::RealityView::new(fps)),
+            reality_shown: false,
+            reality_swiping: Rc::default(),
             side_shown: false,
             fade: if big {
                 None
@@ -262,6 +270,9 @@ impl Road {
         self.bookmark
             .as_ref()
             .is_some_and(bookmark::BookmarkIcon::is_swiping_left)
+    }
+    pub fn reality_swiping(&self) -> Rc<Cell<bool>> {
+        self.reality_swiping.clone()
     }
     pub fn road_view_mode(&self) -> Result<i32, crate::Error> {
         let ui = self.context.ui.borrow();
@@ -357,6 +368,19 @@ impl Widget for Road {
                 self.context.actions.push(crate::context::Action::Bookmark);
             }
         }
+        if let Some(reality) = &mut self.reality {
+            let gestures = self
+                .mochi
+                .as_ref()
+                .is_some_and(|mochi| mochi.gestures_enabled(&self.context));
+            if self.reality_shown && !gestures {
+                let time = (self.context.now_monotonic)();
+                reality.mouse_event(event, self.state.rect, time);
+            } else {
+                reality.touched_without_view(event);
+            }
+            self.reality_swiping.set(reality.swiping());
+        }
         Ok(())
     }
     fn mouse_release(
@@ -378,6 +402,9 @@ impl Widget for Road {
                 .as_mut()
                 .is_some_and(bookmark::BookmarkIcon::interacting)
             {
+                return Ok(());
+            }
+            if self.reality.as_ref().is_some_and(|view| view.swiped()) {
                 return Ok(());
             }
             // With the OBD dongle connected the first tap names the side
@@ -469,6 +496,13 @@ impl Widget for Road {
                 && compact_alerts.as_ref().is_some_and(|(_, _, new_ui)| {
                     compact::clock_face::replaces_view(started, *new_ui)
                 }));
+        let reality_shown = match &mut self.reality {
+            Some(reality) if !clock && !self.suppress_camera => {
+                reality.ready(&self.context, now)?
+            }
+            _ => false,
+        };
+        self.reality_shown = reality_shown;
         let mut values = [0.0; 6];
         let mut measure =
             |index: usize, run: &mut dyn FnMut() -> Result<(), Error>| -> Result<(), Error> {
@@ -502,6 +536,8 @@ impl Widget for Road {
                 } else if let Some(face) = &mut self.clock {
                     face.render(&self.context, rect, draw)?;
                 }
+            } else if let (true, Some(reality)) = (reality_shown, &mut self.reality) {
+                reality.draw(content, frame.dt, draw)?;
             } else if self.suppress_camera || matches!(mode, 2 | 3) {
                 draw.rounded(content, 0.0, color(0, 0, 0, 255))?;
                 if !self.suppress_camera && mode == 2 {
@@ -541,11 +577,13 @@ impl Widget for Road {
             if big {
                 crate::overlay_state::Mode::Large(self.suppress_camera)
             } else {
-                crate::overlay_state::Mode::Compact((self.suppress_camera, mode))
+                // The Reality View is none of the layouts.
+                let layout = if reality_shown { -1 } else { mode };
+                crate::overlay_state::Mode::Compact((self.suppress_camera, layout))
             },
             !frame.events.is_empty(),
         )?;
-        if !clock && !self.suppress_camera && (big || matches!(mode, 0 | 2)) {
+        if !clock && !self.suppress_camera && !reality_shown && (big || matches!(mode, 0 | 2)) {
             measure(1, &mut || {
                 Self::render_child(self.model.widget(), content, frame, draw)
             })?;
@@ -596,7 +634,7 @@ impl Widget for Road {
             let show_navigation = !clock
                 && started
                 && !self.suppress_camera
-                && matches!(mode, 0 | 1)
+                && (reality_shown || matches!(mode, 0 | 1))
                 && alert.is_none()
                 && !timer_visible
                 && !matches!(new_ui, 2 | 3);
@@ -630,7 +668,7 @@ impl Widget for Road {
                         }
                     }
                     if !self.suppress_camera
-                        && matches!(mode, 0 | 1)
+                        && (reality_shown || matches!(mode, 0 | 1))
                         && alert.is_none()
                         && !timer_visible
                     {

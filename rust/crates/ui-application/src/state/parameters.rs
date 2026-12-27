@@ -67,6 +67,7 @@ pub struct SlowParams {
     pub show_date_time: i32,
     pub show_radar_info: i32,
     pub parallax_horn: bool,
+    pub reality_view: bool,
     pub show_brightness_ratio: f64,
     pub screen_on: bool,
     pub show_model_view: i32,
@@ -103,6 +104,7 @@ impl Default for SlowParams {
             show_date_time: 0,
             show_radar_info: 0,
             parallax_horn: false,
+            reality_view: false,
             show_brightness_ratio: 0.0,
             screen_on: true,
             show_model_view: 0,
@@ -180,6 +182,7 @@ impl SlowParams {
             self.show_date_time = params.integer("ShowDateTime")?;
             self.show_radar_info = params.integer("ShowRadarInfo")?;
             self.parallax_horn = params.boolean("ParallaxHorn").unwrap_or(false);
+            self.reality_view = params.boolean("RealityView").unwrap_or(false);
             self.show_brightness_ratio =
                 f64::from(params.integer("ShowCustomBrightness")?) / 100.0;
             self.screen_on = read_bool_with_default(params, "ScreenOn", true)?;

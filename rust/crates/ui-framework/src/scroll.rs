@@ -19,6 +19,8 @@ pub struct ScrollPanel {
     pub enabled: Property<bool>,
     pub state: ScrollState,
     pub velocity: f64,
+    /// Without an end on either side.
+    pub endless: bool,
     offset: f32,
     initial: Option<MouseEvent>,
     previous: Option<MouseEvent>,
@@ -33,6 +35,7 @@ impl ScrollPanel {
             enabled: true.into(),
             state: ScrollState::Steady,
             velocity: 0.0,
+            endless: false,
             offset: 0.0,
             initial: None,
             previous: None,
@@ -85,7 +88,7 @@ impl ScrollPanel {
             self.previous = Some(*event);
         }
         let minimum = (size - content_size).min(0.0);
-        let outside = self.offset() > 0.0 || self.offset() < minimum;
+        let outside = !self.endless && (self.offset() > 0.0 || self.offset() < minimum);
         match self.state {
             ScrollState::Steady if outside => self.state = ScrollState::Auto,
             ScrollState::Auto => {
@@ -118,7 +121,7 @@ impl ScrollPanel {
     }
     fn event(&mut self, event: MouseEvent, bounds: Rect, size: f64, content: f64) {
         let minimum = (size - content).min(0.0);
-        let outside = self.offset() > 0.0 || self.offset() < minimum;
+        let outside = !self.endless && (self.offset() > 0.0 || self.offset() < minimum);
         let position = self.position(event);
         if !self.enabled.get() {
             self.state = ScrollState::Steady;

@@ -102,7 +102,8 @@ impl Compact {
             child.borrow_mut()?.set_rect(rect);
             scroller.add(Box::new(shared::Shared::new(child.clone())?))?;
         }
-        Self::setup_surfaces(&mut scroller, &surface, &shown_surface)?;
+        let swiping = road.get::<Road>()?.reality_swiping();
+        Self::setup_surfaces(&mut scroller, (&surface, &shown_surface), swiping)?;
         settings.borrow_mut()?.set_rect(rect);
         let timeout = Rc::new(Cell::new(false));
         let request = timeout.clone();
@@ -141,12 +142,13 @@ impl Compact {
     }
     fn setup_surfaces(
         scroller: &mut Scroller,
-        surface: &Rc<RefCell<SurfaceFade>>,
-        shown_surface: &Rc<Cell<Surface>>,
+        (surface, shown_surface): (&Rc<RefCell<SurfaceFade>>, &Rc<Cell<Surface>>),
+        reality_swiping: Rc<Cell<bool>>,
     ) -> Result<(), Error> {
         let fade = surface.clone();
-        scroller.scrolling_enabled =
-            Property::Dynamic(Box::new(move || !fade.borrow().is_fading()));
+        scroller.scrolling_enabled = Property::Dynamic(Box::new(move || {
+            !fade.borrow().is_fading() && !reality_swiping.get()
+        }));
         let shown = shown_surface.clone();
         scroller
             .item_mut(PAGE_ROAD)
@@ -836,7 +838,7 @@ mod tests {
                 .add(Box::new(shared::Shared::new(child.clone()).unwrap()))
                 .unwrap();
         }
-        Compact::setup_surfaces(&mut scroller, &surface, &shown_surface).unwrap();
+        Compact::setup_surfaces(&mut scroller, (&surface, &shown_surface), Rc::default()).unwrap();
         let alert_paints = Rc::new(Cell::new(0));
         let alert_rect = Rc::new(Cell::new(Rect::default()));
         let mut robot_face = RobotFace::with_custom_alerts(
@@ -1760,7 +1762,7 @@ mod tests {
                 .add(Box::new(shared::Shared::new(child.clone()).unwrap()))
                 .unwrap();
         }
-        Compact::setup_surfaces(&mut scroller, &surface, &shown_surface).unwrap();
+        Compact::setup_surfaces(&mut scroller, (&surface, &shown_surface), Rc::default()).unwrap();
         scroller.panel.set_offset(-3.0 * 536.0);
 
         let mut robot_face =

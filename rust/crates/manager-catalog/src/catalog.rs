@@ -152,6 +152,7 @@ fn availability(name: &str) -> RustAvailability {
         "qcomgpsd" => ("openpilot-qcomgpsd", "openpilot-qcomgpsd"),
         "radarcan" => ("openpilot-radarcan", "openpilot-radarcan"),
         "radard" => ("openpilot-radard", "openpilot-radard"),
+        "realityviewd" => ("openpilot-reality-view", "openpilot-realityviewd"),
         "selfdrived" => ("openpilot-selfdrived", "openpilot-selfdrived"),
         "signalcolord" => ("openpilot-signal-observer", "openpilot-signalcolord"),
         "sensord" => ("openpilot-sensord", "openpilot-sensord"),
@@ -324,6 +325,16 @@ pub fn catalog(config: ImportConfig) -> Vec<Descriptor> {
             },
             SignalObserver,
             true,
+            false,
+        ),
+        // The Reality View's pictures for the comma four's screen.
+        Descriptor::new(
+            "realityviewd",
+            Python {
+                module: "openpilot.selfdrive.modeld.parallax.reality.realityviewd",
+            },
+            RealityView,
+            config.tici && config.mici,
             false,
         ),
         Descriptor::new(
