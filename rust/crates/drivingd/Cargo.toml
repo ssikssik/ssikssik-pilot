@@ -15,6 +15,7 @@ visionipc-ion = ["openpilot-msgq/visionipc-ion"]
 unsafe_op_in_unsafe_fn = "deny"
 
 [dependencies]
+openpilot-drive-profiles = { path = "../drive-profiles" }
 openpilot-ssikssik = { path = "../ssikssik", features = ["peripheral-input"] }
 serde = { version = "1", features = ["derive"] }
 openpilot-managed-entry = { path = "../managed-entry" }

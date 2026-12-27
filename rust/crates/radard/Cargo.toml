@@ -11,6 +11,7 @@ default = ["native-skip-miri"]
 native-skip-miri = ["dep:openpilot-platform", "dep:rustix", "dep:signal-hook", "dep:openpilot-params", "dep:openpilot-logging", "dep:openpilot-beepd"]
 
 [dependencies]
+openpilot-drive-profiles = { path = "../drive-profiles" }
 openpilot-can = { path = "../can" }
 openpilot-managed-entry = { path = "../managed-entry" }
 openpilot-cereal = { path = "../cereal" }

@@ -2348,6 +2348,7 @@ dependencies = [
  "openpilot-control-policy",
  "openpilot-controlsd",
  "openpilot-desire",
+ "openpilot-drive-profiles",
  "openpilot-logging",
  "openpilot-managed-entry",
  "openpilot-messaging",
@@ -2491,6 +2492,7 @@ dependencies = [
  "openpilot-calibrationd",
  "openpilot-cereal",
  "openpilot-control-policy",
+ "openpilot-drive-profiles",
  "openpilot-logging",
  "openpilot-managed-entry",
  "openpilot-messaging",
@@ -2640,12 +2642,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "openpilot-drive-profiles"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "openpilot-driving-modeld"
 version = "0.1.0"
 dependencies = [
  "capnp",
  "openpilot-cereal",
  "openpilot-desire",
+ "openpilot-drive-profiles",
  "openpilot-jetlink",
  "openpilot-logging",
  "openpilot-managed-entry",
@@ -3320,6 +3331,7 @@ dependencies = [
  "openpilot-calibrationd",
  "openpilot-cereal",
  "openpilot-control-policy",
+ "openpilot-drive-profiles",
  "openpilot-logging",
  "openpilot-managed-entry",
  "openpilot-messaging",
@@ -3461,6 +3473,7 @@ dependencies = [
  "openpilot-can",
  "openpilot-cereal",
  "openpilot-control-policy",
+ "openpilot-drive-profiles",
  "openpilot-logging",
  "openpilot-managed-entry",
  "openpilot-messaging",
@@ -3589,6 +3602,7 @@ dependencies = [
  "openpilot-beepd",
  "openpilot-calibrationd",
  "openpilot-cereal",
+ "openpilot-drive-profiles",
  "openpilot-hardware-info",
  "openpilot-impact-dashcam",
  "openpilot-locationd",
@@ -3731,6 +3745,7 @@ dependencies = [
  "openpilot-beepd",
  "openpilot-calibrationd",
  "openpilot-cereal",
+ "openpilot-drive-profiles",
  "openpilot-logmessaged",
  "openpilot-managed-entry",
  "openpilot-messaging",
@@ -3841,6 +3856,7 @@ dependencies = [
  "openpilot-calibrationd",
  "openpilot-cereal",
  "openpilot-dashcam-upload",
+ "openpilot-drive-profiles",
  "openpilot-hardware-control",
  "openpilot-hardware-info",
  "openpilot-http-transport",

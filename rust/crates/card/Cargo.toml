@@ -14,6 +14,7 @@ default = []
 native = ["openpilot-messaging/native", "openpilot-control-policy/numerics", "dep:openpilot-msgq", "dep:openpilot-logging", "dep:rustix", "dep:nix", "dep:openpilot-platform", "dep:signal-hook"]
 
 [dependencies]
+openpilot-drive-profiles = { path = "../drive-profiles" }
 openpilot-ssikssik = { path = "../ssikssik", features = ["peripheral-input"] }
 openpilot-managed-entry = { path = "../managed-entry" }
 aes = "=0.8.4"

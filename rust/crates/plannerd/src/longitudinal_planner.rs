@@ -24,14 +24,26 @@ pub struct Vehicle {
     /// carrot `create_tesla_traffic_stop`: Tesla, openpilot longitudinal,
     /// not dashcam-only, CAN_TRAFFIC_STOP.
     pub tesla_traffic_stop: bool,
-    #[serde(default)]
-    pub is_ev4: bool,
+    #[serde(default, rename = "is_ev4", deserialize_with = "legacy_profile")]
+    pub profile: openpilot_drive_profiles::Profile,
     #[serde(default)]
     pub smooth_lead_stop_car: bool,
     #[serde(default)]
     pub passive: bool,
     #[serde(default)]
     pub not_car: bool,
+}
+
+// Replay fixtures written before profile support only carry the old is_ev4 flag.
+// Production uses the CarParams fingerprint in Config::decode.
+fn legacy_profile<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<openpilot_drive_profiles::Profile, D::Error> {
+    Ok(if <bool as serde::Deserialize>::deserialize(d)? {
+        openpilot_drive_profiles::drive_profile("KIA_EV4")
+    } else {
+        openpilot_drive_profiles::Profile::default()
+    })
 }
 
 pub struct Input<'a> {

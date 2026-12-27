@@ -15,6 +15,7 @@ native-skip-miri = ["dep:libloading", "dep:sha2", "dep:openpilot-beepd", "dep:op
 unsafe_code = "deny"
 
 [dependencies]
+openpilot-drive-profiles = { path = "../drive-profiles" }
 openpilot-managed-entry = { path = "../managed-entry" }
 openpilot-platform = { path = "../platform", optional = true }
 rustix = { version = "1", features = ["thread", "time"], optional = true }

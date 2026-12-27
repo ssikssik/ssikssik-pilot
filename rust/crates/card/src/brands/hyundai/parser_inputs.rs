@@ -48,9 +48,9 @@ impl Inputs {
         } else {
             None
         };
+        let wrapped_or_ev4 = config.candidate == "KIA_PV5"
+            || openpilot_drive_profiles::drive_profile(&config.candidate).hyundai_wrapped_nav;
         if fd {
-            // PV5 and EV4 carry the same stock-navigation set (PV5 uses 0x099 for curves only).
-            let wrapped_or_ev4 = matches!(config.candidate.as_str(), "KIA_PV5" | "KIA_EV4");
             let names = if wrapped_or_ev4 {
                 &[
                     "CANFD_HDA_INFO_364",
@@ -123,10 +123,7 @@ impl Inputs {
                     pt.add(name, Some(f64::NAN), true, now)?;
                 }
             }
-            if matches!(
-                config.candidate.as_str(),
-                "KIA_PV5" | "KIA_EV4" | "GENESIS_GV80_PE"
-            ) {
+            if wrapped_or_ev4 || config.candidate == "GENESIS_GV80_PE" {
                 if let Some(parser) = &mut alt {
                     if dbc.names.contains_key("CANFD_NAVI_STATUS_380") {
                         parser.add("CANFD_NAVI_STATUS_380", Some(f64::NAN), false, now)?;
@@ -157,7 +154,7 @@ impl Inputs {
             }
             None => None,
         };
-        let navi_tbt = if fd && !matches!(config.candidate.as_str(), "KIA_PV5" | "KIA_EV4") {
+        let navi_tbt = if fd && !wrapped_or_ev4 {
             let tbt_path = path.with_file_name("hyundai_canfd_navi_tbt_24.dbc");
             if tbt_path.exists() {
                 let tbt_dbc = Arc::new(Dbc::load(&tbt_path)?);
@@ -463,8 +460,9 @@ impl Inputs {
 /// Overlay EV4/PV5 receive-only powertrain navigation DBCs when present alongside
 /// the main DBC, keeping camera/alt parsers on the base DBC.
 fn load_pt_dbc(path: &Path, candidate: &str, base: &Arc<Dbc>) -> Result<Arc<Dbc>, Error> {
+    let wrapped = openpilot_drive_profiles::drive_profile(candidate).hyundai_wrapped_nav;
     let overlay_name = match candidate {
-        "KIA_PV5" | "KIA_EV4" => Some("hyundai_canfd_navi_tbt_24.dbc"),
+        _ if wrapped || candidate == "KIA_PV5" => Some("hyundai_canfd_navi_tbt_24.dbc"),
         "GENESIS_GV80_PE" => Some("hyundai_canfd_gv80_pe.dbc"),
         _ => None,
     };

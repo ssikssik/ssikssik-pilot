@@ -168,7 +168,7 @@ pub fn jetlink_event(
         return Ok(None);
     }
 
-    if fingerprint != "KIA_EV4" {
+    if !openpilot_drive_profiles::drive_profile(fingerprint).jetlink_handback {
         return Ok(Some(EventName::CommIssue));
     }
 

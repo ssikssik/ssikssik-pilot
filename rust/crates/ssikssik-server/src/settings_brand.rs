@@ -61,7 +61,9 @@ fn hidden(item: &Value, vehicle: &Vehicle, device: &str) -> Result<bool, Error> 
     }
     Ok((vehicle.brand != "tesla" && name.starts_with("Tesla"))
         || (name == "EV4ShudderDamping"
-            && !(vehicle.brand == "hyundai" && vehicle.fingerprint == "KIA_EV4"))
+            && !(vehicle.brand == "hyundai"
+                && openpilot_drive_profiles::drive_profile(&vehicle.fingerprint)
+                    .hyundai_angle_damping))
         || (vehicle.angle && item.get("group").text_eq("조향토크"))
         || (!vehicle.angle && !vehicle.torque && name.starts_with("LateralTorque")))
 }

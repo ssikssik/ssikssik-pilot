@@ -75,7 +75,8 @@ impl Controller {
         let jetlink_swaps = effects
             .boolean("SsikssikJetlinkUSB")?
             .then(crate::jetlink_events::SwapEvents::new);
-        let route_notice = (config.car_fingerprint == "KIA_EV4")
+        let route_notice = openpilot_drive_profiles::drive_profile(&config.car_fingerprint)
+            .route_notice
             .then(crate::ev4_route_notice::Ev4RouteNotice::default);
         let mut events = Events::new(Catalog::load(mode.device_type == "mici")?);
         if !config.recognized() {

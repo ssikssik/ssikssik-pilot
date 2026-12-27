@@ -15,8 +15,7 @@ use openpilot_control_policy::math::{clip, maximum, minimum};
 
 const CLOSING_MERGE_MIN_ACCEL: f64 = -0.25;
 const CLOSING_MERGE_JERK_LIMIT: f64 = 0.75;
-const EV4_LANE_CHANGE_ACCEL_RISE_MPS3: f64 = 0.90;
-const EV4_IGNORED_LEAD_ACCEL_MAX_MPS2: f64 = 0.80;
+
 /// Matches `cruise.rs` `_gas_tok_timer` (0.4 s).
 const GAS_TOK_HOLD_TIME_S: f64 = 0.40;
 
@@ -171,7 +170,8 @@ fn evaluate_smooth_lead_stop(ctx: &SmoothLeadStopContext<'_>) -> Option<SmoothLe
 
 #[derive(Clone, Copy, Debug)]
 struct LaneChangeAccelContext {
-    is_ev4: bool,
+    rise_mps3: f64,
+    cap_mps2: f64,
     longitudinal_control: bool,
     mode: PlannerMode,
     source: MpcSource,
@@ -203,7 +203,7 @@ fn apply_limit_lane_change_acceleration_step(
     state: &mut LaneChangeAccelState,
 ) {
     // Smooth positive acceleration only. A returning lead, cut-in or brake request must take effect immediately.
-    if !ctx.is_ev4
+    if ctx.rise_mps3 <= 0.
         || !ctx.longitudinal_control
         || ctx.mode != PlannerMode::Acc
         || ctx.reset
@@ -249,14 +249,11 @@ fn apply_limit_lane_change_acceleration_step(
     }
 
     let previous_accel = maximum(0.0, ctx.previous_a_target);
-    let mut ceiling = previous_accel + EV4_LANE_CHANGE_ACCEL_RISE_MPS3 * ctx.dt;
+    let mut ceiling = previous_accel + ctx.rise_mps3 * ctx.dt;
     if ctx.lane_change_ignore_lead_active && ctx.source == MpcSource::Cruise {
         // While the departing lead is still being ignored, hold back extra acceleration.
         // Preserve acceleration that was already established before the manoeuvre.
-        ceiling = minimum(
-            ceiling,
-            maximum(previous_accel, EV4_IGNORED_LEAD_ACCEL_MAX_MPS2),
-        );
+        ceiling = minimum(ceiling, maximum(previous_accel, ctx.cap_mps2));
     }
     state.releasing = state.target_acceleration > ceiling;
     if state.releasing {
@@ -269,7 +266,7 @@ fn apply_limit_lane_change_acceleration_step(
 
 #[derive(Clone, Copy, Debug)]
 struct ClosingMergeContext {
-    is_ev4: bool,
+    enabled: bool,
     longitudinal_control: bool,
     mode: PlannerMode,
     closing_merge: bool,
@@ -295,7 +292,7 @@ struct ClosingMergeState {
 }
 
 fn apply_closing_merge_coast_step(ctx: ClosingMergeContext, state: &mut ClosingMergeState) {
-    if ctx.is_ev4
+    if ctx.enabled
         && ctx.longitudinal_control
         && ctx.mode == PlannerMode::Acc
         && ctx.closing_merge
@@ -452,7 +449,7 @@ impl LongitudinalPlanner {
             &mut self.was_long_active,
         );
         let previous_constraint = !(mpc_reset || car.standstill);
-        if self.vehicle.is_ev4 {
+        if self.vehicle.profile.lane_change_rise_mps3 > 0. {
             carrot.protect_lane_change_follow(
                 &input.carrot,
                 self.vehicle.longitudinal_control
@@ -627,7 +624,7 @@ impl LongitudinalPlanner {
             mono_clock,
         )?;
         let action_time = self.targets(input, carrot, reset)?;
-        if self.vehicle.is_ev4 && self.vehicle.longitudinal_control {
+        if self.vehicle.profile.lead_margin && self.vehicle.longitudinal_control {
             let radar = input.carrot.radar;
             let eligible = input.lead_margin_checks
                 && input.enabled
@@ -833,7 +830,8 @@ impl LongitudinalPlanner {
         };
         apply_limit_lane_change_acceleration_step(
             LaneChangeAccelContext {
-                is_ev4: self.vehicle.is_ev4,
+                rise_mps3: self.vehicle.profile.lane_change_rise_mps3,
+                cap_mps2: self.vehicle.profile.ignored_lead_cap_mps2,
                 longitudinal_control: self.vehicle.longitudinal_control,
                 mode: self.mpc.mode,
                 source: self.mpc.source,
@@ -876,7 +874,7 @@ impl LongitudinalPlanner {
         };
         apply_closing_merge_coast_step(
             ClosingMergeContext {
-                is_ev4: self.vehicle.is_ev4,
+                enabled: self.vehicle.profile.closing_merge_coast,
                 longitudinal_control: self.vehicle.longitudinal_control,
                 mode: self.mpc.mode,
                 closing_merge: input.carrot.radar.closing_merge,
@@ -986,7 +984,7 @@ mod tests {
 
     fn active_context() -> ClosingMergeContext {
         ClosingMergeContext {
-            is_ev4: true,
+            enabled: true,
             longitudinal_control: true,
             mode: PlannerMode::Acc,
             closing_merge: true,
@@ -1065,7 +1063,7 @@ mod tests {
     #[test]
     fn closing_merge_coast_noops_when_any_gate_fails() {
         let cases: &[(&str, fn(&mut ClosingMergeContext))] = &[
-            ("not_ev4", |c| c.is_ev4 = false),
+            ("not_ev4", |c| c.enabled = false),
             ("no_long_control", |c| c.longitudinal_control = false),
             ("blended_mode", |c| c.mode = PlannerMode::Blended),
             ("clear", |c| c.closing_merge = false),
@@ -1253,7 +1251,8 @@ mod tests {
 
     fn lc_accel_ctx() -> LaneChangeAccelContext {
         LaneChangeAccelContext {
-            is_ev4: true,
+            rise_mps3: 0.9,
+            cap_mps2: 0.8,
             longitudinal_control: true,
             mode: PlannerMode::Acc,
             source: MpcSource::Cruise,
@@ -1284,6 +1283,25 @@ mod tests {
         state.coasting_target = 10.0;
         apply_limit_lane_change_acceleration_step(*ctx, state);
         state.target_acceleration
+    }
+
+    #[test]
+    fn custom_lane_change_profile_uses_its_own_rates_and_preserves_braking() {
+        let mut ctx = lc_accel_ctx();
+        ctx.rise_mps3 = 0.6;
+        ctx.cap_mps2 = 0.4;
+        let mut state = LaneChangeAccelState {
+            target_acceleration: 0.0,
+            desired_acceleration: 0.0,
+            target_speed: 24.0,
+            target_jerk: 0.0,
+            coasting_target: 0.0,
+            releasing: false,
+        };
+        assert!((step_lc_accel(&mut ctx, &mut state, 1.2) - 0.03).abs() < 1e-12);
+        state.target_acceleration = 0.39;
+        assert_eq!(step_lc_accel(&mut ctx, &mut state, 1.2), 0.4);
+        assert_eq!(step_lc_accel(&mut ctx, &mut state, -1.5), -1.5);
     }
 
     #[test]
@@ -1390,7 +1408,7 @@ mod tests {
             ctx.should_stop = reason == "stop";
             ctx.fcw = reason == "fcw";
             if reason == "other_car" {
-                ctx.is_ev4 = false;
+                ctx.rise_mps3 = 0.;
             }
             let mut state = LaneChangeAccelState {
                 target_acceleration: 0.0,

@@ -14,6 +14,7 @@ native = ["openpilot-messaging/native", "openpilot-calibrationd/native-skip-miri
 workspace = true
 
 [dependencies]
+openpilot-drive-profiles = { path = "../drive-profiles" }
 openpilot-managed-entry = { path = "../managed-entry" }
 openpilot-runtime-core = { path = "../runtime-core" }
 openpilot-control-policy = { path = "../control-policy" }

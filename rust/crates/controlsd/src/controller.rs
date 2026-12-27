@@ -144,7 +144,9 @@ fn lane_timing(
 }
 
 fn early_route_turn_for(fingerprint: &str) -> Option<crate::early_route_turn::EarlyRouteTurn> {
-    (fingerprint == "KIA_EV4").then(crate::early_route_turn::EarlyRouteTurn::default)
+    openpilot_drive_profiles::drive_profile(fingerprint)
+        .early_route_turn
+        .then(crate::early_route_turn::EarlyRouteTurn::default)
 }
 
 struct PathState<'a> {
@@ -179,7 +181,7 @@ fn step_lateral_path(
         .is_finite();
     let model_current = current_model(input);
     let meb = config.meb();
-    let ev4 = config.fingerprint == "KIA_EV4";
+    let narrow_curve = openpilot_drive_profiles::drive_profile(&config.fingerprint).narrow_curve;
     let model_curvature = if let Some(early) = state.early_route_turn.as_mut() {
         early.update(
             input,
@@ -189,7 +191,7 @@ fn step_lateral_path(
     } else {
         input.model.desired_curvature
     };
-    if ev4 && !lateral {
+    if narrow_curve && !lateral {
         state.ev4_path.narrow.reset();
     }
     state.ev4_path.clear_cycle_clamp();
@@ -314,7 +316,7 @@ fn step_lateral_path(
             target
         };
         let growing = *state.desired * target > 0. && state.desired.abs() < target.abs();
-        let damping = if ev4 {
+        let damping = if narrow_curve {
             state.ev4_path.narrow.observe(input, clear, growing)
         } else {
             0.
@@ -323,7 +325,7 @@ fn step_lateral_path(
             drive::laneless_curvature_smooth_tau(cs.speed, target, *state.desired)? + damping;
         (target, Some(tau))
     };
-    if ev4 && lateral && !laneless_active {
+    if narrow_curve && lateral && !laneless_active {
         state.ev4_path.narrow.observe(input, false, false);
     }
     *state.target = aim;

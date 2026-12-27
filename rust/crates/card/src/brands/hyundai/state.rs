@@ -346,7 +346,7 @@ impl State {
         let mut ret = message.init_root::<car_state::Builder>();
         if self.config.flags & f::CANFD != 0 {
             super::state_canfd::update(self, ret.reborrow(), now)?;
-            if self.config.candidate == "KIA_EV4" {
+            if openpilot_drive_profiles::drive_profile(&self.config.candidate).hyundai_stop_motion {
                 let latest = self.inputs.pt.last_update.max(self.inputs.cam.last_update);
                 self.ev4_stop_motion = if ret.reborrow_as_reader().get_v_ego_raw() < 1.0 {
                     super::canfd_signals::ev4_stop_motion(&self.inputs, latest)

@@ -44,6 +44,8 @@ pub struct DesireHelper {
     #[serde(skip)]
     pub ev4_enabled: bool,
     #[serde(skip)]
+    pub native_city_signal: bool,
+    #[serde(skip)]
     has_rear_bsm: bool,
     #[serde(skip)]
     require_live_bsm: bool,
@@ -258,6 +260,7 @@ impl Default for DesireHelper {
             ev4: Default::default(),
             display_position: Default::default(),
             ev4_enabled: false,
+            native_city_signal: false,
             has_rear_bsm: false,
             require_live_bsm: false,
             auto_lane_change_enable: false,
@@ -393,8 +396,13 @@ impl DesireHelper {
         self
     }
 
-    pub fn with_ev4(mut self, enabled: bool) -> Self {
+    pub fn with_ev4(self, enabled: bool) -> Self {
+        self.with_lane_support(enabled, enabled)
+    }
+
+    pub fn with_lane_support(mut self, enabled: bool, native_city_signal: bool) -> Self {
         self.ev4_enabled = enabled;
+        self.native_city_signal = enabled && native_city_signal;
         self
     }
 
@@ -1390,7 +1398,7 @@ impl DesireHelper {
             .indicator_config
             .city_signal
             .or(self.config.ev4.city_signal)
-            .unwrap_or(self.ev4_enabled && self.config.ev4.kick_model);
+            .unwrap_or(self.native_city_signal && self.config.ev4.kick_model);
         let city_eff_lane = self.effective_city_lane_position(input);
         let city_side = self.ev4.city.cue(
             input,
@@ -2552,7 +2560,7 @@ impl DesireHelper {
                                 {
                                     let city_automatic = (atc_only && !atc_manual_only)
                                         || (city_direction != 0 && city_pre_lane_move && can_start);
-                                    let native_ev4 = self.ev4_enabled && !self.kick_supported;
+                                    let native_ev4 = self.native_city_signal && !self.kick_supported;
                                     let front_clear =
                                         target_front_clear(input, usize::from(blinker == 2));
                                     let radar_valid =

@@ -240,6 +240,7 @@ pub fn run(
         .get_car_fingerprint()?
         .to_str()?
         .to_owned();
+    let profile = openpilot_drive_profiles::drive_profile(&fingerprint);
     let support = indicator::Support::read(car_params.get_root::<car_params::Reader>()?)?;
     let supported = support.any();
     let (tesla_signals, native_voice) = {
@@ -285,7 +286,7 @@ pub fn run(
                 cp.get_flags(),
             ),
         )
-        .with_ev4(fingerprint == "KIA_EV4")
+        .with_lane_support(profile.lane_clear_s > 0., profile.hyundai_city_signal)
         .with_kick(support.kick)
         .with_tesla(tesla_signals, (process::monotonic() * 1e9) as u64)
         .with_assistant(&fingerprint, native_voice),
@@ -720,9 +721,9 @@ pub fn run(
             let config = if (publication.desire.frame + 1).is_multiple_of(100)
                 || publication.desire.frame == 0
             {
-                Some(parameters::desire_config_for(
+                Some(parameters::desire_config_for_profile(
                     &params,
-                    publication.desire.ev4_enabled,
+                    profile,
                     publication.desire.kick_supported,
                 )?)
             } else {

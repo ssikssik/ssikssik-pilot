@@ -94,13 +94,28 @@ pub fn settings(params: &Params) -> Result<Settings, Error> {
     })
 }
 
-pub fn desire_config(params: &Params, ev4: bool) -> Result<Config, Error> {
+#[cfg(test)]
+fn desire_config(params: &Params, ev4: bool) -> Result<Config, Error> {
     desire_config_for(params, ev4, false)
 }
 
-pub fn desire_config_for(
+#[cfg(test)]
+fn desire_config_for(
     params: &Params,
     ev4: bool,
+    kick_supported: bool,
+) -> Result<Config, Error> {
+    let profile = if ev4 {
+        openpilot_drive_profiles::drive_profile("KIA_EV4")
+    } else {
+        openpilot_drive_profiles::Profile::default()
+    };
+    desire_config_for_profile(params, profile, kick_supported)
+}
+
+pub fn desire_config_for_profile(
+    params: &Params,
+    profile: openpilot_drive_profiles::Profile,
     kick_supported: bool,
 ) -> Result<Config, Error> {
     let kick = params.get_bool("CanfdBlinkerKick")?;
@@ -111,7 +126,7 @@ pub fn desire_config_for(
         ev4: openpilot_desire::ev4::Settings {
             kick_model: kick && model_mode_ok,
             city_signal: Some(
-                (kick_supported || (ev4 && model_mode_ok)) && kick && mode2 && !legacy_control,
+                (kick_supported || (profile.hyundai_city_signal && model_mode_ok)) && kick && mode2 && !legacy_control,
             ),
             pre_lane: params.get_bool("AtcPreLaneChange")?,
             pre_lane_distance: clamped_int_or_default(
@@ -130,7 +145,9 @@ pub fn desire_config_for(
             )?,
             // Python shares AtcPreLaneChange across navigation sources.
             separate: false,
-            prefer_second: ev4 && bool_or_default(params, "PreferSecondLane", false)?,
+            lane_clear_s: profile.lane_clear_s,
+            prefer_second: profile.prefer_second_lane
+                && bool_or_default(params, "PreferSecondLane", false)?,
             keep_right_time: clamped_int_or_default(params, "KeepRightLaneTime", 30, 0, 120)?,
             stock_pre_lane: false,
             return_after_pass: bool_or_default(params, "AutoOvertakeReturnEnabled", true)?,
@@ -164,6 +181,29 @@ pub fn desire_config_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lane_support_and_native_signals_are_independent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let params = Params::open(tmp.path(), "lane-profile").unwrap();
+        params.put("PreferSecondLane", b"1").unwrap();
+        params.put("AutoBlinkerControl", b"2").unwrap();
+        params.put("CanfdBlinkerKick", b"1").unwrap();
+        let mut profile = openpilot_drive_profiles::Profile {
+            lane_clear_s: 1.1,
+            ..Default::default()
+        };
+        let config = desire_config_for_profile(&params, profile, false).unwrap();
+        assert_eq!(config.ev4.lane_clear_s, 1.1);
+        assert!(!config.ev4.prefer_second);
+        profile.prefer_second_lane = true;
+        let config = desire_config_for_profile(&params, profile, false).unwrap();
+        assert!(config.ev4.prefer_second);
+        assert_eq!(config.ev4.city_signal, Some(false));
+        let helper = openpilot_desire::helper::DesireHelper::default()
+            .with_lane_support(profile.lane_clear_s > 0., profile.hyundai_city_signal);
+        assert!(helper.ev4_enabled && !helper.native_city_signal);
+    }
 
     #[test]
     fn ev4_model_startup_and_reload_use_the_shared_atc_setting() {

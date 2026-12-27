@@ -242,7 +242,7 @@ impl Navigation {
         let candidate = config.candidate.as_str();
         let mut nav = Self::with(
             candidate == "KIA_PV5",
-            candidate == "KIA_EV4",
+            openpilot_drive_profiles::drive_profile(candidate).hyundai_wrapped_nav,
             f64::from(setting_int(settings, "VehicleSpeedCameraDistanceTime")?.clamp(10, 200))
                 / 10.,
             setting_int(settings, "VehicleNaviCanControl")?.clamp(0, 3),

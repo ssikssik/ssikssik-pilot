@@ -36,6 +36,7 @@ const fn default_true() -> bool {
 pub struct Settings {
     pub keep_right_time: i32,
     pub prefer_second: bool,
+    pub lane_clear_s: f64,
     pub pre_lane: bool,
     #[serde(default = "default_pre_lane_distance")]
     pub pre_lane_distance: i32,
@@ -64,6 +65,7 @@ impl Default for Settings {
         Self {
             keep_right_time: 0,
             prefer_second: false,
+            lane_clear_s: 0.8,
             pre_lane: false,
             pre_lane_distance: default_pre_lane_distance(),
             city_pre_lane_distance: default_city_pre_lane_distance(),
@@ -1294,7 +1296,7 @@ impl Policy {
         let slow_ready = self.slow + 1e-6 >= f64::from(cfg.slow_time);
         let fast_ready = self.fast + 1e-6 >= 0.8;
         // Only record a hypothetical left pass. No changes to request, cooldown or steering.
-        let live_ready = self.clear + 1e-6 >= 0.8 && (fast_ready || slow_ready);
+        let live_ready = self.clear + 1e-6 >= cfg.lane_clear_s && (fast_ready || slow_ready);
         self.pass_diagnostic = if live_ready {
             6
         } else if !(slow || fast) {

@@ -10,6 +10,7 @@ publish = false
 workspace = true
 
 [dependencies]
+openpilot-drive-profiles = { path = "../drive-profiles" }
 openpilot-radard = { path = "../radard", default-features = false }
 openpilot-impact-dashcam = { path = "../impact-dashcam" }
 openpilot-managed-entry = { path = "../managed-entry" }

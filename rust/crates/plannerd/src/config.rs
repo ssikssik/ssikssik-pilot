@@ -23,7 +23,7 @@ impl Config {
             && !cp.get_dashcam_only()
             && cp.get_flags() & crate::tesla_traffic_stop::CAN_TRAFFIC_STOP != 0;
         let car_fingerprint = cp.get_car_fingerprint()?.to_str()?.to_owned();
-        let is_ev4 = car_fingerprint == "KIA_EV4";
+        let profile = openpilot_drive_profiles::drive_profile(&car_fingerprint);
         let smooth_lead_stop_car = matches!(
             car_fingerprint.as_str(),
             "KIA_K8_HEV_1ST_GEN" | "KIA_K8_HEV_PE" | "KIA_EV4"
@@ -35,7 +35,7 @@ impl Config {
                 longitudinal_control: cp.get_openpilot_longitudinal_control(),
                 volkswagen_meb: meb,
                 tesla_traffic_stop,
-                is_ev4,
+                profile,
                 smooth_lead_stop_car,
                 passive: cp.get_passive(),
                 not_car: cp.get_not_car(),
@@ -74,22 +74,22 @@ mod tests {
     }
 
     #[test]
-    fn decode_populates_is_ev4_for_longitudinal_vehicle() -> Result<(), Error> {
+    fn decode_populates_longitudinal_profile() -> Result<(), Error> {
         let ev4 = Config::decode(&encoded_car_params("KIA_EV4"))?;
         assert_eq!(ev4.car_fingerprint, "KIA_EV4");
-        assert!(ev4.longitudinal.is_ev4);
+        assert!(ev4.longitudinal.profile.lead_margin);
         assert!(ev4.longitudinal.smooth_lead_stop_car);
 
         for name in ["KIA_K8_HEV_1ST_GEN", "KIA_K8_HEV_PE"] {
             let k8 = Config::decode(&encoded_car_params(name))?;
             assert_eq!(k8.car_fingerprint, name);
-            assert!(!k8.longitudinal.is_ev4);
+            assert!(!k8.longitudinal.profile.lead_margin);
             assert!(k8.longitudinal.smooth_lead_stop_car);
         }
 
         let other = Config::decode(&encoded_car_params("HYUNDAI_IONIQ_5"))?;
         assert_eq!(other.car_fingerprint, "HYUNDAI_IONIQ_5");
-        assert!(!other.longitudinal.is_ev4);
+        assert!(!other.longitudinal.profile.lead_margin);
         assert!(!other.longitudinal.smooth_lead_stop_car);
         assert!(!other.longitudinal.passive);
         assert!(!other.longitudinal.not_car);

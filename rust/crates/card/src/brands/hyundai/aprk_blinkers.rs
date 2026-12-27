@@ -723,7 +723,7 @@ impl AprkBlinkers {
             }
         }
         if phase == 25 || frame == 0 {
-            self.city_enabled = candidate == "KIA_EV4"
+            self.city_enabled = openpilot_drive_profiles::drive_profile(candidate).hyundai_city_signal
                 && setting_int(params, "AutoBlinkerControl")? == 2
                 && !params.get_bool("CanfdBlinkerControl")?;
             self.blinker_control = params.get_bool("CanfdBlinkerKick")?;

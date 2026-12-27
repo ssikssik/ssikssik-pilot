@@ -47,6 +47,8 @@ def test_version_header_selects_only_installed_logger(monkeypatch):
 
 @pytest.mark.parametrize(("source", "expected"), [
   ("openpilot/common/version.h", {"openpilot-camerad", "openpilot-encoderd", "openpilot-pandad", "openpilot-loggerd"}),
+  ("opendbc_repo/opendbc/car/drive_profiles.json", {"openpilot-card", "openpilot-controlsd", "openpilot-plannerd", "openpilot-radard",
+                                                    "openpilot-driving-modeld", "openpilot-selfdrived", "openpilot-ssikssik-man", "openpilot-ssikssik-server"}),
   ("openpilot/selfdrive/modeld/jetlink/cinque-v3.json", {"jetlinkd-rs", "openpilot-driving-modeld"}),
   ("openpilot/selfdrive/selfdrived/alerts_offroad.json", {"openpilot-selfdrived", "openpilot-updated", "openpilot-hardwared"}),
   ("openpilot/tools/replay/qcom_decoder.h", {"openpilot-encoderd"}),

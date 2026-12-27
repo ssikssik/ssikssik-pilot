@@ -83,23 +83,26 @@ impl Steering {
             request
         };
         let ev4 = state.config.candidate == "KIA_EV4";
-        let mitigate =
-            ev4 && lat && settings.ev4_shudder && state.config.flags & f::ANGLE_CONTROL != 0;
+        let profile = openpilot_drive_profiles::drive_profile(&state.config.candidate);
+        let mitigate = profile.hyundai_angle_damping
+            && lat
+            && settings.ev4_shudder
+            && state.config.flags & f::ANGLE_CONTROL != 0;
         let speed = f64::from(cs.get_v_ego_raw());
         let desired = f64::from(actuators.get_steering_angle_deg());
-        let desired = if ev4 {
+        let desired = if profile.hyundai_angle_damping {
             self.smoother.update_profile(
                 desired,
                 speed,
                 mitigate,
-                state.config.ext_flags & f::ext::EV4_GT != 0,
+                ev4 && state.config.ext_flags & f::ext::EV4_GT != 0,
             )?
         } else {
             desired
         };
         let (desired, pass_cap) = self.pass_recovery.update(
             now_ns,
-            ev4 && lat,
+            profile.hyundai_pass_recovery && lat,
             model.pass_phase,
             f64::from(cs.get_steering_angle_deg()),
             if cs.get_steering_pressed() {
@@ -161,14 +164,17 @@ impl Steering {
                 });
             }
         }
-        if ev4 {
+        if profile.hyundai_angle_damping {
             let cap = self.damper.update(
                 f64::from(cs.get_steering_torque()),
                 speed,
                 mitigate && !cs.get_steering_pressed(),
             )?;
             // A mitigation cap must never restore authority lost during handover.
-            authority = authority.min(cap).min(pass_cap);
+            authority = authority.min(cap);
+        }
+        if profile.hyundai_pass_recovery {
+            authority = authority.min(pass_cap);
         }
         self.torque = torque;
         self.angle = angle;

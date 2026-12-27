@@ -216,8 +216,9 @@ impl Longitudinal {
             plan.speed,
             plan.stop,
         );
-        let ev4 = config.fingerprint == "KIA_EV4" && config.openpilot_long;
-        let (cap, held) = self.propulsion.limit_for(ev4, active, input, self.last);
+        let guard = config.openpilot_long
+            && openpilot_drive_profiles::drive_profile(&config.fingerprint).propulsion_guard;
+        let (cap, held) = self.propulsion.limit_for(guard, active, input, self.last);
         let previous = self.state;
         self.transition(config, active, input, should_stop);
         // A preview may replace stale propulsion, never soften an MPC braking request.
@@ -233,7 +234,7 @@ impl Longitudinal {
         });
         let response_ready = self.response.update(
             input,
-            active && ev4,
+            active && guard,
             self.propulsion.arm == 0 && cap.is_infinite(),
         );
         if should_stop {
@@ -368,7 +369,7 @@ impl Longitudinal {
 }
 
 // Propulsion caps only limit positive requests. Gas-release and queue guards
-// are EV4-only; the lane-change curve cap applies to all vehicles. All counters
+// require the propulsion guard profile; the lane-change curve cap applies to all vehicles. All counters
 // use DT_CTRL.
 #[derive(Default)]
 struct Propulsion {
@@ -384,9 +385,9 @@ impl Propulsion {
         self.limit_for(true, active, s, last)
     }
 
-    fn limit_for(&mut self, ev4: bool, active: bool, s: &Inputs, last: f64) -> (f64, bool) {
-        let (mut cap, held) = if ev4 {
-            self.ev4_guards(active, s, last)
+    fn limit_for(&mut self, guard: bool, active: bool, s: &Inputs, last: f64) -> (f64, bool) {
+        let (mut cap, held) = if guard {
+            self.propulsion_guards(active, s, last)
         } else {
             (f64::INFINITY, false)
         };
@@ -394,7 +395,7 @@ impl Propulsion {
         (cap, held)
     }
 
-    fn ev4_guards(&mut self, active: bool, s: &Inputs, last: f64) -> (f64, bool) {
+    fn propulsion_guards(&mut self, active: bool, s: &Inputs, last: f64) -> (f64, bool) {
         let cs = &s.car;
         let l = &s.radar.lead;
         let v = cs.speed;

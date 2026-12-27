@@ -15,8 +15,8 @@ const fn default_stock_city_distance() -> f64 {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Settings {
-    #[serde(default)]
-    pub is_ev4: bool,
+    #[serde(default, rename = "is_ev4")]
+    pub turn_apex_enabled: bool,
     #[serde(default, skip_serializing)]
     pub gps_speed_ratio: f64,
     pub bump_speed: f64,
@@ -167,15 +167,14 @@ impl Settings {
                 _ => default,
             }
         };
-        let is_ev4 = params
-            .get("CarName")
-            .ok()
-            .flatten()
-            .is_some_and(|v| v.as_slice() == b"KIA_EV4");
+        let turn_apex_enabled = params.get("CarName").ok().flatten().is_some_and(|v| {
+            std::str::from_utf8(&v)
+                .is_ok_and(|name| openpilot_drive_profiles::drive_profile(name).turn_apex)
+        });
         let stock_city_distance = (opt_int("AtcCityPreLaneChangeDistance", 500).clamp(0, 1000)) as f64;
         let stock_city_pre_lane = opt_bool("AtcPreLaneChange") && stock_city_distance > 0.;
         Ok(Self {
-            is_ev4,
+            turn_apex_enabled,
             gps_speed_ratio: if bool_or("GpsSpeedCalib", false)? {
                 params
                     .get("GpsSpeedRatio")?
@@ -309,7 +308,7 @@ mod tests {
     fn vehicle_navi_and_highway_atc_settings_defaults_and_clamps() {
         let (_dir, params) = test_params();
         let defaults = Settings::read(&params).unwrap();
-        assert!(!defaults.is_ev4);
+        assert!(!defaults.turn_apex_enabled);
         assert!(!defaults.vehicle_navi_route_drive);
         assert!(!defaults.vehicle_navi_allow_without_long);
         assert_eq!(defaults.auto_turn_highway_speed, 0.0);
@@ -325,7 +324,7 @@ mod tests {
         params.put("AtcPreLaneChange", b"1").unwrap();
         params.put("AtcCityPreLaneChangeDistance", b"1200").unwrap();
         let clamped_hi = Settings::read(&params).unwrap();
-        assert!(clamped_hi.is_ev4);
+        assert!(clamped_hi.turn_apex_enabled);
         assert!(clamped_hi.vehicle_navi_route_drive);
         assert!(clamped_hi.vehicle_navi_allow_without_long);
         assert_eq!(clamped_hi.auto_turn_highway_speed, 120.0);
@@ -337,7 +336,7 @@ mod tests {
         params.put("AutoTurnControlHighwaySpeed", b"-10").unwrap();
         params.put("AtcCityPreLaneChangeDistance", b"0").unwrap();
         let clamped_lo = Settings::read(&params).unwrap();
-        assert!(!clamped_lo.is_ev4);
+        assert!(!clamped_lo.turn_apex_enabled);
         assert_eq!(clamped_lo.auto_turn_highway_speed, 0.0);
         assert_eq!(clamped_lo.stock_city_distance, 0.0);
         assert!(!clamped_lo.stock_city_pre_lane);
@@ -351,7 +350,7 @@ mod tests {
         assert!((Settings::curve_factor(&params).unwrap() - 1.0).abs() < 1e-9);
         assert!((Settings::curve_response(&params).unwrap() - 1.0).abs() < 1e-9);
         let s = Settings::read(&params).unwrap();
-        assert!(!s.is_ev4);
+        assert!(!s.turn_apex_enabled);
         assert_eq!(s.gps_speed_ratio, 0.0);
         assert_eq!(s.bump_speed, 35.0);
         assert_eq!(s.bump_time, 1.0);

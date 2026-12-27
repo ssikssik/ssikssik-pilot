@@ -1377,7 +1377,7 @@ impl CarrotServ {
 
         let dist = self.nav.x_turn_distance;
         let floor = v_ego_kph.max(cluster_kph).round_ties_even();
-        let mut apex = if self.settings.is_ev4 {
+        let mut apex = if self.settings.turn_apex_enabled {
             prev.as_ref()
                 .filter(|p| p.start.is_none())
                 .and_then(|p| p.apex)
@@ -1385,7 +1385,7 @@ impl CarrotServ {
             None
         };
         let mut single_exit = false;
-        if self.settings.is_ev4
+        if self.settings.turn_apex_enabled
             && (dist <= 20.0 || apex.is_some())
             && car.vehicle_navi_turn_next_distance == 0.0
         {
@@ -1869,7 +1869,7 @@ mod tests {
         // EV4 0.20 s apex skew deferral for 0, 1, 2 early frames.
         for early_frames in [0, 1, 2] {
             let (mut s, mut car) = ramp_setup();
-            s.settings.is_ev4 = true;
+            s.settings.turn_apex_enabled = true;
             car.vehicle_navi_exit_points = vec![
                 VehicleNaviExitPoint { side: 2, distance: 21. },
                 VehicleNaviExitPoint { side: 2, distance: 1369. },
@@ -1889,7 +1889,7 @@ mod tests {
         // Skew guards: non-EV4, second nearby exit, stale >0.20s, clock rollback, odometer jump, rollback delta < 0.
         for guard in ["other_car", "second_exit", "stale", "clock", "odometer", "rollback"] {
             let (mut s, mut car) = ramp_setup();
-            s.settings.is_ev4 = guard != "other_car";
+            s.settings.turn_apex_enabled = guard != "other_car";
             car.vehicle_navi_exit_points = vec![
                 VehicleNaviExitPoint { side: 2, distance: 21. },
                 VehicleNaviExitPoint { side: 2, distance: if guard == "second_exit" { 150. } else { 1369. } },

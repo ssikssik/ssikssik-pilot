@@ -39,6 +39,7 @@ GLOBAL = ("rust/Cargo.", "rust/rust-toolchain.", "rust/vendor/", "rust/native/",
 VERSION_HEADER = "openpilot/common/version.h"
 OFFROAD_ALERTS = "openpilot/selfdrive/selfdrived/alerts_offroad.json"
 INPUTS = {"cereal": ("openpilot/cereal/include/", *rt.SCHEMAS), "msgq": ("msgq_repo/", "third_party/linux/"),
+          "drive-profiles": ("opendbc_repo/opendbc/car/drive_profiles.json",),
           "loggerd": (VERSION_HEADER,), "camerad-runtime": (VERSION_HEADER,), "pandad": (VERSION_HEADER,),
           "encoderd": (VERSION_HEADER, "third_party/linux/include/", "openpilot/tools/replay/qcom_decoder.h",
                        "openpilot/system/loggerd/encoder/cluster_h264_encoder.cc"),

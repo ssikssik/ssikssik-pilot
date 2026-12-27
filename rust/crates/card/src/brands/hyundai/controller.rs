@@ -356,7 +356,10 @@ impl Controller {
                     super::parameters::setting_int(&state.settings, "StopGoLongAssist")?;
                 stopping.unheld_brake = stop_go_assist >= 1;
                 stopping.final_taper = state.settings.get_bool("SmoothFinalStop")?;
-                if state.config.candidate == "KIA_EV4" && state.config.flags & f::CAMERA_SCC != 0 {
+                if openpilot_drive_profiles::drive_profile(&state.config.candidate)
+                    .hyundai_lead_restart
+                    && state.config.flags & f::CAMERA_SCC != 0
+                {
                     let lead_accel_response =
                         super::parameters::setting_int(&state.settings, "LeadAccelResponse")?;
                     if stop_go_assist < 2 && lead_accel_response >= 3 {

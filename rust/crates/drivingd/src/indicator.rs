@@ -122,7 +122,7 @@ fn flag(params: &Params, key: &str) -> Result<bool, Error> {
     Ok(params.get(key)?.is_some_and(|value| value == b"1"))
 }
 
-fn config(params: &Params, support: Support, ev4: bool) -> Result<IndicatorConfig, Error> {
+fn config(params: &Params, support: Support, native_city_signal: bool) -> Result<IndicatorConfig, Error> {
     let mode = parameters::integer(params, "AutoBlinkerControl")?;
     let kick = flag(params, "CanfdBlinkerKick")?;
     let legacy_control = flag(params, "CanfdBlinkerControl")?;
@@ -131,7 +131,7 @@ fn config(params: &Params, support: Support, ev4: bool) -> Result<IndicatorConfi
     // and stay off while the Panda/SPAS Kick output is selected.
     let lamp = support.any() && matches!(mode, 1 | 2) && !legacy_control && !kick;
     let city_signal =
-        (support.kick || (ev4 && model_mode_ok)) && kick && mode == 2 && !legacy_control;
+        (support.kick || (native_city_signal && model_mode_ok)) && kick && mode == 2 && !legacy_control;
     Ok(IndicatorConfig {
         kick,
         auto_blinker_mode2: mode == 2,
@@ -332,7 +332,7 @@ pub fn inputs(
                     kick: helper.kick_supported,
                     kick_no_lever,
                 },
-                helper.ev4_enabled,
+                helper.native_city_signal,
             )?)
         } else {
             None
