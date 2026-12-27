@@ -591,3 +591,25 @@ def test_jetpack_722_selects_only_the_trt11_bundle(tmp_path, monkeypatch):
   u.observe_version(op, u.TRT11_TARGET, True)
   assert u.server_status(op)["state"] == "updated"
   assert not u.update(op, client, {**hello, "ssikssik_update_v1": u.TRT11_TARGET}, lambda: False, Mock())
+
+
+def test_s2b_reply_requires_local_opt_in_and_preserves_r2():
+  from jetlink.client import NOO_INTEGRATED_SHA, NOO_S2B_SHA, _noo_graph_matches
+
+  s2b = {"ssikssik_noo_v8_graph": NOO_S2B_SHA}
+  r2 = {"ssikssik_noo_v8_graph": NOO_INTEGRATED_SHA}
+  assert not _noo_graph_matches(s2b)
+  assert _noo_graph_matches(s2b, s2b_requested=True)
+  assert _noo_graph_matches(r2, s2b_requested=True)
+  assert not _noo_graph_matches({"ssikssik_noo_v8_graph": "unknown"}, s2b_requested=True)
+
+
+def test_verified_s2b_skips_legacy_model_preparation(helper):
+  from jetlink.client import NOO_S2B_SHA
+
+  helper.state["JetlinkOrinNooS2b"] = True
+  reconnect = Mock(return_value={"ssikssik_noo_v8_graph": NOO_S2B_SHA})
+  assert u.provision_noo(helper.op, helper.worker.client, {"ssikssik_noo_v8_s2b_ready": NOO_S2B_SHA},
+                         lambda: False, Mock(), reconnect) == reconnect.return_value
+  reconnect.assert_called_once_with()
+  assert not helper.commands

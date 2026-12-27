@@ -217,10 +217,13 @@ def _noo_progress(reply):
 
 def provision_noo(op, client, hello, stopped, progress, reconnect):
   """Maintain the parked lease for integrated engine preparation, then negotiate a fresh V3 session."""
-  from jetlink.client import NOO_INTEGRATED_SHA, NooUnavailable
+  from jetlink.client import NOO_INTEGRATED_SHA, NOO_S2B_SHA, NooUnavailable
   from jetlink.spec import PARALLAX_SHA
   from openpilot.jetlink_models import selected_sha
 
+  prefer_s2b = op.get("JetlinkOrinNooS2b") is True
+  if prefer_s2b and hello.get("ssikssik_noo_v8_s2b_ready") == NOO_S2B_SHA:
+    return reconnect()
   revision = _revision(hello.get("ssikssik_update_v1"))
   # 0.9 only understands noo-v8-2. If the server update was deferred,
   # reconnect without sending a new install command or changing the opt-in.
@@ -263,7 +266,9 @@ def provision_noo(op, client, hello, stopped, progress, reconnect):
     try:
       response = reconnect()
       check()
-      if response.get("ssikssik_noo_v8_graph") != NOO_INTEGRATED_SHA:
+      if response.get("ssikssik_noo_v8_graph") not in (
+        (NOO_INTEGRATED_SHA, NOO_S2B_SHA) if prefer_s2b else (NOO_INTEGRATED_SHA,)
+      ):
         client.orin_noo_v8 = False
         raise NooUnavailable("integrated model not confirmed")
       return response

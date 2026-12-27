@@ -9,6 +9,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AccessToken", {CLEAR_ON_MANAGER_START | DONT_LOG, STRING}},
     {"SsikssikJetlinkUSB", {PERSISTENT, BOOL, "0"}},
     {"JetlinkOrinNooV8", {PERSISTENT, BOOL, "0"}},
+    {"JetlinkOrinNooS2b", {PERSISTENT, BOOL, "0"}},
     {"SsikssikJetlinkProgress", {CLEAR_ON_MANAGER_START, JSON}},
     {"SsikssikJetlinkSpec", {PERSISTENT, JSON}},
     {"SsikssikJetlinkModel", {PERSISTENT, JSON}},

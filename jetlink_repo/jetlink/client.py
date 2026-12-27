@@ -57,6 +57,8 @@ FRAME_TIMEOUT = 3.0
 NOO_R1_SHA = '8481d32731445ff8e06e2190c3ceab00dae52e4d57557ca78e0c3c950a768e97'
 NOO_INTEGRATED_SHA = '0e42a00ec008efcce119cbafecf3f4924102316671b2625ca919a4bf8f5ba030'
 
+NOO_S2B_SHA = '7bd6da6408e755266b1d326aebbdefec6e7415dd5ca923777cda03cb3c9b16e5'
+
 StopFn = Callable[[], bool]
 
 # openpilot logs the whole output vector as modelV2.rawPredictions when this is
@@ -73,7 +75,7 @@ class Sent(NamedTuple):
   sent_at: float
 
 
-def _noo_graph_matches(resp: dict) -> bool:
+def _noo_graph_matches(resp: dict, s2b_requested: bool = False) -> bool:
   # Earlier servers omit their version outside provisioning. Only ordinary
   # sessions may reuse the original 0.9 graph or a 0.7/0.8 sidecar.
   version = resp.get('ssikssik_update_v1')
@@ -82,7 +84,7 @@ def _noo_graph_matches(resp: dict) -> bool:
   graph = resp['ssikssik_noo_v8_graph']
   if graph == NOO_R1_SHA:
     return 'ssikssik_update_v1' not in resp or version == '0.10.4-ssikssik-0.9'
-  return graph == NOO_INTEGRATED_SHA
+  return graph == NOO_INTEGRATED_SHA or (s2b_requested and graph == NOO_S2B_SHA)
 
 
 class NooUnavailable(LinkError):
@@ -105,6 +107,8 @@ def _default_name() -> str:
 class JetlinkClient:
   request_host_ip = False
   request_noo_v8 = False
+  request_noo_s2b = False
+  orin_noo_s2b = False
   orin_noo_v8 = False
 
   def __init__(self, transport: Transport, deadline: float = FRAME_TIMEOUT,
@@ -276,8 +280,11 @@ class JetlinkClient:
     seq = self._next_seq()
     client = {'nonce': self.nonce, 'name': self.name, **P.N16_HELLO}
     self.orin_noo_v8 = False
+    self.orin_noo_s2b = False
     if self.request_noo_v8:
       client['ssikssik_noo_v8'] = PARALLAX_SHA
+      if self.request_noo_s2b:
+        client['ssikssik_noo_v8_s2b'] = NOO_S2B_SHA
     if self.name == 'modeld' or (self.name == 'provision' and self.request_host_ip):
       client['ssikssik_host_ip'] = 1
     self.host_sample = self.last_state = None
@@ -302,9 +309,10 @@ class JetlinkClient:
     self.t.send_json(P.Msg.HELLO_REQ, seq, {'client': client})
     resp = json.loads(bytes(self._expect(P.Msg.HELLO_RESP, seq, timeout).payload))
     if self.request_noo_v8:
-      if resp.get('ssikssik_noo_v8') != PARALLAX_SHA or not _noo_graph_matches(resp):
+      if resp.get('ssikssik_noo_v8') != PARALLAX_SHA or not _noo_graph_matches(resp, self.request_noo_s2b):
         raise NooUnavailable('JetLink V3 NOO v8 is unavailable on this host')
       self.orin_noo_v8 = True
+      self.orin_noo_s2b = resp.get("ssikssik_noo_v8_graph") == NOO_S2B_SHA
     else:
       self._take_datagrams(resp)
     self.frame_parts = bool(resp.get('frame_parts'))
