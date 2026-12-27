@@ -1193,8 +1193,11 @@ class DesireHelper:
   def _overtake_lane_confirmed(self, cs, *, allow_blue_dashed: bool = False):
     if not self.ev4_lane_checks:
       return True
-    lane, count = cs.vehicleNaviCurrentLane, cs.vehicleNaviLaneCount
     controlled = self._controlled_access_road(cs)
+    lane, count = self._second_lane_position(cs)
+    if self.drive_profile.lane_clear_s and not self.drive_profile.hyundai_wrapped_nav:
+      if not count or cs.leftLaneLine not in (10, 15, 20, 25, 30, 35):
+        return False
     # On ordinary roads require a confirmed white dashed left line (10/15) so yellow centerlines (20) are blocked.
     # On controlled-access highways EV4's camera frequently reads white dashed lane dividers as 20 at dusk/night
     # (000003c8 lane 2: 69,152 frames of 20 vs 13,214 of 10), while lane > 1 already guards the left median.
@@ -1418,7 +1421,7 @@ class DesireHelper:
     pulse_frames = max(int(0.5 / DT_MDL), int((self.laneChangeDelay + 0.5) / DT_MDL))
 
     if self.auto_overtake_return_pending:
-      lane, count = self._navi_lane_position(carstate)
+      lane, count = self._second_lane_position(carstate)
       # A completed pass from lane 3 should not immediately move us back out of lane 2.
       if not self.autoOvertakeReturnEnabled or (lane >= 2 and self._second_lane_road(carstate, count)):
         self.auto_overtake_return_pending = False
@@ -1890,9 +1893,24 @@ class DesireHelper:
     return (cs.vehicleNaviControlledAccessRoad and (cs.vehicleNaviMainline or cs.vehicleNaviExpresswayMainline) and
             not cs.vehicleNaviCurveIsRamp)
 
+  def _second_lane_position(self, cs) -> tuple[int, int]:
+    lane, count = self._navi_lane_position(cs)
+    if count > 0:
+      return lane, count
+    if (not self.drive_profile.lane_clear_s or self.drive_profile.hyundai_wrapped_nav or
+        not getattr(cs, "canValid", False) or getattr(cs, "vehicleNaviCurrentLane", 0) or
+        getattr(cs, "vehicleNaviLaneCount", 0)):
+      return 0, 0
+    mapped = int(getattr(cs, "vehicleNaviMappedLaneCount", 0) or 0)
+    est = self.lane_position
+    if (2 <= mapped < 15 and est.source == "sensor" and 0.75 <= est.confidence <= 1.0 and
+        est.total_lanes == mapped and 1 <= est.current_lane <= mapped):
+      return est.current_lane, mapped
+    return 0, 0
+
   def _update_second_lane(self, cs, model, nav, radar, enabled, driver_busy):
     """Queue just one step. Recheck its origin and clearance until the FSM actually starts."""
-    lane, count = self._navi_lane_position(cs)
+    lane, count = self._second_lane_position(cs)
     left = lane > 2
     direction = BLINKER_LEFT if left else BLINKER_RIGHT
     queued = self.second_lane_queued

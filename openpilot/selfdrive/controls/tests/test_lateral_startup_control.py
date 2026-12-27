@@ -264,6 +264,33 @@ def test_ev4_early_opening_and_normal_right_turn_in_control_loop(release):
   assert cc.actuators.curvature == pytest.approx(0.025, abs=1e-5)
 
 
+@pytest.mark.parametrize('mode,applies', [('adasis_stock', True), ('external_noo', True), ('inactive', False), ('ccnc_wrong_display', False)])
+def test_early_route_turn_supports_adasis_and_external_noo_without_relaxing_ccnc(mode, applies):
+  ert = EarlyRouteTurn()
+  cs = NS(canValid=True, vEgo=9., leftBlinker=False, rightBlinker=False, steeringPressed=False, steeringTorque=0.,
+          turnSignalDriverValid=True, turnSignalDriverDirection=0, naviMotorway=False,
+          vehicleNaviControlledAccessRoad=False, vehicleNaviMainline=False, vehicleNaviTurnDistanceUnconfirmed=False,
+          vehicleNaviTurnInfo=2, vehicleNaviTurnDistance=54., vehicleNaviTurnDisplayType=0, vehicleNaviTurnSource=2)
+  nav = NS(vehicleNaviAtcActive=True, xTurnInfo=2, xDistToTurn=54., atcType='atc right')
+  if mode in ('external_noo', 'inactive'):
+    nav.externalRouteActive = mode == 'external_noo'
+    nav.vehicleNaviAtcActive = False
+    cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDistance, cs.vehicleNaviTurnSource = 0, 0., 0
+  elif mode == 'ccnc_wrong_display':
+    cs.vehicleNaviTurnSource, cs.vehicleNaviTurnDisplayType = 1, 0x42
+  lead = NS(status=True, dRel=14., vLead=9., vRel=0., yRel=0.)
+  radar = NS(leadOne=lead, radarErrors=NS(radarFault=False))
+  model = NS(
+    action=NS(desiredCurvature=0.025),
+    laneLines=[NS(x=[0., 10., 20., 30.], y=[y] * 4) for y in (-5., -1.8, 1.8, 5.)],
+    laneLineProbs=[0., 0.94, 0.51, 0.],
+    position=NS(x=list(range(17)), y=[0.] * 16 + [3.], t=[2.5 * i / 16 for i in range(17)]),
+    meta=NS(desire=log.Desire.none, laneChangeState=log.LaneChangeState.off),
+  )
+  out = ert.update(cs, nav, model, radar, active=True, stamp=10.0)
+  assert out == pytest.approx(0.0025 if applies else 0.025, abs=1e-5)
+
+
 def test_nnff_desired_lat_jerk_time_uses_live_delay_when_param_is_zero():
   control, step = control_fixture()
   control.CP = control.CP.as_builder()

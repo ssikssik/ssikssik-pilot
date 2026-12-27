@@ -4418,7 +4418,7 @@ class CarState(CarStateBase):
         if rear_input_fresh(self.cp_bsm, "BLINDSPOTS_REAR_CORNERS", 0x1BA, 24, now):
           left_bsm = bsm_info["FL_INDICATOR"] + bsm_info["INDICATOR_LEFT_TWO"] + bsm_info["INDICATOR_LEFT_FOUR"]
           right_bsm = bsm_info["FR_INDICATOR"] + bsm_info["INDICATOR_RIGHT_TWO"] + bsm_info["INDICATOR_RIGHT_FOUR"]
-          if self.CP.carFingerprint == CAR.KIA_EV4:
+          if drive_profile(self.CP.carFingerprint).lane_clear_s:
             left_bsm += bsm_info["INDICATOR_LEFT_THREE"] + bsm_info["WARNING_LEFT_STAGE2"]
             right_bsm += bsm_info["INDICATOR_RIGHT_THREE"] + bsm_info["WARNING_RIGHT_STAGE2"]
           ret.leftBlindspot = left_bsm > 0
@@ -4492,7 +4492,7 @@ class CarState(CarStateBase):
     if self.CP.enableBsm:
       ret.tbtRearInputsAvailable, ret.tbtRightRearBlocked = tbt_bsd_inputs(
         self.cp_bsm, now, self.cp_bsm_front,
-        ev4_extended=(self.CP.carFingerprint == CAR.KIA_EV4))
+        ev4_extended=bool(drive_profile(self.CP.carFingerprint).lane_clear_s))
       if ret.tbtRearInputsAvailable and self.adrv_0x161 is not None:
         ret.tbtRightRearBlocked |= bool(self.adrv_0x161.get("BCA_RIGHT", 0) > 0)
 
@@ -4525,6 +4525,10 @@ class CarState(CarStateBase):
         ret.rightRearLongDist = self.rr_distance = corner_max("RR_DETECT_DISTANCE")
         ret.leftRearLatDist = corner_max("LR_DETECT_LATERAL")
         ret.rightRearLatDist = corner_max("RR_DETECT_LATERAL")
+        if drive_profile(self.CP.carFingerprint).lane_clear_s:
+          ret.ev4RearDisplayActive = ev4_rear_display_active(cp_cam, now, self.lfahda_cluster, self.adrv_0x1ea)
+          ret.rearGapCheckRequired = bool(self.enable_corner_radar > 0 and self.gv80_radar is not None and
+                                          self.lfahda_cluster is not None and self.lfahda_cluster.get("HDA_CntrlModSta") == 0)
       corner = True
     if corner:
       raw_corner_radar_enabled = (
@@ -4546,6 +4550,12 @@ class CarState(CarStateBase):
 
     if self.gv80_radar is not None:
       self.gv80_radar.update(can_parsers[Bus.radar], ret, now)
+      if (ret.rearGapCheckRequired and ret.tbtRearInputsAvailable and self.adrv_0x1ea is not None and
+          rear_input_fresh(cp_cam, "LFAHDA_CLUSTER", 0x1E0, 16, now) and
+          rear_input_fresh(cp_cam, "ADRV_0x1ea", 0x1EA, 32, now)):
+        ret.ev4RearObjectClear = self.gv80_radar.clear_mask(ret, now)
+      else:
+        self.gv80_radar.reset_clearance(now)
 
     if self.hda_info_4a3 is not None:
       speedLimit = self.hda_info_4a3["SPEED_LIMIT"]
