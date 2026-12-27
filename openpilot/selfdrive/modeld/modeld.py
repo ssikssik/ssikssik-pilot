@@ -454,6 +454,7 @@ def main(demo=False):
   px_sensors = None
   extra_services = ["controlsState"] if (link is not None or parallax_enabled) else []
   from openpilot.selfdrive.modeld.lane_assist import LaneAssist, Switch as LaneAssistSwitch
+  from openpilot.selfdrive.modeld.turn_guide import TurnGuide
   lane_assist = LaneAssist()
   from openpilot.selfdrive.modeld.jetlink.noo_readout import apply_readout
   sm = SubMaster(["deviceState", "carState", "roadCameraState", "liveCalibration", "driverMonitoringState", "carControl",
@@ -487,6 +488,7 @@ def main(demo=False):
   else:
     CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   cloudlog.info("modeld got CarParams: %s", CP.brand)
+  turn_guide = TurnGuide() if CP.carFingerprint == "KIA_EV4" and use_extra_client else None
 
   # TODO this needs more thought, use .2s extra for now to estimate other delays
   # TODO Move smooth seconds to action function
@@ -562,6 +564,8 @@ def main(demo=False):
     if loop_start >= next_wide_fov_poll:
       next_wide_fov_poll = loop_start + 0.25
       selection = params.get_int("ModelWideFov")
+      if turn_guide is not None:
+        turn_guide.select(params.get_int("EV4TurnGuide"))
       wide_fov_changed = selection != wide_fov_selection
       wide_fov_selection = selection
 
@@ -796,7 +800,7 @@ def main(demo=False):
                          0 <= indicator_now-sm.recv_time['radarState'] < .35)
       DH.update(sm['carState'], modelv2_send.modelV2, sm['carControl'].latActive, lane_change_prob, sm['carrotMan'], sm['radarState'],
                 commanded_lamps=int(sm['carControl'].leftBlinker) | (int(sm['carControl'].rightBlinker) << 1),
-                indicator_valid=indicator_valid, indicator_curvature=sm['carControl'].actuators.curvature,
+                indicator_valid=indicator_valid, long_active=sm['carControl'].longActive, indicator_curvature=sm['carControl'].actuators.curvature,
                 indicator_yaw_rate=indicator_yaw_rate,
                 assistant_valid=assistant_valid,
                 atc_valid=indicator_valid and all(sm.valid[k] and sm.alive[k] and
@@ -862,6 +866,9 @@ def main(demo=False):
       modelv2_send.modelV2.meta.distanceToRoadEdgeLeft = float(DH.left.dist_to_edge)
       modelv2_send.modelV2.meta.distanceToRoadEdgeRight = float(DH.right.dist_to_edge)
       modelv2_send.modelV2.meta.desire = DH.desire
+      if turn_guide is not None and turn_guide.mode:
+        turn_guide.observe(modelv2_send.modelV2, sm, meta_main, meta_extra, buf_extra, stock_transform_extra, indicator_yaw_rate,
+                           indicator_valid and calib_done and not prepare_only, boottime_ns())
       modelv2_send.modelV2.meta.laneChangeProb = DH.lane_change_ll_prob
       # Retain the wire field for older log/replay readers; this limiter is retired.
       modelv2_send.modelV2.meta.modelTurnSpeed = 200.0

@@ -13,6 +13,7 @@ from opendbc.car.hyundai.ev4_lead_restart import Ev4LeadRestart
 from opendbc.car.hyundai.lane_crossing import LaneCrossing
 from opendbc.car.hyundai.stopping import CanfdStopping
 from opendbc.car.hyundai.palisade_cgw_test import PalisadeCgwTest, cgw_frame
+from opendbc.car.hyundai.reverse_bvm import ReverseBvm
 from opendbc.car.hyundai.steering_handover import SteeringHandover
 from opendbc.car.hyundai.pass_recovery import PassRecovery
 from opendbc.car.hyundai.shudder_damping import AngleStepSmoother, ShudderDamper
@@ -443,6 +444,7 @@ class CarController(CarControllerBase):
     self.hazard_shot_sent = False  # CanfdHazardTest 3: the single value-1 frame went out (resets when the value leaves 3)
     self.hazard_shot_frame = 0
     self.blinker_stalk = 0  # BlinkerStalkTest: 1 left, 2 right (0x3C1 replay)
+    self.reverse_bvm = ReverseBvm(self.CAN.ECAN) if CP.flags & _HF.CANFD and not CP.passive else None
     self.highbeam_frame = None       # frame the latest push started
     self.highbeam_kind = 1           # 1 high beam, 2 flash-to-pass
     self.highbeam_test = 0           # BlinkerStalkTest 5/6 -> 1/2: one high beam / flash-to-pass now (all cars)
@@ -1069,6 +1071,8 @@ class CarController(CarControllerBase):
       self.blinker_stalk = stalk if stalk in (1, 2, 3, 4) else 0
       self.highbeam_test = stalk - 4 if stalk in (5, 6) else 0
       self.palisade_blinker_test = params.get_int("PalisadeBlinkerTest")
+      if self.reverse_bvm is not None:
+        self.reverse_bvm.configure(getattr(CS, "cp", None), params.get_int("CanfdReverseBvmSide"))
       self.hapticFeedbackWhenSpeedCamera = int(params.get_int("HapticFeedbackWhenSpeedCamera"))
 
       self.button_spam1 = params.get_int("CruiseButtonTest1")
@@ -1444,6 +1448,11 @@ class CarController(CarControllerBase):
         ))
         if not camera_scc:
           can_sends.extend(hyundaicanfd.create_lfa_icon_non_camera_scc(self.packer, CS, self.CAN, CC))
+
+      if self.reverse_bvm is not None and self.reverse_bvm.side:
+        view = self.reverse_bvm.request(CS.out, now_nanos)
+        if view is not None:
+          can_sends.append(view)
 
       # blinkers
       if self.blinker_stalk in (1, 2, 3, 4) or self.stalk_counter is not None:

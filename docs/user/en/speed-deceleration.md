@@ -76,22 +76,22 @@ The event type, limit, and distance must all be valid. An average-speed zone ret
 
 When external navigation is connected, deceleration and countdowns use external navigation only. Stock cameras, bumps, sections, 30 km/h zone caps, and stock-navigation speed displays are excluded even if external navigation has no current guidance or enforcement item. After disconnection or receive timeout is detected, stock navigation becomes available again according to its settings.
 
-`VehicleNaviCanControl` selects when exact camera and speed-bump distances from stock navigation are used on supported Hyundai/Kia CAN-FD vehicles. The modes below apply only without an external navigation connection. Always apply in mode `1` means independent of stock route guidance.
+**Stock navigation CAN slowdown mode** (`VehicleNaviCanControl`) chooses which upcoming speed cameras and bumps can trigger a slowdown based on distance reports from the car. This applies only when external navigation is disconnected. For example, if the car reports a bump on a side road outside your route, modes 2 and 3 ignore it.
 
-Hyundai/Kia/Genesis CAN-FD vehicles receiving the same stock-navigation distance format use this support regardless of model name. The alternate address confirmed on the GV80 shares the existing policy, including route requirements and the PV5 current-warning requirement.
+| Value | Speed cameras | Speed bumps |
+|---:|---|---|
+| `0` | Off | Off |
+| `1` | Any route | Any route |
+| `2` | Any route | On the guided route only |
+| `3` | On the guided route only | On the guided route only |
 
-The Kia EV4 uses stock-navigation camera and speed-bump distances and route information. Section average-speed integration is undergoing validation. Route-dependent modes require valid current-route information, and empty EV4 route messages do not extend its freshness period.
+**What if the route is unknown?** With no destination, during rerouting or more than two seconds after the last route update, mode 2 excludes bumps and mode 3 excludes both cameras and bumps. This clears queued alerts that need a route match, too. A current camera warning confirmed directly by the car is handled separately by `VehicleSpeedCameraControlMode`.
 
-A current camera warning is associated only with a nearby distance candidate with the same limit. If only a distant same-speed camera is available, the current warning uses its own virtual distance while the distant camera remains queued for a later approach.
+**What if an empty message follows an alert?** If valid route data and an empty message arrive together, the system uses the valid data. The empty message neither cancels guidance nor restarts the two-second timer. An explicit cancellation or route change still counts.
 
-| Value | vNAVI future-event scope |
-|---:|---|
-| `0` | Disabled |
-| `1` | Always use cameras and bumps |
-| `2` | Always use cameras; use bumps only when they match the calculated route |
-| `3` | Use both cameras and bumps only when they match the calculated route |
+**Vehicle support** depends on the message format in Hyundai, Kia and Genesis CAN-FD vehicles. Check that your vehicle is supported. EV4 uses these route checks for cameras and bumps. Its section average-speed support is still being verified. The PV5 still requires confirmation for current section alerts.
 
-A route match requires vNAVI to mark the current segment as `calculated_route=1` and the future event's path index to equal the current path. With no route, during recalculation, on a path-index mismatch, or when route data is more than two seconds old, mode `2` rejects queued bumps and mode `3` rejects queued cameras and bumps. This filter applies only to future distance profiles. Current camera states confirmed directly by the vehicle remain controlled separately by `VehicleSpeedCameraControlMode`.
+**Signal reference** · A route matches when guidance is active (`calculated_route=1`) and the upcoming event has the same route index as the current segment. Eight `FF` bytes in `0x4B9` indicate an empty message. The 8-byte `0x4B8` distance format confirmed on GV80 follows the same table. A current camera alert uses only a nearby camera with the same limit. If only a distant camera matches, the alert uses its own estimated distance and keeps the distant camera for later.
 
 The Kia PV5 also holds a section speed cap after a section alert. A currently active section confirmed directly by the PV5 remains effective in `VehicleNaviCanControl` modes `1`–`3`. It retains the cap after the brief alert ends and releases it when navigation enforcement ends, on early exit, on conflicting limits, or after more than one second of signal loss.
 

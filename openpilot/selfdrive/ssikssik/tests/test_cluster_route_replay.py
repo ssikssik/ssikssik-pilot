@@ -254,12 +254,12 @@ def test_live_selfdrive_state_passes_event_timestamp():
   source = object.__new__(OpenpilotLiveSource)
   source.sm = {"selfdriveState": SimpleNamespace(enabled=True)}
   source.parser = SimpleNamespace(
-    _update_selfdrive_state=lambda data, event_t: calls.append((data, event_t)),
+    _update_selfdrive_state=lambda data, event_t, valid: calls.append((data, event_t, valid)),
   )
 
   source._apply_service_update("selfdriveState", 12.5)
 
-  assert calls == [(source.sm["selfdriveState"], 12.5)]
+  assert calls == [(source.sm["selfdriveState"], 12.5, True)]
 
 
 def test_selfdrive_alert_reaches_cluster_state_and_clears() -> None:

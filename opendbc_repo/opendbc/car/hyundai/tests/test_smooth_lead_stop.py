@@ -11,8 +11,8 @@ APPROACH_SPEED = 3.0  # m/s, above ENTRY_SPEED so the approach phase is active
 
 
 def test_smooth_lead_stop_vehicles():
-  assert SMOOTH_LEAD_STOP_CAR == {CAR.KIA_K8_HEV_1ST_GEN, CAR.KIA_EV4}
-  assert "KIA_EV4" in SMOOTH_LEAD_STOP_CAR  # the planner compares carFingerprint strings
+  # The planner receives carFingerprint strings, while the CAN code also uses CAR members.
+  assert SMOOTH_LEAD_STOP_CAR == {"KIA_K8_HEV_1ST_GEN", "KIA_K8_HEV_PE", "KIA_EV4"}
 
 
 @pytest.mark.parametrize("smooth", [False, True])
@@ -63,7 +63,8 @@ def send(camera, CS, smooth):
 
 @pytest.mark.parametrize("camera", [True, False])
 @pytest.mark.parametrize("fingerprint, applies", [
-  (CAR.KIA_K8_HEV_1ST_GEN, True), (CAR.KIA_EV4, True), (CAR.KIA_EV6, False), (CAR.HYUNDAI_IONIQ_5_PE, False),
+  (CAR.KIA_K8_HEV_1ST_GEN, True), (CAR.KIA_K8_HEV_PE, True), (CAR.KIA_EV4, True),
+  (CAR.KIA_EV6, False), (CAR.HYUNDAI_IONIQ_5_PE, False),
 ])
 def test_packet_uses_smooth_profile_only_on_supported_vehicles(camera, fingerprint, applies):
   values = send(camera, make_cs(fingerprint), smooth=True)
@@ -72,7 +73,7 @@ def test_packet_uses_smooth_profile_only_on_supported_vehicles(camera, fingerpri
 
 
 @pytest.mark.parametrize("camera", [True, False])
-@pytest.mark.parametrize("fingerprint", [CAR.KIA_K8_HEV_1ST_GEN, CAR.KIA_EV4])
+@pytest.mark.parametrize("fingerprint", [CAR.KIA_K8_HEV_1ST_GEN, CAR.KIA_K8_HEV_PE, CAR.KIA_EV4])
 def test_flag_off_keeps_existing_approach_braking(camera, fingerprint):
   values = send(camera, make_cs(fingerprint), smooth=False)
   assert values["aReqRaw"] == pytest.approx(APPROACH_ACCEL, abs=0.011)

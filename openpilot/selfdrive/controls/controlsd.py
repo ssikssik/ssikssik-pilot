@@ -36,6 +36,7 @@ from openpilot.selfdrive.ssikssik.lead_entry import CRAWL_LIMIT, LeadEntryPrevie
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl, ev4_transition_inputs_fresh
 from openpilot.selfdrive.controls.lib.carrot_cruise import candidate as carrot_cruise_candidate, decel_only
 from openpilot.selfdrive.controls.lib.parallax_steering import ParallaxSteering
+from openpilot.selfdrive.controls.lib.turn_guide import guide_target
 from openpilot.selfdrive.controls.lib.steer_ratio import resolve_vehicle_model_steer_ratio
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate, lateral_vehicle_parameters
 
@@ -315,10 +316,15 @@ class Controls:
     if self.narrow_curve is not None and not CC.latActive:
       self.narrow_curve.reset()
     self.parallax_lat_active = parallax_lat
+    guide = (self.CP.carFingerprint == "KIA_EV4" and model_v2.turnGuide.mode == 2
+             and self.sm.all_checks(['carState', 'modelV2'])
+             and 0 <= boottime_ns() - self.sm.logMonoTime['carState'] < 150_000_000)
     if not CC.latActive:
       new_desired_curvature = self.curvature
     elif parallax_lat:
       new_desired_curvature = self.px_steering.target(CS, model_v2.meta, parallax.parallaxCurvature, self.desired_curvature, DT_CTRL)
+      if guide:
+        new_desired_curvature = guide_target(new_desired_curvature, model_v2, CS, boottime_ns(), self.params)
     elif self.is_vw_meb:
       new_desired_curvature = float(model_v2.action.desiredCurvature)
     else:
@@ -341,6 +347,8 @@ class Controls:
           self.path_clamp_ns = round(clamp_time * 1e9)
       offset_kappa = self.camera_offset_corrector.update(model_v2, CS.vEgo, lane_changing)
       target_curvature = model_curvature + clamp_kappa + offset_kappa
+      if guide and not (clamp_kappa or offset_kappa) and model_curvature == model_v2.action.desiredCurvature:
+        target_curvature = guide_target(target_curvature, model_v2, CS, boottime_ns(), self.params)
       laneless_tau = laneless_curvature_smooth_tau(CS.vEgo, target_curvature, self.desired_curvature)
       if self.narrow_curve is not None:
         eligible = (fresh and self.sm.valid['lateralPlan'] and 0 <= now - self.sm.recv_time['lateralPlan'] < .25 and

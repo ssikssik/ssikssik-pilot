@@ -1,0 +1,13 @@
+VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_: XXX
+
+BO_ 1217 NEW_MSG_4C1: 8 XXX
+ SG_ SEG_OFFSET : 0|13@1+ (1,0) [0|8191] "m" XXX
+ SG_ SEG_PATH_INDEX : 13|6@1+ (1,0) [0|63] "" XXX
+ SG_ SEG_CALC_ROUTE : 22|2@1+ (1,0) [0|3] "" XXX
+ SG_ SEG_LANE_FOW : 32|8@1+ (1,0) [0|255] "" XXX

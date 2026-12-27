@@ -33,7 +33,17 @@ class CarInterface(CarInterfaceBase):
   def update(self, can_packets):
     if self.CP.carFingerprint == CAR.KIA_EV4:
       self.CS.ev4_rear_objects.update(can_packets)
-    return super().update(can_packets)
+    ret = super().update(can_packets)
+    # Wait for the base interface to finalize CAN validity and vehicle state.
+    if self.CS.fork_receiver is not None:
+      self.CS.fork_receiver.update(self.can_parsers[Bus.pt], self.CS, ret)
+    # Publish only after the base parser has determined CAN health and the final TBT.
+    stock = getattr(self.CS, "stock_can", None)
+    if stock is not None and stock.display is not None:
+      last = can_packets[-1] if can_packets and isinstance(can_packets[0], (list, tuple)) else can_packets
+      stock.display.publish(ret, self.can_parsers[Bus.pt], self.can_parsers[Bus.cam], self.CS.totalDistance,
+                            self.CS.navi_turn, bool(last and last[1]))
+    return ret
 
   @staticmethod
   def _get_params(ret: structs.CarParams, candidate, fingerprint, car_fw, alpha_long, is_release, docs) -> structs.CarParams:

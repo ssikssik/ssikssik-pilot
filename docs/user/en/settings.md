@@ -129,7 +129,7 @@ Ignoring `x0.01`, `x0.001`, `cm`, `km/h`, or `%` can make a value appear one hun
 
 ## Settings map
 
-ssikssik Web lists 271 settings. All settings are organized in the four existing categories. The visible settings depend on the vehicle and device.
+ssikssik Web lists 285 settings. All settings are organized in the four existing categories. The visible settings depend on the vehicle and device.
 
 After identification, Tesla settings and EV4 shudder damping appear only on the corresponding vehicles. Vehicles with angle control hide the entire **Advanced Torque** menu and its entries in search results and favorites. Custom torque coefficients appear on vehicles that use or can switch to torque control. These settings stay visible while identification is pending. Hiding them preserves saved values.
 
@@ -139,10 +139,10 @@ On an angle-controlled EV4, the web settings hide the minimum steering speed ove
 
 | Category | Settings | Contents |
 |---|---:|---|
-| Driving | 169 | Startup, buttons, steering, speed and deceleration, cruise and following gap |
-| Vehicle & Hardware | 39 | Vehicle, CAN FD, indicators, radar, driver monitoring and device hardware |
-| Display | 30 | Information, brightness, driving view and external HUD |
-| System | 33 | Recording, power, camera, navigation, sound, software and developer settings |
+| Driving | 171 | Startup, buttons, steering, speed and deceleration, cruise and following gap |
+| Vehicle & Hardware | 40 | Vehicle, CAN FD, indicators, radar, driver monitoring and device hardware |
+| Display | 40 | Information, brightness, driving view and external HUD |
+| System | 34 | Recording, power, camera, navigation, sound, software and developer settings |
 
 Open **Settings → Device → Device Info** to manage Jetlink USB and the selected Jetson model. Open **Settings → Device → Network** for [Jetson Wi-Fi sharing](ssikssik-web.md#jetson-wi-fi-sharing). USB and model selection are available while parked. On C4, open **Settings → Device → Jetlink**. The Jetson picker shows whether each model supports NOO.
 
@@ -153,7 +153,7 @@ Open **Driving → ATC · vNAVI** for 18 settings in five sections. The distance
 | Menu | Settings |
 |---|---|
 | Turns and lane changes | `AutoTurnControl` (`AutoTurnControlRightLaneChange`), `AutoTurnControlSpeedTurn`, `AutoTurnControlHighwaySpeed`, `AutoTurnControlTurnEnd`, `AtcPreLaneChange`, `AtcPreLaneChangeDistance`, `AtcCityPreLaneChangeDistance`, `AutoTurnMapChange` |
-| Stock navigation | `VehicleNaviRouteDrive`, `UseHiPass` |
+| Stock navigation | `VehicleNaviRouteDrive`, `VehicleNaviAllowWithoutLong`, `UseHiPass` |
 | Curve and ramp deceleration | `VehicleNaviCurveControl`, `VehicleNaviCurveMppControl`, `VehicleNaviRampCurveControl`, `VehicleNaviCurveSpeedFactor`, `VehicleNaviCurveCtrlEnd` |
 | Junction and merge assist | `VehicleNaviJunctionAssist` |
 | Navigation model | `MapCarHeading`, `NavModelCommand` |
@@ -283,7 +283,9 @@ Open **Driving → Speed & Decel** for camera and section limits. Open **Driving
 
 While external navigation is connected, deceleration, countdowns, and navigation speed displays use it exclusively. Stock navigation remains excluded even without an external guidance item and resumes according to its settings after disconnection or receive timeout is detected.
 
-On cars without explicit TBT, `VehicleNaviRouteDrive` can also supply clear left/right turns on a compatible ADASIS selected guidance route to ATC. Unguided predicted paths are excluded; recalculation, route cancellation and expired reception discard candidates. See the [ATC guide](lane-change.md) for supported scope and turn-classification limits.
+**vNAVI Route Driving** (`VehicleNaviRouteDrive`) is off by default. Turn it on to use the next direction from the car’s navigation or CarPlay for the map and Automatic Turn Control (ATC). Predicted routes without a destination are ignored. Some vehicles can use road data from a guided route to determine the direction when direct instructions are unavailable. See [when turns and forks qualify](lane-change.md).
+
+**When you control speed and use steering assistance only**, `VehicleNaviAllowWithoutLong` is off by default. You still get directions and handle signals, lane changes and turns yourself. Turn it on to allow help when conditions permit in ATC modes 1 and 2. Mode 3 controls speed only.
 
 Stock-navigation curve deceleration and junction acceleration assistance default to off, require supported navigation formats and valid path/road information, and yield to external navigation. See [Curves and turns](speed-deceleration.md#curve-turn) for the six settings and their conditions.
 
@@ -291,7 +293,7 @@ Stock-navigation curve deceleration and junction acceleration assistance default
 
 **Nav model command input** (`NavModelCommand`) mode 2 is experimental. Modes 0 (default) and 1 are unchanged. It requires vNAVI Route Driving, stock guidance counting down from over 25 m on an isolated street with no mapped branch, and a matching indicator. Both camera road edges must bend in the indicated direction. A right entrance beside a continuing road also qualifies when the selected stock route confirms a right branch and at least five consecutive frames show localized widening on the right and in total width relative to the approach, narrowing again ahead. Similar shoulders can still be mistaken for entrances. At 1–6 m/s and 2–12 m remaining, the model can receive one maneuver and distance hint for up to 0.4 s. It does not draw a guessed route. Driver steering input, blind spot alerts, uncertain edges or missing tiles inhibit the hint. Model response and turn completion are unverified.
 
-`VehicleNaviRouteDrive` is the **vNAVI Route Driving** switch and defaults to off. It enables stock-navigation and CarPlay turn guidance for the route map and ATC. Camera, section-limit and speed-bump control follow their own settings. `AutoTurnControlHighwaySpeed` sets the ATC turn/fork target on confirmed motorways and expressways (`0` keeps adaptive speed). `UseHiPass` defaults to off; enabling it disables forced ATC deceleration at tollgates (`TG`) so speed is left to lead following, curve control, and the driver.
+Speed cameras, section limits and speed bumps have their own slowdown settings. `AutoTurnControlHighwaySpeed` sets the target speed for turns and forks on confirmed motorways and expressways. Use `0` to adapt to conditions. `UseHiPass` is off by default. When on, ATC will not slow down solely because of a tollgate. Lead following, curve control and driver input still affect speed.
 
 **ATC turn speed** (`AutoTurnControlSpeedTurn`) sets the reference for city turns. Set it to `0` to disable city turn slowing. With vNAVI Route Driving and ATC speed control (mode `2` or `3`) enabled, a stock navigation or CarPlay turn on a surface street can use the radius of the matching map branch. The 4 o’clock right and 10 o’clock left notices affect speed only during a confirmed approach. They do not initiate steering or a lane change.
 
@@ -307,7 +309,7 @@ The target scales with the square root of the radius relative to 25 m. The calcu
 |---|---|---|
 | [Driving mode](cruise-gap.md#driving-mode) | `MyDrivingMode`, `MyDrivingModeAuto` | Eco, safe, normal, high-speed modes and automatic selection |
 | [Speed-based acceleration](cruise-gap.md#acceleration-table) | `CruiseMaxVals0` through `CruiseMaxVals6` | Maximum acceleration by speed band |
-| [Stopping and restarting](cruise-gap.md#stop-resume) | `StopDistanceSsikssik`, `StoppingAccel`, `VEgoStopping`, `AChangeCostStarting`, `StopGoLongAssist` | Stop position, stop entry, and restart behavior |
+| [Stopping and restarting](cruise-gap.md#stop-resume) | `StopDistanceSsikssik`, `SmoothLeadStop`, `StoppingAccel`, `VEgoStopping`, `AChangeCostStarting`, `StopGoLongAssist` | Stop position, stop entry, and restart behavior |
 | [Longitudinal tuning](cruise-gap.md#longitudinal-tuning) | `LongTuningKpV`, `LongTuningKiV`, `LongTuningKf`, `LongActuatorDelay` | Ray EV Comma Pedal applies saved gains; other Hyundai/Kia/Genesis fix/hide `100/0/100`; Toyota/Lexus fix/hide `0/0/100`; VW MEB, including ID.4, applies saved gains |
 | [Following gap](cruise-gap.md#following-gap) | `TFollowPreset`, `TFollowStep`, `DynamicTFollowLC`, `SpeedTFFactor`, `TFollowDecelBoost` | Lane-change, speed and deceleration adjustments |
 | [Following response](cruise-gap.md#lead-response) | `LeadAccelResponse` | One response for all gap levels |
@@ -376,6 +378,14 @@ Three physical CANCEL presses within three seconds pause monitoring for this ign
 See [Radar tracks and corner radar](radar.md) before changing radar modes.
 
 **Cluster CAN Direct Send** (`HyundaiCanfdClusterDirectTx`) compares the original direct-send method on Hyundai/Kia/Genesis CAN-FD CameraSCC vehicles with intermittent cluster warnings. It defaults to OFF for every vehicle; enable it manually on an affected vehicle. Reboot the device after changing it. Updated Panda firmware supporting this setting is required. Resolution of vehicle warnings has not been validated.
+
+### Cluster side view in reverse
+
+This feature requires a supported Hyundai, Kia or Genesis CAN-FD vehicle with a factory Blind-Spot View Monitor (BVM). While parked, open **Vehicle & Hardware → CANFD·HDA → Cluster side view in reverse** (`CanfdReverseBvmSide`) and select `0` Off (default), `1` Left, `2` Right or `3` Follow steering.
+
+Mode `3` waits if the steering wheel is centered when you enter reverse. Hold the wheel at least 12° to one side for 0.15 seconds to show that side. Centering the wheel keeps the last view. To switch, turn at least 18° past center in the opposite direction and hold for 0.15 seconds. Each new shift into reverse starts with no side selected.
+
+In reverse (R), the system requests the selected view on the factory instrument cluster without turning on an indicator. It skips requests if the factory view is active or the signal is unreliable. Requests stop immediately when you leave R. The vehicle determines when the normal display returns. Turn the setting off if the image flickers or the wrong view appears.
 
 ### Indicators
 
@@ -465,7 +475,7 @@ driving screen also shows adjacent-lane objects separately from control leads. M
 and other receivers retain their behavior. A marker does not mean braking-target selection
 or Toyota corner-radar support. See the [display conditions](radar.md).
 
-USB external HUD output is fixed at **10 FPS**; while the eGPU is active, rendering, encoding, and USB output switch to **5 FPS**. Changes to eGPU activity apply automatically; changing the H.264 encoder rate restarts the HUD. `ClusterNaviMapFps` remains a separate setting for Android map input.
+For a USB panel, **3D Surround (screens 8 and 9)** targets 30 FPS by default. Set `ClusterHudSurroundFps` to 5–60 FPS. Higher rates may increase load. The old 15 FPS value migrates to 30 once. Later choices persist. The HUD reopens briefly when changing the H.264 frame rate. Other layouts use 10 FPS, or 5 FPS with an active external GPU. Android map input uses `ClusterNaviMapFps` separately.
 
 Onroad, the main UI uses CPU 6 and the external HUD uses CPU 7 with low-priority normal scheduling (nice 19). Offroad, both return to CPUs 0–3 so CPUs 4–7 can enter power save; always-on debug output follows the same rule. FPS selection, CPU selection, and realtime priority settings have been removed, and previously stored values are ignored. Actual refresh rates may fall below the output cap under load.
 
@@ -489,7 +499,12 @@ C4 hides the large-screen TPMS, device status, tire trajectory and C3X Lite opti
 
 `ShowModelView` (Driving Screen Layout) selects the C4 view: `0` camera + lanes/path, `1` camera only, `2` lanes/path on a black background, or `3` hide both. Lane/path graphics include lead-vehicle markers. It applies at every brightness setting, including automatic and 100%, with no additional wait after entering driving mode. Changes while driving appear within about five seconds without rebooting. Speed, alerts, and driver status stay visible; camera capture, driving decisions, and vehicle control are unchanged. This setting does not apply to C3/C3X. While an external HUD is connected, `ShowCameraWithCluster=0` hides both the on-device camera and lane/path graphics regardless of this choice.
 
-`ClusterHudBrightness=0` follows camera exposure automatically; values `1` through `100` select fixed brightness. `ClusterHudOrientation` supports only `0` (0 degrees) and `2` (180 degrees); values `1` and `3` are ignored. The running TURZX process checks both stored settings every 100 ms. Brightness applies live; a managed H.264 orientation change automatically restarts the HUD and applies it through the capture-compatible stream setup.
+**Brightness** · Set `ClusterHudBrightness` to 1–100 for a fixed level or 0 for automatic brightness. Choose the device screen (0) or vehicle light sensor (1) in `ClusterHudBrightnessSource`. The device screen is the fallback when sensor data is missing.
+
+- Set the automatic lower and upper limits with `ClusterHudAutoBrightnessMin` and `ClusterHudAutoBrightnessMax`.
+- `ClusterHudVehicleBrightnessScale` affects only the vehicle sensor. A 120% scale changes 50% to 60%, subject to the ceiling.
+
+`ClusterHudOrientation` supports only `0` (0 degrees) and `2` (180 degrees); values `1` and `3` are ignored. The running TURZX process checks both stored settings every 100 ms. Brightness applies live; a managed H.264 orientation change automatically restarts the HUD and applies it through the capture-compatible stream setup.
 
 `ClusterHudPanelLayout=0` places the driving view selected by `ClusterHudCameraViewMode` on the left and the information panel selected by the screen, debug, and navigation state on the right. `1` swaps them, placing information on the left and the driving view on the right. The running HUD applies the setting within about one second without a restart. Modes without two side regions, such as the full-screen graph and full-screen navigation, are unchanged. `ClusterHudDebug` forces always-on output and optional debug UI or navigation input; any resulting debug or navigation information panel follows the selected layout.
 
@@ -497,7 +512,7 @@ While the external HUD is connected over USB, `ShowCameraWithCluster=0` switches
 
 The final `ClusterHudScreenMode` layout is:
 
-On `thftgr/carrot-wip-cluster`, onroad P selects the parking screen and R selects the reverse reference screen ahead of the selected mode. P shows the clock, tyre pressures, trip statistics and available battery level; R shows a steering-based guide and blind-spot state. Other gears and offroad restore the existing `carrot-wip` display. The driving layout and device-screen sleep behavior are unchanged.
+While onroad, P opens the parking screen and R opens the reverse reference view. Other gears restore the selected layout.
 
 P/R car images follow the detected supported vehicle, falling back to EV6. Reverse lines use illustrative EV6 geometry; they are not rear-camera video or obstacle detection. Create `/data/ev6_park_screen_off` or `/data/ev6_reverse_screen_off` to disable only that screen. `/data/ev6_weather_off` disables parking weather queries. Weather uses the last position rounded to approximately 1 km for Open-Meteo and caches results for up to one hour.
 
@@ -510,6 +525,13 @@ P/R car images follow the detected supported vehicle, falling back to EV6. Rever
 - `5` always shows the driving report.
 - `6` shows external navigation fullscreen.
 - `7` keeps the driving view on the left and the grayscale Nav model map on the right. It preserves the camera/3D view, speed, steering information and alerts while reusing the shared map image. Missing route, GPS, or map data produces a black image or waiting message. The display refreshes at most twice per second; this setting does not select the driving model.
+- `8` Surround shows nearby traffic, lane and fork guidance, indicator and brake lights, blind spots and lead departure when signals are available. Lane numbers and paths are visual aids only. The K8 Hybrid PE has dedicated driving, parking and reverse artwork.
+- `9` uses the same layout as screen 8 with smoother vehicle motion. It keeps the vehicle type across a radar ID change when position and speed match. Missing vehicles disappear immediately. This only affects the display.
+  - With the default colours, the vehicle associated with the lead distance is blue. Vehicles cast contact shadows and the road fades into the background at its edges.
+  - The lower-left diagram shows the current lane and lane count, even with external navigation when lane data is available. A tilde marks an estimated position. Three dashes indicate missing information.
+  - The steering and speed labels stay in place. A teal icon means active, grey means inactive and a dash means the status is unavailable.
+  - In the night theme, a light effect illuminates the road ahead regardless of the headlamp switch. Signalling towards an occupied blind spot pulses the corresponding edge and road red. Hazards keep their usual animation.
+  - During longitudinal control, the bar below the assist icons extends right for acceleration requests and left for deceleration. Red means brake lamps on, amber means off and grey means unknown. The bar cannot identify regenerative braking.
 
 `ClusterHudScreenMode=5` shows a live driving report in the information panel. In default screen mode (`0`), the same report is shown automatically while no live navigation is being received, and the navigation panel returns when reception starts. The report background, cards, outlines, primary text, secondary text, and unavailable-value colors follow the active `ClusterHudTheme`, including Auto, Dark, and Light modes. Its large card summarizes driving time, distance, average and maximum speed, the automated-driving ratio, maximum acceleration/deceleration, and hard acceleration/braking/corner counts. The small card presents CPU load, temperature, memory, and disk use as a 2×2 set of circular gauges. Its lower target plots the stored device pitch (P) vertically and yaw (Y) horizontally relative to the calibrated center while retaining the numeric angles. The driving area retains the branch, network address, and frame-rate status; the core-usage text is omitted when it would overlap the report. In road-camera view, detected vehicles are enclosed by transparent rounded frames whose border retains the existing detection color; ungrouped radar detections use smaller transparent rounded markers in their source color. Vehicle frames use one lightweight outline, and frames that would be partially projected at the screen edge or stretched by a noisy radar heading are omitted.
 
@@ -517,7 +539,7 @@ The external HUD follows the device `LanguageSetting` and updates driving-report
 
 The enlarged driving-mode text beside the speed display has no background or border and remains above the final speed digit. Its text is green for Efficiency, orange for Safety, white for Normal, and red for High Speed. The gear badge also has a transparent center, retaining only its letter and outline. The upper-left steering/LFA, Wi-Fi, and clock row keeps extra outer and inter-icon spacing, and the speed-limit sign is offset slightly left.
 
-`ClusterHudTheme=1` (Dark) renders the normal HUD's empty background in the same pure black used behind maps and while navigation is disconnected. Auto (`0`) uses the same dark palette from 18:00 to 06:00. The road, gauges, and regular information panels retain distinct dark shades for separation and readability.
+**Theme** · `ClusterHudTheme` selects local time (0), dark (1), light (2), or vehicle light sensor (3). Day starts at 07:30 (`ClusterHudDayStart`) and night at 16:50 (`ClusterHudNightStart`) by default. Equal times restore the default schedule. Sensor mode waits for a stable change for two seconds and falls back to the schedule if the signal is lost.
 
 On Hyundai/Kia CAN-FD hybrids, the external HUD's green `EV` indicator is enabled only when ECAN `0xFA` and `0x230` are both present with DLC32. It decodes the four-bit hybrid power-flow mode in `0x230` and shows `EV` for the observed motor/regen modes 1, 2, and 6. The normal HUD shows it between vehicle speed and cruise-set speed; full navigation intentionally omits it. The indicator remains hidden for other mode values and when the capability or sample is missing, invalid, or stale.
 
@@ -546,10 +568,15 @@ System includes 33 settings covering recording, power, cameras, network, maps, s
 | Developer settings → Steering tests | `SpasSteerAssist` | [Experimental] RSPA low-speed steering angle extension speed limit (default 0, off) |
 | Developer settings → Diagnostics and debug | `ShowLanePosition`, `ShowPlotMode`, `SoftwareMenu` | Lane position, debug graph and software menu visibility |
 | Developer settings → Experimental features | `ModelWideFov` | Model wide field of view |
+| Developer settings → Experimental features | `EV4TurnGuide` | EV4 left-turn guide assist (experimental) |
 
 **Enable software menu** (`SoftwareMenu`) shows the Software menu in the Device tab. It is on by default.
 
 In **Settings → System → Developer settings → Experimental features**, choose **Wide model FOV (trial)** (`ModelWideFov`). The available angles are stock (about 59°), 65°, 70°, 75°, and 80°. The setting changes only the calibrated wide camera input in about 0.25 seconds. Stock restores the original projection. The narrow input and camera display stay the same. Vehicle steering and braking behavior are unvalidated.
+
+**EV4 left-turn guide assist (experimental)** in the same menu defaults to **Off**. **Record only** logs the approach lane, guide colour, path difference and exit lane match in `modelV2.turnGuide` with steering unchanged. It leaves the model field of view and video recording settings unchanged.
+
+**Assist** tracks a green or pink stripe with the wide camera during a left turn after a stop in the second lane from the left or farther right. At about 9–30 km/h it can reduce the existing left turn request by up to 10% when lane confidence is low and the predicted path consistently cuts inside the stripe. It stops correcting on driver intervention, loss of the stripe or confirmation of the exit lane. It cannot guarantee the intended exit lane. This feature is unverified on the road. Steer manually through intersections.
 
 Check storage use for recording and network use, heat, and privacy before enabling live streaming.
 

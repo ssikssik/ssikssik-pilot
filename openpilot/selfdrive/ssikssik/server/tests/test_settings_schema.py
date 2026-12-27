@@ -25,7 +25,7 @@ SETTINGS_PATH = Path(__file__).resolve().parents[3] / "ssikssik_settings.json"
 PARAMS_KEYS_PATH = Path(__file__).resolve().parents[4] / "common" / "params_keys.h"
 
 # Mirrors SETTING_DISPLAY_UNIT_TYPES / SETTING_CONTROL_KINDS in setting.js.
-KNOWN_DISPLAY_UNITS = {"raw", "speedKph", "speedSelected", "distanceM", "distanceCm", "timeSec", "timeMs", "timeMin", "percent", "degree", "acceleration"}
+KNOWN_DISPLAY_UNITS = {"raw", "speedKph", "speedSelected", "distanceM", "distanceCm", "timeSec", "timeMs", "timeMin", "clockTime", "percent", "degree", "acceleration"}
 KNOWN_CONTROL_KINDS = {"toggle", "segmented", "select", "slider"}
 KNOWN_RISK_LEVELS = {"high", "medium"}
 
@@ -337,6 +337,32 @@ def test_blind_spot_camera_overrides_retired(settings):
   assert "LAB_BVM" not in json.dumps(settings)
 
 
+def test_reverse_bvm_uses_a_fresh_opt_in(settings):
+  _, by_name, _ = group_index(settings)
+  name = "CanfdReverseBvmSide"
+  item = by_name[name]
+  assert (item["min"], item["max"], item["default"], item["unit"]) == (0, 3, 0, 1)
+  assert item["options"] == {"ko": ["끔", "왼쪽", "오른쪽", "조향각 연동"], "en": ["Off", "Left", "Right", "Follow steering"],
+                             "zh": ["关闭", "左侧", "右侧", "转角联动"]}
+  for field in ("descr", "edescr", "cdescr"):
+    assert all(word in item[field] for word in ("3:", "12°", "18°", "0.15"))
+  assert '{"CanfdReverseBvmSide", {PERSISTENT, INT, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+  assert [(cat["id"], group["id"]) for cat in settings["menu"] for group in cat["groups"]
+          if name in group.get("params", [])] == [("VEHICLE", "VEH_CANFD")]
+
+
+@pytest.mark.parametrize("brand,model,shown", [
+  ("hyundai", "KIA_K8_HEV_PE", True), ("hyundai", "KIA_EV4", True),
+  ("hyundai", "HYUNDAI_PALISADE", False), ("tesla", "TESLA_MODEL_Y", False),
+])
+def test_reverse_bvm_catalog_follows_vehicle(brand, model, shown):
+  from openpilot.cereal import car
+  cp = car.CarParams.new_message(brand=brand, carFingerprint=model)
+  context = current_vehicle_settings_context({"CarParamsPersistent": cp.to_bytes()})
+  assert context.brand == brand
+  assert ("CanfdReverseBvmSide" not in context.hidden_settings) == shown
+
+
 def test_web_driving_and_developer_settings(settings):
   _, by_name, _ = group_index(settings)
   menu = build_menu_categories(settings, by_name)
@@ -352,7 +378,7 @@ def test_web_driving_and_developer_settings(settings):
     "ClusterLaneTest", "ClusterLaneTestValue", "ClusterLaneTestFrom", "ClusterLaneTestTo", "Ioniq9ClusterTest",
     "SteerAngleTest", "SpasSteerTest", "SpasSteerAssist", "CanfdBlinkerMenuTest", "CanfdHazardTest", "CanfdAprkDiag",
     "PalisadeBlinkerTest", "BlinkerStalkTest", "CanfdDebug", "VehicleNaviForkShadow", "ClusterHudDebug",
-    "ShowLanePosition", "ShowPlotMode", "SoftwareMenu", "ModelWideFov", "ShowUsb2canSettings",
+    "ShowLanePosition", "ShowPlotMode", "SoftwareMenu", "ModelWideFov", "EV4TurnGuide", "ShowUsb2canSettings",
   }
   assert "CanfdBlinkerSpas2Only" in groups["VEHICLE", "VEH_INDICATORS"]
   assert ("VEHICLE", "LAB_TEST") not in groups
@@ -371,6 +397,7 @@ def test_developer_diagnostics_and_experiments(settings):
     "ShowPlotMode": ("DEV_DEBUG", "디버그 그래프", 0),
     "SoftwareMenu": ("DEV_DEBUG", "소프트웨어 메뉴 사용", 1),
     "ModelWideFov": ("DEV_EXPERIMENTS", "모델 광각 시야 (실험)", 0),
+    "EV4TurnGuide": ("DEV_EXPERIMENTS", "EV4 좌회전 유도선 보조 (실험)", 0),
   }
   for name, (section_id, title, default) in expected.items():
     locations = [(cat["id"], group["id"], section["id"]) for cat in menu for group in cat["groups"]
@@ -379,6 +406,10 @@ def test_developer_diagnostics_and_experiments(settings):
     assert (by_name[name]["title"], by_name[name]["default"]) == (title, default)
   for item in ("STEER_MODEL_WIDE", "SYS_SW"):
     assert item not in json.dumps(settings["menu"])
+  guide = by_name["EV4TurnGuide"]
+  assert (guide["control"], guide["risk"], guide["min"], guide["max"], guide["unit"]) == ("select", "high", 0, 2, 1)
+  assert guide["options"]["ko"] == ["꺼짐", "기록만", "보조"]
+  assert '{"EV4TurnGuide", {PERSISTENT, INT, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
 
 
 def test_rear_camera_hold_uses_meter_values_and_persistent_default(settings, params):
@@ -959,9 +990,10 @@ def test_atc_has_one_shared_control_group_and_stock_route_switches(settings):
   }
   assert by_name["AutoTurnControlRightLaneChange"]["detail_parent"] == "AutoTurnControl"
   assert nav_model["items"] == ["MapCarHeading", "NavModelCommand", "NooLaneLineGuard", "NooSignalStop", "AtcLaneChangeTime", "AtcGapSeek"]
-  assert general["count"] == 22
+  assert general["count"] == 23
   assert [by_name[k]["default"] for k in ("NooLaneLineGuard", "NooSignalStop", "AtcLaneChangeTime", "AtcGapSeek")] == [0, 0, 8, 0]
-  assert tbt["items"] == ["VehicleNaviRouteDrive", "UseHiPass"]
+  assert tbt["items"] == ["VehicleNaviRouteDrive", "VehicleNaviAllowWithoutLong", "UseHiPass"]
+  assert "VehicleNaviForkAtc" not in by_name
   assert "UseHiPass" not in lane_change["items"]
   assert by_name["UseHiPass"]["default"] == 0
   assert by_name["UseHiPass"]["control"] == "toggle"
@@ -1197,17 +1229,18 @@ def test_vehicle_navi_curve_control_settings_present(settings):
     assert params_keys.count('{"' + name + '",') == 1
 
 
-def test_vehicle_navi_route_drive_setting_defaults_off(settings, params):
+@pytest.mark.parametrize("name", ["VehicleNaviRouteDrive", "VehicleNaviAllowWithoutLong"])
+def test_vehicle_navi_route_drive_setting_defaults_off(settings, params, name):
   by_name = {p["name"]: p for p in params}
-  atc = by_name["VehicleNaviRouteDrive"]
+  atc = by_name[name]
   assert (atc["control"], atc["min"], atc["max"], atc["default"]) == ("toggle", 0, 1, 0)
   category = next(category for category in settings["menu"] if category["id"] == "DRIVING")
   vnavi = next(group for group in category["groups"] if group["id"] == "ATC_GENERAL")
   tbt = next(group for group in vnavi["groups"] if group["id"] == "VNAVI_TBT")
-  assert "VehicleNaviRouteDrive" in tbt["params"]
+  assert name in tbt["params"]
   params_keys = PARAMS_KEYS_PATH.read_text(encoding="utf-8")
-  assert '{"VehicleNaviRouteDrive", {PERSISTENT, BOOL, "0"}}' in params_keys
-  assert params_keys.count('{"VehicleNaviRouteDrive",') == 1
+  assert '{"' + name + '", {PERSISTENT, BOOL, "0"}}' in params_keys
+  assert params_keys.count('{"' + name + '",') == 1
 
 
 def test_tpms_position_setting_matches_device_support(params):
@@ -1226,6 +1259,14 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
   brightness = by_name["ClusterHudBrightness"]
   assert (brightness["min"], brightness["max"], brightness["default"]) == (0, 100, 0)
   assert "live_update" not in brightness
+  scale = by_name["ClusterHudVehicleBrightnessScale"]
+  assert (scale["min"], scale["max"], scale["default"], scale["unit"], scale["display_unit"]) == (10, 200, 100, 1, "percent")
+  assert '{"ClusterHudVehicleBrightnessScale", {PERSISTENT, INT, "100"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+  for key, default in (("ClusterHudAutoBrightnessMin", 1), ("ClusterHudAutoBrightnessMax", 100)):
+    limit = by_name[key]
+    assert (limit["min"], limit["max"], limit["default"], limit["unit"]) == (1, 100, default, 1)
+    assert limit["display_unit"] == "percent"
+    assert f'{{"{key}", {{PERSISTENT, INT, "{default}"}}}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
 
   orientation = by_name["ClusterHudOrientation"]
   assert (orientation["min"], orientation["max"], orientation["default"]) == (0, 3, 0)
@@ -1246,7 +1287,8 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
   ]
   assert panel_layout["options"]["zh"] == ["左侧驾驶 / 右侧信息", "左侧信息 / 右侧驾驶"]
   screen_mode = by_name["ClusterHudScreenMode"]
-  assert (screen_mode["min"], screen_mode["max"], screen_mode["default"]) == (-1, 7, 0)
+  assert (screen_mode["min"], screen_mode["max"], screen_mode["default"]) == (-1, 9, 0)
+  assert all(len(values) == 11 for values in screen_mode["options"].values())
   assert screen_mode["descr"].startswith("-1: 3D 전체화면\n0: 기본(내비/주행 리포트)")
   assert screen_mode["edescr"].startswith("-1: 3D fullscreen\n0: Default (navigation/driving report)")
   assert screen_mode["cdescr"].startswith("-1: 3D全屏\n0: 默认(导航/驾驶报告)")
@@ -1255,14 +1297,19 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
   hud = next(group for group in display["groups"] if group["id"] == "DISP_HUD")
   basic = next(group for group in hud["groups"] if group["id"] == "HUD_BASIC")
   screen = next(group for group in hud["groups"] if group["id"] == "HUD_SCREEN")
-  assert basic["params"][:3] == [
+  assert basic["params"][:7] == [
     "ClusterHud",
     "ClusterHudBrightness",
+    "ClusterHudBrightnessSource",
+    "ClusterHudVehicleBrightnessScale",
+    "ClusterHudAutoBrightnessMin",
+    "ClusterHudAutoBrightnessMax",
     "ClusterHudOrientation",
   ]
   assert screen["params"] == [
     "ClusterHudEncoder",
     "ClusterHudScreenMode",
+    "ClusterHudSurroundFps",
     "ClusterHudPanelLayout",
     "ClusterHudCameraViewMode",
     "ShowCameraWithCluster",

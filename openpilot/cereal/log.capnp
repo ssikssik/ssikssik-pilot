@@ -1121,6 +1121,21 @@ struct ModelDataV2 {
   # Display only, for the external model that produced this frame.
   nooModel @34 :Bool;     # accepts the route map
   nooMapValid @35 :Bool;  # received a fresh, matching, nonblank map input
+  turnGuide @36 :TurnGuide; # Optional EV4 wide-camera observation, independent of either model action.
+
+  struct TurnGuide {
+    mode @0 :UInt8;         # 0 off, 1 observe only, 2 bounded assistance
+    phase @1 :UInt8;        # 0 idle, 1 stopped, 2 following, 3 connected to exit
+    entryLane @2 :UInt8;    # one-based from the left, frozen on approach
+    entryCount @3 :UInt8;
+    color @4 :UInt8;        # 0 unknown, 1 green, 2 pink
+    matches @5 :UInt8;      # consecutive matches of the entrance marking
+    exitPair @6 :UInt8;     # 1 left, 2 ego, 3 right pair of laneLines, 0 unconfirmed
+    centerY @7 :Float32;    # matched guide at 8 m, metres right, valid with matches
+    pathError @8 :Float32;  # guide centre minus model path at 8 m
+    curvature @9 :Float32;  # 1/m, negative left. Zero unless all observation gates pass.
+    support @10 :UInt8;     # consecutive frames with evidence of excess turn-in
+  }
 
   # Curvature in 1/m at the on-device NOO readout boundary. The Jetson
   # turn/curb merge has already run. These are not unmodified stock outputs.

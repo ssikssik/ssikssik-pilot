@@ -72,6 +72,8 @@ struct CarrotMan @0x81c2f05a394cf4af {
 	decelProvider @55 : Text;
 	decelReason @56 : Text;
 	atcLanes @57 :Text;
+	vehicleNaviAtcRequiresLong @58 :Bool; # stock maneuvers and outstanding navigation lamps require longActive
+	vehicleNaviAtcBlocked @59 :Bool; # suppress automatic maneuvers, keep guidance and speed planning
 
 	struct DecelerationCandidate {
 		source @0 : Text;

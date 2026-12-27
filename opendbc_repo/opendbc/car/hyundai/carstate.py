@@ -8,13 +8,16 @@ import ast
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs, DT_CTRL
 from opendbc.car.common.conversions import Conversions as CV
+from opendbc.car.common.navi_segment import latest_route_segment
 from opendbc.car.carlog import carlog
 from opendbc.car.hyundai.ev4_fork_lane import Ev4ForkLane
 from opendbc.car.hyundai.ev4_fork_preview import Ev4ForkPreview
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.casper_scc import CasperSccMonitor
 from opendbc.car.hyundai.navi_speedcam import KIND_BOX, SpeedcamPolicy
+from opendbc.car.hyundai.navi_fork import LEGACY_FORK, ForkReceiver
 from opendbc.car.hyundai.navi_turn import NaviTurn
+from opendbc.car.hyundai.stock_can import DISPLAY_RECEIVERS, StockCan
 from opendbc.car.hyundai.section_average import SectionAverage
 from opendbc.car.hyundai.steering_touch import HyundaiSteeringTouch
 from opendbc.car.hyundai.ev4_rear_objects import Ev4RearObjects
@@ -91,6 +94,7 @@ VEHICLE_NAVI_RANGE_AVG_MAX_SPEED = 255  # Rejects 510 (0x1FE, EV4 0x363 boot inv
 SPEEDCAM_SKIP_MIN_SPEED = 5.0  # m/s; below this + keeps its resume/set-speed role
 SPEEDCAM_GAS_TOK_FRAMES = 40   # matches cruise.py _gas_tok_timer (0.4 s at 100 Hz)
 VEHICLE_NAVI_ROUTE_TIMEOUT_NS = 2_000_000_000
+VEHICLE_NAVI_SEGMENT_BYTES = tuple(f"BYTE_{i}" for i in range(1, 9))
 CANFD_HDA_INFO_MSG = "CANFD_HDA_INFO_364"
 CANFD_NAVI_POSITION_MSG = "CANFD_NAVI_POSITION_363"
 CANFD_NAVI_PROFILE_MSG = "CANFD_NAVI_PROFILE_093"
@@ -380,6 +384,7 @@ class _ProjectedTurn(NamedTuple):
 class CarState(CarStateBase):
   def __init__(self, CP):
     super().__init__(CP)
+    self.stock_can: StockCan | None = None
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
 
     self.cruise_buttons: deque = deque([Buttons.NONE] * PREV_BUTTON_SAMPLES, maxlen=PREV_BUTTON_SAMPLES)
@@ -445,6 +450,8 @@ class CarState(CarStateBase):
     self.ev4_fork_preview = Ev4ForkPreview() if self.canfd_ev4_navi else None
     self.ev4_fork_lane = Ev4ForkLane() if self.canfd_ev4_navi else None
     self.navi_turn = NaviTurn(self.canfd_wrapped_navi or self.canfd_ev4_navi)
+    self.fork_signals = LEGACY_FORK if CP.flags & _HF.CANFD and self.navi_turn.segment == LEGACY_FORK.segment else None
+    self.fork_receiver = None
     self.canfd_wrapped_navi_full = self.canfd_ev4_navi
     self.hda_info_msg = CANFD_HDA_INFO_MSG if (self.canfd_wrapped_navi or self.canfd_ev4_navi) else "HDA_INFO_4A3"
     self.navi_position_msg = CANFD_NAVI_POSITION_MSG if (self.canfd_wrapped_navi or self.canfd_ev4_navi) else "NEW_MSG_4B4"
@@ -1238,9 +1245,21 @@ class CarState(CarStateBase):
     self.roundabout_hold_enabled = self.op_params.get_bool("RoundaboutLaneChangeHold")
     self.tunnel_hold_enabled = self.op_params.get_bool("TunnelLaneChangeHold")
     self.enable_corner_radar = self.op_params.get_int("EnableCornerRadar")
+    if getattr(self, "stock_can", None) is not None:
+      self._refresh_stock_display()
     self._read_vehicle_navi_curve_params()
     self._read_speedcam_params()
     return changed
+
+  def _refresh_stock_display(self):
+    panel = self._read_op_int("ClusterHud", 0)
+    enabled = panel in (1, 2)
+    if enabled:
+      try:
+        enabled = self.op_params.get("ExternalHudEnabled") not in (False, b"0", "0")
+      except Exception:
+        enabled = False
+    self.stock_can.configure(enabled, panel == 1 and self._read_op_int("ClusterHudScreenMode", 0) in (8, 9))
 
   def _read_op_int(self, key, default):
     try:
@@ -1270,6 +1289,12 @@ class CarState(CarStateBase):
     self.vehicleNaviCurveDecelRate = max(0.01, raw_decel * 0.01)
     self.vehicleNaviCurveControlEnd = max(0.0, float(raw_ctrl_end))
     self.fork_shadow = self._read_op_bool("VehicleNaviForkShadow", False)
+    signals = getattr(self, "fork_signals", None)
+    if signals is not None:
+      if not self._read_op_bool("VehicleNaviRouteDrive", False):
+        self.fork_receiver = None
+      elif self.fork_receiver is None:
+        self.fork_receiver = ForkReceiver(signals)
     self.vehicleNaviRampCurveControl = self._read_op_bool("VehicleNaviRampCurveControl", True)
 
   def _read_speedcam_params(self):
@@ -3265,7 +3290,7 @@ class CarState(CarStateBase):
 
   @staticmethod
   def _decode_vehicle_navi_segment(values):
-    raw = sum(int(values.get(f"BYTE_{i + 1}", 0)) << (i * 8) for i in range(8))
+    raw = sum(int(values.get(key, 0)) << (i * 8) for i, key in enumerate(VEHICLE_NAVI_SEGMENT_BYTES))
     return {
       "offset": raw & 0x1fff,
       "path_index": (raw >> 13) & 0x3f,
@@ -3714,17 +3739,18 @@ class CarState(CarStateBase):
     range_section_active = 0 < range_avg_speed <= VEHICLE_NAVI_RANGE_AVG_MAX_SPEED
 
     if self.navi_segment_4b9 is not None:
-      timestamp = self._vehicle_navi_message_timestamp(cp, self.navi_segment_msg)
-      # Both legacy 0x4B9 and wrapped 0x099 send all-FF padding after sparse
-      # route updates. It neither invalidates the route nor renews its timeout.
-      empty_segment = all(
-        int(self.navi_segment_4b9.get(f"BYTE_{i + 1}", 0)) == 0xff for i in range(8))
-      if timestamp > 0 and not empty_segment:
+      # Mode 2 filters bumps by route. Real route changes and resets still
+      # use the shared event policy. Curve control only reads the latest frame.
+      sample = latest_route_segment(
+        cp, self.navi_segment_msg, self.navi_segment_4b9, byte_fields=VEHICLE_NAVI_SEGMENT_BYTES,
+        after_ns=self.vehicleNaviSegmentTimestamp, recover_batch=self.vehicleNaviCanControl == 2,
+      )
+      if sample is not None:
+        timestamp = sample.received_ns
         self.vehicleNaviSegment4b9Seen = True
-      if timestamp > self.vehicleNaviSegmentTimestamp and not empty_segment:
         self.vehicleNaviSegmentTimestamp = timestamp
-        segment = self._decode_vehicle_navi_segment(self.navi_segment_4b9)
-        if self._vehicle_navi_curve_timestamp(cp, self.navi_segment_msg):
+        segment = self._decode_vehicle_navi_segment(sample.values)
+        if not sample.recovered and self._vehicle_navi_curve_timestamp(cp, self.navi_segment_msg):
           self._apply_vehicle_navi_curve_segment(segment, timestamp)
         previous_route_state = self.vehicleNaviRouteState
         previous_path_index = self.vehicleNaviRoutePathIndex
@@ -4648,6 +4674,8 @@ class CarState(CarStateBase):
 
     self.paddle_button_prev = paddle_button
 
+    if self.stock_can is not None and self.stock_can.enabled:
+      self.stock_can.publish(now, ret)
     return ret
 
   def get_can_parsers_canfd(self, CP):
@@ -4698,6 +4726,11 @@ class CarState(CarStateBase):
     pt_overlay = CANFD_NAVI_TBT_DBC if ev4_navi or wrapped_navi else (
       GV80_PE_DBC if CP.carFingerprint == CAR.GENESIS_GV80_PE else None
     )
+    fork = None if wrapped_navi or ev4_navi else LEGACY_FORK
+    if fork is not None:
+      # The GV80 PE overlay already carries this alternate segment.
+      pt_overlay = pt_overlay or fork.overlay
+      msgs.append((fork.alternate, math.nan))
     pt_parser = register_vehicle_gps(CANParser(DBC[CP.carFingerprint][Bus.pt], msgs, CAN.ECAN, dbc_overlay=pt_overlay,
                                               dbc_rx_signals=EV4_NAVI_RX_DBC if ev4_navi else None))
     if ev4_navi:
@@ -4708,6 +4741,8 @@ class CarState(CarStateBase):
     # Validate route, turn and liveness frame sizes before they enter vl_all,
     # including malformed frames followed by a valid frame in the same batch.
     nav_addresses = (0x09A, 0x099, 0x363, 0x364) if ev4_navi or wrapped_navi else (0x4BF, 0x4B9, 0x4B4, 0x4A3)
+    if fork is not None:
+      nav_addresses += (fork.alternate,)
     if CP.carFingerprint == CAR.GENESIS_GV80 and not (ev4_navi or wrapped_navi):
       nav_addresses += (0x4B5,)
     if CP.carFingerprint == CAR.GENESIS_GV80_PE:
@@ -4731,6 +4766,11 @@ class CarState(CarStateBase):
     }
     if self is not None:
       self.gv80_radar = None
+      receiver = DISPLAY_RECEIVERS.get(CP.carFingerprint)
+      if receiver is not None:
+        self.stock_can = receiver(parsers[Bus.pt], parsers[Bus.cam], parsers[Bus.alt])
+        if isinstance(self, CarState):  # Standalone parser tools may only supply a namespace.
+          self._refresh_stock_display()
     if (self is not None and CP.carFingerprint == CAR.GENESIS_GV80 and
         CP.extFlags & _HEF.CORNER_RADAR_OBJECTS_241 and self.op_params.get_int("EnableCornerRadar") in (1, 2)):
       from opendbc.car.hyundai.gv80_radar import Gv80CornerRadar

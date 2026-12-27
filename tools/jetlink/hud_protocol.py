@@ -18,7 +18,10 @@ SERVICES = ('carState', 'carParams', 'modelV2', 'radarState', 'liveTracks', 'lon
             'roadCameraState', 'cameraOdometry', 'liveCalibration', 'livePose', 'drivingModelData',
             'liveDelay', 'liveParameters', 'liveTorqueParameters', 'navInstruction', 'navInstructionCarrot',
             'navRoute', 'carrotMan', 'carrotNavi', 'wideRoadCameraState')
-PARAMS = ('ClusterHud', 'ClusterHudDebug', 'ClusterHudBrightness', 'ClusterHudOrientation',
+PARAMS = ('ClusterHud', 'ClusterHudDebug', 'ClusterHudBrightness',
+          'ClusterHudBrightnessSource', 'ClusterHudVehicleBrightnessScale', 'ClusterHudAutoBrightnessMin',
+          'ClusterHudAutoBrightnessMax', 'ClusterHudDayStart', 'ClusterHudNightStart', 'ClusterHudSurroundFps',
+          'ClusterHudOrientation',
           'ClusterHudMirror', 'ClusterHudTheme', 'ClusterHudRadarInfo', 'ClusterHudRadarDisplay',
           'ClusterHudRadarSourceColor', 'ClusterHudCameraViewMode', 'ClusterHudPanelLayout',
           'ClusterHudScreenMode', 'ShowPlotMode', 'LanguageSetting', 'IsMetric', 'ShowDateTime',

@@ -27,9 +27,11 @@ class NaviTurn:
     self.points = []
     self.last_time = self.last_distance = None
     self.explicit_tbt_seen = False
+    self.live = False
 
   def update(self, cp, distance, *, hda_fresh, link_class, tbt_present=False):
     now = cp._last_update_nanos
+    self.live = False
     # A disappearing explicit instruction stream is a fault/cancel boundary,
     # not permission to replace it with less specific horizon geometry.
     self.explicit_tbt_seen |= tbt_present
@@ -57,6 +59,7 @@ class NaviTurn:
     live = (hda_fresh and position_time > 0 and 0 <= now - position_time <= 1_000_000_000 and
             int(position.get('POS_OFFSET', 8191)) != 8191 and
             int(position.get('POS_RANGE_AVG_SPEED', 511)) < 510)
+    self.live = live
     if not live:
       self.points = []
 
