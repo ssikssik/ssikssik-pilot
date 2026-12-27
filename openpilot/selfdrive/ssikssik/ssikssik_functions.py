@@ -10,7 +10,7 @@ from openpilot.common.filter_simple import MyMovingAverage
 from openpilot.selfdrive.ssikssik.ssikssik_man_input import LANE_CHANGE_BOOST_HOLD_S, get_ssikssik_man
 from openpilot.selfdrive.ssikssik.t_follow import (
   get_t_follow_mode_factor, get_t_follow_mode_max, get_speed_t_follow_factor, ramp_t_follow,
-  BASE_GAPS_CS, decel_boost_factor, ramp_mode_t_follow_factor, read_gap_times_cs,
+  BASE_GAPS_CS, ramp_mode_t_follow_factor, read_gap_times_cs,
 )
 from openpilot.selfdrive.ssikssik.radar_motion.lane_change_gap import LaneChangeGapPlan, LaneChangeGapTracker
 from openpilot.selfdrive.ssikssik.driving_mode import DrivingMode, DrivingModeDetector, get_mode_lead_response
@@ -137,7 +137,7 @@ class SsikssikPlanner:
   PADDLE_HINT_DECEL = 0.6  # m/s^2, the model-planned light stops after a paddle ran -0.4..-0.6 (§47)
   PADDLE_HINT_MIN_SPEED = 30. * CV.KPH_TO_MS  # the light is picked up within ~105-120 m at this speed
 
-  def __init__(self, signal_assist=None, start_guard=None, stop_prepare=None, *, is_ev4=False):
+  def __init__(self, signal_assist=None, start_guard=None, stop_prepare=None):
     # SignalAssistMode defaults OFF; injected helpers support offline comparison.
     self.signal_assist = signal_assist
     self._signal_runtime = None
@@ -167,7 +167,6 @@ class SsikssikPlanner:
     self._paddle_hint_v = 1e3
     self.params = Params()
     # Take one snapshot per planner start so a web edit cannot shorten a live gap.
-    self.is_ev4 = is_ev4
     self.gap_times_cs = read_gap_times_cs(self.params)
     self.params_count = 0
     self.frame = 0
@@ -244,7 +243,7 @@ class SsikssikPlanner:
     self.leadAccelResponseBase = 0
     self.dynamicTFollowLC = 1.0
     self.speedTFFactor = 10
-    self.tFollowDecelBoost = decel_boost_factor(0., is_ev4=is_ev4)
+    self.tFollowDecelBoost = 0.0
     self._tf_decel_extra = 0.0
     self._tf_decel_base = None
     self._tf_mode_factor = None
@@ -307,7 +306,9 @@ class SsikssikPlanner:
       except (KeyError, AssertionError, TypeError, ValueError):
         self.lane_change_ignore_lead = True
       self.speedTFFactor = int(np.clip(self.params.get_int("SpeedTFFactor"), 10, 30))
-      self.tFollowDecelBoost = decel_boost_factor(self.params.get_float("TFollowDecelBoost"), is_ev4=self.is_ev4)
+      boost = self.params.get_float("TFollowDecelBoost")
+      if np.isfinite(boost) and boost >= 0.:
+        self.tFollowDecelBoost = boost / 100.
     elif self.params_count == 30:
       self.cruise_max_accel = read_cruise_max_accel(self.params)
     elif self.params_count == 40:

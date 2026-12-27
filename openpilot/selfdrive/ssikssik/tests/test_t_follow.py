@@ -22,19 +22,17 @@ def _apply_for_seconds(current: float, target: float, seconds: float, decel_extr
   return current
 
 
-@pytest.mark.parametrize("preset, ev4, step, expected", [
-  (0, False, 10, (110, 121, 132, 143)),
-  (1, False, 15, (132, 152, 172, 191)),
-  (-2, True, 50, (55, 83, 110, 138)),
-  (-1, True, 10, (77, 85, 92, 100)),
-  (0, True, 10, (110, 121, 132, 143)),
-  (-2, True, 10, (55, 61, 66, 72)),
-  (-2, False, 10, (55, 61, 66, 72)),
-  (0, False, True, (110, 120, 140, 160)),
-  (0, False, 51, (110, 120, 140, 160)),
-  (0, False, 0, (110, 120, 140, 160)),
+@pytest.mark.parametrize("preset, step, expected", [
+  (0, 10, (110, 121, 132, 143)),
+  (1, 15, (132, 152, 172, 191)),
+  (-2, 50, (55, 83, 110, 138)),
+  (-1, 10, (77, 85, 92, 100)),
+  (-2, 10, (55, 61, 66, 72)),
+  (0, True, (110, 120, 140, 160)),
+  (0, 51, (110, 120, 140, 160)),
+  (0, 0, (110, 120, 140, 160)),
 ])
-def test_single_gap_step(monkeypatch, preset, ev4, step, expected):
+def test_single_gap_step(monkeypatch, preset, step, expected):
   from openpilot.selfdrive.ssikssik import ssikssik_functions
   values = {"TFollowPreset": preset, "TFollowStep": step, "MyDrivingMode": DrivingMode.Normal.value}
 
@@ -46,7 +44,7 @@ def test_single_gap_step(monkeypatch, preset, ev4, step, expected):
       return values.get(key, 0)
 
   monkeypatch.setattr(ssikssik_functions, "Params", Params)
-  planner = SsikssikPlanner(object(), object(), object(), is_ev4=ev4)
+  planner = SsikssikPlanner(object(), object(), object())
   values.clear()
   assert planner.gap_times_cs == expected
   for level, cs in enumerate(expected):
@@ -235,7 +233,7 @@ def test_invalid_gap_preset_keeps_original_times(preset):
   (0, (1.10, 1.20, 1.40, 1.60)),
   (1, (1.32, 1.44, 1.68, 1.92)),
 ])
-def test_ev4_time_gaps_survive_refresh_and_release(monkeypatch, preset, expected):
+def test_decel_margin_refreshes_without_changing_gap_snapshot(monkeypatch, preset, expected):
   from openpilot.selfdrive.ssikssik import ssikssik_functions
 
   values = {"TFollowPreset": preset, "MyDrivingMode": DrivingMode.Normal.value, "TFollowDecelBoost": 0, "SpeedTFFactor": 10}
@@ -250,28 +248,36 @@ def test_ev4_time_gaps_survive_refresh_and_release(monkeypatch, preset, expected
     get_float = get_bool = get_int
 
   monkeypatch.setattr(ssikssik_functions, "Params", Params)
-  planner = SsikssikPlanner(object(), object(), object(), is_ev4=True)
-  assert planner.tFollowDecelBoost == pytest.approx(.20)
+  planner = SsikssikPlanner(object(), object(), object())
+  assert planner.tFollowDecelBoost == 0.
   values["TFollowPreset"] = 1 if preset != 1 else -2
-  for boost, factor in [(0, .20), (10, .20), (20, .20), (50, .50), (0, .20)]:
+
+  def refresh(boost):
     values["TFollowDecelBoost"] = boost
     planner.params_count = 19
     planner._params_update()
-    assert planner.tFollowDecelBoost == pytest.approx(factor)
+
+  for boost in (0, 10, 19, 20, 50, 100):
+    refresh(boost)
+    assert planner.tFollowDecelBoost == pytest.approx(boost / 100.)
     assert values["TFollowDecelBoost"] == boost
-  for level, seconds in enumerate(expected):
-    assert planner._get_base_t_follow(level, 20.) == pytest.approx(seconds)
+    for _ in range(100):
+      gap = planner.get_T_FOLLOW(v_ego=20., a_ego=-1.)
+    assert gap == pytest.approx(expected[1] + .25 * boost / 100.)
+
+  for invalid in (-1, float("nan"), float("inf")):
+    refresh(invalid)
+    assert planner.tFollowDecelBoost == 1.
+
+  # A live change to zero releases the existing margin even if braking continues.
+  refresh(0)
+  assert planner.tFollowDecelBoost == 0.
+  assert planner.get_T_FOLLOW(v_ego=20., a_ego=-1.) == pytest.approx(gap - .005)
   for _ in range(100):
     gap = planner.get_T_FOLLOW(v_ego=20., a_ego=-1.)
-  assert gap == pytest.approx(expected[1] + .05)
-  assert planner.get_T_FOLLOW(v_ego=20., a_ego=0.) == pytest.approx(gap - .005)
-  for _ in range(100):
-    gap = planner.get_T_FOLLOW(v_ego=20., a_ego=0.)
   assert gap == pytest.approx(expected[1])
-  other = SsikssikPlanner(object(), object(), object())
-  other.params_count = 19
-  other._params_update()
-  assert other.tFollowDecelBoost == 0.
+  for level, seconds in enumerate(expected):
+    assert planner._get_base_t_follow(level, 20.) == pytest.approx(seconds)
 
 
 @pytest.mark.parametrize("setting,speed,expected", [

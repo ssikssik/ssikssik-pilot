@@ -9,7 +9,6 @@ GAP_PRESETS_CS = {
   key: tuple(base * percent // 100 for base in BASE_GAPS_CS)
   for key, percent in ((-2, 50), (-1, 70), (0, 100), (1, 120))
 }
-EV4_MIN_DECEL_BOOST_PCT = 20
 
 
 def read_gap_times_cs(params):
@@ -28,10 +27,6 @@ def read_gap_times_cs(params):
   # Round each level once, directly from the effective first gap.
   first = GAP_PRESETS_CS[preset][0]
   return tuple((first * (100 + i * step) + 50) // 100 for i in range(4))
-
-
-def decel_boost_factor(value: float, *, is_ev4: bool = False) -> float:
-  return (max(EV4_MIN_DECEL_BOOST_PCT, value) if is_ev4 else value) / 100.
 
 
 def get_t_follow_mode_factor(accel_comfort_factor: float) -> float:

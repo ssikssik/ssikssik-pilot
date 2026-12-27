@@ -112,7 +112,7 @@ def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopp
   exec(compile(tree, str(path), 'exec'), namespace)
   with pytest.raises(EndOfInputs):
     namespace['main']()
-  planner_factory.assert_called_once_with(is_ev4=fingerprint == 'KIA_EV4')
+  planner_factory.assert_called_once_with()
   assert planner.update.call_count == len(calls)
   return calls, sub_master_factory.call_args.kwargs['poll'], fast_radar, planner
 

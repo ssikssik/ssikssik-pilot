@@ -273,7 +273,7 @@ The normally selected leadOne/leadTwo at lane-change entry form the reference pa
 
 The margin is added once to baseline TF and does not accumulate during sustained deceleration. As braking eases or the effective percentage decreases, excess margin releases at 0.10 seconds per second. Increasing braking margin is not delayed by this release rate.
 
-The stored default is `0%`. EV4 applies a minimum of 20% and retains higher settings. On other cars 0% disables the extra time gap. Existing saved vehicle settings are preserved after an update.
+All vehicles, including the EV4, use the saved percentage. The default of `0%` adds no extra gap during braking. Updates preserve existing settings.
 
 At ego acceleration around -0.2 m/s² or below, the code first prevents speed adjustment from reducing the target gap. This prevention works even when the setting is zero. The setting then adds gap based on deceleration strength.
 

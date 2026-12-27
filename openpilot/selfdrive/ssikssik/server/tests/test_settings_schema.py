@@ -281,11 +281,12 @@ def test_ev4_limit_preview_is_scoped_to_the_vehicle():
     for preset in (-2, -1, 0, 1):
       params = SimpleNamespace(get=lambda key, value=preset, **kwargs: value if key == "TFollowPreset" else 0)
       assert items["TFollowPreset"]["gap_times_cs"][preset] == read_gap_times_cs(params)
-    for name in ("TFollowDecelBoost", "AutoOvertakeMaxDropPct"):
-      for field in ("descr", "edescr", "cdescr"):
-        assert ("EV4" in items[name][field]) == ev4
-        assert "EV4" not in by_name[name][field]
-      assert items[name]["default"] == by_name[name]["default"]
+    assert items["TFollowDecelBoost"] == by_name["TFollowDecelBoost"]
+    for field in ("descr", "edescr", "cdescr"):
+      assert "EV4" not in items["TFollowDecelBoost"][field]
+      assert ("EV4" in items["AutoOvertakeMaxDropPct"][field]) == ev4
+      assert "EV4" not in by_name["AutoOvertakeMaxDropPct"][field]
+    assert items["AutoOvertakeMaxDropPct"]["default"] == by_name["AutoOvertakeMaxDropPct"]["default"]
 
 
 @pytest.mark.asyncio
@@ -318,6 +319,11 @@ async def test_gap_preset_save_rejects_invalid_choice(monkeypatch, settings):
   for value in (-1, 0.5, 51, True, None):
     assert (await api.api_param_set(Request())).status == 400
     assert service._mem_store[key] == "50"
+
+  key = "TFollowDecelBoost"
+  for value in (20, 10, 0, 100, 0):
+    assert (await api.api_param_set(Request())).status == 200
+    assert service._mem_store[key] == str(value)
 
 
 def test_previous_profile_keeps_shared_settings_only(settings, monkeypatch):

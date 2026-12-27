@@ -330,6 +330,8 @@ Eco caps lead response at 2; Safe, Normal and High retain the selected value. Ca
 
 The gap button uses the three or four levels supported by the vehicle. Base times are 1.10, 1.20, 1.40 and 1.60 seconds. Previous cycle, time and gap-specific response settings no longer apply. **Following time scale** sets gap 1. Use the **Increase per level** ruler for gaps 2–4. Release to save the value at the center marker. The − and + buttons adjust the step by 1%. The default scale is 100%. A step of 0 uses the default gap table for the selected scale. Changes apply on the next drive.
 
+**Extra following gap during deceleration** (`TFollowDecelBoost`) uses the selected percentage on the EV4 as on other vehicles. The default `0%` disables the extra margin. The planner still holds the base time gap during braking.
+
 `LeadAccelResponse`: Adjusts how the car follows a lead vehicle as it starts or speeds up. Lower levels close the gap more gradually; higher levels follow more quickly. Level 0 turns off the acceleration boost, and level 5 is the most responsive test setting. See [Following responsiveness](cruise-gap.md#lead-response) for details. Extra-headroom hold conditions apply up to 1.2 times TF distance (speed × TF + stopping distance), ease progressively from 1.2 to 1.5 times, and no longer pause recovery at or above 1.5 times regardless of lead speed.
 
 `SpeedTFFactor` applies a linear speed multiplier to the selected base TF: 10 is unchanged; 20 doubles it at 100 km/h. Levels 4–5 retain speed TF. The driving-screen bar shows the dynamically adjusted following target in metres.

@@ -62,7 +62,7 @@ def main():
     poll=(['modelV2', 'liveTracks'] if live_tracks_longitudinal else 'modelV2'),
     ignore_avg_freq=['radarState'],
   )
-  ssikssik = SsikssikPlanner(is_ev4=CP.carFingerprint == "KIA_EV4")
+  ssikssik = SsikssikPlanner()
   signal_shadow = SignalModelShadow(cloudlog.event)
   model_frame = 0
   last_longitudinal_trigger_mono_ns = 0

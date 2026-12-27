@@ -263,13 +263,7 @@ def build_menu_categories(data: Dict[str, Any], by_name: Dict[str, Dict[str, Any
 
 def _ev4_setting(item: dict) -> dict:
   """Show effective EV4 limits without mutating shared metadata or saved preferences."""
-  name = item.get("name")
-  if name == "TFollowDecelBoost":
-    return dict(item,
-                descr="EV4는 최소 20%를 적용합니다. 더 큰 값은 유지합니다. 감속 강도에 따른 여유를 한 번만 더하고 감속이 약해지면 서서히 줄입니다.",
-                edescr="EV4 uses at least 20%, retaining higher settings. Braking margin is added once and released gradually.",
-                cdescr="EV4 至少应用 20%，包括设置为 0% 时。更高的设置保持不变。减速余量只增加一次，随后逐渐释放。")
-  if name == "AutoOvertakeMaxDropPct":
+  if item.get("name") == "AutoOvertakeMaxDropPct":
     return dict(item,
                 descr="설정 속도보다 이 비율 이상 느리면 자동 추월을 보류합니다. EV4는 0%나 40% 초과 시 40%를 적용합니다. 복귀는 그대로입니다.",
                 edescr="Block new passes at this speed drop below cruise. EV4 uses 40% for 0% or values above 40%. Returns are unaffected.",
