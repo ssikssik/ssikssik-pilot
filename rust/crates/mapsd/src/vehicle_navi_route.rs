@@ -1737,25 +1737,22 @@ impl VehicleNaviRouteSynthesizer {
         let remaining = (1.0 - t_ego) * graph.edges[edge_idx].length;
         let (angle, curve) =
             graph.measure_city_turn(edge_idx, remaining, mdist, side, turn_spec("turn", mmod));
-        let turn = graph.trace_with_turn(edge_idx, ego_proj, remaining, spec, mdist);
-        let turn = turn.map(|t| t.2);
-        let (Some(angle), Some(branch)) = (angle, curve.as_ref().map(|c| c.branch).or(turn)) else {
+        // Without a radius nothing tells which junction the angle belongs to.
+        let (Some(curve), Some(angle)) = (curve, angle) else {
             return Ok(None);
         };
         // Compare positions: a parallel road can have a junction at the same distance.
         let locked = mercator_to_enu(&[mercator(junction[0], junction[1])], origin_merc, scale)[0];
-        let found = graph.edges[branch].p0;
+        let found = graph.edges[curve.branch].p0;
         if (found[0] - locked[0]).hypot(found[1] - locked[1]) > CITY_CURVE_RETRY_JUNCTION_M {
             return Ok(None);
         }
-        if graph.turn_candidates && turn != Some(branch) {
+        let turn = graph.trace_with_turn(edge_idx, ego_proj, remaining, spec, mdist);
+        if graph.turn_candidates && turn.is_none_or(|t| t.2 != curve.branch) {
             return Ok(None);
         }
         // The angle of another junction must not touch the one measured for this maneuver.
         self.update_turn_status(mtype, mmod, mdist, Some(angle), now);
-        let Some(curve) = curve else {
-            return Ok(None);
-        };
         if self.turn_status.as_ref().is_none_or(|s| s.angle > angle + 5.) {
             return Ok(None);
         }
@@ -3499,11 +3496,20 @@ mod tests {
     }
 
     #[test]
-    fn city_turn_angle_is_measured_again_without_a_radius() {
-        let samples = [(0., 0., 0., 120.), (0., 10., 0., 70.)];
-        let (synth, curves) = right_turn_curves(fork_roads(45.), &samples);
-        assert!(curves.iter().all(Option::is_none));
-        assert!((synth.turn_status().unwrap().angle - 45.).abs() < 1.);
+    fn city_turn_angle_never_comes_from_an_earlier_fork() {
+        let (sin, cos) = 15_f64.to_radians().sin_cos();
+        let mut roads = cross_roads();
+        roads.push((vec![[0., 60.], [240. * sin, 60. + 240. * cos]], "secondary", "none", 0));
+        let samples: Vec<_> = (0..5)
+            .map(|i| {
+                let i = f64::from(i);
+                (0., 10. * i, 0., if i == 0. { 120. } else { 65. - 10. * i })
+            })
+            .collect();
+        for n in 1..=samples.len() {
+            let (synth, _) = right_turn_curves(roads.clone(), &samples[..n]);
+            assert!(synth.turn_status().is_none_or(|s| (s.angle - 90.).abs() < 1.), "{n}");
+        }
     }
 
     #[test]
