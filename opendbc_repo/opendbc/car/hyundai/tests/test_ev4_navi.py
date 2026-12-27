@@ -1919,6 +1919,25 @@ def test_ev4_ten_oclock_left_distance_jitter_cannot_restart_a_notice(roundabout_
   assert left(7., 530, 19.).vehicleNaviTurnNoticeDistance == -1.
 
 
+def test_ev4_ten_oclock_left_does_not_backtrack_after_interpolation(roundabout_frames):
+  step = roundabout_frames
+
+  def distance(sec, meters, odom):
+    return step(sec, 0x45, meters, link=0, odom=odom, carplay=True).vehicleNaviTurnNoticeDistance
+
+  assert distance(1., 100, 0.) == -1.
+  assert distance(2., 90, 10.) == 90.
+  assert distance(2.8, 90, 15.) == 85.
+  # A 90 -> 87 m receipt must not turn an interpolated 85 m into 87 m.
+  # The display should still track the next reading within one 5 m step.
+  assert distance(3., 87, 16.) == 85.
+  assert distance(3.1, 86, 17.) == 85.
+  assert distance(3.9, 86, 23.) == 81.
+  assert distance(4., 76, 24.) == 76.
+  assert distance(5., 500, 30.) == -1.
+  assert distance(6., 492, 38.) == 492.
+
+
 def test_ev4_ten_oclock_left_requires_fresh_road_and_receipts(roundabout_frames):
   step = roundabout_frames
   step(1., 0x45, 90, link=0, carplay=True)

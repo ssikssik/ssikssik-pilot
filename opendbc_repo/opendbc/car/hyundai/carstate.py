@@ -1,4 +1,5 @@
 from collections import deque
+from typing import NamedTuple
 import copy
 import math
 import numpy as np
@@ -349,6 +350,21 @@ NUMERIC_TO_TZ = {
      36: "Australia/Sydney",   # 호주 (AU)
     356: "Asia/Kolkata",       # 인도 (IN)
 }
+
+class _ProjectedTurn(NamedTuple):
+  icon: int
+  meters: int
+  changed: int
+  odometer: float
+  confirmed: bool
+  notice_limit: float
+
+  def notice_distance(self, odometer):
+    # Extrapolate at most one CarPlay step. A smaller raw distance can still
+    # exceed the previous estimate, so cap it without accumulating the error.
+    moved = min(5., max(0., odometer - self.odometer))
+    return min(self.notice_limit, max(0., self.meters - moved))
+
 
 class CarState(CarStateBase):
   def __init__(self, CP):
@@ -2540,10 +2556,10 @@ class CarState(CarStateBase):
     left = icon == 0x45
     approach = left or link_class == 5
     final_m = VEHICLE_NAVI_TBT_CARPLAY_FINAL_DISTANCE_M
-    if previous is not None and previous[0] == icon:
-      _, meters, changed, odom, confirmed = previous
-      travel = self.totalDistance - odom
-      age = now - changed
+    if previous is not None and previous.icon == icon:
+      meters, confirmed = previous.meters, previous.confirmed
+      travel = self.totalDistance - previous.odometer
+      age = now - previous.changed
       live_hold = (confirmed and 0 <= age <= VEHICLE_NAVI_PROJECTED_TAIL_NS and 0 <= travel <= VEHICLE_NAVI_PROJECTED_TAIL_M)
       # An EV4 left countdown can briefly back up one step (551 -> 556 -> 549).
       # Keep the original anchor and deadline, as for a final 2 -> 10 m rebound.
@@ -2564,12 +2580,13 @@ class CarState(CarStateBase):
         else:
           progress = travel >= 1.
           tolerance = final_m
-        if (ts > changed and travel > 0 and drop > 0 and abs(drop - travel) <= tolerance and
+        if (ts > previous.changed and travel > 0 and drop > 0 and abs(drop - travel) <= tolerance and
             (confirmed or (progress and raw > final_m))):
-          self.vehicleNaviProjectedTurn = (icon, raw, ts, self.totalDistance, True)
+          limit = previous.notice_distance(self.totalDistance) if left and confirmed else raw
+          self.vehicleNaviProjectedTurn = _ProjectedTurn(icon, raw, ts, self.totalDistance, True, limit)
           return self.vehicleNaviProjectedTurn
     if approach and raw > final_m:
-      self.vehicleNaviProjectedTurn = (icon, raw, ts, self.totalDistance, False)
+      self.vehicleNaviProjectedTurn = _ProjectedTurn(icon, raw, ts, self.totalDistance, False, raw)
     return None
 
   def _update_vehicle_navi_tbt(self, cp, ret, link_class, *, hda_fresh=False):
@@ -2615,13 +2632,11 @@ class CarState(CarStateBase):
         (not self.vehicleNaviRoundaboutSignTime or now - self.vehicleNaviRoundaboutSignTime > VEHICLE_NAVI_TBT_TIMEOUT_NS)):
       anchor = self._projected_turn(projected, ts, now, link_class)
       if anchor is not None:
-        icon, meters, _, odom, _ = anchor
-        if icon == 0x45:
-          # Interpolate by at most one CarPlay step. Keep turn and distance
-          # inputs inactive for control consumers, including narrow-road assist.
-          ret.vehicleNaviTurnNoticeDistance = max(0., meters - min(5., max(0., self.totalDistance - odom)))
+        if anchor.icon == 0x45:
+          # Keep control inputs inactive, including the narrow-road turn guard.
+          ret.vehicleNaviTurnNoticeDistance = anchor.notice_distance(self.totalDistance)
         else:
-          sharp_right_m = meters
+          sharp_right_m = anchor.meters
     decoded = self._decode_vehicle_navi_tbt(navi_tbt, link_class, ev4=self.canfd_ev4_navi, sharp_right_m=sharp_right_m)
     if decoded is not None and decoded["display_type"] in VEHICLE_NAVI_STOCK_ROUNDABOUT_TYPES and not self.canfd_ev4_navi:
       decoded = None
