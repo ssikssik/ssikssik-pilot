@@ -105,6 +105,11 @@ impl CameraGate {
         self.0 = self.0.saturating_sub(1);
         (self.0 == 0 && !engaged, false)
     }
+
+    /// True once camera drop hysteresis is clear (independent of engagement).
+    pub fn camera_stable(&self) -> bool {
+        self.0 == 0
+    }
 }
 
 pub struct FrameInput {
@@ -587,8 +592,13 @@ impl Runtime {
                 engaged,
                 self.status.decision.source == Source::Jetlink,
             );
+            // Cold joins (`join_allowed`, which reset model history) still require
+            // disengaged controls (`allow`). Warm driving joins (`warm_join`,
+            // `JetlinkJoinDriving`) preserve the 100-frame shadowed history and
+            // only require clean camera cadence.
             controls.join_allowed &= allow;
-            controls.warm_join &= allow;
+            controls.warm_join &=
+                (0.0..=0.0025).contains(&drop_ratio) && self.camera_gate.camera_stable();
             if demote {
                 self.lost("camera frame loss while using Jetlink");
             }
@@ -1311,6 +1321,102 @@ mod tests {
             .collect(Err(Error::Contract("owner handshake")))
             .is_none());
         assert!(runtime.detail.contains("owner handshake"));
+    }
+
+    #[test]
+    fn selected_peer_warm_joins_while_engaged_without_history_reset_and_respects_camera_hysteresis()
+    {
+        use crate::jetson_pick::T6W5_SHA;
+        use openpilot_ssikssik::{ACTIVE, USB};
+        const LS2: &str = include_str!("../data/ls2nav.json");
+        let spec_as = |sha: &str| {
+            let mut spec = serde_json::from_str::<serde_json::Value>(LS2).unwrap();
+            spec["sha256"] = sha.into();
+            spec.to_string()
+        };
+        let root = tempfile::tempdir().unwrap();
+        let params = openpilot_params::Params::open(root.path(), "d").unwrap();
+        params.put_bool(USB, true).unwrap();
+        params
+            .put(
+                ACTIVE,
+                serde_json::json!({"sha256": T6W5_SHA})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap();
+
+        let make_runtime = || {
+            let mut runtime = Runtime::for_ssikssik(&root.path().join("mock"), &params).unwrap();
+            runtime.retry_at = Instant::now() + Duration::from_secs(60);
+            assert!(runtime
+                .collect(Ok(Complete::Connected(connected(&spec_as(T6W5_SHA)))))
+                .is_none());
+            runtime.small_runs = 3;
+            runtime.probe_passed = true;
+            runtime.shadow_streak = WARM_JOIN_FRAMES;
+            runtime
+        };
+
+        // 1. Cold join (`join_allowed` only) stays blocked while engaged (e.g. Always-On Lateral).
+        let mut cold = make_runtime();
+        let mut input = test_frame_input(true);
+        input.engaged = true;
+        input.controls = ControlState {
+            join_allowed: true,
+            warm_join: false,
+        };
+        cold.begin(input, |_| Ok(()));
+        assert!(!cold.controls.join_allowed);
+        assert_eq!(cold.status.decision.source, Source::Native);
+        assert_eq!(cold.status.decision.phase, Phase::Ready);
+
+        // 2. Warm join while engaged respects camera drop hysteresis (10 clean frames)
+        //    and joins without resetting the 100-frame shadowed history even if `join_allowed`
+        //    was also set by steeringPressed.
+        let mut warm = make_runtime();
+        let mut burst = test_frame_input(false);
+        burst.engaged = true;
+        burst.drop_ratio = 0.01;
+        burst.controls = ControlState {
+            join_allowed: true,
+            warm_join: true,
+        };
+        warm.begin(burst, |_| Ok(()));
+        assert!(!warm.controls.warm_join);
+        assert!(!warm.controls.join_allowed);
+        assert_eq!(warm.status.decision.source, Source::Native);
+
+        for _ in 0..9 {
+            let mut cooldown = test_frame_input(false);
+            cooldown.engaged = true;
+            cooldown.drop_ratio = 0.0025;
+            cooldown.controls = ControlState {
+                join_allowed: true,
+                warm_join: true,
+            };
+            warm.begin(cooldown, |_| Ok(()));
+            assert!(!warm.controls.warm_join);
+            assert_eq!(warm.status.decision.source, Source::Native);
+        }
+
+        // 10th clean frame clears hysteresis and activates Jetlink with `reset_required == false`.
+        let mut ready_frame = test_frame_input(true);
+        ready_frame.engaged = true;
+        ready_frame.drop_ratio = 0.0;
+        ready_frame.controls = ControlState {
+            join_allowed: true,
+            warm_join: true,
+        };
+        warm.begin(ready_frame, |_| Ok(()));
+        assert!(!warm.controls.join_allowed);
+        assert!(warm.controls.warm_join);
+        assert_eq!(warm.status.decision.source, Source::Jetlink);
+        assert_eq!(warm.status.decision.phase, Phase::Active);
+        assert!(
+            !warm.status.decision.reset_required,
+            "warm join while engaged must keep shadowed history instead of resetting"
+        );
     }
 }
 

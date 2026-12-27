@@ -48,6 +48,7 @@ pub fn initialize(
     crate::parameters::configure_monitoring(params)?;
     crate::parameters::migrate_atc(params)?;
     crate::parameters::migrate_lateral_geometry(params)?;
+    crate::parameters::migrate_jetlink_join(params)?;
     crate::parameters::migrate_steer_actuator_delay(params)?;
     crate::parameters::migrate_cruise_accel_defaults(params)?;
     crate::parameters::migrate_new_ui(params)?;
@@ -289,7 +290,7 @@ mod tests {
         assert_eq!(params.get("NewUi").unwrap().as_deref(), Some(&b"1"[..]));
         assert_eq!(
             params.get("JetlinkJoinDriving").unwrap().as_deref(),
-            Some(&b"0"[..])
+            Some(&b"1"[..])
         );
         assert_eq!(
             Params::for_runtime_at(&memory_root)
@@ -322,7 +323,10 @@ mod tests {
         .unwrap();
         std::fs::write(params.directory().join("SsikJetlinkSpec"), br#"{"v":1}"#).unwrap();
         params.put("NewUi", b"2").unwrap();
-        params.put("JetlinkJoinDriving", b"1").unwrap();
+        params.put("JetlinkJoinDriving", b"0").unwrap();
+        params
+            .put_bool("JetlinkJoinDrivingDefaulted", true)
+            .unwrap();
 
         let mut startup = FakeStartup;
         initialize(
@@ -351,7 +355,7 @@ mod tests {
         assert_eq!(params.get("NewUi").unwrap().as_deref(), Some(&b"2"[..]));
         assert_eq!(
             params.get("JetlinkJoinDriving").unwrap().as_deref(),
-            Some(&b"1"[..])
+            Some(&b"0"[..])
         );
     }
 }

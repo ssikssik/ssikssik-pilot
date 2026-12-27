@@ -19,7 +19,7 @@
 {"CcncFrontRadarSide", {PERSISTENT, INT, "0"}},
 {"AutoGasTokSpeed", {PERSISTENT, INT, "0"}},
 {"AutoCurveSpeedTurnLowerLimit", {PERSISTENT, INT, "0"}},
-{"JetlinkJoinDriving", {PERSISTENT, INT, "0"}},
+{"JetlinkJoinDriving", {PERSISTENT, INT, "1"}},
 {"JetlinkJoinDrivingDefaulted", {PERSISTENT, BOOL}},
 {"CruiseButtonMode", {PERSISTENT, INT, "0"}},
 {"CruiseSpeed1", {PERSISTENT, INT, "30"}},

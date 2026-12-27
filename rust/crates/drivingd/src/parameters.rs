@@ -42,7 +42,7 @@ pub(crate) fn bool_or_default(params: &Params, key: &str, default: bool) -> Resu
 
 pub fn jetlink_join_driving(params: &Params) -> Result<bool, Error> {
     if present(params, "JetlinkJoinDriving")?.is_none() {
-        return Ok(false);
+        return Ok(true);
     }
     Ok(integer(params, "JetlinkJoinDriving")? == 1)
 }
@@ -254,13 +254,14 @@ mod tests {
         assert!((s.lateral_smooth - 0.13).abs() < 1e-9);
         assert!((s.longitudinal_delay - 0.20).abs() < 1e-9);
         assert!((s.v_ego_stopping - 0.50).abs() < 1e-9);
-        assert!(!s.jetlink_join_driving);
+        assert!(s.jetlink_join_driving);
+        assert!(jetlink_join_driving(&params).unwrap());
+        params.put("JetlinkJoinDriving", b"0").unwrap();
+        assert!(!settings(&params).unwrap().jetlink_join_driving);
         assert!(!jetlink_join_driving(&params).unwrap());
         params.put("JetlinkJoinDriving", b"1").unwrap();
         assert!(settings(&params).unwrap().jetlink_join_driving);
         assert!(jetlink_join_driving(&params).unwrap());
-        params.put("JetlinkJoinDriving", b"0").unwrap();
-        assert!(!settings(&params).unwrap().jetlink_join_driving);
 
         for ev4 in [false, true] {
             let cfg = desire_config(&params, ev4).unwrap();

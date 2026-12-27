@@ -163,6 +163,17 @@ pub fn migrate_lateral_geometry(params: &impl Parameters) -> Result<(), Error> {
     Ok(())
 }
 
+/// Enable mid-drive warm Jetlink activation by default once for devices that
+/// stored the old default 0 without the migration marker; a later explicit 0 stays.
+pub fn migrate_jetlink_join(params: &impl Parameters) -> Result<(), Error> {
+    const MARKER: &str = "JetlinkJoinDrivingDefaulted";
+    if params.get(MARKER)?.is_none() {
+        params.put("JetlinkJoinDriving", b"1")?;
+        params.put_bool(MARKER, true)?;
+    }
+    Ok(())
+}
+
 /// Switch the legacy fixed 0.30s default to auto LiveDelay (0) once.
 /// Preserves custom values and never overrides a manual 30 set after migration.
 pub fn migrate_steer_actuator_delay(params: &impl Parameters) -> Result<(), Error> {
@@ -559,20 +570,31 @@ mod tests {
     }
 
     #[test]
-    fn jetlink_join_defaults_off_and_preserves_explicit_opt_in() {
+    fn jetlink_join_defaults_on_migrates_once_and_preserves_explicit_opt_out() {
         let new = Store::with(&[]);
+        migrate_jetlink_join(&new).unwrap();
         set_defaults(&new, false).unwrap();
-        assert_eq!(new.value("JetlinkJoinDriving").as_deref(), Some(&b"0"[..]));
-
-        let off = Store::with(&[("JetlinkJoinDriving", b"0")]);
-        set_defaults(&off, false).unwrap();
-        assert_eq!(off.value("JetlinkJoinDriving").as_deref(), Some(&b"0"[..]));
-
-        let opt_in = Store::with(&[("JetlinkJoinDriving", b"1")]);
-        set_defaults(&opt_in, false).unwrap();
+        assert_eq!(new.value("JetlinkJoinDriving").as_deref(), Some(&b"1"[..]));
         assert_eq!(
-            opt_in.value("JetlinkJoinDriving").as_deref(),
+            new.value("JetlinkJoinDrivingDefaulted").as_deref(),
             Some(&b"1"[..])
+        );
+
+        let old_zero = Store::with(&[("JetlinkJoinDriving", b"0")]);
+        migrate_jetlink_join(&old_zero).unwrap();
+        set_defaults(&old_zero, false).unwrap();
+        assert_eq!(
+            old_zero.value("JetlinkJoinDriving").as_deref(),
+            Some(&b"1"[..])
+        );
+
+        // An explicit opt-out after the one-time migration stays 0.
+        old_zero.put("JetlinkJoinDriving", b"0").unwrap();
+        migrate_jetlink_join(&old_zero).unwrap();
+        set_defaults(&old_zero, false).unwrap();
+        assert_eq!(
+            old_zero.value("JetlinkJoinDriving").as_deref(),
+            Some(&b"0"[..])
         );
     }
 
@@ -689,10 +711,11 @@ fn ev4_isolated_profile_preserves_opaque_learning_and_operating_copy() {
         configure_monitoring(&trial).unwrap();
         migrate_atc(&trial).unwrap();
         migrate_lateral_geometry(&trial).unwrap();
+        migrate_jetlink_join(&trial).unwrap();
         migrate_steer_actuator_delay(&trial).unwrap();
         set_defaults(&trial, false).unwrap();
         assert_eq!(trial.get("AutoTurnControl").unwrap().unwrap(), b"1");
-        assert_eq!(trial.get("JetlinkJoinDriving").unwrap().unwrap(), b"0");
+        assert_eq!(trial.get("JetlinkJoinDriving").unwrap().unwrap(), b"1");
         for &(name, bytes) in keys {
             assert_eq!(trial.get(name).unwrap().unwrap(), bytes, "{name}");
         }

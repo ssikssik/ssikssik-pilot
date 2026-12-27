@@ -1,7 +1,7 @@
 //! Map a confirmed JetLink model handback separately from loss of inference.
 
 use crate::controller::{views::Views, Error};
-use openpilot_cereal::log_capnp::onroad_event::EventName;
+use openpilot_cereal::log_capnp::{jetlink_frame_status, onroad_event::EventName};
 use openpilot_messaging::state::State;
 
 /// Flags produced by [`SwapEvents::update`] on each 100 Hz control tick.
@@ -127,11 +127,8 @@ pub fn jetlink_event(
     if !(flags.link_lost || flags.no_entry) {
         return Ok(None);
     }
-    if fingerprint != "KIA_EV4" {
-        return Ok(Some(EventName::CommIssue));
-    }
 
-    // A working local model reports its own current frame during handback.
+    // A working model reports its own current frame during handback or warm join.
     // Check both message age and camera age so republishing a stuck frame
     // cannot masquerade as a successful switch. All service checks still run.
     let eof = model.get_timestamp_eof();
@@ -146,6 +143,32 @@ pub fn jetlink_event(
         && now_ns - eof <= 200_000_000
         && (0.0..=20.0).contains(&drop_perc))
     {
+        return Ok(Some(EventName::CommIssue));
+    }
+
+    // A validated warm join (`JetlinkJoinDriving`) preserves 100 frames of shadowed
+    // history without resetting the model, so allow seamless activation while in control.
+    let jetlink = model.get_jetlink()?;
+    let execution_ms = jetlink.get_execution_ms();
+    let warm_active = jetlink.get_source() == Ok(jetlink_frame_status::Source::Jetlink)
+        && jetlink.get_phase()?.to_str()? == "ACTIVE"
+        && jetlink.get_validated()
+        && !jetlink.get_loss_latched()
+        && !jetlink.get_generation()?.to_str()?.is_empty()
+        && execution_ms.is_finite()
+        && execution_ms > 0.0
+        && execution_ms <= 150.0;
+    if flags.no_entry
+        && !flags.link_lost
+        && in_control
+        && jetlink_big
+        && jetlink_state == "running"
+        && warm_active
+    {
+        return Ok(None);
+    }
+
+    if fingerprint != "KIA_EV4" {
         return Ok(Some(EventName::CommIssue));
     }
 
@@ -555,5 +578,245 @@ mod tests {
             assert!(flags.offer, "offer tick={tick}");
         }
         assert!(!offer_swaps.update(true, false, true, "ready").offer);
+    }
+
+    fn build_warm_state(
+        spec: &ModelSpec<'_>,
+        source: jetlink_frame_status::Source,
+        phase: &str,
+        validated: bool,
+        loss_latched: bool,
+        generation: &str,
+        execution_ms: f32,
+    ) -> State {
+        let mut model_msg = capnp::message::Builder::new_default();
+        {
+            let mut root = model_msg.init_root::<log_capnp::event::Builder<'_>>();
+            root.set_valid(spec.valid);
+            root.set_log_mono_time(spec.log_mono_time);
+            let mut model = root.init_model_v2();
+            model.set_jetlink_state(spec.state);
+            model.set_jetlink_big(spec.big);
+            model.set_timestamp_eof(spec.timestamp_eof);
+            model.set_frame_drop_perc(spec.frame_drop_perc);
+            let mut jl = model.init_jetlink();
+            jl.set_source(source);
+            jl.set_phase(phase);
+            jl.set_validated(validated);
+            jl.set_loss_latched(loss_latched);
+            jl.set_generation(generation);
+            jl.set_execution_ms(execution_ms);
+        }
+        let model_bytes = capnp::serialize::write_message_to_words(&model_msg);
+
+        let mut cc_msg = capnp::message::Builder::new_default();
+        {
+            let mut root = cc_msg.init_root::<log_capnp::event::Builder<'_>>();
+            root.set_valid(true);
+            root.set_log_mono_time(spec.log_mono_time);
+            let mut cc = root.init_car_control();
+            cc.set_enabled(spec.cc_enabled);
+            cc.set_lat_active(spec.cc_lat_active);
+            cc.set_long_active(spec.cc_long_active);
+        }
+        let cc_bytes = capnp::serialize::write_message_to_words(&cc_msg);
+
+        let mut state = State::new(&["modelV2", "carControl"], Options::default()).unwrap();
+        if spec.freq_ok {
+            state
+                .mirror(&[
+                    Mirror {
+                        name: "modelV2",
+                        event: Some(&model_bytes),
+                        valid: spec.valid,
+                        alive: spec.alive,
+                        receive_time: 0.95,
+                        log_mono_time: spec.log_mono_time,
+                    },
+                    Mirror {
+                        name: "carControl",
+                        event: Some(&cc_bytes),
+                        valid: true,
+                        alive: true,
+                        receive_time: 0.95,
+                        log_mono_time: spec.log_mono_time,
+                    },
+                ])
+                .unwrap();
+        } else {
+            state.update(0.95, &[model_bytes, cc_bytes]).unwrap();
+        }
+        state
+    }
+
+    #[test]
+    fn validated_warm_join_while_in_control_is_seamless_and_rejects_unhealthy_metadata() {
+        for fingerprint in ["KIA_EV4", "OTHER"] {
+            for (enabled, cc_enabled, lat, long) in [
+                (false, false, false, true),
+                (false, false, true, false),
+                (false, true, false, false),
+                (true, false, false, false),
+            ] {
+                let active_state = build_warm_state(
+                    &ModelSpec {
+                        state: "running",
+                        big: true,
+                        cc_enabled,
+                        cc_lat_active: lat,
+                        cc_long_active: long,
+                        ..ModelSpec::default()
+                    },
+                    jetlink_frame_status::Source::Jetlink,
+                    "ACTIVE",
+                    true,
+                    false,
+                    "51da3d5de6f9a23b44b3fac410ec6cf7",
+                    36.2,
+                );
+                let mut swaps = SwapEvents::new();
+                for tick in 0..102 {
+                    assert_eq!(
+                        jetlink_event(
+                            &mut swaps,
+                            &active_state,
+                            enabled,
+                            1_000_000_000,
+                            fingerprint
+                        )
+                        .unwrap(),
+                        None,
+                        "fingerprint={fingerprint} tick={tick}"
+                    );
+                }
+
+                // Subsequent handback while in control still produces the normal fallback/fault event.
+                let fallback_state = build_state(&ModelSpec {
+                    state: "retrying",
+                    big: false,
+                    cc_enabled,
+                    cc_lat_active: lat,
+                    cc_long_active: long,
+                    ..ModelSpec::default()
+                });
+                let expected = if fingerprint == "KIA_EV4" {
+                    Some(EventName::JetlinkFallback)
+                } else {
+                    Some(EventName::CommIssue)
+                };
+                assert_eq!(
+                    jetlink_event(
+                        &mut swaps,
+                        &fallback_state,
+                        enabled,
+                        1_000_000_000,
+                        fingerprint
+                    )
+                    .unwrap(),
+                    expected
+                );
+            }
+        }
+
+        // Any missing/invalid warm-join proof or stale model still triggers CommIssue while in control.
+        let bad_cases = [
+            (
+                jetlink_frame_status::Source::Native,
+                "ACTIVE",
+                true,
+                false,
+                "gen",
+                35.0,
+                true,
+            ),
+            (
+                jetlink_frame_status::Source::Jetlink,
+                "READY",
+                true,
+                false,
+                "gen",
+                35.0,
+                true,
+            ),
+            (
+                jetlink_frame_status::Source::Jetlink,
+                "ACTIVE",
+                false,
+                false,
+                "gen",
+                35.0,
+                true,
+            ),
+            (
+                jetlink_frame_status::Source::Jetlink,
+                "ACTIVE",
+                true,
+                true,
+                "gen",
+                35.0,
+                true,
+            ),
+            (
+                jetlink_frame_status::Source::Jetlink,
+                "ACTIVE",
+                true,
+                false,
+                "",
+                35.0,
+                true,
+            ),
+            (
+                jetlink_frame_status::Source::Jetlink,
+                "ACTIVE",
+                true,
+                false,
+                "gen",
+                0.0,
+                true,
+            ),
+            (
+                jetlink_frame_status::Source::Jetlink,
+                "ACTIVE",
+                true,
+                false,
+                "gen",
+                151.0,
+                true,
+            ),
+            (
+                jetlink_frame_status::Source::Jetlink,
+                "ACTIVE",
+                true,
+                false,
+                "gen",
+                35.0,
+                false,
+            ),
+        ];
+        for (idx, (src, phase, validated, loss_latched, gen, ms, freq_ok)) in
+            bad_cases.into_iter().enumerate()
+        {
+            let state = build_warm_state(
+                &ModelSpec {
+                    state: "running",
+                    big: true,
+                    cc_lat_active: true,
+                    freq_ok,
+                    ..ModelSpec::default()
+                },
+                src,
+                phase,
+                validated,
+                loss_latched,
+                gen,
+                ms,
+            );
+            let mut swaps = SwapEvents::new();
+            assert_eq!(
+                jetlink_event(&mut swaps, &state, false, 1_000_000_000, "KIA_EV4").unwrap(),
+                Some(EventName::CommIssue),
+                "bad_case={idx}"
+            );
+        }
     }
 }
