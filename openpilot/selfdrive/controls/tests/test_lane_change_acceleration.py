@@ -4,16 +4,16 @@ from types import SimpleNamespace as NS
 
 import pytest
 
+from opendbc.car.drive_profiles import drive_profile
+
 
 def load_accel_limiter():
   # The planner's generated MPC extension is unavailable on the host.
   path = Path(__file__).resolve().parents[1] / 'lib/longitudinal_planner.py'
   tree = ast.parse(path.read_text(encoding='utf-8'))
-  constants = [n for n in tree.body if isinstance(n, ast.Assign)
-               and any(isinstance(t, ast.Name) and t.id.startswith(('EV4_LANE_CHANGE_', 'EV4_IGNORED_LEAD_')) for t in n.targets)]
   method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == 'limit_lane_change_acceleration')
-  namespace = {}
-  exec(compile(ast.Module(body=[*constants, method], type_ignores=[]), str(path), 'exec'), namespace)
+  namespace = {"drive_profile": drive_profile}
+  exec(compile(ast.Module(body=[method], type_ignores=[]), str(path), 'exec'), namespace)
   return namespace[method.name]
 
 

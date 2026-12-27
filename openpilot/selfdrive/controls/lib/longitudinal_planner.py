@@ -2,6 +2,7 @@
 import time
 import numpy as np
 
+from opendbc.car.drive_profiles import drive_profile
 from openpilot.cereal import log
 import openpilot.cereal.messaging as messaging
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
@@ -56,8 +57,6 @@ ALLOW_THROTTLE_THRESHOLD = 0.5
 MIN_ALLOW_THROTTLE_SPEED = 2.5
 RESET_DECEL_RAMP_TIME = 2.0
 GAS_TOK_HOLD_TIME = 0.40  # matches cruise.py _gas_tok_timer (0.4 s)
-EV4_LANE_CHANGE_ACCEL_RISE_MPS3 = 0.90
-EV4_IGNORED_LEAD_ACCEL_MAX_MPS2 = 0.80
 
 
 def get_max_accel(v_ego):
@@ -97,7 +96,7 @@ class LongitudinalPlanner:
     self.lead_preview = 0.0
     self.lead_preview_action_time = 0.0
     self.lead_preview_accel = 0.0
-    self.lead_margin = LeadMargin() if CP.carFingerprint == "KIA_EV4" and CP.openpilotLongitudinalControl else None
+    self.lead_margin = LeadMargin() if drive_profile(CP.carFingerprint).lead_margin and CP.openpilotLongitudinalControl else None
     self.queue_follow = QueueFollow()
     self.lead_track_ids = [-1, -1]
     self.lead_track_frames = [0, 0]
@@ -289,7 +288,7 @@ class LongitudinalPlanner:
     # No change cost when user is controlling the speed, or when standstill
     prev_accel_constraint = not (mpc_reset or sm['carState'].standstill)
 
-    if getattr(self.CP, 'carFingerprint', '') == 'KIA_EV4':
+    if drive_profile(getattr(self.CP, 'carFingerprint', '')).lane_change_rise_mps3:
       ssikssik.protect_lane_change_follow(
         sm, enabled=(self.CP.openpilotLongitudinalControl and self.mpc.mode == 'acc' and not reset_state and
                      sm['carControl'].longActive and not sm['carState'].gasPressed and not sm['carState'].brakePressed),
@@ -612,7 +611,7 @@ class LongitudinalPlanner:
 
   def apply_closing_merge_coast(self, sm, ssikssik, previous_a_target, reset_state):
     cs = sm['carState']
-    if (self.CP.carFingerprint == 'KIA_EV4' and self.CP.openpilotLongitudinalControl and self.mpc.mode == 'acc'
+    if (drive_profile(self.CP.carFingerprint).closing_merge_coast and self.CP.openpilotLongitudinalControl and self.mpc.mode == 'acc'
         and sm['radarState'].closingMerge and not reset_state and sm['carControl'].longActive
         and not cs.gasPressed and not cs.brakePressed and not cs.leftBlinker and not cs.rightBlinker
         and not ssikssik.lane_change_active and sm.all_checks(['radarState', 'carState', 'carControl'])):
@@ -627,7 +626,8 @@ class LongitudinalPlanner:
 
   def limit_lane_change_acceleration(self, cs, ssikssik, previous_a_target, reset_state):
     # Smooth positive acceleration only. A returning lead, cut-in or brake request must take effect immediately.
-    if (self.CP.carFingerprint != 'KIA_EV4' or not self.CP.openpilotLongitudinalControl or self.mpc.mode != 'acc'
+    profile = drive_profile(self.CP.carFingerprint)
+    if (not profile.lane_change_rise_mps3 or not self.CP.openpilotLongitudinalControl or self.mpc.mode != 'acc'
         or reset_state or cs.gasPressed or cs.brakePressed or self.output_should_stop or self.fcw):
       self._lane_change_accel_releasing = False
       return
@@ -647,11 +647,11 @@ class LongitudinalPlanner:
       return
 
     previous_accel = max(0.0, previous_a_target)
-    ceiling = previous_accel + EV4_LANE_CHANGE_ACCEL_RISE_MPS3 * self.dt
+    ceiling = previous_accel + profile.lane_change_rise_mps3 * self.dt
     if ssikssik.lane_change_ignore_lead_active and self.mpc.source == 'cruise':
       # While the departing lead is still being ignored, hold back extra acceleration.
       # Preserve acceleration that was already established before the manoeuvre.
-      ceiling = min(ceiling, max(previous_accel, EV4_IGNORED_LEAD_ACCEL_MAX_MPS2))
+      ceiling = min(ceiling, max(previous_accel, profile.ignored_lead_cap_mps2))
     self._lane_change_accel_releasing = self.output_a_target > ceiling
     if self._lane_change_accel_releasing:
       self.output_a_target = ceiling

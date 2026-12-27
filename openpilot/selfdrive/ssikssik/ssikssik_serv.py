@@ -10,6 +10,7 @@ import time
 import numpy as np
 from datetime import UTC, datetime
 
+from opendbc.car.drive_profiles import drive_profile
 from openpilot.cereal import log
 import openpilot.cereal.messaging as messaging
 from openpilot.common.realtime import Ratekeeper
@@ -402,7 +403,7 @@ class SsikssikServ:
       self._params_refresh_at = now + 0.5
 
   def update_params(self):
-    self.is_ev4 = self.params.get("CarName") == "KIA_EV4"
+    self.turn_apex_enabled = drive_profile(self.params.get("CarName")).turn_apex
     self.autoNaviSpeedBumpSpeed = float(self.params.get_int("AutoNaviSpeedBumpSpeed"))
     self.autoNaviSpeedBumpTime = float(self.params.get_int("AutoNaviSpeedBumpTime"))
     self.autoNaviSpeedBumpEndDistance = float(min(5000, max(0, self.params.get_int("AutoNaviSpeedBumpEndDistance")))) * 0.01
@@ -2129,9 +2130,9 @@ class SsikssikServ:
 
     dist = self.xDistToTurn
     floor = round(max(v_ego_kph, CS.vEgoCluster * 3.6))
-    apex = prev.get("apex") if self.is_ev4 and prev is not None and prev["start"] is None else None
+    apex = prev.get("apex") if self.turn_apex_enabled and prev is not None and prev["start"] is None else None
     single_exit = False
-    if self.is_ev4 and (dist <= 20.0 or apex is not None) and CS.vehicleNaviTurnNextDistance == 0:
+    if self.turn_apex_enabled and (dist <= 20.0 or apex is not None) and CS.vehicleNaviTurnNextDistance == 0:
       exits = [p for p in CS.vehicleNaviExitPoints if 0 <= p.distance <= ATC_EXIT_TAPER_TBT_MAX_GAP_M]
       single_exit = len(exits) == 1 and exits[0].side == 2 and exits[0].distance <= ATC_POST_EXIT_ARM_DIST_M
     if apex is not None and not (single_exit and prev["mono"] <= now <= apex[0] + RAMP_PROFILE_SKEW_SEC and delta_dist <= 5.0):

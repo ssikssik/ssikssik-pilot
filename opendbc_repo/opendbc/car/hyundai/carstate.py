@@ -5,6 +5,7 @@ import math
 import numpy as np
 import ast
 
+from opendbc.car.drive_profiles import drive_profile
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs, DT_CTRL
 from opendbc.car.common.conversions import Conversions as CV
@@ -445,7 +446,7 @@ class CarState(CarStateBase):
     self.tunnel_notice_frames, self.tunnel_banned = 0, False
     self.motorway_frames = 0
     self.canfd_wrapped_navi = CP.carFingerprint == CAR.KIA_PV5
-    self.canfd_ev4_navi = CP.carFingerprint == CAR.KIA_EV4
+    self.canfd_ev4_navi = drive_profile(CP.carFingerprint).hyundai_wrapped_nav
     self.gv80_navi = CP.carFingerprint == CAR.GENESIS_GV80
     self.ev4_fork_preview = Ev4ForkPreview() if self.canfd_ev4_navi else None
     self.ev4_fork_lane = Ev4ForkLane() if self.canfd_ev4_navi else None
@@ -3638,7 +3639,7 @@ class CarState(CarStateBase):
         ret.vehicleNaviTurnSource = 2
         if turn is not None:
           ret.vehicleNaviTurnInfo, ret.vehicleNaviTurnDistance = turn
-    if getattr(self, "fork_shadow", False) and self.CP.carFingerprint == CAR.KIA_EV4:
+    if getattr(self, "fork_shadow", False) and self.canfd_ev4_navi:
       self._log_fork_candidate(ret)
     return camera_active
 
@@ -3962,7 +3963,7 @@ class CarState(CarStateBase):
     tbt_pending = self._update_vehicle_navi_tbt(cp, ret, link_class, hda_fresh=hda_fresh)
     self._update_gv80_navi_match_output(ret, link_class, hda_fresh)
     if (not alt_navi_arch and not getattr(self, "gv80_navi", False) and
-        self.CP.carFingerprint != CAR.KIA_EV4 and
+        not self.canfd_ev4_navi and
         getattr(ret, "vehicleNaviMappedLaneCount", 0) == 0 and
         position_recent and self.navi_position_4b4 is not None):
       pos_offset = int(self.navi_position_4b4.get("POS_OFFSET", VEHICLE_NAVI_POSITION_INVALID_OFFSET))
@@ -4330,9 +4331,10 @@ class CarState(CarStateBase):
     ret.standstill = ret.wheelSpeeds.fl <= STANDSTILL_THRESHOLD and ret.wheelSpeeds.rr <= STANDSTILL_THRESHOLD
 
     now = max(cp._last_update_nanos, cp_cam._last_update_nanos)
-    if self.CP.carFingerprint == CAR.KIA_EV4:
+    if self.canfd_ev4_navi:
       ret.vehicleNaviCurrentLane, ret.vehicleNaviLaneCount = ev4_lane_position(cp_cam, now)
       ret.vehicleNaviMappedLaneCount = ev4_mainline_lane_count(cp, now)
+    if self.CP.carFingerprint == CAR.KIA_EV4:
       drive_power = ev4_drive_power_estimate(cp, now)
       if drive_power is not None:
         ret.evDrivePowerEstimateKw = drive_power
@@ -4461,7 +4463,7 @@ class CarState(CarStateBase):
 
     avh_state = cp.vl["ESP_STATUS"]["AVH_Sta"]
     self.canfdSccHoldActive = avh_state == 1
-    if self.CP.carFingerprint == CAR.KIA_EV4:
+    if drive_profile(self.CP.carFingerprint).hyundai_stop_motion:
       self.ev4_stop_motion = ev4_stop_motion(cp, now) if ret.vEgoRaw < 1.0 else None
     avh_lamp = cp.vl["ESP_STATUS"]["AVH_LAMP"]
     ret.brakeHoldActive, self.canfdAvhReleaseGraceFrames = update_canfd_auto_hold_interlock_state(
@@ -4689,7 +4691,7 @@ class CarState(CarStateBase):
     # Register stock-navigation position/route/profile messages as optional
     # from startup so dynamic fingerprint timing cannot miss sparse profiles.
     wrapped_navi = CP.carFingerprint == CAR.KIA_PV5
-    ev4_navi = CP.carFingerprint == CAR.KIA_EV4
+    ev4_navi = drive_profile(CP.carFingerprint).hyundai_wrapped_nav
     if wrapped_navi:
       msgs = [(CANFD_HDA_INFO_MSG, math.nan), (CANFD_NAVI_POSITION_MSG, math.nan),
               (CANFD_NAVI_PROFILE_MSG, math.nan),
@@ -4739,8 +4741,8 @@ class CarState(CarStateBase):
       pt_overlay = pt_overlay or fork.overlay
       msgs.append((fork.alternate, math.nan))
     pt_parser = register_vehicle_gps(CANParser(DBC[CP.carFingerprint][Bus.pt], msgs, CAN.ECAN, dbc_overlay=pt_overlay,
-                                              dbc_rx_signals=EV4_NAVI_RX_DBC if ev4_navi else None))
-    if ev4_navi:
+                                              dbc_rx_signals=EV4_NAVI_RX_DBC if CP.carFingerprint == CAR.KIA_EV4 else None))
+    if CP.carFingerprint == CAR.KIA_EV4:
       # Display-only: optional receive data, with checksum validation.
       pt_parser._add_message("EV4_DRIVE_MOTOR_ESTIMATE", math.nan, ignore_counter=True)
       pt_parser._add_message("EV4_REAR_DRIVE_MOTOR_ESTIMATE", math.nan, ignore_counter=True)

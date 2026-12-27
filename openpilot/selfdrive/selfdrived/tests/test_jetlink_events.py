@@ -89,3 +89,22 @@ def test_other_cars_retain_existing_swap_event(big):
   swaps = SwapEvents(DT_CTRL)
   swaps.running = not big
   assert jetlink_event(swaps, sm, not big, 1_000_000_000, 'OTHER') == EventName.commIssue
+
+
+@pytest.mark.parametrize("fault", [EventName.driverDistracted3, EventName.driverUnresponsive3])
+def test_profile_handback_preserves_critical_driver_alert(monkeypatch, fault):
+  from opendbc.car import drive_profiles
+  from openpilot.selfdrive.selfdrived.events import AlertStatus
+
+  monkeypatch.setitem(drive_profiles._PROFILES, "TEST_CAR", drive_profiles.DriveProfile(jetlink_handback=True))
+  swaps = SwapEvents(DT_CTRL)
+  swaps.running = True
+  fallback = jetlink_event(swaps, ModelInput(), True, 1_000_000_000, "TEST_CAR")
+  assert fallback == EventName.jetlinkFallback
+  events = Events()
+  events.add(fallback)
+  events.add(fault)
+  alerts = events.create_alerts([ET.WARNING, ET.PERMANENT])
+  assert len(alerts) == 2
+  highest = max(alerts, key=lambda alert: alert.priority)
+  assert highest.event_type == ET.PERMANENT and highest.alert_status == AlertStatus.critical

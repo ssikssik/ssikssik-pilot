@@ -4,6 +4,7 @@ from datetime import datetime
 import math
 import time
 
+from opendbc.car.drive_profiles import drive_profile
 from openpilot.cereal import log
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
@@ -244,8 +245,8 @@ class DesireHelper:
     self.require_live_bsm = require_live_bsm
     self.auto_lane_allowed = has_rear_bsm and not require_live_bsm
     self.params = Params()
-    # carrot-wip's KickOutput path (CANFD_BLINKER_KICK harness only); modeld does not pass it on this branch, so False
-    self.ev4_lane_checks = fingerprint == "KIA_EV4"
+    self.drive_profile = drive_profile(fingerprint)
+    self.ev4_lane_checks = self.drive_profile.lane_clear_s > 0.
     self.ev4_pass_diagnostic = 0
     self.ev4_cancel_reason = 0
     self._diagnostic_clear = 0.
@@ -253,7 +254,7 @@ class DesireHelper:
     self.ev4_lane_watch = False
     self.ev4_receding_at_start = False
     self.kick_supported = kick_supported
-    self.fork_cancel = ForkCancel() if fingerprint == "KIA_EV4" else None
+    self.fork_cancel = ForkCancel() if self.ev4_lane_checks else None
     self.boundary_indicator_supported = boundary_indicator_supported
     self.boundary_indicator_enabled = False
     self.manual_turn_indicator_enabled = False
@@ -489,7 +490,7 @@ class DesireHelper:
     if self.kick_supported or self.boundary_indicator_supported and refresh:
       lamp_mode = (self.boundary_indicator_supported and mode in (1, 2) and
                    not self.params.get_bool("CanfdBlinkerControl") and not kick)
-      self.city_lane_signal_enabled = ((self.kick_supported or (self.ev4_lane_checks and
+      self.city_lane_signal_enabled = ((self.kick_supported or (self.drive_profile.hyundai_city_signal and
                                         self.params.get_int("CanfdBlinkerKickModelMode") != 1)) and kick and mode == 2 and
                                        not self.params.get_bool("CanfdBlinkerControl"))
       self.boundary_indicator_enabled = lamp_mode and self.params.get_bool("ManualLaneChangeIndicator")
@@ -534,7 +535,7 @@ class DesireHelper:
         self.autoOvertakeCooldown = max(5, min(120, int(self.params.get_int("AutoOvertakeCooldown"))))
       except (KeyError, AssertionError, TypeError, ValueError):
         self.autoOvertakeCooldown = 30
-      self.second_lane_enabled = self.ev4_lane_checks and self.params.get_bool("PreferSecondLane")
+      self.second_lane_enabled = self.drive_profile.prefer_second_lane and self.params.get_bool("PreferSecondLane")
       self.centerlineReturnGuard = self.params.get_bool("CenterlineReturnGuard")
       try:
         self.vehicleNaviJunctionAssist = bool(self.params.get_bool("VehicleNaviJunctionAssist"))
@@ -1490,7 +1491,7 @@ class DesireHelper:
     else:
       self.auto_overtake_left_clear_timer = 0.0
 
-    left_clear = self.auto_overtake_left_clear_timer + 1e-6 >= (0.8 if self.ev4_lane_checks else AUTO_OVERTAKE_LEFT_CLEAR_S)
+    left_clear = self.auto_overtake_left_clear_timer + 1e-6 >= (self.drive_profile.lane_clear_s if self.ev4_lane_checks else AUTO_OVERTAKE_LEFT_CLEAR_S)
     fast_ready = left_clear and self.auto_overtake_fast_timer + 1e-6 >= AUTO_OVERTAKE_FAST_CONFIRM_S
     slow_ready = left_clear and self.auto_overtake_slow_timer + 1e-6 >= slow_time_s
     if self.ev4_lane_checks:
@@ -3416,14 +3417,14 @@ class DesireHelper:
                   (not self.next_lane_change or self.atc_repeat_crossed) and
                   front_clear is not None and signal.candidate(
                     carstate, side, blinker_state, now, getattr(carrotMan, 'xDistToTurn', 0.), front_clear, atc_lane_change_only,
-                    native_ev4=self.ev4_lane_checks and not self.kick_supported,
+                    native_ev4=self.drive_profile.hyundai_city_signal and not self.kick_supported,
                     allow_right_dusk=not atc_controlled and ev4_right_interior and not target_left,
                     effective_lane=city_eff_lane, effective_count=city_eff_count))
                 ready = False
                 if city_signal_checked:
                   feedback = read_json(HOLD_PATH, {}) if pending_city_signal and self.kick_supported else None
                   ready = signal.update(now, blinker_state, carstate, self.boundary_indicator.blocked, feedback,
-                                        carrotMan.xDistToTurn, native_ev4=self.ev4_lane_checks and not self.kick_supported)
+                                        carrotMan.xDistToTurn, native_ev4=self.drive_profile.hyundai_city_signal and not self.kick_supported)
                   if signal.request_ns:
                     self.boundary_indicator.own(now, blinker_state)
                 can_start = can_start and ready and front_clear and side.lane_available and not side.side_object_detected

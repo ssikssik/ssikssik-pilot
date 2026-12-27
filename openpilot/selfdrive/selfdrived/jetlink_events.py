@@ -1,5 +1,6 @@
 """Map a confirmed JetLink model handback separately from loss of inference."""
 
+from opendbc.car.drive_profiles import drive_profile
 from openpilot.cereal import log
 
 EventName = log.OnroadEvent.EventName
@@ -13,7 +14,7 @@ def jetlink_event(swaps, sm, enabled: bool, now_ns: int, fingerprint: str) -> in
   flags = swaps.update(valid, valid and model.jetlinkBig, in_control, model.jetlinkState)
   if not (flags.link_lost or flags.no_entry):
     return None
-  if fingerprint != "KIA_EV4":
+  if not drive_profile(fingerprint).jetlink_handback:
     return EventName.commIssue
 
   # A working local model reports its own current frame during handback.

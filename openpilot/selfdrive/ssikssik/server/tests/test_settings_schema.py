@@ -1612,3 +1612,23 @@ def test_auto_overtake_menu_requires_oem_bsm(monkeypatch, settings_feature):
     expected = keys if shown else set()
     assert keys & names == keys & menu_names == keys & snapshot["values"].keys() == set(snapshot["favorites"]) == expected
     assert "LaneChangeNeedTorque" in names
+
+
+def test_shudder_setting_follows_damping_profile_without_mutating_catalog(monkeypatch):
+  from opendbc.car import drive_profiles
+  from openpilot.selfdrive.ssikssik.server.services.settings import read_settings_file
+
+  groups, by_name, group_list = group_index(read_settings_file(str(SETTINGS_PATH)))
+  name = "EV4ShudderDamping"
+
+  def visible(brand, fingerprint):
+    catalog, *_ = filter_settings_catalog_for_brand(groups, group_list, None, brand, fingerprint=fingerprint, angle_control=True)
+    return {item["name"]: item for items in catalog.values() for item in items}.get(name)
+
+  assert visible("hyundai", "KIA_EV4") == by_name[name]
+  monkeypatch.setitem(drive_profiles._PROFILES, "TEST_CAR", drive_profiles.DriveProfile(narrow_curve=True))
+  assert visible("hyundai", "TEST_CAR") is None
+  monkeypatch.setitem(drive_profiles._PROFILES, "TEST_CAR", drive_profiles.DriveProfile(hyundai_angle_damping=True))
+  assert visible("hyundai", "TEST_CAR") == by_name[name]
+  assert visible("toyota", "TEST_CAR") is None
+  assert visible("hyundai", "KIA_EV4") == by_name[name]

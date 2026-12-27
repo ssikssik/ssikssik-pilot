@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Dict, List, Tuple
 
+from opendbc.car.drive_profiles import drive_profile
 from ..config import DEFAULT_SETTINGS_PATH
 
 
@@ -315,7 +316,7 @@ def filter_settings_catalog_for_brand(
   if fingerprint and normalized_brand:
     if normalized_brand != "tesla":
       hidden_names.update(item["name"] for items in groups.values() for item in items if item["name"].startswith("Tesla"))
-    if normalized_brand != "hyundai" or fingerprint != "KIA_EV4":
+    if normalized_brand != "hyundai" or not drive_profile(fingerprint).hyundai_angle_damping:
       hidden_names.add("EV4ShudderDamping")
     if angle_control:
       # The full group includes NNFF and steering limits as well as the torque coefficients.

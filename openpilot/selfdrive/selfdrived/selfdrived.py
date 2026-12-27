@@ -3,6 +3,7 @@ import os
 import time
 import threading
 
+from opendbc.car.drive_profiles import drive_profile
 import openpilot.cereal.messaging as messaging
 
 from openpilot.cereal import car, log
@@ -164,7 +165,7 @@ class SelfdriveD:
     from openpilot import jetlink_adapter
     link = jetlink_adapter.hooks() if self.params.get_bool(jetlink_adapter.USB_KEY) else None
     self.jetlink_swaps = link.swap_events(DT_CTRL) if link is not None else None
-    self.route_notice = EV4RouteNotice() if self.CP.carFingerprint == "KIA_EV4" else None
+    self.route_notice = EV4RouteNotice() if drive_profile(self.CP.carFingerprint).route_notice else None
     self.route_notice_distance = None
     self.model_startup_complete = False
     self.state_machine = StateMachine()

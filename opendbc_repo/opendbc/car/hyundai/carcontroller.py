@@ -2,6 +2,7 @@ from collections import deque
 import math
 
 import numpy as np
+from opendbc.car.drive_profiles import drive_profile
 from opendbc.car.hyundai.stalk_trial import crc as stalk_checksum
 from opendbc.car.hyundai.scalar import clip_float, clip_scalar, interp_float
 from opendbc.can import CANPacker
@@ -1054,12 +1055,12 @@ class CarController(CarControllerBase):
       if self.canfd_stopping is not None:
         self.canfd_stopping.unheld_brake = params.get_int("StopGoLongAssist") >= 1  # stop guard level (stopping.py)
         self.canfd_stopping.final_taper = params.get_bool("SmoothFinalStop")
-        if self.CP.carFingerprint == CAR.KIA_EV4 and self.CP.flags & _HF.CAMERA_SCC:
+        if drive_profile(self.CP.carFingerprint).hyundai_lead_restart and self.CP.flags & _HF.CAMERA_SCC:
           if not self.depart_jerk and params.get_int("LeadAccelResponse") >= 3:
             self.ev4_lead_restart = self.ev4_lead_restart or Ev4LeadRestart()
           else:
             self.ev4_lead_restart = None
-      self.city_enabled = (self.CP.carFingerprint == CAR.KIA_EV4 and params.get_int("AutoBlinkerControl") == 2
+      self.city_enabled = (drive_profile(self.CP.carFingerprint).hyundai_city_signal and params.get_int("AutoBlinkerControl") == 2
                            and not params.get_bool("CanfdBlinkerControl"))
       self.blinker_control = params.get_bool("CanfdBlinkerKick")
       self.blinker_kick_mode = params.get_int("CanfdBlinkerKickMode")
@@ -1110,11 +1111,12 @@ class CarController(CarControllerBase):
     #apply_angle = apply_std_steer_angle_limits(actuators.steeringAngleDeg, self.apply_angle_last, CS.out.vEgoRaw,
     #                                           CS.out.steeringAngleDeg, CC.latActive, self.params.ANGLE_LIMITS)
 
-    shudder_mitigation = bool(angle_control and self.CP.carFingerprint == CAR.KIA_EV4 and self.shudder_damping)
+    profile = drive_profile(self.CP.carFingerprint)
+    shudder_mitigation = bool(angle_control and profile.hyundai_angle_damping and self.shudder_damping)
     desired_angle = self.angle_smoother.update(actuators.steeringAngleDeg, CS.out.vEgoRaw, CC.latActive and shudder_mitigation)
 
     pass_cap = 250.
-    if angle_control and self.CP.carFingerprint == CAR.KIA_EV4:
+    if angle_control and profile.hyundai_pass_recovery:
       desired_angle, pass_cap = self.pass_recovery.update(now_nanos, CC.latActive, getattr(CS.modelV2, "meta", None),
                                                          CS.out, desired_angle)
 
@@ -1275,7 +1277,7 @@ class CarController(CarControllerBase):
     # EV4: keep full torque, but briefly lower the ceiling only while the column rings at 9-10 Hz.
     shudder_cap = self.shudder_damper.update(CS.out.steeringTorque, CS.out.vEgoRaw,
                                              CC.latActive and shudder_mitigation and not CS.out.steeringPressed)
-    if angle_control and self.CP.carFingerprint == CAR.KIA_EV4:
+    if angle_control and profile.hyundai_pass_recovery:
       steering_authority = min(steering_authority, pass_cap)
     if shudder_cap < steering_authority:
       steering_authority = shudder_cap

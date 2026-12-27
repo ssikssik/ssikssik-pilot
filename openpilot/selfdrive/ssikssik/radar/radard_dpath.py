@@ -6,6 +6,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from opendbc.car.drive_profiles import drive_profile
 from openpilot.cereal import car, log, messaging
 from openpilot.common.params import Params
 from openpilot.common.realtime import Priority, config_realtime_process
@@ -112,7 +113,7 @@ class DPathRadarD:
       params.get_int("EnableRadarTracks"),
     )
     prefer_corner = corner_radar_enabled(CP, params.get_int("EnableCornerRadar"))
-    self.return_tracker = ReturnTracker() if CP.carFingerprint == CAR.KIA_EV4 else None
+    self.return_tracker = ReturnTracker() if drive_profile(CP.carFingerprint).lane_clear_s else None
     self.ev4_corner = prefer_corner and CP.carFingerprint == CAR.KIA_EV4 and bool(CP.extFlags & HyundaiExtFlags.CORNER_RADAR_OBJECTS_235)
     self.controller = DPathRadarController(
       prefer_corner_radar=prefer_corner,

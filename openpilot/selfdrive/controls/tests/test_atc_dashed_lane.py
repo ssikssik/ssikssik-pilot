@@ -2,6 +2,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
+from opendbc.car.drive_profiles import drive_profile
 from openpilot.cereal import car, log
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper, ShortExitDashes
 from openpilot.selfdrive.controls.lib.desire_lib.fork_cancel import ForkCancel
@@ -970,6 +971,7 @@ def test_ev4_native_city_requires_sent_request_and_fresh_lamp(city_drive, fault)
   d = city_drive
   d.h.kick_supported = False
   d.h.kick_model = d.h.ev4_lane_checks = True
+  d.h.drive_profile = drive_profile("KIA_EV4")
   d.cs.turnSignalDriverValid = False
   d.cs.citySignalInputsValid = True
   request = city_request(d, 2)

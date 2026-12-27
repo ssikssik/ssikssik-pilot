@@ -1,0 +1,22 @@
+{
+  "KIA_EV4": {
+    "early_route_turn": true,
+    "narrow_curve": true,
+    "lead_margin": true,
+    "propulsion_guard": true,
+    "lane_change_rise_mps3": 0.9,
+    "ignored_lead_cap_mps2": 0.8,
+    "closing_merge_coast": true,
+    "lane_clear_s": 0.8,
+    "prefer_second_lane": true,
+    "route_notice": true,
+    "turn_apex": true,
+    "jetlink_handback": true,
+    "hyundai_city_signal": true,
+    "hyundai_angle_damping": true,
+    "hyundai_pass_recovery": true,
+    "hyundai_stop_motion": true,
+    "hyundai_lead_restart": true,
+    "hyundai_wrapped_nav": true
+  }
+}

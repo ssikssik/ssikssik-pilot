@@ -1,5 +1,6 @@
 import math
 import numpy as np
+from opendbc.car.drive_profiles import drive_profile
 from openpilot.cereal import car
 from openpilot.common.realtime import DT_CTRL
 from openpilot.common.constants import CV
@@ -204,7 +205,7 @@ class LongControl:
     self.recent_gas_time = 0.0
     self.coasting = CruiseCoastingControl()
     self.gas_release_lead_guard = (
-      GasReleaseLeadGuard() if getattr(CP, "carFingerprint", "") == "KIA_EV4" and CP.openpilotLongitudinalControl else None
+      GasReleaseLeadGuard() if drive_profile(getattr(CP, "carFingerprint", "")).propulsion_guard and CP.openpilotLongitudinalControl else None
     )
     self.queue_approach = QueueApproachGuard() if self.gas_release_lead_guard is not None else None
     self.parallax_trim = 0.

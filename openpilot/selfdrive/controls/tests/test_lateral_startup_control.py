@@ -8,6 +8,7 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
+from opendbc.car.drive_profiles import drive_profile
 from openpilot.cereal import car, log
 from openpilot.common.realtime import DT_CTRL
 from openpilot.common.constants import CV
@@ -45,7 +46,7 @@ def control_fixture(*, clock=None):
         'LaneChangeDirection': log.LaneChangeDirection, 'ACTUATOR_FIELDS': tuple(car.CarControl.Actuators.schema.fields),
         'carrot_cruise_candidate': carrot_cruise_candidate,
         'guide_target': guide_target,
-        'ev4_transition_inputs_fresh': ev4_transition_inputs_fresh,
+        'ev4_transition_inputs_fresh': ev4_transition_inputs_fresh, 'drive_profile': drive_profile,
         'clip_curvature': clip_curvature, 'read_lat_accel_limits': read_lat_accel_limits,
         'decel_only': decel_only,
         'laneless_curvature_smooth_tau': laneless_curvature_smooth_tau,

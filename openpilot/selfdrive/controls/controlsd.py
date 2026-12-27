@@ -3,6 +3,7 @@ import math
 import time
 from numbers import Number
 
+from opendbc.car.drive_profiles import drive_profile
 from openpilot.cereal import car, log
 import openpilot.cereal.messaging as messaging
 from openpilot.common.constants import CV
@@ -91,8 +92,9 @@ class Controls:
 
     self.CI = interfaces[self.CP.carFingerprint](self.CP)
     self.ev4_always_lateral = ev4_always_lateral_config(self.CP)
-    self.early_route_turn = EarlyRouteTurn() if self.CP.carFingerprint == "KIA_EV4" else None
-    self.narrow_curve = NarrowCurveEntry() if self.CP.carFingerprint == "KIA_EV4" else None
+    profile = drive_profile(self.CP.carFingerprint)
+    self.early_route_turn = EarlyRouteTurn() if profile.early_route_turn else None
+    self.narrow_curve = NarrowCurveEntry() if profile.narrow_curve else None
     self.physical_blinker_hold = HoldReader(self.CP, self.params)
 
     self.sm = messaging.SubMaster(['liveDelay', 'liveParameters', 'liveTorqueParameters', 'modelV2', 'selfdriveState',
@@ -262,7 +264,7 @@ class Controls:
     # accel PID loop
     pid_accel_limits = self.CI.get_pid_accel_limits(self.CP, CS.vEgo, CS.vCruise * CV.KPH_TO_MS)
     t_since_plan = (self.sm.frame - self.sm.recv_frame['longitudinalPlan']) * DT_CTRL
-    response_valid = (long_active and self.CP.carFingerprint == "KIA_EV4" and not self.force_decel() and
+    response_valid = (long_active and drive_profile(self.CP.carFingerprint).propulsion_guard and not self.force_decel() and
                       self.sm.all_checks(['longitudinalPlan', 'modelV2', 'carState', 'selfdriveState']) and
                       ev4_transition_inputs_fresh(long_plan, self.sm.logMonoTime['longitudinalPlan'],
                                                   self.sm.logMonoTime['radarState'], boottime_ns()))
