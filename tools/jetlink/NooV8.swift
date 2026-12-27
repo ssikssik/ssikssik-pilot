@@ -8,7 +8,9 @@ final class NooV8 {
   static let integrated = "0e42a00ec008efcce119cbafecf3f4924102316671b2625ca919a4bf8f5ba030"
   // Keep cached r1 models out of ordinary camera sessions after upgrading.
   static let previous = "8481d32731445ff8e06e2190c3ceab00dae52e4d57557ca78e0c3c950a768e97"
-  static func isIntegrated(_ sha: String) -> Bool { sha == integrated || sha == previous }
+  static let s2b = "7bd6da6408e755266b1d326aebbdefec6e7415dd5ca923777cda03cb3c9b16e5"
+  static let s2bBytes: Int64 = 841148567
+  static func isIntegrated(_ sha: String) -> Bool { sha == integrated || sha == previous || sha == s2b }
   static let bytes: Int64 = 840876760
   static let stockBytes: Int64 = 766236295
   static func marker(for runtime: String?) -> String? {
@@ -24,9 +26,19 @@ final class NooV8 {
   static let packed = 64 * 4 + 65536
 
   static func accepts(_ flags: Wire.Flag, spec: ModelSpec) -> Bool {
+    spec.sha256 == integrated && spec.nbytes == bytes && acceptsLayout(flags, spec: spec)
+  }
+
+  static func acceptsProbe(spec: ModelSpec) -> Bool {
+    let flags: Wire.Flag = [.nooV8, .wantHidden]
+    return accepts(flags, spec: spec)
+      || (spec.sha256 == s2b && spec.nbytes == s2bBytes && acceptsLayout(flags, spec: spec))
+  }
+
+  private static func acceptsLayout(_ flags: Wire.Flag, spec: ModelSpec) -> Bool {
     flags.contains([.nooV8, .wantHidden])
       && flags.subtracting([.resetQueues, .wantState, .wantHidden, .framePreloaded, .nooV8]).isEmpty
-      && spec.sha256 == integrated && spec.nbytes == bytes && spec.frameSkip == 4
+      && spec.frameSkip == 4
       && spec.input("new_img") == [2, 6, 128, 256] && spec.input("desire") == [8]
       && spec.input("traffic_convention") == [1, 2] && spec.input("action_t") == [1, 2]
       && spec.input("nav_map") == [1, 1, 256, 256] && spec.input("navigation") == [1, 47]

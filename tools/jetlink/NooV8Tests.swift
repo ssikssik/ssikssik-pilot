@@ -5,7 +5,7 @@ import Testing
 extension N16Tests {
   @Test("Only integrated Springbok can return the legacy V3 camera contract")
   func nooV8Contract() throws {
-    func graph(_ sha: String = NooV8.integrated, _ outputs: Int = 22_240) -> ModelSpec {
+    func graph(_ sha: String = NooV8.integrated, _ outputs: Int = 22_240, bytes: Int64 = NooV8.bytes) -> ModelSpec {
       var inputs = [NamedShape("new_img", [2, 6, 128, 256]), NamedShape("desire", [8]),
                     NamedShape("traffic_convention", [1, 2]), NamedShape("action_t", [1, 2]),
                     NamedShape("nav_map", [1, 1, 256, 256]), NamedShape("navigation", [1, 47])]
@@ -14,7 +14,7 @@ extension N16Tests {
         inputs.append(NamedShape("state_\(name)_features_q", [128, 1, 64]))
         results.append(NamedShape("next_state_\(name)_features_q", [128, 1, 64]))
       }
-      return ModelSpec(sha256: sha, nbytes: 840876760, frameSkip: 4,
+      return ModelSpec(sha256: sha, nbytes: bytes, frameSkip: 4,
                        inputShapes: inputs, outputShapes: results,
                        outputSlices: [NamedSlice("hidden_state", 2066..<18450), NamedSlice("parallax_vision", 18452..<22040),
                                       NamedSlice("noo_lateral", 22040..<22206),
@@ -27,6 +27,12 @@ extension N16Tests {
     #expect(NooV8.isIntegrated(NooV8.previous))
     #expect(NooV8.isIntegrated(NooV8.integrated))
     #expect(!NooV8.isIntegrated(NooV8.graph))
+    let s2b = graph(NooV8.s2b, bytes: NooV8.s2bBytes)
+    #expect(NooV8.isIntegrated(NooV8.s2b))
+    #expect(NooV8.acceptsProbe(spec: s2b))
+    #expect(!NooV8.accepts(request, spec: s2b))
+    #expect(!NooV8.acceptsProbe(spec: graph(NooV8.s2b)))
+    #expect(!NooV8.acceptsProbe(spec: graph(NooV8.s2b, 22_040, bytes: NooV8.s2bBytes)))
     #expect(NooV8.accepts(request, spec: graph()))
     #expect(NooV8.accepts([request, .framePreloaded, .wantState, .resetQueues], spec: graph()))
     #expect(!NooV8.accepts(.wantHidden, spec: graph()))
