@@ -39,6 +39,7 @@ from openpilot.common.file_chunker import open_file_chunked
 from openpilot.selfdrive.modeld.camera_sync import FrameMeta
 from openpilot.selfdrive.modeld.camera_gap import CameraGapTrace
 from openpilot.selfdrive.modeld.parallax import policy as parallax
+from openpilot.selfdrive.modeld.parallax.reality.memory import ModelFeatures
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.navigation.map_client import MapInput
 from openpilot.selfdrive.modeld.signal_shadow import ShadowClient
@@ -456,6 +457,7 @@ def main(demo=False):
   from openpilot.selfdrive.modeld.lane_assist import LaneAssist, Switch as LaneAssistSwitch
   from openpilot.selfdrive.modeld.turn_guide import TurnGuide
   lane_assist = LaneAssist()
+  reality_features = None
   from openpilot.selfdrive.modeld.jetlink.noo_readout import apply_readout
   sm = SubMaster(["deviceState", "carState", "roadCameraState", "liveCalibration", "driverMonitoringState", "carControl",
                   "selfdriveState", "livePose", "liveDelay", "carrotMan", "radarState", "navInstructionCarrot", "navRoute", "navMissingBranch",
@@ -887,6 +889,11 @@ def main(demo=False):
       pm.send('modelV2', modelv2_send)
       pm.send('drivingModelData', drivingdata_send)
       pm.send('cameraOdometry', posenet_send)
+      vision_row = model_output.pop('_parallax_row', None)
+      if vision_row is not None:   # Parallax on JetLink V3 only
+        if reality_features is None:
+          reality_features = ModelFeatures()
+        reality_features.write(vision_row, meta_main.frame_id)
       if usbgpu_startup_pending:
         # Clear only after all first-frame outputs are on the bus so selfdrived
         # cannot observe "ready" before modelV2 and its dependants can run.

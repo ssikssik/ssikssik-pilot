@@ -13,6 +13,7 @@ from openpilot.selfdrive.ui.mici.onroad.mochi_screensaver import MochiScreensave
 from openpilot.selfdrive.ui.mici.onroad.wayon_driver_preview import WayonDriverPreview
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.mici.onroad.navigation import draw_navigation
+from openpilot.selfdrive.ui.mici.onroad.reality_view import RealityView
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer
 from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
 from openpilot.system.ui.lib.application import FontWeight, gui_app, MousePos, MouseEvent, TextAlignment, TextAlignmentVertical
@@ -172,6 +173,9 @@ class AugmentedRoadView(CameraView):
     self._robot_face = None  # NewUi 3, created on first use
     self._wayon_driver_renderer = WayonDriverPreview()
     self._mochi_screensaver = MochiScreensaver()
+    self._reality_view = RealityView()
+    self._reality_view.set_enabled(lambda: not self._mochi_screensaver.gestures_enabled)
+    self._reality_view_shown = False
     self._side_shown = False  # last frame was settled on this screen while onroad (side column label trigger)
     self._offroad_label = UnifiedLabel("start the car to\nuse openpilot", 54, FontWeight.DISPLAY,
                                        text_color=rl.Color(255, 255, 255, int(255 * 0.9)),
@@ -200,6 +204,10 @@ class AugmentedRoadView(CameraView):
     """Check if currently swiping left (for scroller to disable)."""
     return self._bookmark_icon.is_swiping_left()
 
+  def is_swiping_view(self) -> bool:
+    """a finger turns the Reality View: the pages must hold still"""
+    return self._reality_view.swiping
+
   def set_cluster_hud_connected(self, connected: bool, show_camera: bool = False) -> None:
     self._suppress_camera_for_cluster = connected and not show_camera
 
@@ -217,13 +225,15 @@ class AugmentedRoadView(CameraView):
   def _handle_mouse_event(self, mouse_event: MouseEvent) -> None:
     super()._handle_mouse_event(mouse_event)
     self._mochi_screensaver.handle_mouse_event(mouse_event)
+    if not self._reality_view_shown or self._mochi_screensaver.gestures_enabled:
+      self._reality_view.touched_without_view(mouse_event)
 
   def _handle_mouse_release(self, mouse_pos: MousePos):
     # Do not let a Mochi gesture fall through to the home-screen callback.
     if self._mochi_screensaver.gestures_enabled:
       return
     # Don't trigger click callback if bookmark was triggered
-    if self._bookmark_icon.interacting():
+    if self._bookmark_icon.interacting() or self._reality_view.swiped:
       return
     # owner 12-12: with the OBD dongle connected the first tap names the side numbers for 5 s and stays here; a tap while
     # they show (or without the dongle) goes home as before
@@ -268,6 +278,8 @@ class AugmentedRoadView(CameraView):
       rl.begin_scissor_mode(sx, sy, sw, sh)
 
     road_view_mode = self._road_view_mode()
+    # Without a recent picture the chosen layout is drawn as always.
+    self._reality_view_shown = not clock_ui and not self._suppress_camera_for_cluster and self._reality_view.ready
     if (not clock_ui and not self._suppress_camera_for_cluster and road_view_mode in (0, 2) and
         self._last_rect_dims != (self._content_rect.x, self._content_rect.y,
                                  self._content_rect.width, self._content_rect.height)):
@@ -279,6 +291,8 @@ class AugmentedRoadView(CameraView):
       self._robot().render(self._content_rect)
     elif clock_ui:
       self._clock().render(self._content_rect)
+    elif self._reality_view_shown:
+      self._reality_view.render(self._content_rect)
     elif self._suppress_camera_for_cluster or road_view_mode in (2, 3):
       rl.draw_rectangle_rec(self._content_rect, rl.BLACK)
     else:
@@ -286,9 +300,9 @@ class AugmentedRoadView(CameraView):
       super()._render(self._content_rect)
     cam_ms = (time.monotonic() - _t) * 1000.0
 
-    self._overlay_state.update(ui_state, self.client, self.stream_type, (self._suppress_camera_for_cluster, road_view_mode, clock_ui))
+    self._overlay_state.update(ui_state, self.client, self.stream_type, (self._suppress_camera_for_cluster, road_view_mode, clock_ui, self._reality_view_shown))
 
-    if not clock_ui and not self._suppress_camera_for_cluster and road_view_mode in (0, 2):
+    if not clock_ui and not self._suppress_camera_for_cluster and not self._reality_view_shown and road_view_mode in (0, 2):
       # Draw all UI overlays
       _t = time.monotonic()
       timing.call('model', self._model_renderer.render, self._content_rect)
@@ -311,7 +325,7 @@ class AugmentedRoadView(CameraView):
                                                alert_to_render.visual_alert == car.CarControl.HUDControl.VisualAlert.steerRequired)
     # TODO: have alert renderer draw offroad mici label below
     _t = time.monotonic()
-    show_navigation = (not clock_ui and ui_state.started and not self._suppress_camera_for_cluster and road_view_mode in (0, 1)
+    show_navigation = (not clock_ui and ui_state.started and not self._suppress_camera_for_cluster and (self._reality_view_shown or road_view_mode in (0, 1))
                        and alert_to_render is None and not self._alert_renderer.timer_visible)
     self._hud_renderer.lane_position_visible = show_navigation and ui_state.show_lane_position
     if not clock_ui:
@@ -396,6 +410,7 @@ class AugmentedRoadView(CameraView):
 
   def close(self):
     self._model_renderer._overlay.close()
+    self._reality_view.close()
     if preview := getattr(self, '_wayon_driver_renderer', None):
       preview.close()
     super().close()

@@ -1,4 +1,4 @@
-"""Tests for Jetson Parallax V4.2.25 on ssikssik JetLink V3."""
+"""Tests for Jetson Parallax V4.3.1 on ssikssik JetLink V3."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -187,12 +187,12 @@ def test_driving_models_fetches_parallax_by_usb():
   selected = dm.selected_model()
   assert selected == {
     "oid": PARALLAX_SHA,
-    "name": "Springbok + Parallax V4.2.25",
+    "name": "Springbok + Parallax V4.3.1",
     "size": PARALLAX_BYTES,
     "ref": None,
     "server_fetch": False,
   }
-  assert dm.name_for(PARALLAX_SHA) == "Springbok + Parallax V4.2.25"
+  assert dm.name_for(PARALLAX_SHA) == "Springbok + Parallax V4.3.1"
   release = json.loads((REPO / "openpilot/selfdrive/modeld/model_catalog/parallax-release.json").read_text())
   assert release["model"] == {"sha256": PARALLAX_SHA, "size": PARALLAX_BYTES, "url": models.PARALLAX_URL}
   assert models.PARALLAX_URL.endswith("/carrot-parallax-v35-74830595ed4276e9/big_driving_supercombo.onnx")
@@ -512,11 +512,13 @@ def test_model_state_parallax_reset_held_and_fault_isolation(monkeypatch):
 
   assert out["_parallax_scene"].shape == (144,)
   assert np.isfinite(out["_parallax_scene"]).all()
+  assert out["_parallax_row"].shape == (22040,)   # the Reality View's features are in it
 
   # Held frame MUST NOT reuse stale '_parallax' (even without caller popping previous frame's key).
   held_out = run_frame(31, mk_req(31), hold=True)
   assert state.held
   assert "_parallax" not in held_out and "_parallax_scene" not in held_out and "_parallax_horn" not in held_out
+  assert "_parallax_row" not in held_out
   assert state._parallax_req is None
 
   # Single held frame bridges smoothly via max_bridge=1 on frame 32.
@@ -603,7 +605,7 @@ def test_egpu_model_jetson_library_and_catalog_parallax_compat(monkeypatch, tmp_
   lib = feature.jetson_library()
   shas = [row[0] for row in lib["orin_models"]]
   assert shas[shas.index(models.SPRINGBOCK) + 1] == PARALLAX_SHA
-  assert [PARALLAX_SHA, "Springbok + Parallax V4.2.25", PARALLAX_SHA] in lib["orin_models"]
+  assert [PARALLAX_SHA, "Springbok + Parallax V4.3.1", PARALLAX_SHA] in lib["orin_models"]
   assert lib["orin_model"] == PARALLAX_SHA and lib["orin_next_model"] is None
 
   # 3. Active == SPRINGBOCK, requested is None, Mode 1 (toggled mid-drive) -> next_model is PARALLAX_SHA.
@@ -624,12 +626,12 @@ def test_egpu_model_jetson_library_and_catalog_parallax_compat(monkeypatch, tmp_
   # 5. Remote catalog compatibility: baseline without Parallax passes; matching Parallax row is ignored without duplication.
   base = [{"sha": sha, "size": row[1]} for sha, row in models.MODELS.items()]
   assert catalog.parse(json.dumps(base).encode()) == {}
-  with_px = base + [{"sha": PARALLAX_SHA, "size": PARALLAX_BYTES, "name": "Springbok + Parallax V4.2.25", "jetlink": "standard-v1"}]
+  with_px = base + [{"sha": PARALLAX_SHA, "size": PARALLAX_BYTES, "name": "Springbok + Parallax V4.3.1", "jetlink": "standard-v1"}]
   assert catalog.parse(json.dumps(with_px).encode()) == {}
   for bad_row in (
     {"sha": PARALLAX_SHA, "size": PARALLAX_BYTES - 1},
     {"sha": PARALLAX_SHA[:16] + "0" * 48, "size": 123, "name": "Collide", "jetlink": "standard-v1"},
-    {"sha": "f" * 64, "size": 123, "name": "Springbok + Parallax V4.2.25", "jetlink": "standard-v1"},
+    {"sha": "f" * 64, "size": 123, "name": "Springbok + Parallax V4.3.1", "jetlink": "standard-v1"},
   ):
     with pytest.raises(ValueError):
       catalog.parse(json.dumps(base + [bad_row]).encode())

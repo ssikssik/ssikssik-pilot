@@ -229,7 +229,7 @@ def test_study_isolated_from_live_v4220():
   from openpilot.selfdrive.modeld.parallax.heads import v4
   from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
   baseline = v4.weights()
-  assert hashlib.sha256(v4.WEIGHTS.read_bytes()).hexdigest() == '4e49f4939dae55b89e26fe1405ece6fd6cab50d66d7602eb0c2592d4e1f7a5ce'
+  assert hashlib.sha256(v4.WEIGHTS.read_bytes()).hexdigest() == '035b9d70eaba730d8541334b36663654fd801a3fea78da8be9b067ed3c4d436f'
   raw = (model.ROOT / 'parallax427.npz').read_bytes()
   with pytest.raises(ValueError):
     v4.checked_weights(raw[:-1], model.SHA)

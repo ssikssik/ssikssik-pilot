@@ -74,6 +74,10 @@ def signal_color_observer(started: bool, params: Params, CP: car.CarParams) -> b
   return started and requested()
 
 
+def reality_view(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return started and params.get_bool("RealityView")
+
+
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
 
@@ -186,6 +190,9 @@ procs = [
 
   PythonProcess("modeld", "openpilot.selfdrive.modeld.modeld", only_onroad),
   PythonProcess("signalcolord", "openpilot.selfdrive.modeld.signal_color_shadow", signal_color_observer, spawn=True),
+  # Can start mid-drive, and has its own tinygrad: a fresh interpreter.
+  PythonProcess("realityviewd", "openpilot.selfdrive.modeld.parallax.reality.realityviewd", reality_view,
+                enabled=TICI and HARDWARE.get_device_type() == "mici", spawn=True),
   NativeProcess(jetlink_adapter.OWNER, ".", [sys.executable, "-m", "openpilot.jetlink_adapter"],
                 jetlink_adapter.should_run, enabled=TICI and HARDWARE.get_device_type() == "mici"),
   PythonProcess("dmonitoringmodeld", "openpilot.selfdrive.modeld.dmonitoringmodeld", enable_dm_model, enabled=(WEBCAM or not PC)),
