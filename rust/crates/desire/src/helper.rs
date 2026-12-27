@@ -2876,11 +2876,26 @@ impl DesireHelper {
                     && (atc_only
                         || city_side != 0
                         || city_direction != 0
-                        || non_ev4_freeway_pre_move))
+                        || atc_pre_lane_move))
             {
                 self.auto_turn_signal = self.lane_change_direction;
                 self.auto_turn_signal_lane_change = true;
             }
+        }
+        let auto_lc_signal = self.auto_turn_signal == 0
+            && self.lane_change_state == State::Starting
+            && matches!(self.lane_change_direction, 1 | 2)
+            && !driver_enabled
+            && physical_stalk_press == 0
+            && remote.is_none()
+            && assistant_direction.is_none()
+            && self.tesla.app_direction == 0
+            && (self.auto_overtake_direction != 0
+                || self.keep_right_lane_change
+                || self.ev4.merge_active());
+        if auto_lc_signal {
+            self.auto_turn_signal = self.lane_change_direction;
+            self.auto_turn_signal_lane_change = true;
         }
         {
             let allowed = self.config.ev4.kick_model
