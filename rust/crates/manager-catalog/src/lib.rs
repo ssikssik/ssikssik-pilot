@@ -142,6 +142,7 @@ pub enum Predicate {
     DriverMonitoring,
     DriverMonitoringModel,
     SignalObserver,
+    RealityView,
     ShareData,
     WebRtc,
     C3xLite,
@@ -220,6 +221,7 @@ impl Predicate {
                         .get_int("SignalAssistMode")
                         .is_ok_and(|mode| mode == 1 || mode == 2)
             }
+            RealityView => started && params.get_bool("RealityView")?,
             ShareData => started && params.get_bool("ShareData")?,
             WebRtc => params.get_bool("SsikssikVisionEnabled")?,
             C3xLite => started && params.get_bool("HardwareC3xLite")?,

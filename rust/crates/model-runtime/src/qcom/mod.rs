@@ -14,6 +14,8 @@ pub use bundle::QcomBundle;
     target_pointer_width = "64"
 ))]
 mod model;
+#[cfg(feature = "native-skip-miri")]
+pub mod recorded;
 #[cfg(all(
     feature = "native-skip-miri",
     target_os = "linux",

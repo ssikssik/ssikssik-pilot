@@ -112,6 +112,10 @@ pub struct Client<T: Transport> {
     parallax_v2: bool,
     /// V3 Swift peer returns raw 22,040 floats and this client runs Parallax host-side (12->22040->2214).
     parallax_host: Option<crate::parallax::HostPolicy>,
+    /// The Reality View (`RealityView`) draws from the vision features of
+    /// Parallax on V3: where they go, and those of the frame just answered.
+    reality: Option<openpilot_reality_view::memory::Features>,
+    reality_row: Option<(u32, Vec<f32>)>,
     pub status: std::sync::Arc<std::sync::Mutex<Value>>,
     pub hello_complete: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub hello_attempted: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -255,6 +259,8 @@ impl<T: Transport> Client<T> {
             server_version_dir: None,
             parallax_v2: false,
             parallax_host: None,
+            reality: None,
+            reality_row: None,
             status: std::sync::Arc::new(std::sync::Mutex::new(json!({}))),
             hello_complete: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             hello_attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1768,6 +1774,8 @@ impl<T: Transport> Client<T> {
                     return Err(err);
                 }
             }
+            // Written after the reply: modeld does not wait for a picture.
+            self.reality_row = self.reality.is_some().then_some((frame, row));
             let output = reply.to_vec();
             self.session_contract().check_output(&output)?;
             output
@@ -1822,8 +1830,38 @@ pub fn shutdown_over_transport<T: Transport>(
     client.close();
     result
 }
+/// Where the vision features go when the Reality View is on.
+fn reality_features() -> Option<openpilot_reality_view::memory::Features> {
+    use openpilot_reality_view::memory::{folder, Features};
+    if !openpilot_params::Params::for_runtime()
+        .is_ok_and(|params| params.get_bool("RealityView").unwrap_or(false))
+    {
+        return None;
+    }
+    Features::open(&folder())
+        .inspect_err(|error| eprintln!("jetlink: no Reality View: {error}"))
+        .ok()
+}
+
+impl<T: Transport> Client<T> {
+    /// The Reality View never stops the link: at an error it ends, not we.
+    fn share_vision(&mut self) {
+        let Some((frame, row)) = self.reality_row.take() else {
+            return;
+        };
+        let Some(features) = &mut self.reality else {
+            return;
+        };
+        if let Err(error) = features.write(&row, frame.into()) {
+            eprintln!("jetlink: Reality View ends: {error}");
+            self.reality = None;
+        }
+    }
+}
+
 impl<T: Transport> Backend for Client<T> {
     fn after_reply(&mut self) -> Result<(), Error> {
+        self.share_vision();
         self.hud_after_reply()?;
         // modeld keeps the link busy onroad, so idle() rarely runs there: a
         // pick made in P is looked for here too, once a second.
@@ -1853,6 +1891,7 @@ impl<T: Transport> Backend for Client<T> {
         Client::idle(self)
     }
     fn session_start(&mut self) -> Result<(), Error> {
+        self.reality = reality_features();
         Client::session_start(self)
     }
     fn source_sof(&mut self, source_sof: u64) {
@@ -4137,6 +4176,14 @@ mod tests {
         let flags = wire::word(&client.transport.sent[2], 32 + 4);
         assert_ne!(flags & 4, 0, "V3 Parallax must request WANT_HIDDEN");
 
+        // The Reality View's features leave after the reply, each frame's own.
+        let shared = tempfile::tempdir().unwrap();
+        let reality = |folder: &std::path::Path| {
+            openpilot_reality_view::memory::Features::open(folder).unwrap()
+        };
+        client.reality = Some(reality(shared.path()));
+        let mut seen = reality(shared.path());
+
         // Feed 31 consecutive frames (0..31) through V3 Swift wire -> local HostPolicy produces forecast at frame 30.
         let warped = vec![0_u8; contract::WARPED_BYTES];
         let mut raw_row = vec![0.02_f32; crate::parallax::FULL_OUTPUTS];
@@ -4176,6 +4223,18 @@ mod tests {
             );
             assert_eq!(&out[..], &expected[..]);
             assert_eq!(out.len(), crate::parallax::REPLY_FLOATS);
+            assert_eq!(seen.frame().unwrap(), i64::from(i.saturating_sub(1)));
+            client.share_vision();
+            let (at, features) = seen.newest().unwrap();
+            assert_eq!(at, i64::from(i));
+            let features = features.unwrap();
+            assert_eq!(
+                features.len(),
+                openpilot_reality_view::memory::FEATURE_BYTES
+            );
+            assert!(features
+                .chunks_exact(4)
+                .all(|x| x == 0.02_f32.to_le_bytes()));
             assert_eq!(
                 &out[..crate::parallax::PREFIX_FLOATS],
                 &raw_row[..crate::parallax::PREFIX_FLOATS]

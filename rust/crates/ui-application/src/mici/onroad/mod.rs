@@ -7,6 +7,7 @@ pub mod hud;
 pub mod mochi;
 pub mod model_renderer;
 pub mod navigation;
+pub mod reality_view;
 pub mod robot_face;
 pub mod torque_bar;
 pub mod wayon_driver_preview;

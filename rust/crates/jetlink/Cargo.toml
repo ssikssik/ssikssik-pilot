@@ -17,6 +17,7 @@ openpilot-modeld = { path = "../modeld" }
 openpilot-mapsd = { path = "../mapsd" }
 openpilot-cereal = { path = "../cereal" }
 openpilot-messaging = { path = "../messaging" }
+openpilot-reality-view = { path = "../reality-view" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"

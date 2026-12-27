@@ -248,7 +248,7 @@ def test_standalone_contract_rejects_wrong_process_modes(tmp_path):
   manager = runtime.manager
   binaries = tmp_path / "rust/bin"
   commands = manager.full_commands(tmp_path, binaries)
-  assert len(commands) == 35
+  assert len(commands) == 36
   for name, argv in commands.items():
     with pytest.raises(ValueError, match="expected"):
       manager.check_full_entry({"name": name}, argv + ["--unexpected"], argv, tmp_path)

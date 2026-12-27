@@ -1,0 +1,37 @@
+[package]
+name = "openpilot-reality-view"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints.rust]
+unsafe_code = "deny"
+
+[features]
+default = []
+# The drawing process. Without it only what modeld and the screen need.
+daemon = ["dep:openpilot-managed-entry", "dep:openpilot-cereal", "dep:openpilot-messaging", "dep:openpilot-msgq", "dep:openpilot-model-runtime", "dep:openpilot-logging", "dep:openpilot-platform", "dep:signal-hook", "dep:capnp"]
+
+[[bin]]
+name = "openpilot-realityviewd"
+path = "src/main.rs"
+required-features = ["daemon"]
+
+[dependencies]
+openpilot-managed-entry = { path = "../managed-entry", optional = true }
+openpilot-cereal = { path = "../cereal", optional = true }
+openpilot-messaging = { path = "../messaging", optional = true }
+openpilot-msgq = { path = "../msgq", optional = true }
+openpilot-model-runtime = { path = "../model-runtime", optional = true }
+openpilot-logging = { path = "../logging", optional = true }
+openpilot-platform = { path = "../platform", optional = true }
+capnp = { version = "=0.27.2", optional = true }
+rustix = { version = "1", features = ["time", "process", "thread"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+signal-hook = { version = "0.3", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
