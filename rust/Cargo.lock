@@ -2584,6 +2584,7 @@ name = "openpilot-desire"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "openpilot-can",
  "openpilot-logmessaged",
  "serde",
  "serde_json",

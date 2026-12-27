@@ -177,6 +177,8 @@ pub struct Road {
     #[serde(default)]
     pub rear_gap_check_required: bool,
     #[serde(default)]
+    pub rear_gap_blocked: u8,
+    #[serde(default)]
     pub rear_diagnostic: u8,
     #[serde(skip)]
     pub rear_observation_ns: u64,
@@ -356,6 +358,8 @@ fn rear_gap_clear(distance: f64, display_active: bool, receded_out: bool) -> boo
 
 #[derive(Default)]
 pub struct Policy {
+    pub(crate) rear_gap_blocked: u8,
+    rear_gaps: [openpilot_can::rear_opening::SignedRearGap; 2],
     pub(crate) pass_diagnostic: u8,
     diagnostic_clear: f64,
     traffic: traffic::Traffic,
@@ -475,6 +479,27 @@ impl Road {
     }
 }
 impl Policy {
+    pub(crate) fn update_rear_gaps(&mut self, i: &Input) {
+        let road = i.ev4.as_ref();
+        self.rear_gap_blocked = road.map_or(0, |r| r.rear_gap_blocked.min(3));
+        for (s, gap) in self.rear_gaps.iter_mut().enumerate() {
+            let blocked = if let Some(r) = road.filter(|r| {
+                r.radar_valid && r.md_mono_time != 0
+                    && (0.0..=0.2).contains(&(i.indicator.now - r.md_mono_time as f64 * 1e-9))
+            }) {
+                let objects = r.tracks[s].iter()
+                    .filter(|t| t.radar && !t.cut_in && t.path.abs() <= 5.2)
+                    .map(|t| (i64::from(t.radar_track_id), t.distance, t.path.abs(), t.relative));
+                gap.update(r.md_mono_time, objects)
+            } else {
+                gap.invalidate()
+            };
+            if blocked {
+                self.rear_gap_blocked |= 1 << s;
+            }
+        }
+    }
+
     // Only an actual lane request can start the OEM hold. A distant
     // "prepare" cue by itself must not mask an ordinary driver blinker.
     pub(crate) fn update_oem_hold(&mut self, i: &Input, requested: u8) {
@@ -1782,7 +1807,7 @@ impl Policy {
         purpose: Move,
         ev4_strict: bool,
     ) -> bool {
-        if ev4_strict && !r.object_gap_ready(1 << s) {
+        if self.rear_gap_blocked & (1 << s) != 0 || ev4_strict && !r.object_gap_ready(1 << s) {
             return false;
         }
         // The HDA-off fallback applies only to zero slots and the observed side.
@@ -2428,6 +2453,31 @@ mod tests {
             assert!(p.clear_side(&i, r, &sides[0], 0, Move::Overtake, true));
             assert!(p.clear_side(&i, r, &sides[1], 1, Move::Dashed, true));
         }
+    }
+
+    #[test]
+    fn generic_signed_rear_inputs_preserve_other_side_and_block_on_stale() {
+        let (mut i, _, _) = scene();
+        let mut policy = Policy::default();
+        for n in 0..=40 {
+            let road = i.ev4.as_mut().unwrap();
+            road.rear_gap_blocked = 1;
+            road.md_mono_time = (100 + n) * 50_000_000;
+            i.indicator.now = road.md_mono_time as f64 * 1e-9 + 0.01;
+            road.tracks[1] = vec![Track {
+                distance: -28. - n as f64 * 0.1,
+                relative: -2.,
+                path: -3.5,
+                radar: true,
+                radar_track_id: 3,
+                ..Default::default()
+            }];
+            policy.update_rear_gaps(&i);
+            assert_eq!(policy.rear_gap_blocked, if n == 40 { 1 } else { 3 });
+        }
+        i.indicator.now += 0.25;
+        policy.update_rear_gaps(&i);
+        assert_eq!(policy.rear_gap_blocked, 3);
     }
 
     #[test]

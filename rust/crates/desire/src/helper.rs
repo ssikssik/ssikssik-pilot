@@ -1303,6 +1303,7 @@ impl DesireHelper {
             self.config.ev4.kick_model = false;
         }
         self.update_indicators(input);
+        self.ev4.update_rear_gaps(input);
         self.carrot_lane_change_count = self.carrot_lane_change_count.saturating_sub(1);
         self.vetoed_pulse_frames = self.vetoed_pulse_frames.saturating_sub(1);
         self.lane_change_delay = maximum(0.0, self.lane_change_delay - DT);
@@ -2520,11 +2521,14 @@ impl DesireHelper {
                                             ramp,
                                         );
                                 }
+                                if can_start && !torque {
+                                    can_start = self.ev4.rear_gap_blocked & blinker == 0
+                                        && input.ev4.as_ref().is_none_or(|r| r.object_gap_ready(blinker));
+                                }
                                 if can_start && self.ev4_enabled && !torque {
                                     self.ev4.receding =
                                         driver_enabled && side.rear.receding && target_blindspot;
-                                    can_start = input.ev4.as_ref().is_some_and(|r| r.object_gap_ready(blinker))
-                                        && !self.ev4.lane_risk(input, side, blinker);
+                                    can_start = !self.ev4.lane_risk(input, side, blinker);
                                 }
                                 if hold_route_lane && !torque {
                                     can_start = false;

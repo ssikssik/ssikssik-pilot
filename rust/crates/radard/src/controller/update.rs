@@ -613,6 +613,7 @@ impl<P: crate::predictor::CutOutPredictor> Controller<P> {
         confirmed_leads.sort_by(|a, b| a.d_rel.total_cmp(&b.d_rel));
         Ok(Output {
             ev4_return_lead: None,
+            rear_gap_blocked: 0,
             lead_one,
             lead_two,
             lead_left: pick_side(&leads_left),

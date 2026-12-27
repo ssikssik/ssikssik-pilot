@@ -137,6 +137,8 @@ fn observation(ts: u64, parser: &Parser, addr: u32, v_ego: f64) -> Option<Slot> 
 
 #[derive(Default)]
 pub struct Gv80CornerRadar {
+    gaps: [crate::rear_opening::SignedRearGap; 2],
+    gap_scans: BTreeMap<u32, (u64, crate::rear_opening::Observation)>,
     slots: BTreeMap<u32, Slot>,
     last_rx: BTreeMap<u32, u64>,
     /// `[0]` = right (`left == false`), `[1]` = left (`left == true`).
@@ -229,6 +231,7 @@ impl Gv80CornerRadar {
         // A completely empty CAN update freezes the parser clock. Let evidence
         // expire in that case, but never confirm an object by polling.
         if now < self.last_time {
+            self.gap_scans.clear();
             self.slots.clear();
             self.last_rx.clear();
             self.hold_until = [0, 0];
@@ -258,6 +261,53 @@ impl Gv80CornerRadar {
                 }
             }
         }
+
+        for &addr in updates.keys() {
+            let state = &parser.states[&addr];
+            let read = |name| {
+                signal_index(parser, addr, name)
+                    .and_then(|idx| state.values.get(idx).copied())
+                    .unwrap_or(f64::NAN)
+            };
+            let id = read("OBJECT_ID") as i64;
+            let key = if id > 0 && addr >= RIGHT_BANK_START {
+                id + 128
+            } else {
+                id
+            };
+            self.gap_scans.insert(
+                addr,
+                (
+                    self.last_rx[&addr],
+                    (key, read("LONG_DIST"), read("LAT_DIST"), read("REL_SPEED")),
+                ),
+            );
+        }
+        let complete = self.gap_scans.len() == 30
+            && self
+                .gap_scans
+                .values()
+                .all(|&(t, _)| t <= now && now - t <= MAX_AGE_NS)
+            && updates
+                .keys()
+                .all(|&addr| object_id_all(parser, addr).len() == 1);
+        let mut blocked = 0;
+        for (s, gap) in self.gaps.iter_mut().enumerate() {
+            if !complete {
+                gap.invalidate();
+            } else if !updates.is_empty() {
+                gap.update(
+                    now,
+                    self.gap_scans.values().filter_map(|&(_, (key, x, y, v))| {
+                        (key != 0 && (y < 0.) == (s == 1)).then_some((key, x, y.abs(), v))
+                    }),
+                );
+            }
+            if gap.blocked() {
+                blocked |= 1 << s;
+            }
+        }
+        ret.set_rear_gap_blocked(blocked);
 
         let mut confirmed_counts: Vec<(u32, u8)> = Vec::new();
         for (&addr, opt_slot) in &updates {
@@ -357,6 +407,27 @@ mod tests {
             address: addr,
             data: data.to_vec(),
             bus,
+        }
+    }
+
+    #[test]
+    fn signed_gap_uses_complete_banks_and_rechecks_on_reversal() {
+        let mut parser = make_parser();
+        let mut radar = Gv80CornerRadar::default();
+        for i in 0..42 {
+            let now = (100 + i) * 50_000_000;
+            let frames = addrs().map(|addr| {
+                if addr == 0x279 {
+                    frame(-28. - i as f64 * 0.1, -3.5, if i <= 40 { -2. } else { 4. }, 7, addr, 1)
+                } else {
+                    frame(-0.1, 0., 0., 0, addr, 1)
+                }
+            }).collect();
+            parser.update(&[Packet { mono_time: now, frames }]).unwrap();
+            let mut msg = Builder::new_default();
+            let mut ret = msg.init_root::<car_state::Builder>();
+            radar.update(&parser, ret.reborrow(), now);
+            assert_eq!(ret.into_reader().get_rear_gap_blocked(), if i == 40 { 0 } else { 2 });
         }
     }
 

@@ -61,6 +61,7 @@ pub fn publication(
     radar.set_md_mono_time(model_ns);
     radar.set_car_state_mono_time(car_ns);
     radar.set_radar_errors(errors)?;
+    radar.set_rear_gap_blocked(output.rear_gap_blocked);
     lead(
         radar.reborrow().init_lead_one(),
         &output.lead_one.unwrap_or_default(),
@@ -134,6 +135,7 @@ mod tests {
         let errors = errors_msg.get_root_as_reader::<radar_data::error::Reader<'_>>()?;
         for available in [false, true] {
             let output = Output {
+                rear_gap_blocked: 2,
                 ev4_return_lead: available.then_some(Lead {
                     status: true,
                     radar: true,
@@ -150,6 +152,7 @@ mod tests {
                 panic!("expected radarState event");
             };
             let radar = radar?;
+            assert_eq!(radar.get_rear_gap_blocked(), 2);
             assert_eq!(radar.has_ev4_return_lead(), available);
             if available {
                 let lead = radar.get_ev4_return_lead()?;

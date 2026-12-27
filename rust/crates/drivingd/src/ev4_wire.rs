@@ -211,6 +211,7 @@ pub(super) fn road(
         rear_available: c.get_tbt_rear_inputs_available(),
         rear_display_active: c.get_ev4_rear_display_active(),
         rear_object_clear: c.get_ev4_rear_object_clear(),
+        rear_gap_blocked: c.get_rear_gap_blocked() | r.get_rear_gap_blocked(),
         rear_gap_check_required: c.get_rear_gap_check_required(),
         rear_diagnostic: c.get_ev4_rear_diagnostic(),
         rear_observation_ns: c.get_ev4_rear_observation_mono_time(),

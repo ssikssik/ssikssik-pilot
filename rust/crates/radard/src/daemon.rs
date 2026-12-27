@@ -18,12 +18,14 @@ pub fn options() -> state::Options {
 
 pub struct Radar {
     pub controller: Controller,
+    rear_gaps: [openpilot_can::rear_opening::SignedRearGap; 2],
     return_tracker: Option<crate::ev4_return::ReturnTracker>,
 }
 impl Radar {
     pub fn new(options: Options) -> Self {
         Self {
             controller: Controller::new(options),
+            rear_gaps: Default::default(),
             return_tracker: options.ev4.then(Default::default),
         }
     }
@@ -39,13 +41,50 @@ impl Radar {
         let mut output = self.controller.update(&input)?;
         let errors = tracks.get_errors()?;
         let valid = state.all_checks(&SERVICES)?;
+        let healthy = valid
+            && views.car()?.get_can_valid()
+            && !(errors.get_can_error()
+                || errors.get_radar_fault()
+                || errors.get_wrong_config()
+                || errors.get_radar_unavailable_temporary());
+        // Never use display points or create longitudinal leads from rear observations.
+        let stamp = input.live_tracks_ns;
+        for (s, gap) in self.rear_gaps.iter_mut().enumerate() {
+            let blocked = if healthy && stamp > 0 && stamp <= now && now - stamp <= 200_000_000 {
+                gap.update(
+                    stamp,
+                    input.points.iter().filter_map(|p| {
+                        if !p.measured
+                            || !(-80.0..0.).contains(&p.d_rel)
+                            || !(0.5..=5.5).contains(&p.y_rel.abs())
+                            || (p.y_rel < 0.) != (s == 1)
+                        {
+                            return None;
+                        }
+                        let source = match p.source.as_str() {
+                            "frontRadar" => 0,
+                            "scc" => 1,
+                            "corner235" => 2,
+                            "corner180" => 3,
+                            "corner430" => 4,
+                            _ => 7,
+                        };
+                        let key = if (0..(1_i128 << 60)).contains(&p.track_id.0) {
+                            p.track_id.0 as i64 * 8 + source
+                        } else {
+                            -1
+                        };
+                        Some((key, p.d_rel, p.y_rel.abs(), p.v_rel))
+                    }),
+                )
+            } else {
+                gap.invalidate()
+            };
+            if blocked {
+                output.rear_gap_blocked |= 1 << s;
+            }
+        }
         if let Some(tracker) = &mut self.return_tracker {
-            let healthy = valid
-                && views.car()?.get_can_valid()
-                && !(errors.get_can_error()
-                    || errors.get_radar_fault()
-                    || errors.get_wrong_config()
-                    || errors.get_radar_unavailable_temporary());
             output.ev4_return_lead = tracker.update(now, model_ns, car_ns, healthy, &input);
         }
         Ok(Some(wire::publication(

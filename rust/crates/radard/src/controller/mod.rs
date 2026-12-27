@@ -64,6 +64,8 @@ pub struct Input {
 pub struct Output {
     #[serde(skip)]
     pub ev4_return_lead: Option<Lead>,
+    #[serde(skip)]
+    pub rear_gap_blocked: u8,
     pub lead_one: Option<Lead>,
     pub lead_two: Option<Lead>,
     pub lead_left: Option<Lead>,

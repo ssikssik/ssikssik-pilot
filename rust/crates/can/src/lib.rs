@@ -3,6 +3,7 @@ pub mod checksum;
 pub mod dbc;
 pub mod packer;
 pub mod parser;
+pub mod rear_opening;
 pub mod signal;
 pub mod state;
 mod volkswagen;
