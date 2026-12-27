@@ -662,7 +662,7 @@ Servers from 0.9.2a run Springbok NOO v8 r2. They use the system TensorRT on Ori
 
 The option defaults to off and can request navigation corrections even with cruise mode 0. Steering may change. Road behavior is unverified. The separate **Springbok NOO v8** model entry is for signed JetLink V2. eGPU runs standard Springbok.
 
-**JetLink V3 · NOO v8 S2b (experimental)** is off by default. With Springbok NOO v8 enabled, the next USB connection uses S2b if JetLink 0.9.9 on the Jetson has a verified engine for its current TensorRT version. Enable the option and restart the comma while parked. A missing verification or replaced engine falls back to the existing NOO v8. [Register the S2b engine](https://github.com/ssikssik/ssikssik-jetson/blob/main/noo-v8/README.md#s2b-실험-옵션)
+**JetLink V3 · NOO v8 S2b (experimental)** is off by default. With Springbok NOO v8 enabled, the next USB connection uses S2b if JetLink 0.9.8a on the Jetson has a verified engine for its current TensorRT version. Enable the option and restart the comma while parked. A missing verification or replaced engine falls back to the existing NOO v8. [Register the S2b engine](https://github.com/ssikssik/ssikssik-jetson/blob/main/noo-v8/README.md#s2b-실험-옵션)
 
 # Lead brake lamp observation (trial)
 
