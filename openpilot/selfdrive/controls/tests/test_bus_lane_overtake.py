@@ -11,8 +11,8 @@ from openpilot.selfdrive.controls.lib.desire_lib.bus_lane import (
 )
 
 
-def _helper() -> DesireHelper:
-  helper = DesireHelper(has_rear_bsm=True, fingerprint="KIA_EV4")
+def _helper(fingerprint="KIA_EV4") -> DesireHelper:
+  helper = DesireHelper(has_rear_bsm=True, fingerprint=fingerprint)
   helper.update = partial(helper.update, assistant_valid=True)  # Fresh vehicle and radar inputs from modeld.
   helper.laneChangeDelay = 0.0
   helper.laneChangeNeedTorque = 0

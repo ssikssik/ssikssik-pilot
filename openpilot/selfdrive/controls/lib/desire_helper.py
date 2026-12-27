@@ -16,6 +16,7 @@ from openpilot.selfdrive.ssikssik.lane_type import marking as lane_marking
 from openpilot.selfdrive.controls.lib.desire_lib.boundary_indicator import BoundaryIndicator
 from openpilot.selfdrive.controls.lib.desire_lib.boundary_lane import MANUAL_INDICATOR_MIN_SPEED
 from openpilot.selfdrive.controls.lib.desire_lib.indicator_observer import ModelIndicator
+from openpilot.selfdrive.controls.lib.desire_lib.auto_signal_echo import AutoSignalEcho
 from openpilot.selfdrive.controls.lib.desire_lib.assistant_lane import AssistantLane
 from openpilot.selfdrive.controls.lib.desire_lib.fork_cancel import ForkCancel
 from openpilot.selfdrive.controls.lib.desire_lib.ev4_ramp import PreparedRamp, right_ramp_opening, same_stock_fork
@@ -400,6 +401,8 @@ class DesireHelper:
     self.crossing = LaneCrossing()
     self.auto_turn_signal = LaneChangeDirection.none
     self.auto_turn_signal_lane_change = False
+    self.external_lane_signal = False
+    self.signal_echo = AutoSignalEcho()
     self.tbt_turn_blinker_side = BLINKER_NONE
     self.tbt_turn_blinker_entered = False
     self.tbt_turn_blinker_unwind_timer = 0.0
@@ -470,9 +473,13 @@ class DesireHelper:
     self.city_boundary_time = None
 
   def _update_params_periodic(self):
-    if self.kick_supported or self.boundary_indicator_supported and (self.frame == 1 or self.frame % 20 == 0):
+    refresh = self.frame == 1 or self.frame % 20 == 0
+    if self.kick_supported or refresh:
       mode = self.params.get_int("AutoBlinkerControl")
       kick = self.params.get_bool("CanfdBlinkerKick")
+      if refresh:
+        self.external_lane_signal = mode == 2 and not kick and not self.params.get_bool("CanfdBlinkerControl")
+    if self.kick_supported or self.boundary_indicator_supported and refresh:
       lamp_mode = (self.boundary_indicator_supported and mode in (1, 2) and
                    not self.params.get_bool("CanfdBlinkerControl") and not kick)
       self.city_lane_signal_enabled = ((self.kick_supported or (self.ev4_lane_checks and
@@ -2577,6 +2584,10 @@ class DesireHelper:
     stalk_press = (physical_stalk_press if self.kick_supported and getattr(carstate, 'turnSignalDriverValid', False)
                    else self.boundary_indicator.filter_lamp(physical_stalk_press))
     lever = getattr(carstate, "blinkerLever", 0)
+    (driver_st, driver_changed, driver_enabled,
+     physical_stalk_press, stalk_press, lever) = self.signal_echo.filter(
+      carstate, self.external_lane_signal and not self.kick_model and not self.tesla_auto_signals,
+      driver_st, driver_changed, driver_enabled, physical_stalk_press, stalk_press, lever)
     if stalk_press != BLINKER_NONE:
       if (stalk_press == self.last_press_side and lever != LEVER_LATCHED and
           (self.frame - self.last_press_frame) * DT_MDL <= DOUBLE_TAP_S + 1e-6):
@@ -3646,6 +3657,7 @@ class DesireHelper:
     self._update_kick_tbt_turn_blinker(
       carstate, carrotMan, v_ego, lateral_active, turn_hold_allowed, driver_enabled, trailer_maneuver_blocked, nav_allowed=nav_allowed
     )
+    self.signal_echo.update(self.auto_turn_signal, self.auto_turn_signal_lane_change)
 
     lc_active_states = (LaneChangeState.laneChangeStarting, LaneChangeState.laneChangeFinishing)
     if self.auto_overtake_in_progress and self.lane_change_state not in lc_active_states:

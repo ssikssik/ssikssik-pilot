@@ -1758,3 +1758,130 @@ def test_curve_allows_confirmed_return(queued_frames):
   assert h.auto_overtake_return_in_progress
   assert h.lane_change_state == log.LaneChangeState.laneChangeStarting
   assert h.auto_overtake_direction == log.LaneChangeDirection.right
+
+
+def test_b1_external_auto_overtake_echo_does_not_queue_double_lane_change_or_break_return(monkeypatch):
+  """000000b7--16 제보 기반 모의 입력: B1 보드(kick_model=False)의 op=1 탭 + op=4 홀드 연속 펄스(50ms 간격)와
+  차선변경 완료 후 약 1초간 남는 BCM 3회 점멸 램프 테일이 2연속 차선변경을 유발하거나 추월 후 자동복귀를 깨뜨리지 않아야 한다."""
+  from openpilot.selfdrive.controls.tests.test_bus_lane_overtake import _car, _cm, _helper, _model, _radar
+  monkeypatch.setattr("openpilot.selfdrive.controls.lib.desire_lib.auto_signal_echo.lane_command", lambda side, started, now: started)
+  h, car, nav, radar = _helper("GENESIS_GV80"), _car(lane=2), _cm(), _radar()
+  h.kick_model = False
+  h.external_lane_signal = True
+  h.autoOvertakeReturnEnabled = True
+  car.leftBlinkerStalkCount = 4
+  car.rightBlinkerStalkCount = 4
+  car.blinkerLever = 0
+
+  for _ in range(30):
+    h.update(car, _model(), True, .1, nav, radar, atc_valid=True)
+    if h.lane_change_state == log.LaneChangeState.laneChangeStarting:
+      break
+  assert h.lane_change_state == log.LaneChangeState.laneChangeStarting
+  assert h.auto_turn_signal == log.LaneChangeDirection.left
+  assert h.auto_turn_signal_lane_change
+  assert h.auto_overtake_in_progress
+
+  # B1 op=1 초기 원터치 탭 (lCnt 4 -> 5, lv=1, L=1)
+  car.leftBlinker = True
+  car.blinkerLever = 1
+  car.leftBlinkerStalkCount = 5
+  h.update(car, _model(), True, .5, nav, radar, atc_valid=True)
+
+  # 50ms 뒤 B1 op=4 홀드 진입 재펄스 (lCnt 5 -> 6, lv=1, DOUBLE_TAP_S=0.3s 이내)
+  car.leftBlinkerStalkCount = 6
+  h.update(car, _model(), True, .5, nav, radar, atc_valid=True)
+  car.blinkerLever = 0
+
+  assert h.double_tap_side == BLINKER_NONE
+  assert h.queued_lane_change == BLINKER_NONE
+  assert h.blinker_hold_direction == log.LaneChangeDirection.none
+  assert h.auto_overtake_in_progress
+
+  # 차선 중앙선 통과 이후(crossing.since >= 0) B1 홀드 갱신 펄스가 한 번 더 들어와도 다음 차선 예약이 걸리지 않아야 함
+  h.crossing.since = 0.2
+  car.blinkerLever = 1
+  car.leftBlinkerStalkCount = 7
+  h.update(car, _model(), True, .2, nav, radar, atc_valid=True)
+  car.blinkerLever = 0
+  assert h.queued_lane_change == BLINKER_NONE
+  assert h.auto_overtake_in_progress
+
+  # 차선변경 마무리(laneChangeFinishing 완료) 시점에도 BCM 3회 점멸 잔여 테일(L=1)이 1초간 유지됨
+  h.lane_change_state = log.LaneChangeState.laneChangeFinishing
+  h.lane_change_ll_prob = .995
+  car.vehicleNaviCurrentLane = 1
+  radar.leadOne.status = False
+  for _ in range(20):  # 1.0 s 동안 L=1 유지
+    h.update(car, _model(), True, 0., nav, radar, atc_valid=True)
+    assert h.lane_change_state == log.LaneChangeState.off
+    assert h.queued_lane_change == BLINKER_NONE
+
+  # 추월 완료 후 우측 복귀 대기(auto_overtake_return_pending)가 정상 무장되어 있어야 함
+  assert h.auto_overtake_return_pending
+
+  # BCM 램프 소등(L=0) 후 정상 수동 레버 원터치 조작은 즉시 새 차선변경을 시작해야 함
+  car.leftBlinker = False
+  for _ in range(15):
+    h.update(car, _model(), True, 0., nav, radar, atc_valid=True)
+  car.leftBlinker = True
+  car.blinkerLever = 1
+  car.leftBlinkerStalkCount = 8
+  h.update(car, _model(), True, .1, nav, radar, atc_valid=True)
+  assert h.lane_change_state == log.LaneChangeState.preLaneChange
+  car.blinkerLever = 0
+  h.update(car, _model(), True, .1, nav, radar, atc_valid=True)
+  assert h.lane_change_state == log.LaneChangeState.laneChangeStarting
+
+
+def test_b1_echo_tail_allows_immediate_driver_tap_or_opposite_cancel(monkeypatch):
+  """자동추월 종료 직후 B1 잔여 램프(L=1)가 아직 켜져 있더라도 운전자가 직접 레버를 한 번 더 치면 즉시 2차 차선변경이 시작되고,
+  실행 중 반대 방향 레버 조작 시에는 즉시 자동추월이 취소되어야 한다."""
+  from openpilot.selfdrive.controls.tests.test_bus_lane_overtake import _car, _cm, _helper, _model, _radar
+  # 1) 완료 직후 잔여 테일 도중 운전자의 실제 추가 좌측 탭 -> 즉시 차선변경 허용
+  monkeypatch.setattr("openpilot.selfdrive.controls.lib.desire_lib.auto_signal_echo.lane_command", lambda side, started, now: started)
+  h, car, nav, radar = _helper("GENESIS_GV80"), _car(lane=2), _cm(), _radar()
+  h.kick_model = False
+  h.external_lane_signal = True
+  car.leftBlinkerStalkCount = 1
+  car.rightBlinkerStalkCount = 1
+  for _ in range(30):
+    h.update(car, _model(), True, .1, nav, radar, atc_valid=True)
+    if h.lane_change_state == log.LaneChangeState.laneChangeStarting:
+      break
+  car.leftBlinker = True
+  for _ in range(15):  # > 0.5 s 경과
+    h.update(car, _model(), True, .2, nav, radar, atc_valid=True)
+  h.lane_change_state = log.LaneChangeState.laneChangeFinishing
+  h.lane_change_ll_prob = .995
+  car.vehicleNaviCurrentLane = 1
+  radar.leadOne.status = False
+  h.update(car, _model(), True, 0., nav, radar, atc_valid=True)
+  assert h.lane_change_state == log.LaneChangeState.off
+
+  # L=1이 아직 꺼지기 전이라도 운전자가 레버를 직접 탭(lCnt 1 -> 2)하면 즉시 preLaneChange 진입
+  car.blinkerLever = 1
+  car.leftBlinkerStalkCount = 2
+  h.update(car, _model(), True, .1, nav, radar, atc_valid=True)
+  assert h.lane_change_state == log.LaneChangeState.preLaneChange
+
+  # 2) 실행 중 반대 방향(우측) 레버 탭 -> 에코 마스킹 즉시 해제 및 자동추월 취소
+  h2, car2, nav2, radar2 = _helper("GENESIS_GV80"), _car(lane=2), _cm(), _radar()
+  h2.kick_model = False
+  h2.external_lane_signal = True
+  car2.leftBlinkerStalkCount = 1
+  car2.rightBlinkerStalkCount = 1
+  for _ in range(30):
+    h2.update(car2, _model(), True, .1, nav2, radar2, atc_valid=True)
+    if h2.lane_change_state == log.LaneChangeState.laneChangeStarting:
+      break
+  car2.leftBlinker = True
+  h2.update(car2, _model(), True, .3, nav2, radar2, atc_valid=True)
+  assert h2.auto_overtake_in_progress
+
+  car2.leftBlinker = False
+  car2.rightBlinker = True
+  car2.blinkerLever = 1
+  car2.rightBlinkerStalkCount = 2
+  h2.update(car2, _model(), True, .3, nav2, radar2, atc_valid=True)
+  assert not h2.auto_overtake_in_progress

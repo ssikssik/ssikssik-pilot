@@ -145,7 +145,7 @@ def test_stale_missing_fault_and_override_do_not_actuate():
     assert intent.choose(source(now,ok=ok),state,0,now+age)[0]==3
 
 
-def test_monitor_joins_source_only_after_board_authentication(monkeypatch):
+def test_monitor_joins_source_only_after_board_authentication(monkeypatch, tmp_path):
   import asyncio
   import sys
   import time
@@ -153,6 +153,11 @@ def test_monitor_joins_source_only_after_board_authentication(monkeypatch):
 
   from tools.jetlink import blink_protocol  # noqa: TID251 -- shared subprocess protocol
   from openpilot.selfdrive.ssikssik.bluetooth.b1_monitor import Monitor, META, CONTROL
+  from openpilot.selfdrive.controls.lib.desire_lib import auto_signal_echo as echo
+
+  badge = tmp_path / 'status.json'
+  monkeypatch.setattr('openpilot.selfdrive.ssikssik.bluetooth.b1_monitor.BADGE', badge)
+  monkeypatch.setattr(echo, 'BADGE', badge)
 
   async def run():
     monitor = Monitor()
@@ -196,9 +201,16 @@ def test_monitor_joins_source_only_after_board_authentication(monkeypatch):
     await monitor.exchange(key)
     assert started == [('blink_source.py','ble')]
     assert writes[-1] == 1
+    assert monitor.last_command['lane'] is None
     await monitor.exchange(key)
     assert feedback[-1]['accepted_id'] == 'a'
     assert writes[-1] == 0
+    started_at = time.monotonic()
+    data.update(events=[], indicator_origin='lane', hold={'id':'lane', 'time':started_at, 'direction':'right'})
+    await monitor.exchange(key)
+    assert writes[-1] == 2
+    assert echo.lane_command(echo.BLINKER_RIGHT, started_at, time.monotonic()) == monitor.last_command['time']
+    assert echo.lane_command(echo.BLINKER_LEFT, started_at, time.monotonic()) is None
     data['ok'] = False
     await monitor.exchange(key)
     assert writes[-1] == 3

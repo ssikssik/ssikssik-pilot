@@ -306,7 +306,10 @@ class Monitor:
     if not renewed or op != renewed:
       await self.write_command(key, nonce, stamp, op, ttl)
     if ident:
-      self.last_command = {'id':ident, 'seq':self.intent.seq, 'time':now}
+      hold = self.source.get('hold') if self.source else None
+      lane = hold['direction'] if hold and hold['id'] == ident and self.source.get('indicator_origin') == 'lane' else None
+      self.last_command = {'id':ident, 'seq':self.intent.seq, 'time':now, 'lane':lane}
+      self.next_badge = 0.  # Publish on submission even if the display is unchanged.
       if self.report:
         self.report('b1TapRequest', request_id=ident, seq=self.intent.seq, direction='left' if op==1 else 'right')
       self.intent.inflight = self.intent.seq, ident, now
