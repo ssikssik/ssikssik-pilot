@@ -179,12 +179,15 @@ impl Lateral {
         if input.torque_checks && input.torque.use_params {
             if let Some(torque) = &mut self.torque {
                 let live = &input.torque;
-                if live.offset.is_finite() {
+                // Manual gains still follow the live offset. Otherwise take the calibration whole or not at all.
+                let accepted = if self.custom > 0 {
+                    live.offset.is_finite()
+                } else {
+                    set_scale(torque, live.factor, live.offset, live.friction)
+                };
+                if accepted {
                     self.live_offset = live.offset;
                     torque.offset = live.offset;
-                }
-                if self.custom <= 0 {
-                    set_scale(torque, live.factor, live.offset, live.friction);
                 }
             }
         }

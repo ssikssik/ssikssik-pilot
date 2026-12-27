@@ -305,7 +305,7 @@ if [[ -n ${SSIKSSIK_UPDATE_OUT:-} ]]; then
   exit 0
 fi
 ssikssik_cargo "$command" "${args[@]}"
-if [[ $mode == test || $mode == modeld-test || $mode == peripherals-test ]]; then exit 0; fi
+if [[ $mode == test || $mode == release-test || $mode == modeld-test || $mode == peripherals-test ]]; then exit 0; fi
 if [[ $mode == offline ]]; then
   cleanup_x264
   trap - EXIT

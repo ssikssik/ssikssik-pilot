@@ -563,6 +563,8 @@ pub fn update(
             f64::from(reader.get_steering_angle_deg()),
         )
     };
+    // The new mode decides which frames of this very update are collected.
+    let changed = state.navigation.refresh(&state.settings)?;
     let mut data = data(state)?;
     data.v_ego = v_ego;
     data.steering_angle_deg = steering_angle_deg;
@@ -591,7 +593,6 @@ pub fn update(
         (false, false)
     };
     let input = data.input();
-    let changed = state.navigation.refresh(&state.settings)?;
     if canfd && state.navigation.params_counter == 0 {
         state.navigation_config = super::navigation::policy::Config::read(
             &state.settings,

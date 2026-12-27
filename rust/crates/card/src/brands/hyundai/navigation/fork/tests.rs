@@ -338,6 +338,22 @@ fn bump_route_before_padding_is_used_without_renewing_it() {
 }
 
 #[test]
+fn switching_to_the_route_mode_keeps_the_route_of_that_update() {
+    let mut rig = Rig::new("KIA_K8_HEV_PE", "1");
+    rig.live = false;
+    rig.batches(&[(900, vec![PADDING])], 0.);
+    rig.state.settings.put("VehicleNaviCanControl", b"2").unwrap();
+    rig.state.navigation.params_counter = 99;
+    let batch = [
+        (1000, vec![(0x4b9, "ca0779034470fcff")]),
+        (1010, vec![PADDING]),
+    ];
+    rig.batches(&batch, 0.);
+    assert_eq!(rig.state.navigation.mode, 2);
+    assert_eq!(rig.state.navigation.route_path, Some(8));
+}
+
+#[test]
 fn padding_cannot_hide_a_newer_route_change() {
     // Same path, then a frame of path 9 before the padding.
     let mut rig = Rig::new("KIA_K8_HEV_PE", "2");

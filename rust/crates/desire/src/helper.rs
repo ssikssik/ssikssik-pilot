@@ -2884,6 +2884,7 @@ impl DesireHelper {
         }
         {
             let allowed = self.config.ev4.kick_model
+                && !input.navigation.atc_blocked
                 && !changing
                 && self.desire_disable_count == 0
                 && !driver_enabled
@@ -5252,6 +5253,18 @@ mod domain3_parity_tests {
         assert_eq!(helper.auto_turn_signal, 2);
         assert!(!helper.auto_turn_signal_lane_change);
         assert_ne!(helper.boundary_indicator.blocked & 2, 0);
+
+        // Longitudinal control goes away inside the turn: the lamp we started ends at once.
+        now += DT;
+        turn_input.indicator.now = now;
+        turn_input.car.steering_angle_deg = -70.0;
+        helper.update(&turn_input, cfg, |_| None).unwrap();
+        assert_eq!(helper.auto_turn_signal, 2);
+        // The wire hands a blocked cue over as "none".
+        turn_input.navigation.atc_type = "none".into();
+        turn_input.navigation.atc_blocked = true;
+        helper.update(&turn_input, cfg, |_| None).unwrap();
+        assert_eq!(helper.auto_turn_signal, 0);
 
         // Non-EV4 lane-change start owns the kicked lamp via boundary_indicator.own.
         let mut lc_helper = DesireHelper::new(true, None).with_oem_bsm(true, false).with_kick(true);
