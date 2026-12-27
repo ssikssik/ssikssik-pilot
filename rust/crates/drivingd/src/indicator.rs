@@ -128,7 +128,8 @@ fn config(params: &Params, support: Support, ev4: bool) -> Result<IndicatorConfi
     let legacy_control = flag(params, "CanfdBlinkerControl")?;
     let model_mode_ok = parameters::integer(params, "CanfdBlinkerKickModelMode")? != 1;
     // carrot `lamp_mode`: the lamp-only observers drive the external receivers
-    // and stay off while the Panda/SPAS Kick output is selected.
+    // and stay off while the Panda/SPAS Kick output is selected. In that
+    // case card's APRK controller reads ManualLaneChangeIndicator itself.
     let lamp = support.any() && matches!(mode, 1 | 2) && !legacy_control && !kick;
     let city_signal =
         (support.kick || (ev4 && model_mode_ok)) && kick && mode == 2 && !legacy_control;
@@ -306,6 +307,7 @@ pub fn inputs(
     let commanded_lamps =
         u8::from(control.get_left_blinker()) | (u8::from(control.get_right_blinker()) << 1);
     Ok(Indicator {
+        crossing_lamp: 0, // Filled from the same carState as the lamps by desire_input.
         navigation_valid,
         long_active: control.get_long_active(),
         now,

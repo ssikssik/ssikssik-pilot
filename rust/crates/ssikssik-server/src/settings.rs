@@ -47,6 +47,41 @@ fn limit_hud_screens(item: &mut Value) -> Result<(), Error> {
     Ok(())
 }
 
+// The shared catalog describes the external observer. Rust card also reads
+// this same flag for steering-triggered SPAS signals. Keep its stored value.
+fn manual_lane_signal(item: &mut Value) -> Result<(), Error> {
+    set(item, "usb2can_only", Value::Bool(false))?;
+    let mut related = if item.has("related") {
+        array(item.get("related"))?.clone()
+    } else {
+        Vec::new()
+    };
+    if !related.iter().any(|key| key.text_eq("CanfdBlinkerKick")) {
+        related.push(Value::text("CanfdBlinkerKick"));
+        set(item, "related", Value::Array(related))?;
+    }
+    for (key, text) in [
+        ("descr", concat!(
+            "기본 꺼짐. 직접 핸들을 돌려 차선에 가까워지면 깜빡이만 켬. 이 신호로 자동 차선변경을 시작하지 않음. 교차로에서도 잘못 켜질 수 있음.\n",
+            "지원 차량은 Panda/SPAS 방향지시등 출력도 켜야 함. 이 설정을 꺼도 레버와 내비 ATC는 기존 설정대로 작동.\n",
+            "외부 장치(USB2CAN·BLE)는 자동제어 1·2에서 시속 5km 이상일 때 작동. 우측은 차선 밖 여유가 2.5m 이상 필요하며 좌측은 중앙선에서도 켜질 수 있음."
+        )),
+        ("edescr", concat!(
+            "Off by default. Steering toward a lane line may signal without starting an automatic lane change. The signal may activate unintentionally at intersections.\n",
+            "Also enable Panda/SPAS output on supported cars. This switch leaves stalk and navigation ATC settings unchanged.\n",
+            "External USB2CAN or BLE devices require mode 1 or 2 and at least 5 km/h. Right signals require 2.5 m beyond the line. Left signals may activate at the centerline."
+        )),
+        ("cdescr", concat!(
+            "默认关闭。手动转向靠近车道线时仅亮灯，不会因此启动自动变道。路口可能误亮。\n",
+            "支持的车辆还需开启 Panda/SPAS 转向灯输出。此选项不影响拨杆和导航 ATC。\n",
+            "外部 USB2CAN 或 BLE 设备需开启自动转向灯模式 1 或 2 且车速至少 5 km/h。右侧车道线外需有至少 2.5 米空间，靠近中央线时也可能亮左转向灯。"
+        )),
+    ] {
+        set(item, key, Value::text(text))?;
+    }
+    Ok(())
+}
+
 impl Catalog {
     pub fn from_data(mut data: Value) -> Result<Self, Error> {
         fields(&data)?;
@@ -68,6 +103,8 @@ impl Catalog {
                     set(item, "min", Value::integer(0))?;
                 } else if name.text_eq("ClusterHudScreenMode") {
                     limit_hud_screens(item)?;
+                } else if name.text_eq("ManualLaneChangeIndicator") {
+                    manual_lane_signal(item)?;
                 }
                 let group = if item.has("group") {
                     item.get("group").clone()

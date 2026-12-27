@@ -36,6 +36,7 @@ pub struct Hyundai {
     cgw_logged: (&'static str, u8),
     /// Recent matching EV4 SPAS2 city pre-signal `(send_ns, request)` (`card._city_signal_sent`).
     city_signal_sent: (u64, u64),
+    crossing_lamp: CrossingLamp,
     /// Bluetooth `'blinker'` journal reader (`card.py`: `remote_blinker`).
     remote_blinker: RemoteBlinkerSource,
 }
@@ -87,6 +88,7 @@ impl Hyundai {
             cgw,
             cgw_logged: ("idle", 0),
             city_signal_sent: (0, 0),
+            crossing_lamp: CrossingLamp::default(),
             remote_blinker: RemoteBlinkerSource::LiveDefault(setup.now_ns as f64 * 1e-9),
         })
     }
@@ -127,6 +129,10 @@ impl Hyundai {
         if self.cgw.configured {
             self.cgw.refresh(&self.state.settings, now);
             self.cgw.observe(packets, now);
+        }
+        if self.crossing_lamp.direction != 0 {
+            self.crossing_lamp
+                .observe(message.get_root::<car_state::Builder<'_>>()?, now_ns);
         }
         Ok(message)
     }
@@ -257,6 +263,7 @@ impl Hyundai {
         let engaged = input.control.get_enabled();
         let lat_active = input.control.get_lat_active();
         let send_ns = input.monotonic_ns;
+        let crossing_ns = input.now_ns; // Same clock as update(), including replay.
         if self.state.config.candidate == "KIA_EV4" {
             if let Some(subscribers) = input.subscribers {
                 let cs = self
@@ -304,6 +311,17 @@ impl Hyundai {
             output.can.extend(frames);
             self.log_cgw();
         }
+        let side = self.controller.blinker_side();
+        if self.controller.aprk.driver_crossing_pulse()
+            && matches!(side, 3 | 4)
+            && matching_spas2_sent(&output.can, self.state.config.bus.ecan, side)
+        {
+            let cs = self
+                .state
+                .out
+                .get_root_as_reader::<car_state::Reader<'_>>()?;
+            self.crossing_lamp.sent(side - 2, cs, crossing_ns);
+        }
         let request = self.controller.city_request();
         if request != 0 && lat_active {
             let cs = self
@@ -311,7 +329,7 @@ impl Hyundai {
                 .out
                 .get_root_as_reader::<car_state::Reader<'_>>()?;
             if cs.get_can_valid()
-                && matching_city_spas2_sent(
+                && matching_spas2_sent(
                     &output.can,
                     self.state.config.bus.ecan,
                     self.controller.blinker_side(),
@@ -686,7 +704,56 @@ fn topic_fresh(
     })
 }
 
-fn matching_city_spas2_sent(frames: &[openpilot_can::Frame], ecan: u8, blinker_side: u8) -> bool {
+/// Only tag final, matching steering-triggered SPAS2 frames. The physical
+/// lever is authoritative; its counter also catches a press during a dark phase.
+#[derive(Default)]
+struct CrossingLamp {
+    direction: u8,
+    count: u8,
+    last_ns: u64,
+}
+
+impl CrossingLamp {
+    fn count(&self, cs: car_state::Reader<'_>) -> u8 {
+        if self.direction == 1 {
+            cs.get_left_blinker_stalk_count()
+        } else {
+            cs.get_right_blinker_stalk_count()
+        }
+    }
+
+    fn sent(&mut self, direction: u8, cs: car_state::Reader<'_>, now_ns: u64) {
+        self.direction = direction;
+        self.count = self.count(cs);
+        self.last_ns = now_ns;
+    }
+
+    fn observe(&mut self, mut cs: car_state::Builder<'_>, now_ns: u64) {
+        let car = cs.reborrow_as_reader();
+        let valid = car.get_can_valid() && !car.get_can_timeout();
+        if valid && self.count(car) != self.count {
+            self.direction = 0;
+            return;
+        }
+        let lit = if self.direction == 1 {
+            car.get_left_blinker()
+        } else {
+            car.get_right_blinker()
+        };
+        // A blink's dark phase or missing CAN does not end ownership. Keep
+        // tracking after the toggle is switched off until the physical tail ends.
+        if lit || !valid {
+            self.last_ns = now_ns;
+        } else if now_ns.saturating_sub(self.last_ns) > 1_000_000_000 {
+            self.direction = 0;
+            return;
+        }
+        cs.set_auto_turn_signal_direction(self.direction);
+        cs.set_auto_turn_signal_status("driver_crossing");
+    }
+}
+
+fn matching_spas2_sent(frames: &[openpilot_can::Frame], ecan: u8, blinker_side: u8) -> bool {
     frames.iter().any(|frame| {
         frame.address == 0x16A
             && frame.bus == ecan
@@ -741,6 +808,36 @@ mod tests {
     }
 
     #[test]
+    fn steering_lamp_tail_honours_only_same_side_stalk_and_valid_dark_interval() {
+        let mut msg = Builder::new_default();
+        let mut cs = msg.init_root::<car_state::Builder>();
+        let mut tag = CrossingLamp::default();
+        tag.sent(2, cs.reborrow_as_reader(), 0);
+        cs.set_right_blinker(true);
+        tag.observe(cs.reborrow(), 300_000_000);
+        assert_eq!(cs.reborrow_as_reader().get_auto_turn_signal_direction(), 2);
+        let status = cs.reborrow_as_reader().get_auto_turn_signal_status().unwrap();
+        assert_eq!(status.to_str().unwrap(), "driver_crossing");
+        cs.set_right_blinker(false);
+        cs.set_left_blinker_stalk_count(1);
+        cs.set_can_valid(true);
+        tag.observe(cs.reborrow(), 1_300_000_000);
+        assert_eq!(tag.direction, 2);
+        cs.set_can_valid(false);
+        tag.observe(cs.reborrow(), 1_400_000_000);
+        assert_eq!(tag.direction, 2);
+        cs.set_can_valid(true);
+        tag.observe(cs.reborrow(), 1_500_000_000);
+        assert_eq!(tag.direction, 2);
+        tag.observe(cs.reborrow(), 2_510_000_000);
+        assert_eq!(tag.direction, 0);
+        tag.sent(2, cs.reborrow_as_reader(), 3_000_000_000);
+        cs.set_right_blinker_stalk_count(1);
+        tag.observe(cs.reborrow(), 3_010_000_000);
+        assert_eq!(tag.direction, 0);
+    }
+
+    #[test]
     fn city_signal_sent_matches_final_spas2_packet_and_freshness_window() {
         let mut data = vec![0u8; 32];
         data[16] = 4 << 5; // right blinker (side = 4)
@@ -749,12 +846,12 @@ mod tests {
             bus: 0,
             data,
         };
-        assert!(matching_city_spas2_sent(&[frame.clone()], 0, 4));
-        assert!(!matching_city_spas2_sent(&[frame.clone()], 0, 3));
-        assert!(!matching_city_spas2_sent(&[frame.clone()], 1, 4));
+        assert!(matching_spas2_sent(&[frame.clone()], 0, 4));
+        assert!(!matching_spas2_sent(&[frame.clone()], 0, 3));
+        assert!(!matching_spas2_sent(&[frame.clone()], 1, 4));
         let mut short = frame;
         short.data.pop();
-        assert!(!matching_city_spas2_sent(&[short], 0, 4));
+        assert!(!matching_spas2_sent(&[short], 0, 4));
 
         let sent = (1_000_000_000_u64, 42_u64);
         assert_eq!(

@@ -34,8 +34,16 @@ pub fn desire_input(
     lane: Option<&crate::bus::NavLane>,
     radar: radar_state::Reader<'_>,
     lateral_active: bool,
-    indicator: Indicator,
+    mut indicator: Indicator,
 ) -> Result<Input, Error> {
+    // The controller tags only a matching outgoing SPAS lamp. Consume the
+    // tag together with the lamp sample, including after the switch goes off.
+    indicator.crossing_lamp = match car.get_auto_turn_signal_direction() {
+        side @ (1 | 2) if car.get_auto_turn_signal_status()?.as_bytes() == b"driver_crossing" => {
+            side
+        }
+        _ => 0,
+    };
     let lanes = model.get_lane_lines()?;
     let edges = model.get_road_edges()?;
     let probs = model.get_lane_line_probs()?;

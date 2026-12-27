@@ -280,6 +280,45 @@ mod tests {
     }
 
     #[test]
+    fn manual_signal_is_opt_in_and_visible_without_usb2can() {
+        let raw = include_str!("../../../../openpilot/selfdrive/ssikssik_settings.json");
+        let catalog = Catalog::from_data(Value::parse(raw).unwrap()).unwrap();
+        let manual = catalog.by_name.get("ManualLaneChangeIndicator");
+        assert!(manual.get("control").text_eq("toggle"));
+        assert!(manual.get("default").number_eq(0));
+        assert!(!manual.get("usb2can_only").truth());
+        for key in ["descr", "edescr", "cdescr"] {
+            assert!(manual.get(key).string().unwrap().contains("SPAS"));
+        }
+        let related = array(manual.get("related")).unwrap();
+        for key in ["AutoBlinkerControl", "CanfdBlinkerKick"] {
+            assert_eq!(related.iter().filter(|name| name.text_eq(key)).count(), 1);
+        }
+        for fingerprint in ["KIA_K8_HEV_PE", "KIA_EV4"] {
+            for usb2can in [false, true] {
+                let car = Vehicle {
+                    brand: "hyundai".into(),
+                    fingerprint: fingerprint.into(),
+                    usb2can,
+                    ..Vehicle::default()
+                };
+                let menu = catalog.for_device(&car, "mici").unwrap();
+                let items = array(menu.groups.get("방향지시등")).unwrap();
+                let shown = |name: &str| items.iter().any(|item| item.get("name").text_eq(name));
+                assert!(shown("ManualLaneChangeIndicator"));
+                assert!(shown("CanfdBlinkerKick"));
+                for key in [
+                    "ManualTurnIndicator",
+                    "ModelDesireIndicator",
+                    "ModelPathIndicator",
+                ] {
+                    assert_eq!(shown(key), usb2can);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn usb2can_settings_follow_only_the_developer_switch() {
         let source = catalog();
         let listed = |vehicle: &Vehicle| {

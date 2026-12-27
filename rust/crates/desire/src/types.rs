@@ -275,6 +275,8 @@ pub struct LaneObservation {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Indicator {
+    /// Direction of a steering-only lamp sent by the car controller. Never a lane request.
+    pub crossing_lamp: u8,
     pub navigation_valid: bool,
     /// `time.monotonic()` seconds.
     pub now: f64,

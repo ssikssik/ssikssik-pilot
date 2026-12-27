@@ -1322,7 +1322,11 @@ impl DesireHelper {
         } else {
             self.turn_disable_count = self.turn_disable_count.saturating_sub(1);
         }
-        let raw_lamps = u8::from(car.left_blinker) + 2 * u8::from(car.right_blinker);
+        // Keep the physical lamps for HUD, blind-spot checks and hazards.
+        // Only the driver request path ignores a matching steering-only echo.
+        let lamps = u8::from(car.left_blinker) | (u8::from(car.right_blinker) << 1);
+        let crossing_echo = matches!(lamps, 1 | 2) && input.indicator.crossing_lamp == lamps;
+        let raw_lamps = if crossing_echo { 0 } else { lamps };
         let physical_press = self.driver_lever_press(car);
         let press_side =
             self.driver_press
@@ -1525,7 +1529,10 @@ impl DesireHelper {
                 driver_changed = false;
             }
         }
-        let forced_turn = self.lever_forced_turn.update(lever, car.blinker_lamp);
+        let forced_turn = self.lever_forced_turn.update(
+            lever,
+            if crossing_echo { 0 } else { car.blinker_lamp },
+        );
         if self.lever_wait.update(
             self.config.lever_wait,
             stalk_press,
@@ -5236,6 +5243,43 @@ mod domain3_parity_tests {
             ..Road::default()
         });
         input
+    }
+
+    #[test]
+    fn automatic_crossing_lamps_cannot_request_a_lane_change() {
+        for (side, kick) in [(1, false), (2, false), (1, true), (2, true)] {
+            let mut helper = DesireHelper::new(true, None)
+                .with_oem_bsm(true, false)
+                .with_kick(kick);
+            let cfg = || Config {
+                need_torque: 0,
+                delay_tenths: 5.,
+                ..Config::default()
+            };
+            for frame in 0..165 {
+                let mut input = open_road_input(10. + f64::from(frame) * DT);
+                if frame >= 110 {
+                    input.indicator.crossing_lamp = side;
+                    input.car.left_blinker = side == 1;
+                    input.car.right_blinker = side == 2;
+                    input.car.blinker_lamp = if frame % 16 < 8 { side } else { 0 };
+                }
+                helper.update(&input, cfg, |_| None).unwrap();
+                assert_eq!(helper.driver_blinker_state, 0);
+                assert_eq!(helper.lane_change_state, State::Off);
+            }
+            // A separate physical stalk action releases the tag in card.
+            let mut started = false;
+            for frame in 165..205 {
+                let mut input = open_road_input(10. + f64::from(frame) * DT);
+                input.car.left_blinker = side == 1;
+                input.car.right_blinker = side == 2;
+                input.car.stalk_counts[usize::from(side - 1)] = 1;
+                helper.update(&input, cfg, |_| None).unwrap();
+                started |= helper.lane_change_state == State::Starting;
+            }
+            assert!(started);
+        }
     }
 
     #[test]
