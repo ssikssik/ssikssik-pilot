@@ -61,14 +61,48 @@ fn counters(root: &Path, boot: &Path) -> Links {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct Total {
+    since: String,
+    rx: u64,
+    tx: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct State {
     since: String,
     rx: u64,
     tx: u64,
     links: Links,
+    /// The month the clock left behind. Absent in older checkpoints.
+    #[serde(
+        default,
+        deserialize_with = "previous_total",
+        skip_serializing_if = "Option::is_none"
+    )]
+    before: Option<Total>,
+}
+
+fn valid_date(date: &str) -> bool {
+    NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok_and(|d| d.to_string() == date)
+}
+
+/// Never discard the current month for a damaged previous one.
+fn previous_total<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Total>, D::Error> {
+    let value = Value::deserialize(input)?;
+    Ok(serde_json::from_value::<Total>(value)
+        .ok()
+        .filter(|total| valid_date(&total.since)))
 }
 
 impl State {
+    fn total(&self) -> Total {
+        Total {
+            since: self.since.clone(),
+            rx: self.rx,
+            tx: self.tx,
+        }
+    }
+
     fn load(path: &Path) -> io::Result<Option<Self>> {
         let data = match fs::read(path) {
             Ok(bytes) => bytes,
@@ -76,9 +110,7 @@ impl State {
             Err(e) => return Err(e),
         };
         Ok(serde_json::from_slice::<Self>(&data).ok().filter(|s| {
-            s.since.len() == 10
-                && NaiveDate::parse_from_str(&s.since, "%Y-%m-%d")
-                    .is_ok_and(|d| d.to_string() == s.since)
+            valid_date(&s.since)
                 && !s.links.is_empty()
                 && s.links
                     .iter()
@@ -119,11 +151,22 @@ impl Meter {
             self.current.clone_from(&self.saved);
         }
         let month = &today[..7];
-        if self.current.as_ref().is_some_and(|s| &s.since[..7] > month) {
-            return None; // Clock rollback. Keep the newer checkpoint.
-        }
         let active = !links.is_empty();
         let mut checkpoint = flush || !active || now.saturating_sub(self.saved_at) >= SAVE;
+        if let Some(state) = self.current.as_mut().filter(|s| &s.since[..7] != month) {
+            // The clock can jump to another month and back. Keep the total it left behind.
+            // A record that starts later than today came from a wrong clock.
+            if let Some(before) = state
+                .before
+                .take_if(|t| &t.since[..7] == month && t.since.as_str() <= today)
+            {
+                state.before = Some(state.total());
+                (state.since, state.rx, state.tx) = (before.since, before.rx, before.tx);
+                checkpoint = true;
+            } else if &state.since[..7] > month {
+                return None; // A clock rollback must not erase the more recent month.
+            }
+        }
         if let Some(state) = self.current.as_mut().filter(|s| &s.since[..7] == month) {
             for (name, link) in links {
                 let old = state.links.get(&name).filter(|old| old.id == link.id);
@@ -142,11 +185,17 @@ impl Meter {
                 return None;
             }
             // Do not count bytes from before the first observation or from last month.
+            let previous = self.current.take();
+            let before = previous.as_ref().map(State::total);
+            // A link that is briefly absent now must not count last month's bytes when it returns.
+            let mut all = previous.map_or_else(Links::new, |s| s.links);
+            all.extend(links);
             self.current = Some(State {
                 since: today.into(),
                 rx: 0,
                 tx: 0,
-                links,
+                links: all,
+                before,
             });
             checkpoint = true;
         }
