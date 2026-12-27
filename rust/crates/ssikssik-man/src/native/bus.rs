@@ -93,6 +93,7 @@ pub fn car(reader: car_state::Reader<'_>) -> Result<CarState, Error> {
         vehicle_navi_turn_notice_distance: f64::from(
             reader.get_vehicle_navi_turn_notice_distance(),
         ),
+        vehicle_navi_turn_notice_speed_valid: reader.get_vehicle_navi_turn_notice_speed_valid(),
         vehicle_navi_turn_next_distance: f64::from(reader.get_vehicle_navi_turn_next_distance()),
         vehicle_navi_turn_display_type: reader.get_vehicle_navi_turn_display_type(),
         vehicle_navi_current_lane: reader.get_vehicle_navi_current_lane(),
@@ -311,9 +312,16 @@ mod tests {
                 .vehicle_navi_turn_notice_distance,
             -1.
         );
-        for meters in [558., 0.] {
+        assert!(
+            !super::car(cs.reborrow_as_reader())
+                .unwrap()
+                .vehicle_navi_turn_notice_speed_valid
+        );
+        for (meters, live) in [(558., false), (47., true), (0., false)] {
             cs.set_vehicle_navi_turn_notice_distance(meters);
+            cs.set_vehicle_navi_turn_notice_speed_valid(live);
             let car = super::car(cs.reborrow_as_reader()).unwrap();
+            assert_eq!(car.vehicle_navi_turn_notice_speed_valid, live);
             assert_eq!(car.vehicle_navi_turn_notice_distance, f64::from(meters));
             assert_eq!(
                 (car.vehicle_navi_turn_info, car.vehicle_navi_turn_distance),

@@ -441,31 +441,42 @@ impl CarrotServ {
         } else {
             "atc"
         };
-        if let Some(c) = car.filter(|c| {
-            self.vehicle_navi_guidance.is_some()
-                && c.vehicle_navi_turn_info == 12
-                && !c.vehicle_navi_turn_distance_unconfirmed
-                && c.vehicle_navi_turn_distance > 0.
-                && matches!(atc_mode, 2 | 3)
-                && !self.speed.fork_cancel.paused
-                && self.settings.auto_turn_speed > 0.
-                && self.settings.deceleration > 0.
-        }) {
+        let mut left_limit = None;
+        if let Some((c, notice)) = car
+            .zip(self.vehicle_navi_guidance.as_ref())
+            .filter(|(c, g)| {
+                g.nav_type == "notification"
+                    && (c.vehicle_navi_turn_info == 12
+                        || (c.vehicle_navi_turn_info == -1
+                            && c.vehicle_navi_turn_notice_speed_valid))
+                    && !c.vehicle_navi_turn_distance_unconfirmed
+                    && g.distance > 0.
+                    && g.distance <= 100.
+                    && matches!(atc_mode, 2 | 3)
+                    && !self.speed.fork_cancel.paused
+                    && self.settings.auto_turn_speed > 0.
+                    && self.settings.deceleration > 0.
+            })
+        {
             let target = self.settings.auto_turn_speed;
             let end = self.settings.auto_turn_end * target / 3.6;
             let approach = current_speed(
-                c.vehicle_navi_turn_distance - end,
+                notice.distance - end,
                 (target, 2.),
                 self.settings.deceleration,
             );
             if approach < atc.desired {
-                atc.desired = approach;
-                atc_source = "hda_atc";
                 atc_target = target;
-                atc_distance = c.vehicle_navi_turn_distance;
+                atc_distance = notice.distance;
+                if c.vehicle_navi_turn_info == -1 {
+                    left_limit = Some(approach);
+                } else {
+                    atc.desired = approach;
+                    atc_source = "hda_atc";
+                }
             }
         }
-        let candidates = [
+        let mut candidates = [
             (atc.desired, atc_source),
             (next_atc.desired, "atc2"),
             (sdi_speed, sdi_source),
@@ -486,6 +497,16 @@ impl CarrotServ {
             (vision_cap, "vturn"),
             (route_cap, "route"),
         ];
+        // Keep the 10 o'clock ceiling out of other sources' pedal history.
+        // Show it on the HUD, then apply it to the effective target below.
+        let (desired, source) = candidates
+            .into_iter()
+            .filter(|(speed, _)| speed.is_finite())
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap_or((250., "none"));
+        if let Some(limit) = left_limit {
+            candidates[0] = (limit, "hda_atc");
+        }
         let deceleration_candidates = collect_deceleration_candidates(
             &candidates,
             DecelDisplayContext {
@@ -519,14 +540,23 @@ impl CarrotServ {
                 hda_bump: vehicle_bump_active.then_some((self.settings.bump_speed, bump_distance)),
             },
         );
-        let (desired, source) = candidates
-            .into_iter()
-            .filter(|(speed, _)| speed.is_finite())
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .unwrap_or((250., "none"));
         let (desired_speed, source) = if let Some(car) = car {
             let target = self.gas_floor(car, desired, source, road_changed, input.now);
-            Self::resume_bump(car, target, bump)
+            let mut target = Self::resume_bump(car, target, bump);
+            if let Some(limit) = left_limit {
+                // A current pedal input takes priority. Resume on release even
+                // when another source still remembers the earlier press.
+                let ego = car.v_ego * 3.6;
+                let ceiling = if car.gas_pressed && !car.brake_pressed && ego > limit {
+                    (ego, "gas")
+                } else {
+                    (limit, "hda_atc")
+                };
+                if ceiling.0 < target.0 {
+                    target = (ceiling.0, ceiling.1.into());
+                }
+            }
+            target
         } else {
             (desired, source.into())
         };
@@ -943,10 +973,11 @@ mod tick_tests {
     }
 
     #[test]
-    fn ten_oclock_left_notice_does_not_request_atc_or_speed() {
+    fn ten_oclock_legacy_notice_alone_cannot_request_atc_or_speed() {
         use crate::serv::{CarState, TickInput};
         let legacy: CarState = serde_json::from_str("{}").unwrap();
         assert_eq!(legacy.vehicle_navi_turn_notice_distance, -1.);
+        assert!(!legacy.vehicle_navi_turn_notice_speed_valid);
         for mode in 0..=3 {
             let mut s = stock_vnavi_serv();
             s.settings.auto_turn_control = mode;
@@ -1004,6 +1035,132 @@ mod tick_tests {
             s.apply_vehicle_navi_tbt(Some(&car), 0., 105.);
             assert!(s.vehicle_navi_guidance.is_none());
         }
+    }
+
+    #[test]
+    fn ten_oclock_speed_follows_settings_without_directional_atc() {
+        use crate::serv::{CarState, TickInput};
+        let approach = CarState {
+            v_ego: 32.5 / 3.6,
+            can_valid: true,
+            vehicle_navi_available: true,
+            vehicle_navi_turn_source: 1,
+            vehicle_navi_turn_display_type: 0x45,
+            vehicle_navi_turn_notice_distance: 47.,
+            vehicle_navi_turn_notice_speed_valid: true,
+            ..CarState::default()
+        };
+        let input = |now, car| TickInput {
+            now,
+            car: Some(car),
+            selfdrive_alive: true,
+            distance_traveled: 0.,
+            vision_speed: 250.,
+            route_speed: 250.,
+            gps: Default::default(),
+            nav_instruction: None,
+            lane_change_wait: 0,
+            v2_motorway: None,
+        };
+        for mode in 0..=3 {
+            for (target, end, rate) in [(25., 5., 1.2), (31., 3., 1.5)] {
+                let mut s = stock_vnavi_serv();
+                s.settings.auto_turn_control = mode;
+                s.settings.auto_turn_speed = target;
+                s.settings.auto_turn_end = end;
+                s.settings.deceleration = rate;
+                let mut car = approach.clone();
+                for (index, dist) in [100., 82., 65., 47., 37., 2.].into_iter().enumerate() {
+                    car.vehicle_navi_turn_notice_distance = dist;
+                    let d = s.tick(input(100. + index as f64, car.clone()));
+                    assert_eq!(s.nav.turn_info, -1);
+                    assert_eq!(d.atc_type, "none");
+                    assert!(!d.vehicle_navi_atc_active && s.vehicle_navi_tbt_hold.is_none());
+                    let limit = d
+                        .deceleration_candidates
+                        .iter()
+                        .find(|c| c.source == "hda_atc");
+                    if matches!(mode, 2 | 3) {
+                        let speed =
+                            super::current_speed(dist - end * target / 3.6, (target, 2.), rate);
+                        assert_eq!(d.source, "hda_atc");
+                        assert_eq!(d.desired_speed, speed);
+                        let limit = limit.unwrap();
+                        assert_eq!(
+                            (limit.speed_kph, limit.target_kph, limit.distance_m),
+                            (speed, target, dist)
+                        );
+                    } else {
+                        assert!(limit.is_none());
+                        assert_ne!(d.source, "hda_atc");
+                    }
+                }
+            }
+        }
+
+        for (speed, rate) in [(0., 1.2), (25., 0.)] {
+            let mut s = stock_vnavi_serv();
+            s.settings.auto_turn_speed = speed;
+            s.settings.deceleration = rate;
+            let d = s.tick(input(100., approach.clone()));
+            assert_ne!(d.source, "hda_atc");
+            assert!(!d
+                .deceleration_candidates
+                .iter()
+                .any(|c| c.source == "hda_atc"));
+        }
+
+        let mut s = stock_vnavi_serv();
+        s.settings.auto_turn_speed = 25.;
+        s.settings.deceleration = 1.2;
+        let mut car = approach.clone();
+        car.gas_pressed = true;
+        for (now, dist) in [(100., 65.), (101., 56.), (102., 47.)] {
+            car.vehicle_navi_turn_notice_distance = dist;
+            let d = s.tick(input(now, car.clone()));
+            assert!(d.desired_speed >= 32.);
+        }
+        car.gas_pressed = false;
+        car.vehicle_navi_turn_notice_distance = 37.;
+        let d = s.tick(input(103., car));
+        assert_eq!((d.source.as_str(), d.desired_speed), ("hda_atc", 25.));
+        s.settings.turn_speed_mode = 1;
+        let mut low = input(104., approach.clone());
+        low.vision_speed = -18.;
+        let d = s.tick(low);
+        assert_eq!((d.source.as_str(), d.desired_speed), ("vturn", 20.));
+        assert!(d
+            .deceleration_candidates
+            .iter()
+            .any(|c| c.source == "hda_atc"));
+
+        for i in 0..13 {
+            let mut bad = approach.clone();
+            match i {
+                0 => bad.vehicle_navi_turn_distance_unconfirmed = true,
+                1 => bad.vehicle_navi_turn_notice_speed_valid = false,
+                2 => bad.vehicle_navi_turn_notice_distance = 0.,
+                3 => bad.vehicle_navi_turn_notice_distance = 101.,
+                4 => bad.vehicle_navi_turn_notice_distance = f64::NAN,
+                5 => bad.navi_motorway = true,
+                6 => bad.navi_roundabout = true,
+                7 => bad.can_timeout = true,
+                8 => bad.car_state_invalid = true,
+                9 => bad.vehicle_navi_turn_source = 2,
+                10 => bad.vehicle_navi_controlled_access_road = true,
+                11 => bad.vehicle_navi_turn_display_type = 0x44,
+                _ => bad.vehicle_navi_available = false,
+            }
+            let d = s.tick(input(105. + f64::from(i), bad));
+            assert!(
+                !d.deceleration_candidates
+                    .iter()
+                    .any(|c| c.source == "hda_atc"),
+                "case {i}"
+            );
+        }
+        s.settings.vehicle_navi_route_drive = false;
+        assert_ne!(s.tick(input(120., approach)).source, "hda_atc");
     }
 
     #[test]

@@ -67,6 +67,8 @@ pub struct CarState {
     // Use CarState::default() for older replays. Zero means at the turn.
     pub vehicle_navi_turn_notice_distance: f64,
     #[serde(default)]
+    pub vehicle_navi_turn_notice_speed_valid: bool,
+    #[serde(default)]
     pub vehicle_navi_turn_next_distance: f64,
     #[serde(default)]
     pub vehicle_navi_turn_display_type: u8,
@@ -138,6 +140,7 @@ impl Default for CarState {
             vehicle_navi_turn_info: -1,
             vehicle_navi_turn_distance: 0.,
             vehicle_navi_turn_notice_distance: -1.,
+            vehicle_navi_turn_notice_speed_valid: false,
             vehicle_navi_turn_next_distance: 0.,
             vehicle_navi_turn_display_type: 0,
             vehicle_navi_current_lane: 0,

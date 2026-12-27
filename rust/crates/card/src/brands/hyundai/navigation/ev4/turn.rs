@@ -27,9 +27,25 @@ struct ProjectedTurn {
     odometer: f64,
     confirmed: bool,
     notice_limit: f64,
+    speed_point: Option<f64>, // odometer + raw distance at the start of the approach
 }
 
 impl ProjectedTurn {
+    fn live_speed_point(self, now: u64, odom: f64) -> Option<f64> {
+        // Near the stop line the HU can repeat a distance for several seconds
+        // while creeping. Bound time and travel from the last verified drop.
+        let travel = odom - self.odometer;
+        let creeping = self.meters <= 20 && travel <= 10.;
+        let timeout = if creeping {
+            8_000_000_000
+        } else {
+            2_000_000_000
+        };
+        let age = now.checked_sub(self.changed)?;
+        self.speed_point
+            .filter(|_| age <= timeout && (0.0..f64::from(self.meters)).contains(&travel))
+    }
+
     fn notice_distance(self, odom: f64) -> f64 {
         // Even a decreasing raw distance may exceed our previous estimate.
         // Cap the display without accumulating more than one step of error.
@@ -188,6 +204,7 @@ impl Turn {
             out.set_vehicle_navi_turn_info(-1);
             out.set_vehicle_navi_turn_distance(0.);
             out.set_vehicle_navi_turn_notice_distance(-1.);
+            out.set_vehicle_navi_turn_notice_speed_valid(false);
             out.set_vehicle_navi_turn_next_distance(0.);
             out.set_vehicle_navi_turn_display_type(0);
             out.set_vehicle_navi_turn_source(0);
@@ -212,7 +229,7 @@ impl Turn {
     }
 
     // A fresh LinkClass 0 can accompany an entire EV4 0x45 countdown.
-    // Only its notice is eligible. The 0x44 approach still needs a city road.
+    // The 0x44 approach still needs a city road.
     fn update_projected_turn(
         &mut self,
         (icon, raw): (u8, u32),
@@ -231,6 +248,7 @@ impl Turn {
             odometer: odom,
             confirmed: false,
             notice_limit: f64::from(raw),
+            speed_point: None,
         };
         if let Some(prev) = self.projected_turn.take().filter(|p| p.icon == icon) {
             let travel = odom - prev.odometer;
@@ -241,8 +259,12 @@ impl Turn {
             // Keep the original anchor and deadline, just like a final 2 -> 10 m rebound.
             let final_hold = raw.max(prev.meters) <= FINAL_M && (!approach || raw >= prev.meters);
             if live_hold && (final_hold || (left && raw > prev.meters && raw <= prev.meters + 5)) {
-                self.projected_turn = Some(prev);
-                return Some(prev);
+                let kept = ProjectedTurn {
+                    speed_point: prev.speed_point.filter(|_| raw == prev.meters),
+                    ..prev
+                };
+                self.projected_turn = Some(kept);
+                return Some(kept);
             }
             if approach
                 && (age <= 2_000_000_000 || (left && live_hold))
@@ -271,8 +293,21 @@ impl Turn {
                     && (f64::from(drop) - travel).abs() <= tolerance
                     && (prev.confirmed || (progress && raw > FINAL_M))
                 {
+                    // Match both this step and the original turn point. Small
+                    // corrections cannot accumulate into a false approach.
+                    let mut speed_point = None;
+                    if left && raw <= 100 && (f64::from(drop) - travel).abs() <= 5. {
+                        let point = odom + f64::from(raw);
+                        if let Some(prior) = prev.live_speed_point(now, odom) {
+                            speed_point =
+                                ((point - prior).abs() <= f64::from(FINAL_M)).then_some(prior);
+                        } else if age <= 2_000_000_000 && progress && raw > FINAL_M {
+                            speed_point = Some(point);
+                        }
+                    }
                     self.projected_turn = Some(ProjectedTurn {
                         confirmed: true,
+                        speed_point,
                         notice_limit: if left && prev.confirmed {
                             prev.notice_distance(odom)
                         } else {
@@ -302,6 +337,7 @@ impl Turn {
         out.set_vehicle_navi_turn_info(-1);
         out.set_vehicle_navi_turn_distance(0.);
         out.set_vehicle_navi_turn_notice_distance(-1.);
+        out.set_vehicle_navi_turn_notice_speed_valid(false);
         out.set_vehicle_navi_turn_next_distance(0.);
         out.set_vehicle_navi_turn_display_type(0);
         out.set_vehicle_navi_turn_source(0);
@@ -415,8 +451,12 @@ impl Turn {
         {
             if let Some(anchor) = self.update_projected_turn((icon, raw), stamp, now, odom, link) {
                 if icon == 0x45 {
-                    // Keep control inputs inactive, including the narrow-road turn guard.
-                    out.set_vehicle_navi_turn_notice_distance(anchor.notice_distance(odom) as f32);
+                    // Keep directional inputs neutral, including the narrow-road turn guard.
+                    let distance = anchor.notice_distance(odom) as f32;
+                    out.set_vehicle_navi_turn_notice_distance(distance);
+                    out.set_vehicle_navi_turn_notice_speed_valid(
+                        anchor.live_speed_point(now, odom).is_some() && distance > 0.,
+                    );
                 } else {
                     turn = Some(12); // Guidance and approach speed only.
                     dist = Some(anchor.meters);
@@ -1051,6 +1091,12 @@ mod tests {
     type TurnSample = (i8, f32, bool, f32);
 
     fn turn_steps() -> impl FnMut(u64, u8, u16, Option<u8>, Option<bool>, f64) -> TurnSample {
+        let mut step = turn_steps_with_speed();
+        move |ms, icon, meters, road, sign, odo| step(ms, icon, meters, road, sign, odo).0
+    }
+
+    fn turn_steps_with_speed(
+    ) -> impl FnMut(u64, u8, u16, Option<u8>, Option<bool>, f64) -> (TurnSample, bool) {
         let mut inputs = ev4_inputs();
         let mut turn = Turn::default();
         move |ms: u64, icon, meters, road, signed, odo| {
@@ -1066,12 +1112,114 @@ mod tests {
                 .unwrap();
             let r = ret.into_reader();
             assert_eq!(r.get_vehicle_navi_turn_source(), 1);
-            (
+            let sample = (
                 r.get_vehicle_navi_turn_info(),
                 r.get_vehicle_navi_turn_distance(),
                 r.get_vehicle_navi_turn_distance_unconfirmed(),
                 r.get_vehicle_navi_turn_notice_distance(),
-            )
+            );
+            (sample, r.get_vehicle_navi_turn_notice_speed_valid())
+        }
+    }
+
+    #[test]
+    fn ten_oclock_speed_requires_live_near_travel_and_releases_on_rebound() {
+        for link in [0, 5] {
+            let mut step = turn_steps_with_speed();
+            for (ms, raw, odo, shown, live) in [
+                (1000, 112, 0., -1., false),
+                (2000, 101, 11., 101., false),
+                (2600, 101, 17., 96., false),
+                (3000, 90, 22., 90., true),
+                (3700, 90, 27., 85., true),
+                (4000, 87, 29., 85., true),
+                (4200, 90, 30., 85., false),
+                (5000, 80, 36., 80., true),
+                (6000, 80, 40., 76., true),
+                (7100, 80, 43., 75., false),
+                (7300, 71, 45., 71., false),
+                (8300, 63, 53., 63., true),
+                (9300, 54, 62., 54., true),
+                (10300, 47, 69., 47., true),
+                (11300, 37, 79., 37., true),
+                (12300, 30, 86., 30., true),
+                (13300, 21, 95., 21., true),
+                (14300, 14, 102., 14., true),
+                (15300, 5, 111., 5., true),
+                (16300, 2, 114., 2., true),
+                (16500, 5, 115., 1., false),
+                (16700, 2, 116., 0., false),
+            ] {
+                assert_eq!(
+                    step(ms, 0x45, raw, Some(link), Some(false), odo),
+                    ((-1, 0., false, shown), live),
+                    "link={link} t={ms}"
+                );
+            }
+            assert!(!step(16800, 0x46, 2, Some(link), Some(false), 117.).1);
+            assert_eq!(
+                step(16900, 0x46, 159, Some(link), Some(false), 118.),
+                ((1, 159., false, -1.), false)
+            );
+        }
+    }
+
+    #[test]
+    fn ten_oclock_live_crawl_requires_receipts_and_has_a_deadline() {
+        let mut step = turn_steps_with_speed();
+        let mut live = |ms, raw, odo| step(ms, 0x45, raw, Some(0), Some(false), odo).1;
+        assert!(!live(1000, 23, 0.));
+        assert!(live(2000, 16, 7.));
+        assert!(live(3000, 16, 10.));
+        assert!(live(4050, 12, 11.4));
+        for sec in 5..10 {
+            assert!(live(sec * 1000, 12, 11.4 + (sec - 4) as f64 * 0.8));
+        }
+        assert!(live(10000, 9, 16.1));
+        assert!(live(11000, 9, 19.));
+        assert!(live(12050, 2, 23.5));
+        assert!(!live(12200, 5, 24.));
+        assert!(!live(12300, 2, 24.2));
+        assert!(!live(13000, 23, 30.));
+        assert!(live(14000, 16, 37.));
+        for sec in 15..23 {
+            assert!(live(sec * 1000, 16, 38.));
+        }
+        assert!(!live(22010, 16, 38.));
+    }
+
+    #[test]
+    fn ten_oclock_rejects_one_jump_and_cumulative_drift_after_confirmation() {
+        for distances in [vec![81], vec![86, 82, 78]] {
+            let mut step = turn_steps_with_speed();
+            let mut live = |ms, raw, odo| step(ms, 0x45, raw, Some(0), Some(false), odo).1;
+            assert!(!live(1000, 100, 0.));
+            assert!(live(2000, 90, 10.));
+            let mut moving = true;
+            for (i, raw) in distances.into_iter().enumerate() {
+                moving = live(3000 + i as u64 * 1000, raw, 10.1 + i as f64 * 0.1);
+            }
+            assert!(!moving);
+        }
+    }
+
+    #[test]
+    fn ten_oclock_speed_cannot_survive_a_passed_point_or_bad_context() {
+        for (road, sign, odo) in [
+            (None, Some(false), 13.),
+            (Some(1), Some(false), 13.),
+            (Some(6), Some(false), 13.),
+            (Some(0), None, 13.),
+            (Some(0), Some(true), 13.),
+            (Some(0), Some(false), 4.),
+            (Some(0), Some(false), 21.),
+        ] {
+            let mut step = turn_steps_with_speed();
+            assert!(!step(1000, 0x45, 21, Some(0), Some(false), 0.).1);
+            assert!(step(2000, 0x45, 14, Some(0), Some(false), 7.).1);
+            assert!(!step(3000, 0x45, 14, road, sign, odo).1);
+            assert!(!step(3100, 0x45, 5, Some(0), Some(false), 22.).1);
+            assert!(!step(4000, 0x45, 2, Some(0), Some(false), 25.).1);
         }
     }
 
