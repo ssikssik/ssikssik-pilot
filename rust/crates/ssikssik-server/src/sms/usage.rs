@@ -173,7 +173,9 @@ impl Meter {
             std::cmp::Ordering::Greater => None,
             std::cmp::Ordering::Less => Some(false),
             std::cmp::Ordering::Equal => {
-                Some(state.rx.saturating_add(state.tx) >= limit_mb.saturating_mul(1_000_000))
+                let limit = limit_mb.saturating_mul(1_000_000);
+                // As limit_reached in lte_usage.py: stop a little early.
+                Some(state.rx.saturating_add(state.tx) >= limit - (limit / 2).min(100_000_000))
             }
         }
     }

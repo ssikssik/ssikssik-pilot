@@ -53,8 +53,12 @@ pub fn limit_text(limit: i32) -> String {
     }
 }
 
+/// The same early stop as the meter.
 pub fn reached(limit: i32, used: u64) -> bool {
-    u64::try_from(limit).is_ok_and(|limit| limit > 0 && used >= limit * 1_000_000)
+    u64::try_from(limit).is_ok_and(|limit| {
+        let limit = limit * 1_000_000;
+        limit > 0 && used >= limit - (limit / 2).min(100_000_000)
+    })
 }
 
 pub fn usage_text(limit: i32, used: u64) -> String {
@@ -91,7 +95,8 @@ mod tests {
         }
         assert_eq!(limit_text(1500), "1.5");
         assert_eq!(limit_text(5000), "5");
-        assert!(!reached(0, 9) && !reached(1, 999_999) && reached(1, 1_000_000));
+        assert!(!reached(0, 9) && !reached(1, 499_999) && reached(1, 500_000));
+        assert!(!reached(20_000, 19_899_999_999) && reached(20_000, 19_900_000_000));
         assert_eq!(usage_text(0, 1_234_000_000), "1.23 GB");
         assert_eq!(usage_text(1500, 0), "0.00 / 1.5 GB");
     }

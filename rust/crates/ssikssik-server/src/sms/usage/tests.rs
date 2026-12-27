@@ -234,16 +234,16 @@ fn the_limit_stops_data_until_it_is_raised_or_the_month_changes() {
     assert!(!poll(day, sample(0, 0, "boot:7"), "1000"));
     assert!(!poll(
         day,
-        sample(900_000_000, 99_999_999, "boot:7"),
+        sample(800_000_000, 99_999_999, "boot:7"),
         "1000"
     ));
     assert!(poll(
         day,
-        sample(900_000_000, 100_000_000, "boot:7"),
+        sample(800_000_000, 100_000_000, "boot:7"),
         "1000"
     ));
     let saved = State::load(&path).unwrap().unwrap();
-    assert_eq!(saved.rx + saved.tx, 1_000_000_000);
+    assert_eq!(saved.rx + saved.tx, 900_000_000);
     assert!(poll(day, Links::new(), "1000"));
     assert!(!poll(day, Links::new(), "2000"));
     assert!(poll(day, Links::new(), "500"));
