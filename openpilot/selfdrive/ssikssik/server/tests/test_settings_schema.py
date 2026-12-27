@@ -378,7 +378,7 @@ def test_web_driving_and_developer_settings(settings):
     "ClusterLaneTest", "ClusterLaneTestValue", "ClusterLaneTestFrom", "ClusterLaneTestTo", "Ioniq9ClusterTest",
     "SteerAngleTest", "SpasSteerTest", "SpasSteerAssist", "CanfdBlinkerMenuTest", "CanfdHazardTest", "CanfdAprkDiag",
     "PalisadeBlinkerTest", "BlinkerStalkTest", "CanfdDebug", "VehicleNaviForkShadow", "ClusterHudDebug",
-    "ShowLanePosition", "ShowPlotMode", "SoftwareMenu", "ModelWideFov", "EV4TurnGuide", "ShowUsb2canSettings",
+    "ShowLanePosition", "ShowPlotMode", "SoftwareMenu", "ModelWideFov", "WideTurnGuide", "ShowUsb2canSettings",
   }
   assert "CanfdBlinkerSpas2Only" in groups["VEHICLE", "VEH_INDICATORS"]
   assert ("VEHICLE", "LAB_TEST") not in groups
@@ -397,7 +397,7 @@ def test_developer_diagnostics_and_experiments(settings):
     "ShowPlotMode": ("DEV_DEBUG", "디버그 그래프", 0),
     "SoftwareMenu": ("DEV_DEBUG", "소프트웨어 메뉴 사용", 1),
     "ModelWideFov": ("DEV_EXPERIMENTS", "모델 광각 시야 (실험)", 0),
-    "EV4TurnGuide": ("DEV_EXPERIMENTS", "EV4 좌회전 유도선 보조 (실험)", 0),
+    "WideTurnGuide": ("DEV_EXPERIMENTS", "광각 좌회전 유도선 보조 (실험)", 0),
   }
   for name, (section_id, title, default) in expected.items():
     locations = [(cat["id"], group["id"], section["id"]) for cat in menu for group in cat["groups"]
@@ -406,10 +406,10 @@ def test_developer_diagnostics_and_experiments(settings):
     assert (by_name[name]["title"], by_name[name]["default"]) == (title, default)
   for item in ("STEER_MODEL_WIDE", "SYS_SW"):
     assert item not in json.dumps(settings["menu"])
-  guide = by_name["EV4TurnGuide"]
+  guide = by_name["WideTurnGuide"]
   assert (guide["control"], guide["risk"], guide["min"], guide["max"], guide["unit"]) == ("select", "high", 0, 2, 1)
   assert guide["options"]["ko"] == ["꺼짐", "기록만", "보조"]
-  assert '{"EV4TurnGuide", {PERSISTENT, INT, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+  assert '{"WideTurnGuide", {PERSISTENT, INT, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
 
 
 def test_rear_camera_hold_uses_meter_values_and_persistent_default(settings, params):
@@ -673,7 +673,7 @@ def test_vehicle_settings_visibility(settings, brand, model, steering, tuning, c
   menu_names = {k for cat in menu for group in cat["groups"] for section in group["sections"] for k in section["items"]}
   assert names == menu_names == set(by_name) - hidden
   assert tuple(sum(k.startswith(prefix) for k in names) for prefix in ("Tesla", "EV4Shudder", "LateralTorque")) == counts
-  assert ("EV4TurnGuide" in names) == ("EV4ShudderDamping" in names)
+  assert "WideTurnGuide" in names
   limits_and_nnff = {"NNFF", "CustomSteerMax", "CustomSteerDeltaUp", "CustomSteerDeltaDown",
                      "CustomSteerDeltaUpLC", "CustomSteerDeltaDownLC"}
   assert names & limits_and_nnff == (set() if steering == "angle" and model else limits_and_nnff)

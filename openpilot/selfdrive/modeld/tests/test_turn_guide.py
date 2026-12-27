@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from openpilot.cereal import car, log
+from openpilot.selfdrive.controls.lib.desire_lib.lane_estimator import HybridLaneEstimator
 from openpilot.selfdrive.modeld.turn_guide import CONNECTED, GREEN, PINK, WAITING, Sample, TurnGuide, entrance, follow, paint_rows
 
 
@@ -155,6 +156,23 @@ def test_crawl_is_not_a_stop_and_last_approach_samples_count():
     assert seq.step(road(lane=2, count=3), speed=.16).phase == 0
   out = seq.step(road(lane=3, count=4), speed=0., yaw=0., scan=seq.straight)
   assert out.phase == WAITING and (out.entryLane, out.entryCount) == (2, 3)
+
+
+def test_sensor_estimate_can_arm_without_oem_lane_data():
+  seq = Sequence()
+  est = HybridLaneEstimator()
+  for _ in range(20):
+    p = est.update(left_road_edge_m=5.1, right_road_edge_m=5.1, lane_width_m=3.4,
+                   left_lane_available=True, right_lane_available=True, v_ego=4.)
+    assert p.source == 'sensor'
+    m = road(lane=p.current_lane, count=p.total_lanes)
+    m.meta.lanePosition.confidencePercent = round(p.confidence*100)
+    m.meta.lanePosition.sensorEstimate = True
+    seq.step(m, speed=4., yaw=0.)
+  for _ in range(40):
+    out = seq.step(road(), speed=0., yaw=0., scan=seq.straight)
+  assert (out.entryLane, out.entryCount) == (2, 3)
+  assert seq.turn().curvature < 0
 
 
 @pytest.mark.parametrize('change', [{'override': True}, {'skip': 1}, {'dt': -.05}, {'dt': .4},

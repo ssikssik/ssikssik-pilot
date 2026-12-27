@@ -316,7 +316,7 @@ class Controls:
     if self.narrow_curve is not None and not CC.latActive:
       self.narrow_curve.reset()
     self.parallax_lat_active = parallax_lat
-    guide = (self.CP.carFingerprint == "KIA_EV4" and model_v2.turnGuide.mode == 2
+    guide = (CC.latActive and model_v2.turnGuide.mode == 2
              and self.sm.all_checks(['carState', 'modelV2'])
              and 0 <= boottime_ns() - self.sm.logMonoTime['carState'] < 150_000_000)
     if not CC.latActive:
@@ -327,6 +327,8 @@ class Controls:
         new_desired_curvature = guide_target(new_desired_curvature, model_v2, CS, boottime_ns(), self.params)
     elif self.is_vw_meb:
       new_desired_curvature = float(model_v2.action.desiredCurvature)
+      if guide:
+        new_desired_curvature = guide_target(new_desired_curvature, model_v2, CS, boottime_ns(), self.params)
     else:
       # 레인리스: 모델 곡률에 최소거리 클램프 보정을 더한다. lateral planner의
       # 경로 클램프는 레인리스 조향에 닿지 않으므로 여기서 직접 보정한다.

@@ -1121,7 +1121,7 @@ struct ModelDataV2 {
   # Display only, for the external model that produced this frame.
   nooModel @34 :Bool;     # accepts the route map
   nooMapValid @35 :Bool;  # received a fresh, matching, nonblank map input
-  turnGuide @36 :TurnGuide; # Optional EV4 wide-camera observation, independent of either model action.
+  turnGuide @36 :TurnGuide; # Optional wide-camera observation, independent of either model action.
 
   struct TurnGuide {
     mode @0 :UInt8;         # 0 off, 1 observe only, 2 bounded assistance

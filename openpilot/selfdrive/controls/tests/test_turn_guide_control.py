@@ -3,6 +3,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from openpilot.cereal import car, log
+from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
 from openpilot.selfdrive.controls.lib.turn_guide import guide_target
 from openpilot.selfdrive.controls.tests.test_lateral_startup_control import control_fixture
 
@@ -71,14 +72,25 @@ def test_freshness_mode_and_ramp():
 
 
 @pytest.mark.parametrize('px', [False, True])
-@pytest.mark.parametrize('case', ['active', 'monitor', 'stale', 'not_ev4', 'driver'])
-def test_selected_target_in_full_loop(px, case):
+@pytest.mark.parametrize('case', ['active', 'monitor', 'stale', 'driver'])
+@pytest.mark.parametrize('brand,fingerprint,steering', [
+  ('hyundai', 'KIA_EV4', 'angle'), ('hyundai', 'KIA_EV6', 'torque'), ('hyundai', 'GENESIS_GV80', 'torque'),
+  ('toyota', 'TOYOTA_PRIUS', 'torque'), ('tesla', 'TESLA_MODEL_Y', 'angle'), ('volkswagen', 'VOLKSWAGEN_ID4', 'angle'),
+  ('other', 'UNLISTED', 'torque'),
+])
+def test_selected_target_in_full_loop(px, case, brand, fingerprint, steering):
   control, step = control_fixture()
   sm = control.sm
   cp = control.CP.as_builder()
-  cp.carFingerprint = 'KIA_EV4' if case != 'not_ev4' else 'OTHER'
+  cp.brand, cp.carFingerprint, cp.steerControlType = brand, fingerprint, steering
   cp.openpilotLongitudinalControl = True
   control.CP = cp.as_reader()
+  if steering == 'angle':
+    control.LaC = LatControlAngle(control.CP, control.CI)
+  if brand == 'volkswagen':
+    control.is_vw_meb = True
+    control.calibrated_pose = None
+    control.meb_curvature_pid = NS(reset=lambda: None, update=lambda *a, **kw: 0.)
   control.force_decel = lambda: False
   sm['longitudinalPlan'] = log.LongitudinalPlan.new_message()
   sm.valid['longitudinalPlan'] = sm.alive['longitudinalPlan'] = sm.freq_ok['longitudinalPlan'] = True
@@ -93,7 +105,7 @@ def test_selected_target_in_full_loop(px, case):
     m.turnGuide.mode = 1
   if case == 'stale':
     m.timestampEof = NOW - 210_000_000
-  control.params.get_int = lambda key: 2 if key in ('EV4TurnGuide', 'SsikssikCruiseMode') else 0
+  control.params.get_int = lambda key: 2 if key in ('WideTurnGuide', 'SsikssikCruiseMode') else 0
   sm.logMonoTime = dict.fromkeys(sm, NOW - 50_000_000)
   sm.recv_time = dict.fromkeys(sm, 9.95)
   cc, _ = step()

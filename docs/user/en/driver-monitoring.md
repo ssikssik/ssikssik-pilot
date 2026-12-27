@@ -1,6 +1,6 @@
 # Driver monitoring
 
-[EV4 left-turn guide assist](settings.md) keeps the existing monitoring and attention warnings. Driver steering input stops the guide correction. Steer manually through intersections and check the exit lane and nearby vehicles.
+[Wide-camera left-turn guide assist](settings.md) keeps the existing monitoring and attention warnings. Driver steering input stops the guide correction. Steer manually through intersections and check the exit lane and nearby vehicles.
 
 Restoring an older backup cannot re-enable the retired ej lane-centering correction or its obstacle-avoidance adjustment. Driver monitoring settings and attention alert thresholds stay the same.
 

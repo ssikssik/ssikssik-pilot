@@ -1,4 +1,4 @@
-"""Track the painted guide under the EV4's approach lane through a stopped left turn.
+"""Track the painted guide under the approach lane through a stopped left turn.
 
 Camera coordinates are metres forward/right/down. This observer publishes geometry;
 it never edits a model action, selects a model, or changes the model camera crop.

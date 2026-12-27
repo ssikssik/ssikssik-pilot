@@ -855,7 +855,7 @@
               "zh": "实验功能",
               "params": [
                 "ModelWideFov",
-                "EV4TurnGuide"
+                "WideTurnGuide"
               ]
             }
           ]
@@ -1304,15 +1304,15 @@
     },
     {
       "group": "개발자 설정",
-      "name": "EV4TurnGuide",
-      "title": "EV4 좌회전 유도선 보조 (실험)",
-      "descr": "정차 전 차로를 기억하고 광각 카메라로 녹색·분홍색 유도선을 추적함. 기록만 선택 시 조향 변화 없음. 보조는 재출발 후 같은 유도선이 확실할 때 과한 좌회전 요청만 소폭 줄임. 실차 미검증으로 교차로에서 직접 조향 필요.",
+      "name": "WideTurnGuide",
+      "title": "광각 좌회전 유도선 보조 (실험)",
+      "descr": "일반각·광각 카메라가 있는 모든 차종에서 정차 전 차로와 녹색·분홍색 유도선을 확인함. 기록만 선택 시 조향 변화 없음. 보조는 재출발 후 같은 유도선이 확실할 때 과한 좌회전 요청만 소폭 줄임. 실차 미검증으로 교차로에서 직접 조향 필요.",
       "egroup": "Developer settings",
-      "etitle": "EV4 left-turn guide assist (experimental)",
-      "edescr": "Remember the approach lane and track green or pink paint with the wide camera. Record only leaves steering unchanged. Assist slightly reduces excess left steering after a stop while the same marking is clear. Unverified on road. Steer manually through intersections.",
+      "etitle": "Wide-camera left-turn guide assist (experimental)",
+      "edescr": "For all vehicles with paired road and wide cameras. Remember the approach lane and track green or pink paint with the wide camera. Record only leaves steering unchanged. Assist slightly reduces excess left steering after a stop while the same marking is clear. Unverified on road. Steer manually through intersections.",
       "cgroup": "开发者设置",
-      "ctitle": "EV4 左转引导线辅助（实验）",
-      "cdescr": "记住停车前的车道，用广角摄像头跟踪绿色或粉色引导线。仅记录模式不影响转向。辅助模式在起步后确认同一条引导线时，小幅减弱过度左转请求。未经实车验证，请在路口手动转向。",
+      "ctitle": "广角左转引导线辅助（实验）",
+      "cdescr": "适用于带前视和广角摄像头的各车型。记住停车前的车道，用广角摄像头跟踪绿色或粉色引导线。仅记录模式不影响转向。辅助模式在起步后确认同一条引导线时，小幅减弱过度左转请求。未经实车验证，请在路口手动转向。",
       "control": "select",
       "risk": "high",
       "min": 0,

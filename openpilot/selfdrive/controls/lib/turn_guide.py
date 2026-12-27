@@ -1,4 +1,4 @@
-"""One-sided, bounded EV4 turn-in correction, before normal smoothing and limits."""
+"""One-sided, bounded turn-in correction, before normal smoothing and limits."""
 import math
 
 from openpilot.cereal import car, log
@@ -21,7 +21,7 @@ def guide_target(raw, model, cs, now_ns, params):
       or cs.gasPressed or cs.brakePressed or cs.steeringPressed or cs.standstill
       or not 2.5 <= cs.vEgo <= 8.33 or not 10. <= cs.steeringAngleDeg <= 175.
       or cs.naviMotorway or cs.vehicleNaviControlledAccessRoad or cs.naviRoundabout
-      or params.get_int("EV4TurnGuide") != 2):
+      or params.get_int("WideTurnGuide") != 2):
     return raw
   # Positive delta only, never reverse the request. Bound both curvature
   # (1/m) and lateral acceleration (m/s²), ramp in on independent frames.

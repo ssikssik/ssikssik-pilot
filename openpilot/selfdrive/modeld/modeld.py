@@ -488,7 +488,7 @@ def main(demo=False):
   else:
     CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   cloudlog.info("modeld got CarParams: %s", CP.brand)
-  turn_guide = TurnGuide() if CP.carFingerprint == "KIA_EV4" and use_extra_client else None
+  turn_guide = TurnGuide() if use_extra_client else None
 
   # TODO this needs more thought, use .2s extra for now to estimate other delays
   # TODO Move smooth seconds to action function
@@ -565,7 +565,7 @@ def main(demo=False):
       next_wide_fov_poll = loop_start + 0.25
       selection = params.get_int("ModelWideFov")
       if turn_guide is not None:
-        turn_guide.select(params.get_int("EV4TurnGuide"))
+        turn_guide.select(params.get_int("WideTurnGuide"))
       wide_fov_changed = selection != wide_fov_selection
       wide_fov_selection = selection
 

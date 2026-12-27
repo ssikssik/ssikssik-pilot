@@ -131,7 +131,7 @@ Ignoring `x0.01`, `x0.001`, `cm`, `km/h`, or `%` can make a value appear one hun
 
 ssikssik Web lists 285 settings. All settings are organized in the four existing categories. The visible settings depend on the vehicle and device.
 
-After identification, Tesla settings, EV4 shudder damping and EV4 left-turn guide assist appear only on the corresponding vehicles. Vehicles with angle control hide the entire **Advanced Torque** menu and its entries in search results and favorites. Custom torque coefficients appear on vehicles that use or can switch to torque control. These settings stay visible while identification is pending. Hiding them preserves saved values.
+After identification, Tesla settings and EV4 shudder damping appear only on the corresponding vehicles. Vehicles with angle control hide the entire **Advanced Torque** menu and its entries in search results and favorites. Custom torque coefficients appear on vehicles that use or can switch to torque control. These settings stay visible while identification is pending. Hiding them preserves saved values.
 
 Park and select **Car Select → Kia → EV4 GT 2026** for the GT (1,990 kg curb weight and 2.82 m wheelbase). Select **EV4 2025** for the regular EV4 and GT-Line. Restart comma after selection. Automatic identification does not distinguish the GT and the previous GT toggle is ignored. Enable **Steering Feel → [EV4] Shudder reduction** for additional 9–10 Hz command filtering below 40 km/h on the GT.
 
@@ -568,13 +568,13 @@ System includes 33 settings covering recording, power, cameras, network, maps, s
 | Developer settings → Steering tests | `SpasSteerAssist` | [Experimental] RSPA low-speed steering angle extension speed limit (default 0, off) |
 | Developer settings → Diagnostics and debug | `ShowLanePosition`, `ShowPlotMode`, `SoftwareMenu` | Lane position, debug graph and software menu visibility |
 | Developer settings → Experimental features | `ModelWideFov` | Model wide field of view |
-| Developer settings → Experimental features | `EV4TurnGuide` | EV4 left-turn guide assist (experimental) |
+| Developer settings → Experimental features | `WideTurnGuide` | Wide-camera left-turn guide assist (experimental) |
 
 **Enable software menu** (`SoftwareMenu`) shows the Software menu in the Device tab. It is on by default.
 
 In **Settings → System → Developer settings → Experimental features**, choose **Wide model FOV (trial)** (`ModelWideFov`). The available angles are stock (about 59°), 65°, 70°, 75°, and 80°. The setting changes only the calibrated wide camera input in about 0.25 seconds. Stock restores the original projection. The narrow input and camera display stay the same. Vehicle steering and braking behavior are unvalidated.
 
-**EV4 left-turn guide assist (experimental)** in the same menu defaults to **Off**. **Record only** logs the approach lane, guide colour, path difference and exit lane match in `modelV2.turnGuide` with steering unchanged. It leaves the model field of view and video recording settings unchanged.
+**Wide-camera left-turn guide assist (experimental)** in the same menu defaults to **Off** for all vehicles. It requires synchronized road and wide camera frames and a reliable approach lane estimate. **Record only** logs the approach lane, guide colour, path difference and exit lane match in `modelV2.turnGuide` with steering unchanged. It leaves the model field of view and video recording settings unchanged.
 
 **Assist** tracks a green or pink stripe with the wide camera during a left turn after a stop in the second lane from the left or farther right. At about 9–30 km/h it can reduce the existing left turn request by up to 10% when lane confidence is low and the predicted path consistently cuts inside the stripe. It stops correcting on driver intervention, loss of the stripe or confirmation of the exit lane. It cannot guarantee the intended exit lane. This feature is unverified on the road. Steer manually through intersections.
 

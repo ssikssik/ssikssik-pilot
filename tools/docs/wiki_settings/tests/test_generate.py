@@ -111,7 +111,7 @@ class WikiSettingsGeneratorTest(unittest.TestCase):
     self.assertIn("NewUi", result.index["settings"])
     self.assertIn("NewUiLeadInfo", result.index["settings"])
     self.assertIn("ModelWideFov", result.index["settings"])
-    self.assertIn("EV4TurnGuide", result.index["settings"])
+    self.assertIn("WideTurnGuide", result.index["settings"])
     self.assertIn("ShowLanePosition", result.index["settings"])
     self.assertIn("AutoBlinkerControl", result.index["settings"])
     self.assertIn("ManualLaneChangeIndicator", result.index["settings"])
