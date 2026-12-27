@@ -724,7 +724,9 @@ mod tests {
             let selection = &reply["library"]["internal_selection"];
             assert_eq!(selection["selected"], key);
             assert_eq!(selection["effective"], "scarab");
-            assert_eq!(selection["reboot_required"], key != "scarab");
+            let change = if key == "scarab" { "" } else { "ready" };
+            assert_eq!(selection["change"], change);
+            assert_eq!(selection["reboot_required"], false);
             assert_eq!(reply["library"]["internal"], "Scarab (1.0)");
             let row = selection["models"]
                 .as_array()

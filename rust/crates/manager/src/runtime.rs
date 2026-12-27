@@ -124,6 +124,7 @@ pub struct NativeRuntime<B> {
     pub bt2: openpilot_manager_catalog::Bt2Schedule,
     pub usb: openpilot_ssikssik::UsbAvailability,
     pub drive_model: openpilot_ssikssik::DriveSelection,
+    pub internal_model: Option<crate::internal_model::Switch>,
     pub park_window: ParkWindow,
     pub park_shm_root: PathBuf,
     pub memory_params_root: PathBuf,
@@ -179,7 +180,115 @@ impl<B: ExitBoundary> NativeRuntime<B> {
             _ => Err(Error::Contract("carParams has wrong event union")),
         }
     }
+
+    fn ignition(&self) -> Result<bool, Error> {
+        let mut ignition = false;
+        match self
+            .subscriber
+            .state
+            .topic("pandaStates")?
+            .event()?
+            .which()?
+        {
+            event::PandaStates(values) => {
+                for value in values? {
+                    if value.get_panda_type()? != PandaType::Unknown
+                        && (value.get_ignition_line() || value.get_ignition_can())
+                    {
+                        ignition = true;
+                    }
+                }
+            }
+            _ => return Err(Error::Contract("pandaStates has wrong event union")),
+        }
+        Ok(ignition)
+    }
+
+    /// Move to the internal model saved in the web: any time the car is off, and
+    /// in Park only while that model drives alone. Returns whether modeld has to
+    /// restart. controlsd holds AlwaysLateral until the new model has run a while.
+    fn switch_internal_model(&mut self, started: bool, parked: bool) -> bool {
+        let Some(switch) = &self.internal_model else {
+            return false;
+        };
+        let state = &self.subscriber.state;
+        // The first pass after a manager start has not seen deviceState yet.
+        let known = state
+            .topic("deviceState")
+            .is_ok_and(|device| device.updated && device.valid);
+        let allowed = if started {
+            parked && internal_model_alone(state, &self.params)
+        } else {
+            // Onroad processes can also stop with the ignition on, even in D. No
+            // panda report yet, as after a manager restart, is not a car that is off.
+            panda_ignition_off(state)
+        };
+        if !known || !allowed {
+            return false;
+        }
+        match switch.apply() {
+            Ok(changed) => started && changed,
+            Err(error) => {
+                let _ = self.logger.emit(
+                    log_site!(),
+                    Record::text(Level::Error, "Could not apply the internal model".into())
+                        .with_exception(error.to_string()),
+                );
+                false
+            }
+        }
+    }
 }
+
+/// Reported by at least one known panda with ignition off. Without a fresh
+/// report, as after a manager restart in D, ignition is unknown rather than off.
+fn panda_ignition_off(state: &openpilot_messaging::state::State) -> bool {
+    let Ok(topic) = state.topic("pandaStates") else {
+        return false;
+    };
+    if !topic.alive || !topic.valid {
+        return false;
+    }
+    let Ok(event) = topic.event() else {
+        return false;
+    };
+    let Ok(event::PandaStates(Ok(pandas))) = event.which() else {
+        return false;
+    };
+    let mut reported = false;
+    for panda in pandas {
+        let Ok(kind) = panda.get_panda_type() else {
+            return false;
+        };
+        if kind == PandaType::Unknown {
+            continue;
+        }
+        if panda.get_ignition_line() || panda.get_ignition_can() {
+            return false;
+        }
+        reported = true;
+    }
+    reported
+}
+
+/// modeld publishes from the comma's own model: no eGPU, and no Jetson answering.
+fn internal_model_alone(
+    state: &openpilot_messaging::state::State,
+    params: &openpilot_params::Params,
+) -> bool {
+    let external = ["UsbGpuActive", "UsbGpuLoading"]
+        .iter()
+        .any(|key| params.get_bool(key).unwrap_or(true));
+    let Ok(topic) = state.topic("modelV2") else {
+        return false;
+    };
+    let internal = || match topic.event().ok()?.which().ok()? {
+        event::ModelV2(Ok(model)) => Some(!model.get_jetlink_big()),
+        _ => None,
+    };
+    !external && topic.valid && topic.alive && internal() == Some(true)
+}
+
 impl<B: ExitBoundary> Runtime for NativeRuntime<B> {
     fn stop_monitoring(&mut self) -> Result<(), Error> {
         self.processes.stop_named("dmonitoringd")
@@ -295,28 +404,9 @@ impl<B: ExitBoundary> Runtime for NativeRuntime<B> {
             event::DeviceState(value) => value?.get_started(),
             _ => return Err(Error::Contract("deviceState has wrong event union")),
         };
-        let mut ignition = false;
-        match self
-            .subscriber
-            .state
-            .topic("pandaStates")?
-            .event()?
-            .which()?
-        {
-            event::PandaStates(values) => {
-                for value in values? {
-                    if value.get_panda_type()? != PandaType::Unknown
-                        && (value.get_ignition_line() || value.get_ignition_can())
-                    {
-                        ignition = true;
-                    }
-                }
-            }
-            _ => return Err(Error::Contract("pandaStates has wrong event union")),
-        }
         Ok(Input {
             started,
-            ignition,
+            ignition: self.ignition()?,
             not_car: self.not_car()?,
             device_checks: self.subscriber.state.all_checks(&["deviceState"])?,
         })
@@ -348,14 +438,16 @@ impl<B: ExitBoundary> Runtime for NativeRuntime<B> {
                 .usb
                 .available(std::path::Path::new("/sys/bus/usb/devices"));
         let now_ns = u64::try_from(self.loop_time.as_nanos()).unwrap_or(u64::MAX);
-        let parked = if started {
+        // The shared stamp outlives a shift out of Park by up to 500 ms. Stop modeld
+        // only on what the car reports now.
+        let parked_now = if started {
             self.park_window
                 .observe_state(&self.subscriber.state, now_ns)
-                || shm_in_park(&self.park_shm_root, now_ns)
         } else {
             self.park_window.reset();
             false
         };
+        let parked = parked_now || (started && shm_in_park(&self.park_shm_root, now_ns));
         // Record confirmed transitions even while a USB GPU owns the port.
         let promoted = update_drive_model(
             &mut self.drive_model,
@@ -369,6 +461,7 @@ impl<B: ExitBoundary> Runtime for NativeRuntime<B> {
         if promoted && parked {
             request_park_service(&self.park_shm_root, now_ns);
         }
+        let restart_model = self.switch_internal_model(started, parked_now);
         let mut bt2_due = false;
         if let Some(entry) = self
             .processes
@@ -386,6 +479,11 @@ impl<B: ExitBoundary> Runtime for NativeRuntime<B> {
                 );
             }
         }
+        // Left out for one pass, the old process stops. The next pass starts the new model.
+        let mut ignore = ignore.to_vec();
+        if restart_model {
+            ignore.push("modeld".into());
+        }
         self.processes.ensure(
             openpilot_manager_catalog::State {
                 started,
@@ -396,7 +494,7 @@ impl<B: ExitBoundary> Runtime for NativeRuntime<B> {
             },
             &mut self.params,
             &mut openpilot_manager_catalog::SystemGpsPaths,
-            ignore,
+            &ignore,
         )
     }
     fn states(&mut self) -> Result<Vec<ProcessState>, Error> {
@@ -854,6 +952,79 @@ mod drive_model_tests {
             &mut logger,
         ));
         assert_eq!(selected(&params)?, model(target));
+        Ok(())
+    }
+
+    fn panda_states_packet(valid: bool, pandas: &[(PandaType, bool, bool)]) -> Vec<u8> {
+        let mut message = capnp::message::Builder::new_default();
+        let mut event = message.init_root::<event::Builder>();
+        event.set_valid(valid);
+        event.set_log_mono_time(1_000_000_000);
+        let mut list = event.init_panda_states(pandas.len() as u32);
+        for (index, (kind, line, can)) in pandas.iter().enumerate() {
+            let mut item = list.reborrow().get(index as u32);
+            item.set_panda_type(*kind);
+            item.set_ignition_line(*line);
+            item.set_ignition_can(*can);
+        }
+        capnp::serialize::write_message_to_words(&message)
+    }
+
+    fn model_v2_packet(valid: bool, jetlink_big: bool) -> Vec<u8> {
+        let mut message = capnp::message::Builder::new_default();
+        let mut event = message.init_root::<event::Builder>();
+        event.set_valid(valid);
+        event.set_log_mono_time(1_000_000_000);
+        event.init_model_v2().set_jetlink_big(jetlink_big);
+        capnp::serialize::write_message_to_words(&message)
+    }
+
+    #[test]
+    fn internal_model_gates_require_confirmed_off_or_internal_alone() -> Result<(), Error> {
+        let dir = tempfile::tempdir()?;
+        let params = openpilot_params::Params::open(dir.path(), "d")?;
+        let mut state = State::new(&["pandaStates", "modelV2"], Options::default())?;
+
+        // No panda report yet is not ignition off.
+        assert!(!panda_ignition_off(&state));
+        state.update(1.0, &[panda_states_packet(true, &[])])?;
+        assert!(!panda_ignition_off(&state));
+        state.update(2.0, &[panda_states_packet(true, &[(PandaType::Unknown, false, false)])])?;
+        assert!(!panda_ignition_off(&state));
+        state.update(3.0, &[panda_states_packet(false, &[(PandaType::Tres, false, false)])])?;
+        assert!(!panda_ignition_off(&state));
+        state.update(4.0, &[panda_states_packet(true, &[(PandaType::Tres, true, false)])])?;
+        assert!(!panda_ignition_off(&state));
+        state.update(5.0, &[panda_states_packet(true, &[(PandaType::Tres, false, true)])])?;
+        assert!(!panda_ignition_off(&state));
+        state.update(
+            6.0,
+            &[panda_states_packet(
+                true,
+                &[
+                    (PandaType::Unknown, false, false),
+                    (PandaType::Tres, false, false),
+                ],
+            )],
+        )?;
+        assert!(panda_ignition_off(&state));
+
+        // Internal model alone requires alive/valid non-JetLink modelV2 and no active/loading eGPU.
+        assert!(!internal_model_alone(&state, &params));
+        state.update(7.0, &[model_v2_packet(true, false)])?;
+        assert!(internal_model_alone(&state, &params));
+        state.update(8.0, &[model_v2_packet(true, true)])?;
+        assert!(!internal_model_alone(&state, &params));
+        state.update(9.0, &[model_v2_packet(false, false)])?;
+        assert!(!internal_model_alone(&state, &params));
+        state.update(10.0, &[model_v2_packet(true, false)])?;
+        params.put_bool("UsbGpuActive", true)?;
+        assert!(!internal_model_alone(&state, &params));
+        params.put_bool("UsbGpuActive", false)?;
+        params.put_bool("UsbGpuLoading", true)?;
+        assert!(!internal_model_alone(&state, &params));
+        params.put_bool("UsbGpuLoading", false)?;
+        assert!(internal_model_alone(&state, &params));
         Ok(())
     }
 }

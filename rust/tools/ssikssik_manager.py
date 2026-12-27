@@ -67,7 +67,8 @@ def python_plan(case):
             "PythonProcess": Process, "NativeProcess": Native,
             "DaemonProcess": lambda name, module, key, enabled: Process(name, module, lambda *_: True, enabled)}
   exec(compile(tree, str(path), "exec"), config)
-  procs = config["procs"]
+  # Native packages contain compiled models, so only the Python manager prepares them.
+  procs = [p for p in config["procs"] if p.name != "prepare_internal"]
   entries = [[p.name, p.enabled, p.restart] for p in procs]
   decisions = []
   modules = {"opendbc.car.hyundai.values": HYUNDAI, "openpilot.selfdrive.ssikssik.lane_type.marking": LANE,

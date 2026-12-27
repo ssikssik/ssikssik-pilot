@@ -19,6 +19,7 @@ pub struct CarState {
     pub parking_brake: bool,
     pub brake_hold: bool,
     pub driving_gear: bool,
+    pub park: bool,
     pub lat_enabled: bool,
     pub fault_temporary: bool,
     pub fault_permanent: bool,

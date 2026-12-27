@@ -253,6 +253,7 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         parking_brake: car.get_parking_brake(),
         brake_hold: car.get_brake_hold_active(),
         driving_gear: driving_gear(gear),
+        park: gear == Ok(GearShifter::Park),
         lat_enabled: car.get_lat_enabled(),
         fault_temporary: car.get_steer_fault_temporary(),
         fault_permanent: car.get_steer_fault_permanent(),

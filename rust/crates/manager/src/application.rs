@@ -32,18 +32,24 @@ pub fn run(installation: &Installation) -> Result<(), Error> {
     std::env::set_var("BASEDIR", &installation.root);
     std::env::set_var("OPENPILOT_BASEDIR", &installation.root);
     std::env::set_var("OPENPILOT_ROOT", &installation.root);
-    if installation
+    let internal_model = if installation
         .binaries
         .join("ssikssik-internal-model.json")
         .try_exists()?
     {
-        openpilot_manager::internal_model::freeze(
-            &installation.binaries,
-            &openpilot_ssikssik::internal_model_store()
+        let switch = openpilot_manager::internal_model::Switch {
+            binaries: installation.binaries.clone(),
+            store: openpilot_ssikssik::internal_model_store()
                 .ok_or(Error::Contract("no model directory"))?,
-            std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?.trim(),
-        )?;
-    }
+            boot: std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?
+                .trim()
+                .to_owned(),
+        };
+        openpilot_manager::internal_model::freeze(&switch.binaries, &switch.store, &switch.boot)?;
+        Some(switch)
+    } else {
+        None
+    };
     if std::env::var_os("USBGPU_ASSETS_ROOT").is_none() {
         std::env::set_var(
             "USBGPU_ASSETS_ROOT",
@@ -187,6 +193,7 @@ pub fn run(installation: &Installation) -> Result<(), Error> {
         bt2: Default::default(),
         usb: Default::default(),
         drive_model: Default::default(),
+        internal_model,
         park_window: Default::default(),
         park_shm_root: PathBuf::from("/dev/shm"),
         memory_params_root: PathBuf::from(

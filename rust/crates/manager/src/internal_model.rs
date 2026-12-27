@@ -1,11 +1,13 @@
 //! A standalone runtime has no Python startup step to freeze model selection.
 //! Only the staged profile supplies a first-boot choice. A stored choice wins.
+//! While the car is off, or in Park on the internal model, `Switch` moves the
+//! frozen choice to the saved one, so a new model does not need a reboot.
 use crate::Error;
 use serde_json::{json, Value};
 use std::{
     fs::{self, File},
     io::{ErrorKind, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 fn read(path: &Path) -> Result<Option<Value>, Error> {
@@ -13,6 +15,87 @@ fn read(path: &Path) -> Result<Option<Value>, Error> {
         Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
+    }
+}
+
+const MODELS: [(&str, &str, &str); 5] = [
+    ("cd210", "driving-models", "current.json"),
+    ("cheddar", "driving-models-cheddar", "current.json"),
+    ("scarab", "driving-models-scarab", "graph.json"),
+    ("k-model", "driving-models-k-model", "current.json"),
+    ("dtr6", "driving-models-dtr6", "current.json"),
+];
+
+fn known(id: &str) -> Option<&'static str> {
+    let id = openpilot_ssikssik::internal_model_id(id);
+    MODELS
+        .iter()
+        .map(|model| model.0)
+        .find(|model| *model == id)
+}
+
+fn packaged(binaries: &Path, id: &str) -> bool {
+    MODELS.iter().any(|(model, directory, marker)| {
+        *model == id && binaries.join(directory).join(marker).is_file()
+    })
+}
+
+fn persist(store: &Path, record: &Value) -> Result<(), Error> {
+    let mut temp = tempfile::NamedTempFile::new_in(store)?;
+    writeln!(temp, "{record}")?;
+    temp.as_file().sync_all()?;
+    temp.persist(store.join("internal-boot-selection.json"))
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
+/// Applies a saved choice within the same boot. The caller decides when that is
+/// safe. A drivingd restart on its own never picks up a pending choice.
+pub struct Switch {
+    pub binaries: PathBuf,
+    pub store: PathBuf,
+    pub boot: String,
+}
+
+impl Switch {
+    /// Record to write and whether the running model has to change.
+    fn next(&self) -> Option<(Value, bool)> {
+        let read = |name| read(&self.store.join(name)).ok().flatten();
+        let want = known(read("internal-selection.json")?["selected"].as_str()?)?;
+        let frozen = read("internal-boot-selection.json")?;
+        if self.boot.is_empty() || frozen["boot"].as_str() != Some(&self.boot) {
+            return None;
+        }
+        let changed = frozen["selected"].as_str().and_then(known) != Some(want);
+        let failed = frozen["failed"] == true;
+        // drivingd could not load this one. Only a reboot tries it again.
+        let refused = failed && frozen["failed_model"].as_str().and_then(known) == Some(want);
+        if refused || !(changed || failed) || !packaged(&self.binaries, want) {
+            return None;
+        }
+        Some((json!({"boot": self.boot, "selected": want}), changed))
+    }
+
+    pub fn apply(&self) -> Result<bool, Error> {
+        if self.next().is_none() {
+            return Ok(false);
+        }
+        let lock = File::options()
+            .create(true)
+            .append(true)
+            .open(self.store.join(".library.lock"))?;
+        // Never wait in the manager loop. The next pass checks the car again.
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+        // The web may have saved another choice, or drivingd a failure.
+        let Some((record, changed)) = self.next() else {
+            return Ok(false);
+        };
+        persist(&self.store, &record)?;
+        Ok(changed)
     }
 }
 
@@ -64,23 +147,11 @@ fn freeze_checked(
         None
     };
     let choice = current.or(pending.as_ref()).unwrap_or(&profile);
-    let (selected, directory) = match choice["selected"]
+    let selected = choice["selected"]
         .as_str()
-        .map(openpilot_ssikssik::internal_model_id)
-    {
-        Some("cd210") => ("cd210", "driving-models"),
-        Some("cheddar") => ("cheddar", "driving-models-cheddar"),
-        Some("scarab") => ("scarab", "driving-models-scarab"),
-        Some("k-model") => ("k-model", "driving-models-k-model"),
-        Some("dtr6") => ("dtr6", "driving-models-dtr6"),
-        _ => return Err(Error::Contract("invalid internal model selection")),
-    };
-    let marker = if directory == "driving-models-scarab" {
-        "graph.json"
-    } else {
-        "current.json"
-    };
-    let packaged = binaries.join(directory).join(marker).is_file();
+        .and_then(known)
+        .ok_or(Error::Contract("invalid internal model selection"))?;
+    let packaged = packaged(binaries, selected);
     // Only the first selection may fall back here. Never replace a model after
     // the manager has frozen the choice, including on a mid-drive restart.
     // drivingd switches a packaged model that it cannot load to CD210 itself.
@@ -100,15 +171,14 @@ fn freeze_checked(
         )));
     }
     if current.is_none() {
-        let mut temp = tempfile::NamedTempFile::new_in(store)?;
-        let frozen = if fallback {
-            json!({"boot":boot,"selected":"cd210","failed":true,"failed_model":selected})
-        } else {
-            json!({"boot":boot,"selected":selected})
-        };
-        writeln!(temp, "{frozen}")?;
-        temp.as_file().sync_all()?;
-        temp.persist(&path).map_err(|error| error.error)?;
+        persist(
+            store,
+            &if fallback {
+                json!({"boot":boot,"selected":"cd210","failed":true,"failed_model":selected})
+            } else {
+                json!({"boot":boot,"selected":selected})
+            },
+        )?;
     }
     Ok(())
 }
@@ -208,6 +278,66 @@ mod tests {
                 json!({"boot":next,"selected":id})
             );
         }
+    }
+
+    #[test]
+    fn a_saved_choice_applies_without_a_reboot() {
+        let root = tempfile::tempdir().unwrap();
+        let switch = Switch {
+            binaries: root.path().into(),
+            store: root.path().join("store"),
+            boot: "a".into(),
+        };
+        fs::create_dir(&switch.store).unwrap();
+        for (_, directory, marker) in MODELS.iter().filter(|m| m.0 != "dtr6") {
+            fs::create_dir(root.path().join(directory)).unwrap();
+            fs::write(root.path().join(directory).join(marker), "{}").unwrap();
+        }
+        let path = switch.store.join("internal-boot-selection.json");
+        let save = |id: &str| {
+            fs::write(
+                switch.store.join("internal-selection.json"),
+                json!({"selected": id}).to_string(),
+            )
+            .unwrap()
+        };
+        let frozen = || read(&path).unwrap().unwrap();
+        // Nothing saved, or nothing frozen for this boot: leave it alone.
+        assert!(!switch.apply().unwrap());
+        save("cheddar");
+        assert!(!switch.apply().unwrap());
+        persist(&switch.store, &json!({"boot":"old","selected":"scarab"})).unwrap();
+        assert!(!switch.apply().unwrap());
+        persist(&switch.store, &json!({"boot":"a","selected":"scarab"})).unwrap();
+        let held = File::create(switch.store.join(".library.lock")).unwrap();
+        held.lock().unwrap();
+        assert!(!switch.apply().unwrap(), "the web is writing");
+        drop(held);
+        assert!(switch.apply().unwrap());
+        assert_eq!(frozen(), json!({"boot":"a","selected":"cheddar"}));
+        assert!(!switch.apply().unwrap());
+        // Not packaged or unknown: keep the running model.
+        for id in ["dtr6", "../x"] {
+            save(id);
+            assert!(!switch.apply().unwrap());
+        }
+        save("springbock");
+        assert!(switch.apply().unwrap());
+        assert_eq!(frozen()["selected"], "scarab");
+        // A model that failed to load is not retried until a reboot, but another is.
+        persist(
+            &switch.store,
+            &json!({"boot":"a","selected":"cd210","failed":true,"failed_model":"scarab"}),
+        )
+        .unwrap();
+        assert!(!switch.apply().unwrap());
+        assert_eq!(frozen()["failed"], true);
+        save("cd210");
+        assert!(!switch.apply().unwrap(), "CD210 is already running");
+        assert_eq!(frozen(), json!({"boot":"a","selected":"cd210"}));
+        save("k-model");
+        assert!(switch.apply().unwrap());
+        assert_eq!(frozen(), json!({"boot":"a","selected":"k-model"}));
     }
 
     #[test]

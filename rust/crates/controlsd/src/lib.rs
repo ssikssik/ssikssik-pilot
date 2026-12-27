@@ -16,6 +16,7 @@ pub mod lane_change_boost;
 pub mod lateral;
 mod lateral_torque;
 pub mod longitudinal;
+mod model_restart;
 mod narrow_curve;
 mod parallax_steering;
 pub mod parameters;

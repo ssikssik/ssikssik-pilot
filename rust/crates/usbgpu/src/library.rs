@@ -481,6 +481,21 @@ impl Library {
         let frozen = read_json(&self.storage.join("internal-boot-selection.json"));
         let failed = frozen.get("failed").and_then(Value::as_bool) == Some(true)
             && frozen.get("boot").and_then(Value::as_str) == Some(self.boot_id().as_str());
+        // The manager applies a packaged choice in Park or when the car is off.
+        // One that already failed to load waits for the next boot.
+        let refused = failed
+            && frozen
+                .get("failed_model")
+                .and_then(Value::as_str)
+                .map(canonical_internal)
+                == Some(pending.as_str());
+        let change = if current == pending {
+            ""
+        } else if refused || !self.internal_packaged(&pending) {
+            "reboot"
+        } else {
+            "ready"
+        };
         let models: Vec<Value> = INTERNAL_MODELS
             .iter()
             .map(|(id, name)| {
@@ -491,7 +506,8 @@ impl Library {
             "models": models,
             "effective": current,
             "selected": pending,
-            "reboot_required": current != pending,
+            "change": change,
+            "reboot_required": change == "reboot",
             "failed": failed,
         })
     }
@@ -1038,8 +1054,9 @@ mod tests {
         let status = lib.status(0.).unwrap();
         assert_eq!(status["internal"], "Scarab (1.0)");
         assert_eq!(status["internal_selection"]["selected"], "dtr6");
-        assert_eq!(status["internal_selection"]["reboot_required"], true);
-        assert_eq!(status["reboot_required"], true);
+        assert_eq!(status["internal_selection"]["change"], "ready");
+        assert_eq!(status["internal_selection"]["reboot_required"], false);
+        assert_eq!(status["reboot_required"], false);
 
         for invalid in ["unknown", "../cd210", "", "popv2"] {
             assert!(lib.select_internal(invalid).is_err(), "{invalid}");
@@ -1098,7 +1115,11 @@ mod tests {
         for model in ["k-model", "scarab", "cheddar", "dtr6"] {
             let mut value = serde_json::json!({"boot": lib.boot_id(), "selected": "cd210", "failed": true, "failed_model": model});
             fs::write(&frozen, value.to_string()).unwrap();
-            assert_eq!(lib.internal_status()["failed"], true, "{model}");
+            let status = lib.internal_status();
+            assert_eq!(status["failed"], true, "{model}");
+            // The saved k-model is no longer in the package.
+            assert_eq!(status["change"], "reboot", "{model}");
+            assert_eq!(status["reboot_required"], true, "{model}");
             value["boot"] = "earlier".into();
             fs::write(&frozen, value.to_string()).unwrap();
             assert_eq!(lib.internal_status()["failed"], false, "{model}");

@@ -382,6 +382,7 @@ pub struct Controls {
     pub safety_limited: bool,
     pub last_published_torque: Option<f32>,
     pub lateral_startup: openpilot_control_policy::lateral_readiness::Gate,
+    model_restart: crate::model_restart::ModelRestart,
     ev4_recovery: crate::ev4_recovery::Recovery,
     pub lateral_started: bool,
     lat_active_last: bool,
@@ -456,6 +457,7 @@ impl Controls {
             safety_limited: false,
             last_published_torque: None,
             lateral_startup: Default::default(),
+            model_restart: Default::default(),
             ev4_recovery: Default::default(),
             lateral_started: false,
             lat_active_last: false,
@@ -515,7 +517,17 @@ impl Controls {
         self.lateral.live(input);
         let jetlink_lost =
             input.model.jetlink_latched || (input.model.jetlink && !input.model_checks);
-        let always = cs.driving_gear && params.boolean("AlwaysLateral")? && !jetlink_lost;
+        let restarting = self.model_restart.update(
+            lateral_ready,
+            cs.park,
+            input.now,
+            input.model_time as f64 * 1e-9,
+            input.model_checks,
+        );
+        let always = cs.driving_gear
+            && params.boolean("AlwaysLateral")?
+            && !jetlink_lost
+            && !restarting;
         let below = cs.speed.abs() <= maximum(self.config.min_steer_speed, 0.3);
         let standstill = self.config.brand == "tesla" && self.config.standstill_steering;
         let lateral = input.selfdrive.current
