@@ -218,6 +218,13 @@ class MainlineExit:
     return self.dashed_samples >= 5 and self.dashed_since is not None and self.stamp - self.dashed_since >= ATC_DASHED_CONFIRM_S
 
 
+def _object_gap_ready(cs, left: bool) -> bool:
+  if not getattr(cs, "rearGapCheckRequired", False):
+    return True
+  mask = getattr(cs, "ev4RearObjectClear", 0)
+  return getattr(cs, "tbtRearInputsAvailable", False) and mask in ((1, 3) if left else (2, 3))
+
+
 def _ev4_rear_gap_clear(distance: float, display_active: bool, receded_out: bool, object_clear: bool = False) -> bool:
   if not math.isfinite(distance) or distance < 0.0:
     return False
@@ -842,6 +849,7 @@ class DesireHelper:
     # recheck. A zero rear slot with the display off is not a measured gap.
     if self.ev4_lane_checks and (
       not getattr(carstate, "tbtRearInputsAvailable", False)
+      or not _object_gap_ready(carstate, left=False)
       or not _ev4_rear_gap_clear(right_rear_dist, getattr(carstate, "ev4RearDisplayActive", False),
                                  self.right.rear_far_receded_out, getattr(carstate, "ev4RearObjectClear", 0) in (2, 3))
     ):
@@ -969,8 +977,10 @@ class DesireHelper:
     # saturated (>=24.85 m) slots clear only on a confirmed receding track while active.
     if self.ev4_lane_checks and (
       not getattr(carstate, "tbtRearInputsAvailable", False)
+      or not _object_gap_ready(carstate, left=True)
       or not _ev4_rear_gap_clear(left_rear_dist, getattr(carstate, "ev4RearDisplayActive", False),
-                                 self.left.rear_far_receded_out, passing and getattr(carstate, "ev4RearObjectClear", 0) in (1, 3))
+                                 self.left.rear_far_receded_out, (passing or getattr(carstate, "rearGapCheckRequired", False)) and
+                                 getattr(carstate, "ev4RearObjectClear", 0) in (1, 3))
     ):
       return False
     return self._left_traffic_clear(carstate, modeldata, radarState)
@@ -3321,6 +3331,9 @@ class DesireHelper:
                 can_start = False
               if can_start and new_automatic_move and not driver_enabled and not torque_applied:
                 can_start = atc_dashed_ready and self.lane_change_delay == 0
+              # Recheck every assisted entry, including lever and navigation requests.
+              if can_start and self.ev4_lane_checks and not torque_applied:
+                can_start = _object_gap_ready(carstate, target_left)
               if can_start and (atc_lane_change_only or self.atc_pre_lane_move) and not driver_enabled and not torque_applied:
                 oem_bsd = getattr(carstate, "leftBlindspotOem" if target_left else "rightBlindspotOem", False)
                 solid_hold_clear = (not self.ev4_lane_checks or exit_ready or prepared_ready or

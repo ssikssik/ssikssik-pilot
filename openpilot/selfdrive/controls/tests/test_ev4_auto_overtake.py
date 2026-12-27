@@ -837,3 +837,34 @@ def test_ev4_sample_keeps_lamp_sources_settings_and_right_candidate_separate():
   other = log.ModelDataV2.new_message().meta
   h.publish_ev4_lane_decision(other, sm, 2_000_000_000, True)
   assert not other._has("ev4LaneDecision")
+
+
+@pytest.mark.parametrize("mode,bit", [("pass", 1), ("return", 2), ("keep", 2)])
+@pytest.mark.parametrize("clear", [True, False])
+def test_shared_object_gap_rechecked_before_entry(mode, bit, clear):
+  h, car, radar = _queue(mode)
+  car.rearGapCheckRequired = True
+  car.ev4RearDisplayActive = False
+  car.ev4RearObjectClear = bit if clear else 3 - bit
+  _step(h, car, radar)
+  assert (h.lane_change_state == State.laneChangeStarting) == clear
+
+
+@pytest.mark.parametrize("bit", [1, 2])
+@pytest.mark.parametrize("clear", [True, False])
+def test_lever_assisted_entry_uses_same_object_gap(bit, clear):
+  h, car, radar = _helper(), _car(), _radar()
+  h.ev4_auto_lane_hold = 60.
+  car.rearGapCheckRequired = True
+  car.ev4RearDisplayActive = False
+  car.ev4RearObjectClear = bit if clear else 3 - bit
+  _step(h, car, radar)
+  if bit == 1:
+    car.leftBlinker = True
+    car.leftBlinkerStalkCount += 1
+  else:
+    car.rightBlinker = True
+    car.rightBlinkerStalkCount += 1
+  for _ in range(4):
+    _step(h, car, radar)
+  assert (h.lane_change_state == State.laneChangeStarting) == clear
