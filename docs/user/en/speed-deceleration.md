@@ -154,6 +154,8 @@ A queued distance alone cannot trigger deceleration, including after the current
 
 When the vehicle supplies only an enforcement speed without an exact camera distance, this setting creates a virtual deceleration distance. At a 50 km/h camera, `6.0 s` produces about 300 m and `6.2 s` about 310 m. A live change is applied within about one second.
 
+The EV4 uses the saved setting across the full range of 1.0 to 20.0 seconds. The default is 6.0 seconds. For a 90 km/h camera, 5.0 seconds gives 450 m and 6.0 seconds gives 540 m. A verified distance for the current camera takes priority.
+
 On supported CAN-FD vehicles, this also applies when no nearby camera distance matches the current warning. A new warning or a limit change starts a fresh virtual distance, which decreases with travel. Once the distance is exhausted, the cap remains while the warning is active; the virtual distance does not repeatedly restart at its full length.
 
 ### `AutoNaviRearCameraHoldDistance`

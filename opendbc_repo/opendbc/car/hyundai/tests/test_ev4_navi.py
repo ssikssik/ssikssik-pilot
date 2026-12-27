@@ -1220,9 +1220,9 @@ def test_ev4_atc_controlled_access_requires_fresh_road_evidence(ev4):
 
 @pytest.mark.parametrize('lead_m', [684., 690.])
 def test_ev4_camera_warning_matches_exact_093_profile_at_real_warning_lead(ev4, lead_m):
-  # EV4 0x364 MapSource=2 starts speed * 7.6 m before the camera (90 km/h -> 684-689 m on 00000371/0000035d/
-  # 00000373). The 6.0 s virtual window (540 m) used to miss the exact 0x093 profile, clamping the cap 150 m early.
+  # The real 0x093 distance remains valid even beyond the configured virtual distance.
   state, parsers, packer = ev4
+  state.vehicleSpeedCameraDistanceTime = 6.
   state.controls_ready_count = 122
   bus = parsers[Bus.pt].bus
   state.totalDistance = 0.
@@ -1239,17 +1239,58 @@ def test_ev4_camera_warning_matches_exact_093_profile_at_real_warning_lead(ev4, 
   assert state.vehicleNaviCameraStatusEvent['target'] == 1998.0
   assert state.vehicleNaviCameraTarget == 1998.0
   assert ret.speedLimit == 90
+  state.update_speed_limit(ret, True, distance_time_changed=False)
+  assert ret.speedLimitDistance == pytest.approx(lead_m - 25. * carstate.DT_CTRL)
 
 
-def test_ev4_camera_warning_lead_keeps_longer_user_distance_time(ev4):
-  state, _, _ = ev4
-  state.vehicleSpeedCameraDistanceTime = 6.0
-  assert state._vehicle_navi_camera_status_lead_time() == carstate.VEHICLE_NAVI_EV4_CAMERA_WARNING_LEAD_S
-  state.vehicleSpeedCameraDistanceTime = 12.0
-  assert state._vehicle_navi_camera_status_lead_time() == 12.0
-  state.canfd_ev4_navi = False
-  state.vehicleSpeedCameraDistanceTime = 6.0
-  assert state._vehicle_navi_camera_status_lead_time() == 6.0
+@pytest.mark.parametrize("seconds", [1., 5., 6., 6.2, 7.6, 12., 20.])
+def test_ev4_warning_without_profile_uses_configured_virtual_distance(ev4, seconds):
+  state, parsers, packer = ev4
+  state.controls_ready_count = 122
+  state.vehicleSpeedCameraDistanceTime = seconds
+  state.totalDistance = 1000.
+  ret = SimpleNamespace(speedLimit=90., vEgo=0.)
+  for t, travelled in [(1., 0.), (1.2, 20.)]:
+    state.totalDistance = 1000. + travelled
+    receive(state, parsers, t, [_hda_frame(packer, parsers[Bus.pt].bus, 90, map_source=2)])
+    assert not state._update_vehicle_navi_events(parsers[Bus.pt], ret, True, parsers[Bus.alt])
+    state.update_speed_limit(ret, True, distance_time_changed=False)
+    assert ret.speedLimitDistance == pytest.approx(90. * seconds - travelled)
+
+
+def test_ev4_virtual_camera_reloads_shorter_time_during_warning(ev4):
+  state, parsers, packer = ev4
+  state.controls_ready_count = 122
+  state.vehicleSpeedCameraDistanceTime = 12.
+  ret = SimpleNamespace(speedLimit=90., vEgo=0.)
+  receive(state, parsers, 1., [_hda_frame(packer, parsers[Bus.pt].bus, 90, map_source=2)])
+  assert not state._update_vehicle_navi_events(parsers[Bus.pt], ret, True, parsers[Bus.alt])
+  state.update_speed_limit(ret, True, distance_time_changed=False)
+  assert ret.speedLimitDistance == 1080.
+
+  state.totalDistance = 25.
+  state.op_params.get_int.side_effect = lambda key: {"VehicleSpeedCameraDistanceTime": 62, "VehicleNaviCanControl": 1}.get(key, 0)
+  state.vehicleSpeedCameraParamsCounter = carstate.VEHICLE_SPEED_CAMERA_PARAM_UPDATE_FRAMES - 1
+  state.update_speed_limit(ret, True)
+  assert ret.speedLimitDistance == pytest.approx(558.)
+
+
+def test_ev4_distant_same_speed_preview_does_not_extend_virtual_distance(ev4):
+  state, parsers, packer = ev4
+  state.controls_ready_count = 122
+  state.vehicleSpeedCameraDistanceTime = 6.
+  bus = parsers[Bus.pt].bus
+  receive(state, parsers, 1., [(0x93, EV4_PROFILE_093_END90, bus)])
+  output(state, parsers[Bus.pt])
+  # A later camera stays outside this warning's original matching window even as we approach.
+  for t, remaining in [(1.2, 750.), (1.4, 690.)]:
+    state.totalDistance = 1998. - remaining
+    receive(state, parsers, t, [_hda_frame(packer, bus, 90, map_source=2)])
+    ret = SimpleNamespace(speedLimit=90., vEgo=0.)
+    assert not state._update_vehicle_navi_events(parsers[Bus.pt], ret, True, parsers[Bus.alt])
+    assert state.vehicleNaviCameraStatusEvent is None
+    state.update_speed_limit(ret, True, distance_time_changed=False)
+    assert ret.speedLimitDistance == pytest.approx(540. - (750. - remaining))
 
 
 @pytest.mark.parametrize('display_type,tbt_m,expect_section', [

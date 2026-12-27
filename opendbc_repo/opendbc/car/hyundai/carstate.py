@@ -51,10 +51,8 @@ VEHICLE_SPEED_CAMERA_PARAM_UPDATE_FRAMES = round(1.0 / DT_CTRL)
 VEHICLE_NAVI_MAX_EVENT_DISTANCE = 2500.0
 VEHICLE_NAVI_PASSED_EVENT_DISTANCE = 30.0
 VEHICLE_NAVI_CAMERA_MATCH_MARGIN = 40.0
-# EV4 0x364 MapSource=2 starts a fixed lead before the physical camera: speed_kph * 7.6 m
-# (60->459, 70->528, 80->611-618, 90->684-689, 100->755-757 m on 16 EV4 warnings, 11/17-11/30).
-# A shorter speed * VehicleSpeedCameraDistanceTime window (6.0 s -> 540 m at 90) never reached the
-# exact 0x093 camera profile, so the cap clamped to the camera 100-160 m before the real camera.
+# EV4 0x364 MapSource=2 starts near speed_kph * 7.6 m (90 km/h -> 684-689 m).
+# Use this only to match real camera profiles and classify warnings.
 VEHICLE_NAVI_EV4_CAMERA_WARNING_LEAD_S = 7.6
 VEHICLE_NAVI_MAX_EVENTS = 32
 EV4_DEFERRED_BUMP_APPROACH_M = 100.0
@@ -1212,12 +1210,6 @@ class CarState(CarStateBase):
   def _vehicle_navi_can_control_mode(raw_value):
     return min(3, max(0, raw_value))
 
-  def _vehicle_navi_camera_status_lead_time(self):
-    # Virtual camera endpoint behind a fresh warning, in seconds of the warning speed (km/h -> m).
-    if getattr(self, "canfd_ev4_navi", False):
-      return max(self.vehicleSpeedCameraDistanceTime, VEHICLE_NAVI_EV4_CAMERA_WARNING_LEAD_S)
-    return self.vehicleSpeedCameraDistanceTime
-
   def _update_vehicle_speed_camera_params(self):
     self.vehicleSpeedCameraParamsCounter += 1
     if self.vehicleSpeedCameraParamsCounter < VEHICLE_SPEED_CAMERA_PARAM_UPDATE_FRAMES:
@@ -1229,7 +1221,7 @@ class CarState(CarStateBase):
     changed = distance_time != self.vehicleSpeedCameraDistanceTime
     self.vehicleSpeedCameraDistanceTime = distance_time
     if changed and self.vehicleNaviCameraStatusTarget is not None:
-      self.vehicleNaviCameraStatusTarget = self.totalDistance + self.vehicleNaviCameraStatusSpeed * self._vehicle_navi_camera_status_lead_time()
+      self.vehicleNaviCameraStatusTarget = self.totalDistance + self.vehicleNaviCameraStatusSpeed * self.vehicleSpeedCameraDistanceTime
     vehicle_navi_can_control = self._vehicle_navi_can_control_mode(self.op_params.get_int("VehicleNaviCanControl"))
     if vehicle_navi_can_control != self.vehicleNaviCanControl:
       self.vehicleNaviCanControl = vehicle_navi_can_control
@@ -3735,7 +3727,7 @@ class CarState(CarStateBase):
     # warning must not inherit a distant preview's virtual-distance origin.
     camera_status_speed = ret.speedLimit if speed_limit_cam else 0
     if camera_status_speed != self.vehicleNaviCameraStatusSpeed:
-      self.vehicleNaviCameraStatusTarget = (self.totalDistance + camera_status_speed * self._vehicle_navi_camera_status_lead_time()
+      self.vehicleNaviCameraStatusTarget = (self.totalDistance + camera_status_speed * self.vehicleSpeedCameraDistanceTime
                                             if camera_status_speed > 0 else None)
       self.vehicleNaviCameraStatusSpeed = camera_status_speed
 
@@ -4096,10 +4088,7 @@ class CarState(CarStateBase):
     # Legacy 0x4BE offsets can point 30-40 m beyond the physical camera, so
     # legacy 0x4A3 status ends its matching event. PV5 notification pulses
     # cannot prove passage and must not retire a queued distance event.
-    # A same-speed profile beyond the
-    # warning's initial virtual endpoint (plus offset margin) is a future
-    # preview, not evidence of the current camera's distance. Keep this bound
-    # fixed in traveled-distance coordinates so later profiles cannot extend it.
+    # Keep profile matching anchored at warning onset so later previews cannot extend it.
     status_event = self.vehicleNaviCameraStatusEvent
     if self.canfd_wrapped_navi:
       # Only a fresh, unchanged map warning authorizes the retained distance.
@@ -4120,10 +4109,13 @@ class CarState(CarStateBase):
         self.vehicleNaviEvents = [event for event in self.vehicleNaviEvents if event is not status_event]
         status_event = None
       if status_event is None:
+        match_limit = (self.vehicleNaviCameraStatusTarget or self.totalDistance) + VEHICLE_NAVI_CAMERA_MATCH_MARGIN
+        if self.canfd_ev4_navi:
+          # A short virtual distance must not discard an actual 0x093 camera at the stock warning distance.
+          match_limit += camera_status_speed * max(0., VEHICLE_NAVI_EV4_CAMERA_WARNING_LEAD_S - self.vehicleSpeedCameraDistanceTime)
         matching_cameras = [event for event in self.vehicleNaviEvents
                             if event["type"] == "camera" and event["speed"] == camera_status_speed and
-                            self.totalDistance - VEHICLE_NAVI_PASSED_EVENT_DISTANCE <= event["target"] <=
-                            (self.vehicleNaviCameraStatusTarget or self.totalDistance) + VEHICLE_NAVI_CAMERA_MATCH_MARGIN]
+                            self.totalDistance - VEHICLE_NAVI_PASSED_EVENT_DISTANCE <= event["target"] <= match_limit]
         if matching_cameras:
           status_event = matching_cameras[0]
       self.vehicleNaviCameraStatusEvent = status_event
