@@ -120,7 +120,7 @@ index 1b6736b..a016d4d 100644
 +    if nooProbe {
 +      #if os(Linux)
 +      guard backend.name == "trt", NooV8.marker(for: backend.describe()["trt_version"] as? String) != nil,
-+            NooV8.accepts([.wantHidden, .nooV8], spec: spec),
++            NooV8.acceptsProbe(spec: spec),
 +            let loop = l.staging as? StateLoop, loop.takesMap else {
 +        throw HostError.failed("NOO v8 probe requires Springbok and the integrated engine on a supported TensorRT version")
 +      }
@@ -195,7 +195,14 @@ index 0985cf1..9dd3501 100644
        start(Job(sha256: request.sha256, loadOnly: false), request: request, entry: entry, modelPath: modelPath, spec: spec)
      } else {
        lock.lock()
-@@ -401,6 +401,11 @@ public final class EngineHost: @unchecked Sendable {
+@@ -333,5 +333,6 @@ public final class EngineHost: @unchecked Sendable {
+     guard let last = cache.lastLoaded() else { return }
+     let (sha256, frameSkip) = (last.sha256, last.frameSkip)
++    guard sha256 != NooV8.s2b else { return }
+     lock.lock()
+     let busy = loaded != nil || job != nil
+     lock.unlock()
+@@ -401,6 +402,11 @@ public final class EngineHost: @unchecked Sendable {
          // model has to match it.
          log.warning("discarding \(entry.path.lastPathComponent): \(invalid.description)")
          entry.remove()

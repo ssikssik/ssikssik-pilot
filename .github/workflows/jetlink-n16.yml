@@ -62,7 +62,9 @@ jobs:
             test -x "$bin/noo-v8/auto-helper.sh"
             test -x "$bin/noo-v8/check-inference.sh"
             test ! -e "$bin/noo-v8/noo_worker.py"
+            test -x "$bin/noo-v8/bench-noo-s2b.sh"
             bash -n "$bin/noo-v8/auto-helper.sh"
+            bash -n "$bin/noo-v8/bench-noo-s2b.sh"
           done
       - uses: actions/upload-artifact@v4
         with:

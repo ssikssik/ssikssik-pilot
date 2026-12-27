@@ -43,6 +43,7 @@ mkdir -m 755 noo-v8
 for f in auto-helper.sh auto_helper.py check-inference.sh idle-gpu.sh; do
   install -m 644 "helper-src/noo-v8/$f" "noo-v8/$f"
 done
+install -m 755 "$here/bench-noo-s2b.sh" noo-v8/bench-noo-s2b.sh
 chmod 755 noo-v8/*.sh
 scripts/build-linux.sh "$flavor" server
 (cd dist && sha256sum -c "jetlink-server-$JETLINK_VERSION-$flavor.tar.gz.sha256")
