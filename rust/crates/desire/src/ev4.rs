@@ -242,26 +242,17 @@ fn pre_lane_distance_m(cfg: &Settings, enabled: bool) -> f64 {
         0.
     }
 }
-// Match the EV4 cutoff for both queued and newly detected passes.
-fn pass_speed_ok(speed: f64, cruise: f64, configured_drop: i32) -> bool {
-    let drop = if configured_drop > 0 {
-        configured_drop.min(40)
-    } else {
-        40
-    };
+
+fn too_slow_to_pass(speed: f64, cruise: f64, configured_drop: i32) -> bool {
+    configured_drop > 0 && speed <= cruise * (1. - f64::from(configured_drop) * 0.01) + 1e-6
+}
+
+// EV4 also validates speed inputs when the optional cutoff is disabled.
+fn ev4_pass_speed_ok(speed: f64, cruise: f64, configured_drop: i32) -> bool {
     speed.is_finite()
         && cruise.is_finite()
         && cruise > 0.
-        && speed > cruise * (1. - f64::from(drop) * 0.01) + 1e-6
-}
-
-fn pass_speed_ok_for(speed: f64, cruise: f64, configured_drop: i32, ev4_strict: bool) -> bool {
-    if ev4_strict {
-        pass_speed_ok(speed, cruise, configured_drop)
-    } else {
-        !(configured_drop > 0
-            && speed <= cruise * (1. - f64::from(configured_drop) * 0.01) + 1e-6)
-    }
+        && !too_slow_to_pass(speed, cruise, configured_drop)
 }
 
 impl Road {
@@ -1214,7 +1205,7 @@ impl Policy {
             && self.clear_side(i, r, sides[0], 0, Move::Overtake, true);
         if self.pass == 1 {
             if !allowed
-                || !pass_speed_ok(i.car.v_ego, r.set_speed, cfg.max_drop)
+                || !ev4_pass_speed_ok(i.car.v_ego, r.set_speed, cfg.max_drop)
                 || !r.pass_in_range(i.car.v_ego)
                 || self.queued_track.is_some_and(|id| !r.radar || id != r.id)
             {
@@ -1244,7 +1235,7 @@ impl Policy {
         let target = r.speed_cap.map_or(r.set_speed, |cap| cap.min(r.set_speed));
         let candidate = r.pass_in_range(i.car.v_ego)
             && r.set_speed >= f64::from(cfg.min_speed) / 3.6
-            && pass_speed_ok(i.car.v_ego, r.set_speed, cfg.max_drop);
+            && ev4_pass_speed_ok(i.car.v_ego, r.set_speed, cfg.max_drop);
         let slow = candidate
             && (target >= r.set_speed || r.speed < target)
             && i.car.v_ego <= target * (1. - f64::from(cfg.drop) / 100.).clamp(0.5, 0.98) + 1e-6;
@@ -1511,7 +1502,7 @@ impl Policy {
                     let target = r.speed_cap.map_or(r.set_speed, |cap| cap.min(r.set_speed));
                     let candidate = r.lead
                         && r.set_speed >= f64::from(cfg.min_speed) / 3.6
-                        && pass_speed_ok_for(i.car.v_ego, r.set_speed, cfg.max_drop, false);
+                        && !too_slow_to_pass(i.car.v_ego, r.set_speed, cfg.max_drop);
                     let slow = candidate
                         && (target >= r.set_speed || r.speed < target)
                         && i.car.v_ego
@@ -2048,28 +2039,47 @@ mod tests {
     }
 
     #[test]
-    fn ev4_cutoff_cannot_be_disabled_and_rechecks_pending_passes() {
-        for drop in [-1, 0, 40, 80] {
-            assert!(!pass_speed_ok(18., 30., drop));
-            assert!(pass_speed_ok(18.001, 30., drop));
+    fn ev4_pass_uses_configured_drop_and_still_requires_valid_speeds() {
+        assert!(ev4_pass_speed_ok(8., 30., 0));
+        for (drop, cutoff) in [(30, 21.), (40, 18.), (50, 15.), (70, 9.)] {
+            assert!(!ev4_pass_speed_ok(cutoff, 30., drop));
+            assert!(ev4_pass_speed_ok(cutoff + 0.001, 30., drop));
         }
-        assert!(!pass_speed_ok(23., 30., 20));
-        for value in [f64::NAN, f64::INFINITY, 0.] {
-            assert!(!pass_speed_ok(25., value, 0));
+        for value in [f64::NAN, f64::INFINITY, 0., -1.] {
+            assert!(!ev4_pass_speed_ok(25., value, 0));
         }
-        let (mut input, cfg, sides) = scene();
-        let mut policy = Policy::default();
-        policy.pass = 1;
-        input.car.v_ego = 18.;
-        policy.update(
-            &input,
-            &cfg,
-            [&sides[0], &sides[1]],
-            State::Off,
-            false,
-            false,
-        );
-        assert_eq!(policy.pass, 0);
+        for speed in [f64::NAN, f64::INFINITY] {
+            assert!(!ev4_pass_speed_ok(speed, 30., 0));
+        }
+    }
+
+    #[test]
+    fn ev4_rechecks_configured_drop_while_pass_is_pending() {
+        for drop in [0, 50, 70] {
+            let (mut input, mut cfg, sides) = scene();
+            cfg.ev4.max_drop = drop;
+            input.car.v_ego = 16.;
+            let road = input.ev4.as_mut().unwrap();
+            road.set_speed = 30.;
+            road.speed = 15.;
+            road.relative = -1.;
+            road.distance = 35.;
+            let mut policy = Policy::default();
+            let mut step = |input: &mut Input, state| {
+                input.indicator.now += DT;
+                policy
+                    .update(input, &cfg, [&sides[0], &sides[1]], state, false, false)
+                    .side
+            };
+            for _ in 0..15 {
+                assert_eq!(step(&mut input, State::Off), 0);
+            }
+            assert_eq!(step(&mut input, State::Off), 1);
+            assert_eq!(step(&mut input, State::PreLaneChange), 1);
+            input.car.v_ego = 15.;
+            input.ev4.as_mut().unwrap().relative = 0.;
+            assert_eq!(step(&mut input, State::PreLaneChange), u8::from(drop != 50));
+        }
     }
 
     fn scene() -> (Input, Config, [SideState; 2]) {
@@ -3063,7 +3073,7 @@ mod tests {
         r.rear_available = false;
         r.oem_blind = [true, true]; // non-EV4 clear_side ignores oem_blind
         r.set_speed = 30.;
-        i.car.v_ego = 15.; // 50% drop -> would fail EV4 40% cutoff, allowed when non-EV4 max_drop == 0!
+        i.car.v_ego = 15.; // A 50% drop is allowed with the cutoff disabled.
         r.speed = 15.;
         r.distance = 40.;
         r.radar = false; // non-EV4 slow overtake works on vision-only lead

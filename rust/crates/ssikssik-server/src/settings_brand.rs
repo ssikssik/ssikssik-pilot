@@ -22,21 +22,6 @@ pub(crate) fn gap_times() -> Value {
     )
 }
 
-fn ev4_preview(item: &mut Value) -> Result<(), Error> {
-    if item.get("name").string()? != "AutoOvertakeMaxDropPct" {
-        return Ok(());
-    }
-    let descriptions = [
-        "설정 속도보다 이 비율 이상 느리면 자동 추월을 보류합니다. EV4는 0%나 40% 초과 시 40%를 적용합니다. 복귀는 그대로입니다.",
-        "Block new passes at this speed drop below cruise. EV4 uses 40% for 0% or values above 40%. Returns are unaffected.",
-        "当前车速比设定速度降低达到此比例时不开始自动超车。EV4 在设为 0% 或超过 40% 时使用 40%。不影响返回原车道。",
-    ];
-    for (key, value) in ["descr", "edescr", "cdescr"].into_iter().zip(descriptions) {
-        set(item, key, Value::text(value))?;
-    }
-    Ok(())
-}
-
 fn hidden(item: &Value, vehicle: &Vehicle, device: &str) -> Result<bool, Error> {
     if !item.get("name").truth() {
         return Ok(false);
@@ -96,17 +81,14 @@ impl Catalog {
     }
 
     pub(crate) fn for_device(&self, vehicle: &Vehicle, device: &str) -> Result<Self, Error> {
-        let ev4 = vehicle.brand == "hyundai" && vehicle.fingerprint == "KIA_EV4";
         let mut result = self.clone();
         let mut removed = HashSet::new();
         if let Value::Object(groups) = &mut result.groups {
             for (_, items) in groups.iter_mut() {
                 if let Value::Array(items) = items {
-                    for item in items.iter_mut() {
+                    for item in items.iter() {
                         if hidden(item, vehicle, device)? {
                             removed.insert(key(item.get("name"))?);
-                        } else if ev4 && item.get("name").truth() {
-                            ev4_preview(item)?;
                         }
                     }
                     items.retain(|item| !matches!(item.get("name"), Value::Text(name) if removed.contains(name)));
@@ -188,6 +170,7 @@ mod tests {
             {"name":"SoundVolumeAdjustEngage","min":1},
             {"name":"AutoOvertakeEnabled","group":"Overtake"},
             {"name":"AutoOvertakeReturnEnabled","group":"Overtake"},
+            {"name":"AutoOvertakeMaxDropPct","group":"Overtake","min":0,"max":70,"default":30,"descr":"0%","edescr":"0%","cdescr":"0%"},
             {"name":"Simple","hidden_devices":["mici"]},
             {"name":"LateralTorqueKp","group":"조향토크"},
             {"name":"ManualTurnIndicator","group":"방향지시등","usb2can_only":true},
@@ -263,6 +246,24 @@ mod tests {
     }
 
     #[test]
+    fn ev4_uses_the_shared_speed_drop_setting() {
+        let source = catalog();
+        let vehicle = Vehicle {
+            brand: "hyundai".into(),
+            fingerprint: "KIA_EV4".into(),
+            oem_rear_bsm: true,
+            ..Vehicle::default()
+        };
+        let visible = source.for_device(&vehicle, "mici").unwrap();
+        let setting = array(visible.groups.get("Overtake"))
+            .unwrap()
+            .iter()
+            .find(|item| item.get("name").text_eq("AutoOvertakeMaxDropPct"))
+            .unwrap();
+        assert_eq!(setting, source.by_name.get("AutoOvertakeMaxDropPct"));
+    }
+
+    #[test]
     fn overtake_group_requires_rear_bsm_and_does_not_mutate_the_catalog() {
         let source = catalog();
         for oem_rear_bsm in [false, true, false] {
@@ -273,7 +274,7 @@ mod tests {
             let visible = source.for_device(&vehicle, "mici").unwrap();
             assert_eq!(
                 array(visible.groups.get("Overtake")).unwrap().len(),
-                if oem_rear_bsm { 2 } else { 0 }
+                if oem_rear_bsm { 3 } else { 0 }
             );
         }
     }
