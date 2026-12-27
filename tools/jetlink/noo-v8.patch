@@ -39,7 +39,7 @@ index 1b6736b..a016d4d 100644
 +  /// Caller holds the engine lock for all four synthetic samples. Never
 +  /// borrow the session's input frame or output buffer for warmup.
 +  func warmNooLocked(_ l: Loaded, helper: NooV8, until deadline: UInt64) throws {
-+    guard loaded === l, NooV8.accepts([.nooV8, .wantHidden], spec: l.spec),
++    guard loaded === l, l.spec.sha256 == helper.modelSHA, NooV8.acceptsProbe(spec: l.spec),
 +          let loop = l.staging as? StateLoop, loop.takesMap, loop.arriving.staged == 0 else {
 +      throw HostError.failed("NOO v8 warmup requires an idle Springbok engine")
 +    }
@@ -191,7 +191,7 @@ index 0985cf1..9dd3501 100644
      if !busy, entry.exists, let spec {
        start(Job(sha256: request.sha256, loadOnly: true), request: request, entry: entry, modelPath: modelPath, spec: spec)
 -    } else if !busy, haveModel {
-+    } else if !busy, haveModel, !(session != nil && request.sha256 == NooV8.integrated) {
++    } else if !busy, haveModel, !(session != nil && NooV8.isIntegrated(request.sha256)) {
        start(Job(sha256: request.sha256, loadOnly: false), request: request, entry: entry, modelPath: modelPath, spec: spec)
      } else {
        lock.lock()
@@ -208,7 +208,7 @@ index 0985cf1..9dd3501 100644
          entry.remove()
 +        // Rebuilding the integrated graph requires a fresh parked benchmark.
 +        // Do not silently replace a verified artifact while trying to preload it.
-+        if job.loadOnly && request.sha256 == NooV8.integrated {
++        if job.loadOnly && NooV8.isIntegrated(request.sha256) {
 +          throw HostError.failed("NOO v8 artifact invalid, prepare it again while parked")
 +        }
          let size = Files.size(of: modelPath)
@@ -322,18 +322,20 @@ index d06f5c3..295c526 100644
        "telemetry": host.telemetry.read(),
        // 0 unless the host really suspends: the comma then holds the gadget
        // for the whole park instead of letting go for a box that never sleeps.
-@@ -390,6 +401,18 @@ final class Session: @unchecked Sendable {
+@@ -390,6 +401,20 @@ final class Session: @unchecked Sendable {
        "frame_parts": true,
        Self.n16Key(hello): 1,
      ]
 +    #if os(Linux)
++    if usbProvision, availableNoo(NooV8(useS2b: true)) {
++      response["ssikssik_noo_v8_s2b_ready"] = NooV8.s2b
++    }
 +    if requestsNoo, transport is USBTransport, hello?[NooV8.key] as? String == NooV8.graph,
-+       host.backend.name == "trt", NooV8.verified(runtime: host.backend.describe()["trt_version"] as? String),
-+       availableNoo() {
-+      noo = NooV8()
++       host.backend.name == "trt", let selected = selectNoo(preferS2b: hello?[NooV8.s2bKey] as? String == NooV8.s2b) {
++      noo = selected
 +      response["loaded"] = wireLoaded()
 +      response["cached_models"] = [NooV8.graph]
-+      response["ssikssik_noo_v8_graph"] = NooV8.integrated
++      response["ssikssik_noo_v8_graph"] = selected.modelSHA
 +      response["ssikssik_update_v1"] = USBUpdate.version
 +      response[NooV8.key] = NooV8.graph
 +    }
@@ -341,14 +343,27 @@ index d06f5c3..295c526 100644
      for (key, value) in host.backend.describe() {
        response[key] = value
      }
-@@ -466,6 +488,21 @@ final class Session: @unchecked Sendable {
+@@ -466,6 +491,34 @@ final class Session: @unchecked Sendable {
      try send(.pong, seq: message.seq)
    }
 
-+  private func availableNoo() -> Bool {
-+    guard let entry = try? host.cache.entry(NooV8.integrated), let metadata = host.cachedSpec(entry),
-+          let spec = try? ModelSpec.from(metadata) else { return false }
-+    return NooV8.accepts([.nooV8, .wantHidden], spec: spec)
++  private func selectNoo(preferS2b: Bool) -> NooV8? {
++    if preferS2b {
++      let candidate = NooV8(useS2b: true)
++      if availableNoo(candidate) { return candidate }
++    }
++    let legacy = NooV8()
++    return availableNoo(legacy) ? legacy : nil
++  }
++
++  private func availableNoo(_ candidate: NooV8) -> Bool {
++    let runtime = host.backend.describe()["trt_version"] as? String
++    guard let entry = try? host.cache.entry(candidate.modelSHA), entry.exists, let metadata = host.cachedSpec(entry),
++          let spec = try? ModelSpec.from(metadata), spec.sha256 == candidate.modelSHA else { return false }
++    if candidate.modelSHA == NooV8.s2b {
++      return NooV8.acceptsProbe(spec: spec) && NooV8.verifiedS2b(runtime: runtime, entry: entry)
++    }
++    return NooV8.accepts([.nooV8, .wantHidden], spec: spec) && NooV8.verified(runtime: runtime)
 +  }
 +
 +  /// In a negotiated session "loaded" refers to the wire contract. Never
@@ -356,26 +371,26 @@ index d06f5c3..295c526 100644
 +  private func wireLoaded() -> Any {
 +    let sha = host.loadedSHA()
 +    if !requestsNoo, let sha, !NooV8.isIntegrated(sha) { return sha }
-+    if noo != nil && sha == NooV8.integrated { return NooV8.graph }
++    if let noo, sha == noo.modelSHA { return NooV8.graph }
 +    return NSNull()
 +  }
 +
    private func onEngineReq(_ message: Message) throws {
      guard let d = JSONLine.decode(message.payload), let sha = d["sha256"] as? String,
        let nbytes = (d["nbytes"] as? NSNumber)?.int64Value
-@@ -474,18 +511,73 @@ final class Session: @unchecked Sendable {
+@@ -474,18 +527,73 @@ final class Session: @unchecked Sendable {
        return
      }
      let skip = (d["frame_skip"] as? NSNumber)?.intValue ?? ModelConstants.defaultFrameSkip
 -    let request = try Request(sha256: sha, nbytes: nbytes, frameSkip: skip, fetch: (d["fetch"] as? Bool) ?? false, ref: d["ref"] as? String)
 +    let request: Request
 +    if requestsNoo {
-+      guard noo != nil, sha == NooV8.graph, skip == 4, (nbytes == NooV8.stockBytes || nbytes == 0),
-+            availableNoo() else {
++      guard let noo, sha == NooV8.graph, skip == 4, (nbytes == NooV8.stockBytes || nbytes == 0),
++            availableNoo(noo) else {
 +        try error(message.seq, "bad_request", "NOO v8 requires its verified integrated engine")
 +        return
 +      }
-+      request = try Request(sha256: NooV8.integrated, nbytes: NooV8.bytes, frameSkip: skip)
++      request = try Request(sha256: noo.modelSHA, nbytes: noo.modelBytes, frameSkip: skip)
 +    } else {
 +      guard !NooV8.isIntegrated(sha) else {
 +        try error(message.seq, "bad_request", "NOO v8 requires a negotiated session")
@@ -396,7 +411,7 @@ index d06f5c3..295c526 100644
 +
 +  private func sendEngine(_ seq: UInt32, _ status: [String: Any]) throws {
 +    var status = status
-+    if requestsNoo && status["sha256"] as? String == NooV8.integrated {
++    if requestsNoo, let noo, status["sha256"] as? String == noo.modelSHA {
 +      status["sha256"] = NooV8.graph
 +      if status["state"] as? String == "need_upload" { status["state"] = "failed" }
 +    }
@@ -408,8 +423,8 @@ index d06f5c3..295c526 100644
 +    do {
 +      try host.lock.withLock {
 +        guard host.session === self, !host.benchmarking, host.job?.state != .building,
-+              let loaded = host.loaded, loaded.sha256 == NooV8.integrated, request?.sha256 == loaded.sha256,
-+              request?.frameSkip == loaded.spec.frameSkip, let helper = noo else {
++              let helper = noo, let loaded = host.loaded, loaded.sha256 == helper.modelSHA,
++              request?.sha256 == loaded.sha256, request?.frameSkip == loaded.spec.frameSkip else {
 +          throw HostError.failed("NOO v8 engine unavailable or busy")
 +        }
 +        status["spec"] = NooV8.wireSpec(loaded.spec).dictionary()
@@ -441,7 +456,7 @@ index d06f5c3..295c526 100644
        try error(message.seq, "no_model", "send ENGINE_REQ first")
        return
      }
-@@ -514,7 +606,7 @@ final class Session: @unchecked Sendable {
+@@ -514,7 +622,7 @@ final class Session: @unchecked Sendable {
    }
 
    private func onUploadDone(_ message: Message) throws {
@@ -450,7 +465,7 @@ index d06f5c3..295c526 100644
        try error(message.seq, "no_model", "send ENGINE_REQ first")
        return
      }
-@@ -530,7 +622,7 @@ final class Session: @unchecked Sendable {
+@@ -530,7 +638,7 @@ final class Session: @unchecked Sendable {
        return
      }
      progress("upload", 1, "verified")
@@ -459,7 +474,7 @@ index d06f5c3..295c526 100644
    }
 
    // MARK: the hot path
-@@ -539,6 +631,7 @@ final class Session: @unchecked Sendable {
+@@ -539,6 +647,7 @@ final class Session: @unchecked Sendable {
    /// the write waits for the comma to read, and nothing else that needs the
    /// host (status, a build's progress, the control channel) should wait with it.
    private func onInfer(_ message: Message) throws {
@@ -467,7 +482,7 @@ index d06f5c3..295c526 100644
      host.lock.lock()
      guard let loaded = serving() else {
        host.lock.unlock()
-@@ -553,6 +646,7 @@ final class Session: @unchecked Sendable {
+@@ -553,6 +662,7 @@ final class Session: @unchecked Sendable {
        trips.lost += 1
        return
      }
@@ -475,7 +490,7 @@ index d06f5c3..295c526 100644
      host.lock.unlock()
 
      let state: Data? = reply.wantsState ? host.telemetry.json(includeIP: wantsHostIP) : nil
-@@ -567,6 +661,13 @@ final class Session: @unchecked Sendable {
+@@ -567,6 +677,13 @@ final class Session: @unchecked Sendable {
            host.hooks.fatal?(failure)
          }
        }
@@ -489,7 +504,7 @@ index d06f5c3..295c526 100644
        try respond(message.seq, reply, state: state)
      }
      guard reply.ran else { return }
-@@ -636,17 +737,25 @@ final class Session: @unchecked Sendable {
+@@ -636,17 +753,25 @@ final class Session: @unchecked Sendable {
        return InferReply(status: .badShape)
      }
      let frameID = UInt32(littleEndian: base.loadUnaligned(as: UInt32.self))
@@ -509,7 +524,7 @@ index d06f5c3..295c526 100644
 +    let useNoo = flags.contains(.nooV8)
 +    if useNoo || requestsNoo {
 +      guard let noo, let loop, loop.takesMap, !message.viaDatagram,
-+            NooV8.accepts(flags, spec: loaded.spec) else {
++            noo.acceptsFrame(flags, spec: loaded.spec) else {
 +        return InferReply(frameID: frameID, status: .badShape)
 +      }
 +      if loop.nooPeer !== noo { flags.insert(.resetQueues) }
@@ -518,7 +533,7 @@ index d06f5c3..295c526 100644
      guard message.payload.count == fixed || (streamed && message.payload.count >= fixed + Pinned.framePartSize) else {
        // The offsets below come from the spec, not the wire: a client on
        // another model would have its scalars read out of the image.
-@@ -663,10 +772,13 @@ final class Session: @unchecked Sendable {
+@@ -663,10 +788,13 @@ final class Session: @unchecked Sendable {
          return message.viaDatagram ? nil : InferReply(frameID: frameID, status: .badShape)
        }
      }
@@ -533,7 +548,7 @@ index d06f5c3..295c526 100644
        return InferReply(frameID: frameID, status: .badShape)
      }
      let warped = base + Wire.inferReqSize
-@@ -677,7 +789,10 @@ final class Session: @unchecked Sendable {
+@@ -677,7 +805,10 @@ final class Session: @unchecked Sendable {
      do {
        // The packed floats stay where they arrived: every cast and copy of
        // them reads unaligned, so they need no aligned copy first.
@@ -545,7 +560,7 @@ index d06f5c3..295c526 100644
          try loaded.staging.stage(packed: warped)
        } else {
          try loaded.staging.stage(warped: warped, packed: warped + layout.warpedBytes)
-@@ -691,10 +806,11 @@ final class Session: @unchecked Sendable {
+@@ -691,10 +822,11 @@ final class Session: @unchecked Sendable {
      }
 
      let count = layout.outputCount
@@ -558,7 +573,7 @@ index d06f5c3..295c526 100644
      }
      if status == .ok, let type = layout.outputType, let out = layout.output {
        // float32 on the wire whatever the graph says; openpilot drops to the
-@@ -717,10 +833,20 @@ final class Session: @unchecked Sendable {
+@@ -717,10 +849,20 @@ final class Session: @unchecked Sendable {
        status = .inferFailed
      }
 
@@ -580,7 +595,7 @@ index d06f5c3..295c526 100644
        wantsState: flags.contains(.wantState), ran: true, failure: failure)
    }
 
-@@ -779,7 +905,7 @@ final class Session: @unchecked Sendable {
+@@ -779,7 +921,7 @@ final class Session: @unchecked Sendable {
      var response = host.telemetry.read(includeIP: wantsHostIP)
      response["engine_state"] = status["state"] ?? "none"
      response["detail"] = status["detail"] ?? ""

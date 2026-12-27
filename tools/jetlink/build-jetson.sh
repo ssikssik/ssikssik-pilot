@@ -23,7 +23,7 @@ cp "$here/NooV8.swift" "$here/JetsonAddresses.swift" "$here/USBUpdate.swift" "$h
 cp "$here/NooV8Tests.swift" "$here/JetsonAddressesTests.swift" "$here/TrtSpaceTests.swift" "$src/JetlinkKit/Tests/JetlinkServerTests/"
 cp "$here/ssikssik_update.py" "$here/ssikssik_wifi.py" "$here/ssikssik_jetpack.py" "$src/"
 cd "$src"
-export JETLINK_VERSION=0.11.2-ssikssik-0.9.8
+export JETLINK_VERSION=0.11.2-ssikssik-0.9.9
 if [[ ${2:-} == --source-only ]]; then exit 0; fi
 if [[ $flavor == linux-aarch64-trt11 ]]; then
   helper_rev=e1a96f9346630850fcd9d409fdeaf99fb37595fe
