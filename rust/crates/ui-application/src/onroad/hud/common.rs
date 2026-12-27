@@ -569,6 +569,7 @@ mod tests {
             reports_ip: false,
             temp_c: Some(json!(60.0)),
             gpu_load_pct: None,
+            gpu_clock_mhz: None,
             power_w: None,
             fan_rpm: None,
             active: true,

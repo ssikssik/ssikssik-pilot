@@ -396,7 +396,7 @@ impl<T: Transport> Client<T> {
                     let mut compact = serde_json::Map::new();
                     compact.insert("age_s".into(), json!(0.0));
                     compact.insert("severity".into(), json!("ok"));
-                    for key in ["temp_c", "gpu_load_pct", "power_w", "fan_rpm"] {
+                    for key in ["temp_c", "gpu_load_pct", "gpu_clock_mhz", "power_w", "fan_rpm"] {
                         if let Some(item) = v3.get(key) {
                             compact.insert(key.into(), item.clone());
                         }
@@ -2058,6 +2058,7 @@ pub(crate) fn parse_v3_health_with(
     for (key, low, high, nonzero) in [
         ("temp_c", -20.0_f64, 150.0_f64, true),
         ("gpu_load_pct", 0.0_f64, 100.0_f64, false),
+        ("gpu_clock_mhz", 0.0_f64, 10000.0_f64, true),
         ("power_w", 0.0_f64, 500.0_f64, true),
         ("fan_rpm", 0.0_f64, 50000.0_f64, false),
     ] {
@@ -3337,15 +3338,33 @@ mod tests {
             Some(json!({"temp_c": 61.5}))
         );
         assert_eq!(
-            parse_v3_health(&json!({"temp_c": 0, "power_w": 0, "gpu_load_pct": 0, "fan_rpm": 0}))
-                .map(Value::Object),
+            parse_v3_health(&json!({
+                "temp_c": 0,
+                "power_w": 0,
+                "gpu_load_pct": 0,
+                "gpu_clock_mhz": 0,
+                "fan_rpm": 0
+            }))
+            .map(Value::Object),
             Some(json!({"gpu_load_pct": 0, "fan_rpm": 0}))
         );
         assert_eq!(
-            parse_v3_health(
-                &json!({"temp_c": null, "gpu_load_pct": 101, "fan_rpm": -1, "power_w": true})
-            ),
+            parse_v3_health(&json!({
+                "temp_c": null,
+                "gpu_load_pct": 101,
+                "gpu_clock_mhz": 10001,
+                "fan_rpm": -1,
+                "power_w": true
+            })),
             None
+        );
+        assert_eq!(
+            parse_v3_health(&json!({"gpu_clock_mhz": -1})),
+            None
+        );
+        assert_eq!(
+            parse_v3_health(&json!({"gpu_clock_mhz": 1173})).map(Value::Object),
+            Some(json!({"gpu_clock_mhz": 1173}))
         );
         assert_eq!(
             parse_v3_health(
@@ -3370,6 +3389,7 @@ mod tests {
                 "loaded": spec["sha256"],
                 "temp_c": 55.5,
                 "gpu_load_pct": 0,
+                "gpu_clock_mhz": 1173,
                 "power_w": 15.4,
                 "fan_rpm": 2200,
                 "addresses": ["192.168.1.3"],
@@ -3393,12 +3413,14 @@ mod tests {
         let snapshot = client.status.lock().unwrap().clone();
         assert_eq!(snapshot["telemetry"]["temp_c"], 55.5);
         assert_eq!(snapshot["telemetry"]["gpu_load_pct"], 0);
+        assert_eq!(snapshot["telemetry"]["gpu_clock_mhz"], 1173);
         assert_eq!(snapshot["telemetry"]["power_w"], 15.4);
         assert_eq!(snapshot["telemetry"]["fan_rpm"], 2200);
         assert_eq!(snapshot["telemetry"]["addresses"], json!(["192.168.1.3"]));
         assert!(snapshot["telemetry"].get("extra").is_none());
         assert_eq!(snapshot["telemetry"]["carrot_health"]["temp_c"], 55.5);
         assert_eq!(snapshot["telemetry"]["carrot_health"]["gpu_load_pct"], 0);
+        assert_eq!(snapshot["telemetry"]["carrot_health"]["gpu_clock_mhz"], 1173);
         assert_eq!(snapshot["telemetry"]["carrot_health"]["power_w"], 15.4);
         assert_eq!(snapshot["telemetry"]["carrot_health"]["fan_rpm"], 2200);
         assert_eq!(

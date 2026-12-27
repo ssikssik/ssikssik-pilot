@@ -15,9 +15,9 @@ def host_health(client) -> dict | None:
   if not isinstance(data, dict) or not data:
     return None
   health = {'received': received}
-  for key, low, high in (('temp_c', -20, 150), ('gpu_load_pct', 0, 100), ('power_w', 0, 500), ('fan_rpm', 0, 50000)):
+  for key, low, high in (('temp_c', -20, 150), ('gpu_load_pct', 0, 100), ('gpu_clock_mhz', 0, 10000), ('power_w', 0, 500), ('fan_rpm', 0, 50000)):
     value = data.get(key)
-    if type(value) in (int, float) and low <= value <= high and (value or key not in ('temp_c', 'power_w')):
+    if type(value) in (int, float) and low <= value <= high and (value or key not in ('temp_c', 'gpu_clock_mhz', 'power_w')):
       health[key] = value
   addresses = host_addresses(data.get('addresses'))
   if addresses is not None:

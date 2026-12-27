@@ -34,7 +34,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/jetlink"
           ort=$(scripts/build-linux.sh linux-aarch64 ort)
-          LD_LIBRARY_PATH="$ort/lib" swift test --package-path JetlinkKit -Xcc -I"$ort/include" --filter 'N16Tests|NooV8Tests|USBTransportTests|TrtSpaceTests|TrtNamingTests|TrtBackendTests|JetsonAddressesTests|TelemetrySamplerTests|TegraTelemetryTests'
+          LD_LIBRARY_PATH="$ort/lib" swift test --package-path JetlinkKit -Xcc -I"$ort/include" --filter 'N16Tests|NooV8Tests|USBTransportTests|TrtSpaceTests|TrtNamingTests|TrtBackendTests|JetsonAddressesTests|JetsonPowerTests|JetsonClocksTests|TelemetrySamplerTests|TegraTelemetryTests'
       - name: Check the executable
         run: |
           cd "$RUNNER_TEMP/jetlink/dist"

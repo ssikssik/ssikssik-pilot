@@ -15,7 +15,7 @@ mkdir -p "$src"
 git -C "$src" init -q
 git -C "$src" fetch --depth 1 https://github.com/zoompilot/jetlink.git "$rev"
 git -C "$src" checkout -q --detach "$rev"
-for patch in n16 wifi trt-cache update host-ip noo-v8 trt-progress trt-clean; do
+for patch in n16 wifi trt-cache update host-ip noo-v8 trt-progress trt-clean clocks; do
   git -C "$src" apply --check "$here/$patch.patch"
   git -C "$src" apply "$here/$patch.patch"
 done

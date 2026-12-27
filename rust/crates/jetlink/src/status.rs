@@ -228,6 +228,8 @@ pub struct Diagnostics {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpu_load_pct: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_clock_mhz: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub power_w: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fan_rpm: Option<Value>,
@@ -259,6 +261,7 @@ pub fn diagnostics(saved: &Value, link: &Value, model: &Value, now: f64) -> Opti
         reports_ip: false,
         temp_c: None,
         gpu_load_pct: None,
+        gpu_clock_mhz: None,
         power_w: None,
         fan_rpm: None,
         active: truth(&model["active"]),
@@ -350,6 +353,12 @@ pub fn diagnostics(saved: &Value, link: &Value, model: &Value, now: f64) -> Opti
         .is_some_and(|value| value.is_finite() && (0. ..=100.).contains(&value))
     {
         result.gpu_load_pct = Some(health["gpu_load_pct"].clone());
+    }
+    if health["gpu_clock_mhz"]
+        .as_f64()
+        .is_some_and(|value| value.is_finite() && value > 0. && value <= 10000.)
+    {
+        result.gpu_clock_mhz = Some(health["gpu_clock_mhz"].clone());
     }
     if health["power_w"]
         .as_f64()
@@ -521,6 +530,7 @@ mod freshness_tests {
                     "severity": "ok",
                     "temp_c": 55.5,
                     "gpu_load_pct": 0,
+                    "gpu_clock_mhz": 1173,
                     "power_w": 15.4,
                     "fan_rpm": 2200,
                     "addresses": [{"address": "192.168.1.3"}]
@@ -533,8 +543,17 @@ mod freshness_tests {
         assert_eq!(diag.severity, "ok");
         assert_eq!(diag.temp_c, Some(json!(55.5)));
         assert_eq!(diag.gpu_load_pct, Some(json!(0)));
+        assert_eq!(diag.gpu_clock_mhz, Some(json!(1173)));
         assert_eq!(diag.power_w, Some(json!(15.4)));
         assert_eq!(diag.fan_rpm, Some(json!(2200)));
+        assert_eq!(serde_json::to_value(&diag).unwrap()["gpu_clock_mhz"], 1173);
+
+        // Zero or out-of-range GPU clock is omitted.
+        let mut zero_clock = link.clone();
+        zero_clock["telemetry"]["carrot_health"]["gpu_clock_mhz"] = json!(0);
+        let diag_zero_clock = diagnostics(&zero_clock, &zero_clock, &json!({"active": true}), 100.5).unwrap();
+        assert_eq!(diag_zero_clock.gpu_clock_mhz, None);
+        assert!(serde_json::to_value(&diag_zero_clock).unwrap().get("gpu_clock_mhz").is_none());
         assert_eq!(diag.addresses, vec!["192.168.1.3"]);
         assert!(diag.reports_ip);
         assert_eq!(serde_json::to_value(&diag).unwrap()["reports_ip"], true);

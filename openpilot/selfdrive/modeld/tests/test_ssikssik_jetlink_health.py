@@ -25,7 +25,7 @@ def test_usb_health(tmp_path, monkeypatch):
   assert client.t.send_json.call_args.args[2]["client"]["ssikssik_host_ip"] == 1
   client.spec = NS(sha256="a" * 64, hidden_range=None, reply_nelem=1)
   client._in_flight.append(Sent(1, 7, P.Flag.WANT_STATE, 0))
-  data = {"temp_c": 55.5, "gpu_load_pct": 0, "power_w": 15.4, "fan_rpm": 2200, "addresses": ["192.168.1.3"], "extra": 123}
+  data = {"temp_c": 55.5, "gpu_load_pct": 0, "gpu_clock_mhz": 1173, "power_w": 15.4, "fan_rpm": 2200, "addresses": ["192.168.1.3"], "extra": 123}
   payload = P.pack_infer_resp(7, P.Status.OK, 100, 100, 200) + bytes(4) + json.dumps(data).encode()
   assert client._take_reply(NS(seq=1, payload=memoryview(payload))).tolist() == [0.]
   assert "addresses" not in client.last_state
@@ -75,8 +75,10 @@ def test_usb_health(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("data, expected", [
   ({"temp_c": 61.5}, {"temp_c": 61.5}),
-  ({"temp_c": 0, "power_w": 0, "gpu_load_pct": 0, "fan_rpm": 0}, {"gpu_load_pct": 0, "fan_rpm": 0}),
-  ({"temp_c": float("nan"), "gpu_load_pct": 101, "fan_rpm": -1, "power_w": True}, {}),
+  ({"gpu_clock_mhz": 1173}, {"gpu_clock_mhz": 1173}),
+  ({"temp_c": 0, "power_w": 0, "gpu_load_pct": 0, "gpu_clock_mhz": 0, "fan_rpm": 0}, {"gpu_load_pct": 0, "fan_rpm": 0}),
+  ({"temp_c": float("nan"), "gpu_load_pct": 101, "gpu_clock_mhz": 10001, "fan_rpm": -1, "power_w": True}, {}),
+  ({"gpu_clock_mhz": -1}, {}),
   ({"addresses": ["127.0.0.1", "169.254.1.2", "0.0.0.0", "<invalid>"]}, {"addresses": []}),
   ({"addresses": ["10.0.0.5", "10.0.0.5", None, "192.168.1.9"]}, {"addresses": ["10.0.0.5", "192.168.1.9"]}),
 ])

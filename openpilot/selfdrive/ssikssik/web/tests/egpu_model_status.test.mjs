@@ -226,6 +226,10 @@ test("Jetson-only card shows IP and temperature, clears stale values and cannot 
   assert.equal(elements.get("jetlinkGpu").textContent, "0%");
   assert.equal(elements.get("jetlinkPower").textContent, "12.3 W");
   assert.equal(elements.get("jetlinkFan").textContent, "2200 rpm");
+  SsikssikEgpuModel.render({ available: false, jetlink: { ...jetlink, gpu_load_pct: 70, gpu_clock_mhz: 1173 } });
+  assert.equal(elements.get("jetlinkGpu").textContent, "70% · 1173 MHz");
+  SsikssikEgpuModel.render({ available: false, jetlink: { ...jetlink, gpu_load_pct: null, gpu_clock_mhz: 1020 } });
+  assert.equal(elements.get("jetlinkGpu").textContent, "1020 MHz");
   for (const [reports_ip, message] of [[true, /No Wi-Fi or Ethernet IPv4/], [false, /Waiting for IP/]]) {
     SsikssikEgpuModel.render({ available: false, jetlink: { ...jetlink, addresses: [], reports_ip } });
     assert.match(elements.get("jetlinkHealth").textContent, message);

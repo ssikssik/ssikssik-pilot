@@ -1,0 +1,197 @@
+diff --git a/JetlinkKit/Sources/JetlinkServer/JetsonPower.swift b/JetlinkKit/Sources/JetlinkServer/JetsonPower.swift
+index 26002ef..5507da4 100644
+--- a/JetlinkKit/Sources/JetlinkServer/JetsonPower.swift
++++ b/JetlinkKit/Sources/JetlinkServer/JetsonPower.swift
+@@ -90,4 +90,66 @@ public enum JetsonPower {
+   public static func modeID(status: String?) -> Int? {
+     (status ?? "").split(separator: " ").first(where: { $0.hasPrefix("pmode:") }).flatMap { Int($0.dropFirst(6)) }
+   }
++
++  /// How a Jetson server should configure `JetsonClocks` at start-up.
++  public enum ClockAction: Equatable, Sendable {
++    case follow(mode: String, gpuMaxMHz: Int?)
++    case release(mode: String, gpuMaxMHz: Int?)
++    case none
++  }
++
++  /// Rank a power mode name the same way Jetlink's installer does:
++  /// MAXN_SUPER > MAXN > highest wattage (e.g. 40W, 25W, 15W) > other.
++  static func modeRank(_ name: String) -> Int {
++    if name == "MAXN_SUPER" { return 1000 }
++    if name == "MAXN" { return 900 }
++    if let w = name.firstIndex(of: "W") {
++      let digits = name[..<w].filter(\.isNumber)
++      if let watts = Int(digits) { return watts }
++    }
++    return 0
++  }
++
++  /// The fastest power mode declared in `/etc/nvpmodel.conf`, or nil when the
++  /// file has no modes. Prefers `MAXN_SUPER`, then `MAXN`, then highest wattage.
++  public static func fastestMode(_ conf: String?) -> String? {
++    var best: (name: String, rank: Int)?
++    for section in sections(conf ?? "") {
++      let rank = modeRank(section.name)
++      if best == nil || rank >= best!.rank {
++        best = (section.name, rank)
++      }
++    }
++    return best?.name
++  }
++
++  /// Resolve Jetson clock holding from CLI flags, optional environment overrides
++  /// (`JETLINK_CLOCKS`, `JETLINK_POWER_MODE`, `JETLINK_GPU_MAX`), or default to
++  /// holding clocks inside the fastest mode (`MAXN_SUPER`) when `/etc/nvpmodel.conf`
++  /// is present. Non-Jetson hosts (nil/empty conf) return `.none`.
++  public static func resolveClocks(
++    clocks: String?, powerMode: String?, gpuMaxMHz: Int?, environment: [String: String], conf: String?
++  ) -> ClockAction {
++    if clocks == "on", let mode = powerMode {
++      return .follow(mode: mode, gpuMaxMHz: gpuMaxMHz)
++    }
++    if clocks == "off", let mode = powerMode {
++      return .release(mode: mode, gpuMaxMHz: gpuMaxMHz)
++    }
++    let envClocks = environment["JETLINK_CLOCKS"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
++    let rawMode = environment["JETLINK_POWER_MODE"]?.trimmingCharacters(in: .whitespacesAndNewlines)
++    let envMode = rawMode.flatMap { !$0.isEmpty && $0.lowercased() != "fastest" ? $0 : nil }
++    let rawCap = environment["JETLINK_GPU_MAX"]?.trimmingCharacters(in: .whitespacesAndNewlines)
++    let envCap = rawCap.flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil }
++    guard let mode = powerMode ?? envMode ?? fastestMode(conf) else { return .none }
++    let cap = gpuMaxMHz ?? envCap
++    switch envClocks {
++    case "off", "0", "false", "no":
++      return .release(mode: mode, gpuMaxMHz: cap)
++    case nil, "", "on", "1", "true", "yes":
++      return .follow(mode: mode, gpuMaxMHz: cap)
++    default:
++      return .none
++    }
++  }
+ }
+diff --git a/JetlinkKit/Sources/jetlink-server/Serve.swift b/JetlinkKit/Sources/jetlink-server/Serve.swift
+index 8847312..1788fb6 100644
+--- a/JetlinkKit/Sources/jetlink-server/Serve.swift
++++ b/JetlinkKit/Sources/jetlink-server/Serve.swift
+@@ -108,8 +108,20 @@
+         let gpu = telemetry(for: backend)
+         hooks = LinuxHost.hooks(sleepAfter: sleepAfter, poweroff: poweroff, telemetry: gpu)
+         // MHz as the installer shows a step, rounded down: the cap is the top
+-        // of that MHz, so a step such as 624.75 MHz is under a 624 cap
+-        let jetsonClocks = powerMode.flatMap { JetsonClocks(modeName: $0, gpuMax: gpuMax.map { ($0 + 1) * 1_000_000 - 1 }) }
++        // of that MHz, so a step such as 624.75 MHz is under a 624 cap.
++        // Without explicit flags on a Jetson, hold clocks at the fastest
++        // nvpmodel mode (MAXN_SUPER) while a comma is connected or building.
++        let clockAction = JetsonPower.resolveClocks(
++          clocks: clocks, powerMode: powerMode, gpuMaxMHz: gpuMax,
++          environment: ProcessInfo.processInfo.environment,
++          conf: try? String(contentsOfFile: "/etc/nvpmodel.conf", encoding: .utf8))
++        let jetsonClocks: JetsonClocks?
++        switch clockAction {
++        case .follow(let mode, let cap), .release(let mode, let cap):
++          jetsonClocks = JetsonClocks(modeName: mode, gpuMax: cap.map { ($0 + 1) * 1_000_000 - 1 })
++        case .none:
++          jetsonClocks = nil
++        }
+       #endif
+       hooks.fatal = exitOnFatal
+ 
+@@ -123,7 +135,11 @@
+           backend: backend, gadget: gadget, hooks: hooks)
+         #if os(Linux)
+           // the clocks follow the comma and the builds, or go back to NVIDIA's scaling
+-          if clocks == "on" { jetsonClocks?.follow(server.host) } else if clocks == "off" { jetsonClocks?.release() }
++          switch clockAction {
++          case .follow: jetsonClocks?.follow(server.host)
++          case .release: jetsonClocks?.release()
++          case .none: break
++          }
+         #endif
+         // Made before the server starts, so it hears the first link event:
+         // a comma on the bus at boot connects at once. With the page off too:
+diff --git a/JetlinkKit/Tests/JetlinkServerTests/JetsonPowerTests.swift b/JetlinkKit/Tests/JetlinkServerTests/JetsonPowerTests.swift
+index 819d959..bb6e7a6 100644
+--- a/JetlinkKit/Tests/JetlinkServerTests/JetsonPowerTests.swift
++++ b/JetlinkKit/Tests/JetlinkServerTests/JetsonPowerTests.swift
+@@ -53,4 +53,81 @@ struct JetsonPowerTests {
+     #expect(JetsonPower.modeID(status: "pmode:0000 fmode:quiet") == 0)
+     #expect(JetsonPower.modeID(status: nil) == nil)
+   }
++
++  @Test("Fastest power mode prefers MAXN_SUPER, then MAXN, then highest wattage")
++  func fastestMode() {
++    #expect(JetsonPower.fastestMode(Self.conf) == "MAXN_SUPER")
++    let nxConf = """
++      < POWER_MODEL ID=0 NAME=MAXN >
++      < POWER_MODEL ID=1 NAME=10W >
++      < POWER_MODEL ID=2 NAME=15W >
++      < POWER_MODEL ID=3 NAME=25W >
++      """
++    #expect(JetsonPower.fastestMode(nxConf) == "MAXN")
++    let superFirst = """
++      < POWER_MODEL ID=0 NAME=MAXN_SUPER >
++      < POWER_MODEL ID=1 NAME=15W >
++      < POWER_MODEL ID=2 NAME=25W >
++      < POWER_MODEL ID=3 NAME=40W >
++      """
++    #expect(JetsonPower.fastestMode(superFirst) == "MAXN_SUPER")
++    let wattOnly = """
++      < POWER_MODEL ID=0 NAME=MODE_15W >
++      < POWER_MODEL ID=1 NAME=MODE_40W >
++      < POWER_MODEL ID=2 NAME=MODE_25W >
++      """
++    #expect(JetsonPower.fastestMode(wattOnly) == "MODE_40W")
++    #expect(JetsonPower.fastestMode(nil) == nil)
++    #expect(JetsonPower.fastestMode("") == nil)
++  }
++
++  @Test("Clock resolution defaults to MAXN_SUPER on Jetson, respects CLI and env overrides")
++  func resolveClocks() {
++    // Default on Jetson without CLI flags: follow fastest mode (MAXN_SUPER).
++    #expect(
++      JetsonPower.resolveClocks(clocks: nil, powerMode: nil, gpuMaxMHz: nil, environment: [:], conf: Self.conf)
++        == .follow(mode: "MAXN_SUPER", gpuMaxMHz: nil))
++    // Non-Jetson host without nvpmodel.conf stays untouched.
++    #expect(
++      JetsonPower.resolveClocks(clocks: nil, powerMode: nil, gpuMaxMHz: nil, environment: [:], conf: nil)
++        == .none)
++    // Explicit CLI flags override env and defaults.
++    #expect(
++      JetsonPower.resolveClocks(
++        clocks: "off", powerMode: "15W", gpuMaxMHz: nil,
++        environment: ["JETLINK_CLOCKS": "on", "JETLINK_POWER_MODE": "MAXN_SUPER"], conf: Self.conf)
++        == .release(mode: "15W", gpuMaxMHz: nil))
++    #expect(
++      JetsonPower.resolveClocks(
++        clocks: "on", powerMode: "25W", gpuMaxMHz: 816,
++        environment: ["JETLINK_CLOCKS": "off"], conf: Self.conf)
++        == .follow(mode: "25W", gpuMaxMHz: 816))
++    // Environment opt-out and overrides work without changing systemd unit flags.
++    #expect(
++      JetsonPower.resolveClocks(
++        clocks: nil, powerMode: nil, gpuMaxMHz: nil,
++        environment: ["JETLINK_CLOCKS": "off"], conf: Self.conf)
++        == .release(mode: "MAXN_SUPER", gpuMaxMHz: nil))
++    #expect(
++      JetsonPower.resolveClocks(
++        clocks: nil, powerMode: nil, gpuMaxMHz: nil,
++        environment: ["JETLINK_POWER_MODE": "15W", "JETLINK_GPU_MAX": "612"], conf: Self.conf)
++        == .follow(mode: "15W", gpuMaxMHz: 612))
++    #expect(
++      JetsonPower.resolveClocks(
++        clocks: nil, powerMode: nil, gpuMaxMHz: nil,
++        environment: ["JETLINK_POWER_MODE": "fastest", "JETLINK_GPU_MAX": "full"], conf: Self.conf)
++        == .follow(mode: "MAXN_SUPER", gpuMaxMHz: nil))
++    // Invalid JETLINK_GPU_MAX is ignored; unrecognized JETLINK_CLOCKS fails safe to .none.
++    #expect(
++      JetsonPower.resolveClocks(
++        clocks: nil, powerMode: nil, gpuMaxMHz: nil,
++        environment: ["JETLINK_GPU_MAX": "0"], conf: Self.conf)
++        == .follow(mode: "MAXN_SUPER", gpuMaxMHz: nil))
++    #expect(
++      JetsonPower.resolveClocks(
++        clocks: nil, powerMode: nil, gpuMaxMHz: nil,
++        environment: ["JETLINK_CLOCKS": "bogus"], conf: Self.conf)
++        == .none)
++  }
+ }
