@@ -10,7 +10,7 @@ export function gitTransferSample(message, text) {
     label: sample[1] === "receive" ? text("tools_git_receive", "Downloading Git objects…")
       : text("tools_git_unpack", "Unpacking Git objects…"),
     percent: Number(sample[2]),
-    details: sample[3] || "",
+    details: (sample[3] || "").replace(/([KMGT])iB/g, "$1B"),
   };
 }
 

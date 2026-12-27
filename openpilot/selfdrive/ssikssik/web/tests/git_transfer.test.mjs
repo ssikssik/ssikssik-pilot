@@ -5,7 +5,7 @@ import { gitTransferSample, gitTransferError } from "../src/features/tools/git_t
 const sample = message => gitTransferSample(message, (_, fallback) => fallback);
 test("Git transfer shows measured values and keeps retry and unpack separate", () => {
   assert.deepEqual(sample("git:receive 32 1.24 MiB | 12.00 KiB/s"),
-    { label: "Downloading Git objects…", percent: 32, details: "1.24 MiB | 12.00 KiB/s" });
+    { label: "Downloading Git objects…", percent: 32, details: "1.24 MB | 12.00 KB/s" });
   assert.equal(sample("git:receive 0").details, "");
   assert.equal(sample("git:unpack 100").percent, 100);
   assert.match(sample("git:retry 2").label, /2\/2/);
