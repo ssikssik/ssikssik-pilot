@@ -1020,9 +1020,11 @@ def test_ev4_freeway_preparation_full_admission(drive, side, block):
 @pytest.mark.parametrize("freeway", [True, False])
 def test_pre_lane_distance_source_and_edge(drive, stock, separate, highway, city, freeway):
   d = drive
-  values = dict(AtcPreLaneChange=True, VehicleNaviAtcPreLaneChange=True, VehicleNaviAtcSeparateSettings=separate,
-                AtcPreLaneChangeDistance=1200, AtcCityPreLaneChangeDistance=250,
-                VehicleNaviAtcPreLaneChangeDistance=3100, VehicleNaviAtcCityPreLaneChangeDistance=850)
+  values = {
+    'AtcPreLaneChange': True, 'VehicleNaviAtcPreLaneChange': True, 'VehicleNaviAtcSeparateSettings': separate,
+    'AtcPreLaneChangeDistance': 1200, 'AtcCityPreLaneChangeDistance': 250,
+    'VehicleNaviAtcPreLaneChangeDistance': 3100, 'VehicleNaviAtcCityPreLaneChangeDistance': 850,
+  }
   d.h.params = NS(get_bool=values.__getitem__, get_int=values.__getitem__)
   d.h._read_pre_lane_settings()
   d.nav.vehicleNaviAtcActive = stock
@@ -1066,7 +1068,7 @@ def _ic_split(drive):
   nav.vehicleNaviAtcActive, nav.xTurnInfo, nav.xDistToTurn, nav.nRoadLimitSpeed = True, 4, 20, 40
   cs.cruiseState.enabled = cs.vehicleNaviCurveRoadAllowed = cs.vehicleNaviIsolatedRightFork = True
   cs.vehicleNaviJunctionType, cs.vehicleNaviJunctionSide, cs.vehicleNaviJunctionDistance = 1, 2, 24.
-  cs.vehicleNaviExitPoints = [dict(source=1, side=2, distance=24.)]
+  cs.vehicleNaviExitPoints = [{'source': 1, 'side': 2, 'distance': 24.}]
   cs.rightLaneLine = 12
   md.laneLineProbs = [0., .9, .5, 0.]
   md.roadEdgeStds = [.3, .4]
@@ -1077,6 +1079,147 @@ def _ic_split(drive):
   assert drive.step(5) == LCS.preLaneChange
   md.roadEdges[1].y = [4.1] * 9 + [4.25, 4.45, 4.55, 4.65, 4.75, 4.85, 4.95] + [5.05] * 17
   assert drive.step() == LCS.preLaneChange
+
+
+def _prepared_ic(d, *, crossed=True, interrupt=None):
+  h, cs, nav, md = d.h, d.cs, d.nav, d.md
+  h.ev4_lane_checks = h.atcPreLaneChange = True
+  h.laneLineCheck = 1
+  cs.cruiseState.enabled = cs.vehicleNaviCurveRoadAllowed = True
+  cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnSource = 0x42, 4, 1
+  cs.vehicleNaviJunctionType, cs.vehicleNaviJunctionSide = 1, 2
+  nav.vehicleNaviAtcActive, nav.xTurnInfo, nav.nRoadLimitSpeed = True, 4, 50
+  nav.atcType = "fork right prepare"
+  cs.rightLaneLine = 10
+  md.roadEdgeStds = [.3, .5]
+  began = finished = False
+  # At 20 m/s, advance one metre per sample. Neither lane number is available.
+  for distance in range(160, 32, -1):
+    cs.vehicleNaviJunctionDistance = nav.xDistToTurn = distance
+    cs.vehicleNaviIsolatedRightFork = distance <= 120
+    if distance == 116 and crossed:
+      md.laneLines[2].y[0] = .3
+    if distance == 115:
+      md.laneLines[2].y[0] = 2.1
+    if distance == 114:
+      md.laneLines[2].y[0] = 1.8
+    if distance == 110:
+      cs.rightLaneLine = 11
+      md.laneLineProbs = [0., .9, .5, 0.]
+      md.roadEdges[1].y = [3.8] * 33
+    if distance == 65:
+      nav.atcType = "fork right"
+    if interrupt:
+      interrupt(d, distance)
+    state = d.step(probability=0. if distance <= 108 else .5)
+    began |= state == LCS.laneChangeStarting and h.atc_lane_change
+    finished |= state == LCS.laneChangeFinishing
+  assert began and finished and h.freeway_pre_lane_start == 0
+  if crossed:
+    assert h.freeway_pre_lane_crossing.since >= 0.
+  assert state == LCS.preLaneChange and not h.next_lane_change and h.auto_lane_change_enable
+
+
+def _ramp_frame(d, distance, *, wide=False, std=.65, repeat_line=False):
+  d.cs.vehicleNaviJunctionDistance = d.nav.xDistToTurn = distance
+  d.cs.rightLaneLine = 12
+  d.md.roadEdgeStds = [.3, std]
+  d.md.roadEdges[1].y = ([4.1] * 9 + [4.25, 4.45, 4.55, 4.65, 4.75, 4.85, 4.95] + [5.05] * 17 if wide else
+                        [3.8] * 11 + [4.1, 4.3, 4.5, 4.6, 4.7] + [4.9] * 17)
+  return d.step(repeat_line=repeat_line)
+
+
+@pytest.mark.parametrize('std,repeat', [(.68, False), (.852, False), (.852, True)])
+def test_prepared_ic_waits_for_two_width_checks_after_crossing(drive, std, repeat):
+  _prepared_ic(drive)
+  for distance in range(32, 26, -1):
+    assert _ramp_frame(drive, distance, repeat_line=repeat and distance == 30) == LCS.preLaneChange
+  assert _ramp_frame(drive, 26, wide=True, std=.79) == LCS.preLaneChange
+  assert _ramp_frame(drive, 25, wide=True, std=std) == LCS.laneChangeStarting
+  assert drive.h.atc_lane_change and drive.h.lane_change_direction == log.LaneChangeDirection.right
+  assert not drive.h._previous_freeway_lane_crossed(0, 2)
+  assert drive.h.prepared_ramp is None
+  # A persistent cue cannot launch a third change, even after the ramp move finishes.
+  finished = False
+  for _ in range(55):
+    state = drive.step(probability=0.)
+    finished |= state == LCS.laneChangeFinishing
+    if finished:
+      assert state != LCS.laneChangeStarting
+  assert finished and state in (LCS.off, LCS.preLaneChange)
+
+
+@pytest.mark.parametrize('field,value', [
+  ('vehicleNaviTurnSource', 0), ('vehicleNaviTurnInfo', 3), ('vehicleNaviTurnDisplayType', 0),
+  ('vehicleNaviTurnDistanceUnconfirmed', True), ('vehicleNaviMainline', True), ('vehicleNaviJunctionSide', 1),
+  ('vehicleNaviLaneCount', 2), ('vehicleNaviCurrentLane', 15), ('vehicleNaviIsolatedRightFork', False),
+  ('vehicleNaviJunctionDistance', 95.), ('steeringPressed', True), ('vehicleSensorsInvalid', True),
+])
+def test_prepared_ic_discards_changed_approach(drive, field, value):
+  def interrupt(d, distance):
+    if distance == 75:
+      d.old = getattr(d.cs, field)
+      setattr(d.cs, field, value)
+    if distance == 74 and field != 'vehicleNaviJunctionDistance':
+      setattr(d.cs, field, d.old)
+
+  _prepared_ic(drive, interrupt=interrupt)
+  for distance in range(32, 22, -1):
+    assert _ramp_frame(drive, distance, wide=distance <= 26) != LCS.laneChangeStarting
+
+
+@pytest.mark.parametrize('fault', [
+  'not_crossed', 'late_crossing', 'external', 'incomplete', 'conflict', 'unreliable', 'solid', 'recent_solid', 'yellow', 'stale', 'duplicate',
+  'clock_gap', 'weak_first', 'weak_second', 'narrowing', 'parallel_lane', 'radar', 'closing', 'blind', 'rear', 'driver', 'torque', 'disabled'
+])
+def test_prepared_ic_still_requires_current_clear_inputs(drive, fault):
+  def interrupt(d, distance):
+    if fault == 'late_crossing' and distance in (75, 74, 73):
+      d.md.laneLines[2].y[0] = {75: .3, 74: 2.1, 73: 1.8}[distance]
+
+  _prepared_ic(drive, crossed=fault not in ('not_crossed', 'late_crossing'), interrupt=interrupt)
+  h, cs, md = drive.h, drive.cs, drive.md
+  for distance in range(32, 26, -1):
+    assert _ramp_frame(drive, distance) == LCS.preLaneChange
+  assert _ramp_frame(drive, 26, wide=True, std=.85 if fault == 'weak_first' else .65) == LCS.preLaneChange
+  if fault == 'external':
+    drive.nav.externalRouteActive = True
+  elif fault == 'incomplete':
+    h.freeway_pre_lane_crossing.since = -1.
+  elif fault in ('conflict', 'unreliable'):
+    h.lane_estimator.update = lambda *a, **kw: NS(current_lane=1, total_lanes=2 if fault == 'conflict' else 1,
+                                                  source='sensor', confidence=.9 if fault == 'conflict' else .74)
+  elif fault == 'recent_solid':
+    h.atc_solid_time[2] = drive.now - .2
+  elif fault == 'stale':
+    drive.stale_line = True
+  elif fault == 'clock_gap':
+    drive.now += .2
+  elif fault == 'parallel_lane':
+    md.laneLineProbs = [0., .9, .5, .8]
+  elif fault == 'radar':
+    drive.radar.radarErrors.radarFault = True
+  elif fault == 'closing':
+    drive.radar.leadsRight = [{'status': True, 'dRel': 18., 'vRel': -6.}]
+  elif fault == 'blind':
+    cs.rightBlindspotOem = True
+  elif fault == 'rear':
+    cs.tbtRightRearBlocked = True
+  elif fault == 'driver':
+    cs.steeringPressed = True
+  elif fault == 'torque':
+    h.laneChangeNeedTorque = 1
+  elif fault == 'disabled':
+    drive.lateral = False
+  if fault in ('solid', 'yellow', 'narrowing'):
+    cs.rightLaneLine = {'solid': 11, 'yellow': 22, 'narrowing': 12}[fault]
+    if fault == 'narrowing':
+      md.roadEdges[1].y = [y - .04 for y in md.roadEdges[1].y]
+      md.roadEdgeStds = [.3, .85]
+    result = drive.step()
+  else:
+    result = _ramp_frame(drive, 25, wide=True, std=.9 if fault == 'weak_second' else .65, repeat_line=fault == 'duplicate')
+  assert result != LCS.laneChangeStarting and not h.atc_lane_change
 
 
 def test_isolated_ev4_ic_opening_before_parallel_lane(drive):
@@ -1110,7 +1253,7 @@ def test_ev4_ic_opening_requires_current_clear_inputs(drive, fault):
   elif fault == 'radar':
     drive.radar.radarErrors.radarFault = True
   elif fault == 'object':
-    drive.radar.leadsRight = [dict(status=True, dRel=18., vRel=-6.)]
+    drive.radar.leadsRight = [{'status': True, 'dRel': 18., 'vRel': -6.}]
   elif fault == 'driver':
     cs.steeringPressed, cs.steeringTorque = True, 300
   elif fault == 'solid':

@@ -18,6 +18,7 @@ from openpilot.selfdrive.controls.lib.desire_lib.boundary_lane import MANUAL_IND
 from openpilot.selfdrive.controls.lib.desire_lib.indicator_observer import ModelIndicator
 from openpilot.selfdrive.controls.lib.desire_lib.assistant_lane import AssistantLane
 from openpilot.selfdrive.controls.lib.desire_lib.fork_cancel import ForkCancel
+from openpilot.selfdrive.controls.lib.desire_lib.ev4_ramp import PreparedRamp, right_ramp_opening, same_stock_fork
 from openpilot.selfdrive.controls.lib.desire_lib.ev4_overtake import EV4OvertakeTraffic, adjacent_tracks, radar_fault, vision_matches_current_lead
 from openpilot.selfdrive.controls.lib.desire_lib.tesla_turn import TeslaTurnJourney
 
@@ -42,7 +43,9 @@ from openpilot.selfdrive.controls.lib.desire_lib.bus_lane import (
 from openpilot.selfdrive.controls.lib.desire_lib.atc_gap import FRONT_GAP_MIN_M, FRONT_PREDICT_SEC, target_front_clear, target_front_clearance
 from openpilot.selfdrive.controls.lib.desire_lib.city_lane_signal import CityLaneSignal, city_signal_direction
 from openpilot.selfdrive.controls.lib.desire_lib.maneuver_classifier import classify_maneuver_type
-from openpilot.selfdrive.controls.lib.desire_lib.lever import LEVER_LATCHED, LEVER_REQUEST_WAIT_S, LaneCrossing, LeverForcedTurn, LeverRequestWait, lever_maneuver
+from openpilot.selfdrive.controls.lib.desire_lib.lever import (
+  LEVER_LATCHED, LEVER_REQUEST_WAIT_S, LaneCrossing, LeverForcedTurn, LeverRequestWait, lever_maneuver,
+)
 
 # CcncLaneTypeDetection (HDA1 CCNC, user 11-18): a yellow the display recogniser confirmed this recently counts as the
 # camera's yellow for LaneLineCheck 0. 5 s = the cluster's driving hold (ccnc_lane_marking.HOLD_S), but not the
@@ -58,7 +61,7 @@ DOUBLE_TAP_S = 0.3
 # An accepted App action may wait for interlocks, but must not start unexpectedly much later.
 AUTO_APP_WAIT_S = 10.0
 ATC_DASHED_CONFIRM_S = 0.2
-ATC_SOLID_HOLD_S = 1.0  # EV4 default hold outside a confirmed mainline exit
+ATC_SOLID_HOLD_S = 1.0  # EV4 default hold outside a confirmed exit
 ATC_OEM_BSD_CLEAR_S = 0.3
 BLINKER_DIRECTIONS = {BLINKER_LEFT: LaneChangeDirection.left, BLINKER_RIGHT: LaneChangeDirection.right}
 
@@ -309,6 +312,7 @@ class DesireHelper:
     self.atc_dashed_time = 0.0
     self.mainline_exit: MainlineExit | None = None
     self.short_exit_dashes: ShortExitDashes | None = None
+    self.prepared_ramp: PreparedRamp | None = None
     self.ramp_open_count = 0
     self.lane_change_busy_time = 0.0       # last time the FSM was out of off
     self.atc_pre_lane_cancel_time = -1e9   # last driver torque cancel of a pre-lane move
@@ -1207,20 +1211,6 @@ class DesireHelper:
     if not 1 <= lane <= count < 15:
       return True
     return lane + 1 >= count if side == 2 else lane - 1 <= 1
-
-  @staticmethod
-  def _right_ramp_opening(model):
-    # Compare the edge to the lane boundary at the SAME horizons. A bend or a wide,
-    # parallel shoulder alone is not a diverge. T_IDXS[7, 14, 16] = 0.48, 1.91, 2.50 s.
-    if (len(model.roadEdges) < 2 or len(model.roadEdgeStds) < 2 or not 0 <= model.roadEdgeStds[1] < 0.8 or
-        len(model.laneLines) < 4 or len(model.laneLineProbs) < 4 or
-        not 0.2 <= model.laneLineProbs[2] <= 1.0 or not 0 <= model.laneLineProbs[3] < 0.2):
-      return False
-    edge, line = model.roadEdges[1].y, model.laneLines[2].y
-    if min(len(edge), len(line)) < 17:
-      return False
-    near, split, far = (edge[i] - line[i] for i in (7, 14, 16))
-    return 1.6 < near < 2.5 and 2.5 < split < far and 2.75 <= far < 5.0 and far - near >= 0.8
 
   def _earlier_exit(self, cs, nav):
     if not self.ev4_lane_checks or nav.atcType not in ("fork right prepare", "fork left prepare", "fork right", "fork left"):
@@ -2838,7 +2828,6 @@ class DesireHelper:
       city_dashed_ok = since is not None and atc_now - since >= CITY_ATC_DASHED_HOLD_S
     new_automatic_move = self.atc_pre_lane_move or (atc_lane_change_only and blinker_state == BLINKER_LEFT and pre_lane_enabled)
     atc_is_right_dir = blinker_state == BLINKER_RIGHT and (self.atc_pre_lane_move or self.atc_type in ('fork right', 'atc right'))
-    atc_is_left_dir = self.atc_type in ('fork left', 'atc left') and pre_lane_enabled and atc_controlled
     atc_eff_lane, atc_eff_count = self._effective_highway_lane_position(carstate)
     atc_confirmed_interior = (
       atc_eff_count > 0 and (
@@ -2887,6 +2876,19 @@ class DesireHelper:
     dashed_observed = (atc_inputs_clear and side.lane_line_info_raw in dashed_lines and
                        side.lane_change_available)
     atc_dashed_clear = not hold_atc_lane and dashed_observed
+    # Only a completed automatic preparation may lead into a separate, isolated
+    # right branch without lane numbers. Never unlock a normal lane-change retry.
+    if self.prepared_ramp is not None and not (
+      self.ev4_lane_checks and atc_valid and lateral_active and carstate.canValid and carstate.cruiseState.enabled and
+      str(carstate.gearShifter) == 'drive' and math.isfinite(v_ego) and
+      not (carstate.vehicleSensorsInvalid or carstate.steerFaultTemporary or carstate.steerFaultPermanent or
+           trailer_maneuver_blocked or below_lane_change_speed or carstate.steeringPressed or carstate.cruiseCancelState or
+           driver_enabled or physical_stalk_press or lever or remote or self.ssikssik_lane_change_count or self.desire_disable_count) and
+      0 < atc_now - self.atc_dashed_time <= .15 and self.freeway_pre_lane_side == BLINKER_RIGHT and self.freeway_pre_lane_start == 0 and
+      (self.prepared_ramp.completed or self.lane_change_state in (LaneChangeState.laneChangeStarting, LaneChangeState.laneChangeFinishing)) and
+      self.prepared_ramp.follows(carstate, carrotMan, self.freeway_pre_lane_remaining)
+    ):
+      self.prepared_ramp = None
     ramp_clear = (
       not hold_atc_lane and self.ev4_lane_checks and right_atc_lane_change and self.atc_type == "fork right" and atc_inputs_clear and
       getattr(carstate, "vehicleNaviIsolatedRightFork", False) and getattr(carrotMan, "vehicleNaviAtcActive", False) and
@@ -2896,7 +2898,7 @@ class DesireHelper:
       0 < carstate.vehicleNaviJunctionDistance <= min(35., v_ego * 1.7) and not earlier_exit and
       self.auto_lane_change_enable and self._is_last_lane(side) and not ev4_right_interior and
       not self.next_lane_change and not self.atc_pre_lane_move and not self.ssikssik_lane_change_count and
-      not physical_stalk_press and not lever and not atc_bsd_blocked and freeway_pre_ready and self.lane_change_delay == 0 and
+      not physical_stalk_press and not lever and not atc_bsd_blocked and self.lane_change_delay == 0 and
       side.lane_line_info_raw == 12 and not carstate.rightBlindspotOem and not side.rear_far_blocked and
       not side.rear_ttc_blocked
     )
@@ -2904,11 +2906,20 @@ class DesireHelper:
       self.atc_dashed_count = 0
       self.ramp_open_count = 0
       self.short_exit_dashes = None
-    self.ramp_open_count = self.ramp_open_count + 1 if ramp_clear and self._right_ramp_opening(modeldata) else 0
+    ordinary_ramp = ramp_clear and self._previous_freeway_lane_crossed(atc_nav_lane, BLINKER_RIGHT)
+    self.ramp_open_count = self.ramp_open_count + 1 if ordinary_ramp and right_ramp_opening(modeldata) else 0
     # Sustained widening ahead only prepares the turn. Wait for the normal near and far
     # clearance probes too, without waiting for a parallel lane to appear at the split.
     ramp_ready = (self.ramp_open_count > round(ATC_DASHED_CONFIRM_S / DT_MDL) and
                   side.edge_count.true_count >= 2 and side.dist_to_edge > 2.5 and side.dist_to_edge_far > 2.5)
+    prepared_ready = False
+    if self.prepared_ramp is not None and self.prepared_ramp.completed:
+      pos = self.lane_position
+      prepared_clear = (ramp_clear and atc_now - line_stamp < .15 and self.freeway_pre_lane_crossing.since >= 0 and
+                        pos.source == "sensor" and pos.confidence >= .75 and 0 < pos.current_lane == pos.total_lanes)
+      prepared_ready = self.prepared_ramp.observe(modeldata, side, prepared_clear, carstate.laneLineInfoMonoTime,
+                                                  now - self.atc_solid_time[BLINKER_RIGHT])
+      ramp_ready |= prepared_ready
     self.atc_dashed_time = atc_now
     self.atc_dashed_count = self.atc_dashed_count + 1 if atc_dashed_clear else 0
     atc_dashed_ready = self.atc_dashed_count > round(ATC_DASHED_CONFIRM_S / DT_MDL)
@@ -3294,7 +3305,7 @@ class DesireHelper:
                 can_start = atc_dashed_ready and self.lane_change_delay == 0
               if can_start and (atc_lane_change_only or self.atc_pre_lane_move) and not driver_enabled and not torque_applied:
                 oem_bsd = getattr(carstate, "leftBlindspotOem" if target_left else "rightBlindspotOem", False)
-                solid_hold_clear = (not self.ev4_lane_checks or exit_ready or
+                solid_hold_clear = (not self.ev4_lane_checks or exit_ready or prepared_ready or
                                     now - self.atc_solid_time.get(blinker_state, -1e9) >= ATC_SOLID_HOLD_S)
                 can_start = not earlier_exit and not oem_bsd and solid_hold_clear
                 # Raw 0 also occurs on cars without OEM lane-type input. Retain their geometry path.
@@ -3396,7 +3407,11 @@ class DesireHelper:
                   self.second_lane_origin = self.second_lane_clear = None
                   self.second_lane_queued = False
                   self.ssikssik_lane_change_count = 0
+                self.prepared_ramp = None
                 if freeway_pre_move:
+                  if (blinker_state == BLINKER_RIGHT and not driver_enabled and not torque_applied and
+                      carrotMan.atcType == 'fork right prepare' and same_stock_fork(carstate, carrotMan, carrotMan.xDistToTurn)):
+                    self.prepared_ramp = PreparedRamp(carstate.vehicleNaviJunctionDistance)
                   self.freeway_pre_lane_side = blinker_state
                   self.freeway_pre_lane_start = atc_nav_lane
                   self.freeway_pre_lane_crossing = LaneCrossing()
@@ -3438,6 +3453,9 @@ class DesireHelper:
           self.lane_change_ll_prob = min(self.lane_change_ll_prob + DT_MDL, 1.0)
           if self.lane_change_ll_prob > 0.99:
             finished_dir = self.lane_change_direction
+            if self.prepared_ramp is not None:
+              self.prepared_ramp.completed = (self.atc_lane_change and crossed and finished_dir == LaneChangeDirection.right and
+                                              carstate.vehicleNaviIsolatedRightFork)
             if finished_dir == LaneChangeDirection.left:
               if self.auto_overtake_in_progress:
                 start_lane, start_count = self.overtake_start_lane
