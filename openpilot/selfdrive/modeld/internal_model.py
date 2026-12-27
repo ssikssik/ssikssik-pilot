@@ -17,8 +17,8 @@ def artifact_for(key):
   return internal.pkl_path(key)
 
 
-def prepare():
-  key = internal.effective_id()
+def prepare(key=None, timeout=600):
+  key = key or internal.effective_id()
   if key != 'k-model':
     return
   artifact = artifact_for(key)
@@ -41,7 +41,7 @@ def prepare():
     output = Path(directory) / artifact.name
     subprocess.run([sys.executable, runtime.__file__, '--kind', key, '--onnx', str(internal.onnx_path(key)),
                     '--output', str(output), '--camera-resolutions', '1928x1208', '1344x760'],
-                   env=env, check=True, timeout=600)
+                   env=env, check=True, timeout=timeout)
     output.replace(artifact)
     marker.write_text(identity.hexdigest())
 

@@ -7,6 +7,7 @@ import time
 
 from openpilot.common import big_model_catalog as C
 from openpilot.common import internal_model_catalog as I
+from openpilot.common import internal_model_switch
 
 
 @contextmanager
@@ -128,7 +129,9 @@ def status():
                  'jetson_bytes': host.get('models', {}).get(sha) if host_fresh else None,
                  'delete_pending': key in queue})
   from openpilot.common import jetson_pick
-  internal_status = I.status()
+  change = internal_model_switch.change()
+  # The manager applies a prepared model in Park or while the car is off.
+  internal_status = I.status() | {'change': change, 'reboot_required': change == 'reboot'}
   internal, pending = internal_status['effective'], internal_status['selected']
   return {'models': rows, 'effective': C.effective_id(), 'selected': prefs['selected'],
           'reboot_required': C.effective_id() != prefs['selected'] or internal_status['reboot_required'],

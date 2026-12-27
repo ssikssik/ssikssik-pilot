@@ -8,6 +8,7 @@ import pytest
 from openpilot.cereal import car
 from openpilot.common.cached_params import CachedParams
 from opendbc.car.hyundai.values import HyundaiSafetyFlags
+from openpilot.selfdrive.controls.lib.model_restart import ModelRestart
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
 
@@ -24,6 +25,7 @@ def run_lateral_gate(*, brand="tesla", supported=True, speed=0.0, stopped=True, 
     "HyundaiSafetyFlags": HyundaiSafetyFlags, "ALTERNATIVE_EXPERIENCE": ALTERNATIVE_EXPERIENCE,
     "resolve_vehicle_model_steer_ratio": lambda *_args: 15.0,
     "lateral_vehicle_parameters": lambda sm, _cp: sm["liveParameters"],
+    "time": SimpleNamespace(monotonic=lambda: 10.0),
   }
   exec(compile(tree, str(path), "exec"), namespace)
   controls = namespace["Controls"].__new__(namespace["Controls"])
@@ -37,16 +39,23 @@ def run_lateral_gate(*, brand="tesla", supported=True, speed=0.0, stopped=True, 
   controls.lat_active_last = lat_active_last
   controls.is_vw_meb = False
   controls.lateral_startup = SimpleNamespace(ready=True, update=lambda *_args: True)
+  controls.model_restart = ModelRestart()
   controls.VM = SimpleNamespace(update_geometry=lambda *_args: None, update_params=lambda *_args: None,
                                 calc_curvature=lambda *_args: 0.0)
   state = car.CarState.new_message(vEgo=speed, standstill=stopped, gearShifter=gear, latEnabled=lat_enabled,
                                    steerFaultTemporary=temporary_fault, steerFaultPermanent=permanent_fault, **car_state)
-  controls.sm = {
+  class Messages(dict):
+    logMonoTime = {"modelV2": 9_950_000_000}
+
+    def all_checks(self, _services):
+      return True
+
+  controls.sm = Messages({
     "carState": state,
     "liveParameters": SimpleNamespace(stiffnessFactor=1.0, steerRatio=15.0, angleOffsetDeg=0.0, roll=0.0),
     "longitudinalPlan": SimpleNamespace(), "modelV2": SimpleNamespace(),
     "selfdriveState": SimpleNamespace(enabled=active, active=active),
-  }
+  })
 
   class ReachedLateralGate(Exception):
     pass

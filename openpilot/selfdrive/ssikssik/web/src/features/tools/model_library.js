@@ -7,7 +7,10 @@ const EN = {
   internal_failed: "The selected internal model could not start. Using CD210 for this boot.",
   internal_saved: "Saved. Park, turn ignition off and reboot comma to apply the internal model.",
   internal_missing: "not in this version",
-  internal_next: "Internal model after restart", internal_help: "Internal model changes apply after reboot. Park, turn ignition off and reboot comma. First use compiles the selected model. External Jetson/eGPU selection is independent.",
+  internal_ready: "Saved. It changes shortly while stopped in Park, otherwise at the next ignition-on. No reboot needed. While Jetson or eGPU is driving, it waits for the next ignition-on.",
+  internal_preparing: "Saved. comma compiles the model while the ignition is off, which can take a while. It then applies without a reboot.",
+  internal_waiting: "Waiting",
+  internal_next: "Internal model", internal_help: "Internal model changes need no reboot. A prepared model changes while stopped in Park, or at the next ignition-on. A new model may be compiled first while the ignition is off. External Jetson/eGPU selection is independent.",
   change: "Change model", close: "Close", pending_apply: "Apply after restart",
   current: "This boot", next: "eGPU models · next boot", saved: "Saved. Reboot comma and Jetson to apply.",
   host_running: "Jetlink host running", app_pick: "Sent to Jetlink host",
@@ -37,6 +40,11 @@ const ORIN_CHOICES = [
 ];
 const CINQUE_V2 = "09d080f36965bb2a0790500452bd328aa03c484d0222aa79d1ad9f021a522aec";
 function t(key) { return typeof getUIText === "function" ? getUIText(`model_library_${key}`, EN[key]) : EN[key]; }
+// "": nothing pending. Older servers only report reboot_required.
+function internalChange(internal) {
+  return internal?.change ?? (internal?.reboot_required ? "reboot" : "");
+}
+const INTERNAL_CHANGE = { ready: "internal_ready", preparing: "internal_preparing", reboot: "internal_saved" };
 function text(tag, value) { const e = document.createElement(tag); e.textContent = value; return e; }
 function part(tag, className, value = "") {
   const el = text(tag, value);
@@ -52,7 +60,7 @@ function modelCard(title, select, name, { badge = "", pending = false } = {}) {
   const info = part("span", "model-choice__info");
   const heading = part("span", "model-choice__title", title);
   heading.append(part("span", "model-choice__count", String(select.children.length)));
-  if (pending) heading.append(part("span", "model-choice__pending", t("after_boot")));
+  if (pending) heading.append(part("span", "model-choice__pending", pending === true ? t("after_boot") : pending));
   const line = part("span", "model-choice__line");
   line.append(text("strong", name));
   if (badge) line.append(part("span", "model-choice__badge", badge));
@@ -169,7 +177,7 @@ export function renderLibrary(library, force = false, host = null) {
     try {
       const response = await postJson("/api/egpu/model/library", { action: kind, model });
       nextLibrary = response.library;
-      const message = { select: "saved", select_internal: "internal_saved", orin: nextLibrary.orin_next_model && !nextLibrary.orin_editable ? "orin_queued" : "orin_saved" }[kind];
+      const message = { select: "saved", select_internal: INTERNAL_CHANGE[internalChange(nextLibrary.internal_selection)], orin: nextLibrary.orin_next_model && !nextLibrary.orin_editable ? "orin_queued" : "orin_saved" }[kind];
       if (message && typeof showAppToast === "function") showAppToast(t(message));
     } catch (error) {
       if (typeof showAppToast === "function") showAppToast(error?.message || String(error), { tone: "error" });
@@ -273,11 +281,14 @@ export function renderLibrary(library, force = false, host = null) {
     internalSelect.addEventListener("change", () => save("select_internal", internalSelect.value));
     const next = internal.models.find(m => m.id === internal.selected);
     const nextName = next ? (next.available === false ? `${next.name} (${t("internal_missing")})` : next.name) : internal.selected;
-    const internalCard = modelCard(t("internal"), internalSelect, nextName, { pending: internal.reboot_required });
+    const change = internalChange(internal);
+    const internalCard = modelCard(t("internal"), internalSelect, nextName, {
+      pending: change === "reboot" || (change && t("internal_waiting")),
+    });
     if (library.internal_failed || internal.failed) note(internalCard, t("internal_failed"));
-    if (internal.reboot_required) {
+    if (change) {
       note(internalCard, `${t("boot")}: ${internalName}`);
-      note(internalCard, t("internal_saved"), "pending");
+      note(internalCard, t(INTERNAL_CHANGE[change]), "pending");
     }
     editor.append(internalCard);
   } else {
