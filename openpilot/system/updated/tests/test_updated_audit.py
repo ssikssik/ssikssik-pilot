@@ -111,6 +111,29 @@ class TestUpdatedAuditFixes(unittest.TestCase):
 
     self.assertEqual(observed["failed"], 3)
 
+  def test_fetch_update_uses_blobless_fetch_and_preserves_commit_history(self):
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, cwd, allowed=None):
+      calls.append(list(cmd))
+      return ""
+
+    updater = updated.Updater()
+    updater.params = SimpleNamespace(
+      get=lambda k: "main" if k == "UpdaterTargetBranch" else None,
+      put=lambda k, v: None,
+      put_bool=lambda k, v: None,
+    )
+
+    with patch.object(updated, "run", side_effect=fake_run), \
+         patch.object(updated, "setup_git_options"), \
+         patch.object(updated, "set_consistent_flag"), \
+         patch.object(updated, "finalize_update"), \
+         patch.object(updated, "AGNOS", False):
+      updater.fetch_update()
+
+    self.assertIn(["git", "fetch", "--filter=blob:none", "origin", "main"], calls)
+
 
 if __name__ == "__main__":
   unittest.main()

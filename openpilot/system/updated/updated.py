@@ -442,7 +442,9 @@ class Updater:
     run(["git", "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], OVERLAY_MERGED)
 
     branch = self.target_branch
-    git_fetch_output = run(["git", "fetch", "origin", branch], OVERLAY_MERGED, allowed=lambda: updates_allowed(self.params))
+    # Keep full commit/tree history for counts and logs, while deferring blobs until
+    # checkout so intermediate binary builds are never downloaded.
+    git_fetch_output = run(["git", "fetch", "--filter=blob:none", "origin", branch], OVERLAY_MERGED, allowed=lambda: updates_allowed(self.params))
     cloudlog.info("git fetch success: %s", git_fetch_output)
 
     cloudlog.info("git reset in progress")
