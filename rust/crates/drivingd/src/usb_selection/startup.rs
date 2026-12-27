@@ -44,9 +44,7 @@ pub fn initial(
     camera: [u32; 2],
 ) -> Result<Initial, Error> {
     clear_activity(params)?;
-    if camera == [1344, 760]
-        && std::env::var_os("CARROT_BIG_MODEL_DEFERRED").is_some_and(|v| v == "1")
-    {
+    if super::deferred(camera) {
         // monitor() discovers only an installed, selected, non-rejected model.
         // Recovery keeps publishing internal predictions until the native
         // worker has passed its probe, reset and live handover checks.
@@ -54,7 +52,7 @@ pub fn initial(
         return Ok(Initial::default());
     }
     // Match modeld.py: the cold worker inherits modeld's CPU and FIFO
-    // policy. Only concurrent discovery and recovery yield to live inference.
+    // policy. Deferred workers restore it after loading, before the probe.
     let result = thread::scope(|scope| {
         thread::Builder::new()
             .name("egpu-boot".into())

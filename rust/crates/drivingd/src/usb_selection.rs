@@ -17,6 +17,10 @@ use std::{
     time::Duration,
 };
 
+pub(crate) fn deferred(camera: [u32; 2]) -> bool {
+    camera == [1344, 760] && std::env::var_os("CARROT_BIG_MODEL_DEFERRED").is_some_and(|v| v == "1")
+}
+
 #[derive(Clone)]
 pub struct Configuration {
     pub paths: Paths,

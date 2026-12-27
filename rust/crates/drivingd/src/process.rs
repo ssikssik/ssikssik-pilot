@@ -17,17 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub fn configure() -> Result<(), Error> {
-    if std::path::Path::new("/TICI").is_file() {
-        openpilot_platform::scheduler::fifo(54)?;
-        let mut cores = rustix::thread::CpuSet::new();
-        cores.set(7);
-        rustix::thread::sched_setaffinity(None, &cores).map_err(std::io::Error::from)?;
-    }
-    Ok(())
-}
-
 pub use openpilot_driving_modeld::clock::{monotonic, timestamp};
+pub use openpilot_driving_modeld::scheduling::configure;
 
 pub fn cameras(
     stop: &Arc<AtomicBool>,

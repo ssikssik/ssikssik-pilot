@@ -21,6 +21,7 @@ pub mod recovery_policy;
 pub mod recovery_prepare;
 pub mod recovery_task;
 pub mod runtime;
+pub mod scheduling;
 pub mod ssikssik;
 pub mod state;
 pub mod turn_guide;

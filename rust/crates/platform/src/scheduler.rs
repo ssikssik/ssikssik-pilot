@@ -17,7 +17,12 @@ fn set(tid: i32, policy: i32, priority: i32) -> io::Result<()> {
 
 /// Give the calling thread `SCHED_FIFO` at `priority`.
 pub fn fifo(priority: i32) -> io::Result<()> {
-    set(0, libc::SCHED_FIFO, priority)
+    fifo_for(0, priority)
+}
+
+/// Give a particular thread (0 for the caller) `SCHED_FIFO` at `priority`.
+pub fn fifo_for(tid: i32, priority: i32) -> io::Result<()> {
+    set(tid, libc::SCHED_FIFO, priority)
 }
 
 /// Return `tid` to `SCHED_OTHER`.
@@ -81,6 +86,10 @@ mod tests {
         );
         assert_eq!(
             other(i32::MAX).unwrap_err().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+        assert_eq!(
+            fifo_for(i32::MAX, 5).unwrap_err().raw_os_error(),
             Some(libc::ESRCH)
         );
     }

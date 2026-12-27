@@ -160,6 +160,21 @@ impl Preparation {
             &binding,
         )?;
         let frames = vec![0; model.client.info.frame_size];
+        if cancelled.load(Ordering::Acquire) {
+            return Err(openpilot_usbgpu::Error::Cancelled.into());
+        }
+        let worker = if crate::usb_selection::deferred(self.camera) && Path::new("/TICI").is_file()
+        {
+            model.client.native_worker_pid()?
+        } else {
+            None
+        };
+        crate::scheduling::probe(worker, || Self::run_probe(&mut model, &frames, &cancelled))?;
+        model.reset_after_probe()?;
+        Ok(model)
+    }
+
+    fn run_probe(model: &mut UsbModel, frames: &[u8], cancelled: &AtomicBool) -> Result<(), Error> {
         let identity = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
         let mut probe = Probe::default();
         loop {
@@ -174,7 +189,7 @@ impl Preparation {
                 speed: 0.0,
             });
             let started = Instant::now();
-            model.infer(&frames, &frames, [identity, identity])?;
+            model.infer(frames, frames, [identity, identity])?;
             let elapsed = started.elapsed();
             let step = probe.observe(elapsed);
             eprintln!(
@@ -193,11 +208,9 @@ impl Preparation {
                 thread::sleep(Duration::from_millis(5));
             }
             if step == Step::Ready {
-                break;
+                return Ok(());
             }
         }
-        model.reset_after_probe()?;
-        Ok(model)
     }
 }
 /// Retried after the next backoff, like carrot's `RecoveryMemoryLow`.

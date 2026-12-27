@@ -499,6 +499,21 @@ impl Client {
             .as_mut()
             .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
     }
+    /// Native inference runs on the child's main thread. Only use this ID while
+    /// the client owns the unreaped worker, before any further wait or stop.
+    pub fn native_worker_pid(&mut self) -> Result<Option<Pid>, Error> {
+        if self.python {
+            return Ok(None);
+        }
+        let child = self
+            .child
+            .as_mut()
+            .ok_or(Error::Contract("worker already stopped"))?;
+        if child.try_wait()?.is_some() {
+            return Err(Error::Contract("eGPU worker exited before probe"));
+        }
+        Ok(Some(Pid::from_child(child)))
+    }
     pub fn raw_output(&self) -> &[u8] {
         &self.output
     }
@@ -768,6 +783,7 @@ while True:
 
         // Python worker: 'Z\n' succeeds, '1\n' fails with sidecar progress captured and cleaned up.
         let mut py_ok = spawn_mock(true, "Z\n", true).unwrap();
+        assert_eq!(py_ok.native_worker_pid().unwrap(), None);
         let sidecar = py_ok.progress.as_ref().unwrap().path().to_path_buf();
         assert!(sidecar.to_string_lossy().ends_with(".progress"));
         assert!(sidecar.exists());
@@ -786,7 +802,15 @@ while True:
 
         // Native worker: '1\n' succeeds, 'Z\n' fails.
         let mut native_ok = spawn_mock(false, "1\n", false).unwrap();
+        let pid = native_ok.native_worker_pid().unwrap().unwrap();
+        assert_eq!(
+            pid.as_raw_pid() as u32,
+            native_ok.child.as_ref().unwrap().id()
+        );
         native_ok.reset().unwrap();
+        assert_eq!(native_ok.native_worker_pid().unwrap(), Some(pid));
+        native_ok.abort();
+        assert!(native_ok.native_worker_pid().is_err());
 
         let mut native_bad = spawn_mock(false, "Z\n", false).unwrap();
         assert!(native_bad.reset().is_err());
