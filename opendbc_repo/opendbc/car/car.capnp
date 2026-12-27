@@ -375,8 +375,9 @@ struct CarState {
   # Oldest of the fresh EV4 HDA-off object list, corner and BSD samples. Diagnostic only, 0 unavailable.
   ev4RearObservationMonoTime @180 :UInt64;
 
-  # Display only, paired with the explicit EV4 CarPlay 0x45 icon. No turn or speed request.
+  # EV4 CarPlay 0x45. A notice alone never requests a turn or a speed change.
   vehicleNaviTurnNoticeDistance @181 :Float32 = -1; # metres, -1 when absent (including older producers)
+  vehicleNaviTurnNoticeSpeedValid @182 :Bool; # live, independently confirmed approach only, no directional ATC
 
   struct StockHudLanes {
     receivedMonoTime @0 :UInt64;

@@ -1901,6 +1901,96 @@ def test_ev4_ten_oclock_left_rejects_unverified_inputs(roundabout_frames, change
   assert out.vehicleNaviTurnInfo == -1
 
 
+@pytest.mark.parametrize("link", [0, 5])
+def test_ev4_ten_oclock_speed_needs_a_live_near_countdown(roundabout_frames, link):
+  def left(sec, meters, odom):
+    out = roundabout_frames(sec, 0x45, meters, link=link, carplay=True, odom=odom)
+    assert (out.vehicleNaviTurnInfo, out.vehicleNaviTurnDistance, out.vehicleNaviTurnNextDistance) == (-1, 0., 0.)
+    return out.vehicleNaviTurnNoticeDistance, out.vehicleNaviTurnNoticeSpeedValid
+
+  assert left(1., 112, 0.) == (-1., False)
+  assert left(2., 101, 11.) == (101., False)
+  assert left(2.6, 101, 17.) == (96., False)  # interpolation alone can't enter the approach
+  assert left(3., 90, 22.) == (90., True)
+  assert left(3.7, 90, 27.) == (85., True)
+  assert left(4., 87, 29.) == (85., True)
+  assert left(4.2, 90, 30.) == (85., False)  # retained one-step correction
+  assert left(5., 80, 36.) == (80., True)
+  assert left(6., 80, 40.) == (76., True)
+  assert left(7.1, 80, 43.) == (75., False)  # repeated CAN receipt cannot renew speed
+  assert left(7.3, 71, 45.) == (71., False)
+  assert left(8.3, 63, 53.) == (63., True)
+  step = roundabout_frames
+  for i, distance in enumerate((54, 47, 37, 30, 21, 14, 5, 2)):
+    assert left(9.3 + i, distance, 116. - distance) == (distance, True)
+  assert left(16.5, 5, 115.) == (1., False)
+  assert left(16.7, 2, 116.) == (0., False)
+  assert not step(16.8, 0x46, 2, link=link, carplay=True, odom=117.).vehicleNaviTurnNoticeSpeedValid
+  normal = step(16.9, 0x46, 159, link=link, carplay=True, odom=118.)
+  assert normal.vehicleNaviTurnInfo == 1 and not normal.vehicleNaviTurnNoticeSpeedValid
+
+
+@pytest.mark.parametrize("change", [
+  dict(link=6), dict(link=1), dict(link=3), dict(sign=24), dict(sign=None), dict(carplay=False),
+  dict(icon=0x44), dict(icon=0), dict(distance=0), dict(distance=95), dict(odom=4.),
+])
+def test_ev4_ten_oclock_speed_resets_with_invalid_context(roundabout_frames, change):
+  step = roundabout_frames
+  step(1., 0x45, 90, link=0, carplay=True)
+  assert step(2., 0x45, 82, link=0, carplay=True, odom=8.).vehicleNaviTurnNoticeSpeedValid
+  out = step(3., **(dict(icon=0x45, distance=74, link=0, carplay=True, odom=16.) | change))
+  assert not out.vehicleNaviTurnNoticeSpeedValid
+
+
+def test_ev4_ten_oclock_live_crawl_has_a_bounded_deadline(roundabout_frames):
+  def live(sec, meters, odom):
+    return roundabout_frames(sec, 0x45, meters, link=0, carplay=True, odom=odom).vehicleNaviTurnNoticeSpeedValid
+
+  assert not live(1., 23, 0.)
+  assert live(2., 16, 7.)
+  assert live(3., 16, 10.)
+  assert live(4.05, 12, 11.4)
+  for sec in range(5, 10):
+    assert live(sec, 12, 11.4 + (sec - 4) * .8)
+  assert live(10., 9, 16.1)
+  assert live(11., 9, 19.)
+  assert live(12.05, 2, 23.5)
+  assert not live(12.2, 5, 24.)
+  assert not live(12.3, 2, 24.2)  # returning to an old value cannot rearm it
+  assert not live(13., 23, 30.)
+  assert live(14., 16, 37.)
+  for sec in range(15, 23):
+    assert live(sec, 16, 38.)
+  assert not live(22.01, 16, 38.)
+
+
+@pytest.mark.parametrize("steps", [[(3., 81, 10.1)], [(3., 86, 10.1), (4., 82, 10.2), (5., 78, 10.3)]])
+def test_ev4_ten_oclock_rejects_mismatched_travel_even_after_speed_confirmation(roundabout_frames, steps):
+  def left(sec, meters, odom):
+    return roundabout_frames(sec, 0x45, meters, link=0, carplay=True, odom=odom)
+
+  left(1., 100, 0.)
+  assert left(2., 90, 10.).vehicleNaviTurnNoticeSpeedValid
+  for sec, meters, odom in steps:
+    out = left(sec, meters, odom)
+  assert out.vehicleNaviTurnNoticeDistance > 0 and not out.vehicleNaviTurnNoticeSpeedValid
+
+
+def test_ev4_ten_oclock_rejects_stale_or_consumed_approach(roundabout_frames):
+  def left(sec, meters, odom):
+    return roundabout_frames(sec, 0x45, meters, link=0, carplay=True, odom=odom)
+
+  assert not left(1., 21, 0.).vehicleNaviTurnNoticeSpeedValid
+  assert left(2., 14, 7.).vehicleNaviTurnNoticeSpeedValid
+  passed = left(3., 14, 21.)
+  assert passed.vehicleNaviTurnNoticeDistance > 0 and not passed.vehicleNaviTurnNoticeSpeedValid
+  assert not left(3.1, 5, 22.).vehicleNaviTurnNoticeSpeedValid
+  assert not left(4., 2, 25.).vehicleNaviTurnNoticeSpeedValid
+  assert not left(5., 88, 26.).vehicleNaviTurnNoticeSpeedValid
+  assert left(6., 81, 33.).vehicleNaviTurnNoticeSpeedValid
+  assert not roundabout_frames(8.1, link=0, odom=39.).vehicleNaviTurnNoticeSpeedValid
+
+
 def test_ev4_ten_oclock_left_distance_jitter_cannot_restart_a_notice(roundabout_frames):
   step = roundabout_frames
 

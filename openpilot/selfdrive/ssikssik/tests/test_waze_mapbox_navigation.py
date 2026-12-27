@@ -127,7 +127,7 @@ def sharp_right(navigation):
 
 
 @pytest.mark.parametrize('mode', [0, 1, 2, 3])
-def test_ev4_ten_oclock_left_is_a_notice_only(sharp_right, mode):
+def test_ev4_ten_oclock_left_legacy_notice_alone_cannot_request_speed(sharp_right, mode):
   serv, sm, values, update = sharp_right
   values['AutoTurnControl'] = mode
   serv.update_params()
@@ -188,6 +188,140 @@ def test_ev4_ten_oclock_left_waits_for_prior_hold_and_yields_to_navigation_owner
   values['VehicleNaviRouteDrive'] = 0
   serv.update_params()
   assert not update()[1].valid
+
+
+@pytest.fixture
+def ten_oclock(sharp_right):
+  _, sm, _, _ = sharp_right
+  cs = sm['carState']
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = -1, 0x45, 0.
+  cs.vehicleNaviTurnNoticeDistance, cs.vehicleNaviTurnNoticeSpeedValid = 47., True
+  return sharp_right
+
+
+@pytest.mark.parametrize('mode', [0, 1, 2, 3])
+@pytest.mark.parametrize('target,end,rate', [(25, 5, 120), (31, 3, 150)])
+def test_ten_oclock_uses_configured_speed_without_directional_atc(ten_oclock, mode, target, end, rate):
+  serv, sm, values, update = ten_oclock
+  values.update(AutoTurnControl=mode, AutoTurnControlSpeedTurn=target, AutoTurnControlTurnEnd=end, AutoNaviSpeedDecelRate=rate)
+  serv.update_params()
+  for distance in (100., 82., 65., 47., 37., 2.):
+    sm['carState'].vehicleNaviTurnNoticeDistance = distance
+    result, inst = update()
+    nav = inst.navInstructionCarrot
+    assert inst.valid and (nav.maneuverType, nav.maneuverModifier, nav.maneuverDistance) == ('notification', 'slight left', distance)
+    assert nav.maneuverPrimaryText == result.szTBTMainText == '10시 방향 좌회전'
+    assert not nav.allManeuvers and serv.vehicle_navi_tbt_hold is None
+    assert result.xTurnInfo == -1 and result.atcType == 'none' and not result.vehicleNaviAtcActive
+    candidates = [q for q in result.decelerationCandidates if q.source == 'hda_atc']
+    if mode in (2, 3):
+      expected = serv.calculate_current_speed(distance - end * target / 3.6, target, 2, rate / 100)
+      assert (result.desiredSource, result.desiredSpeed) == ('hda_atc', int(expected))
+      assert len(candidates) == 1
+      assert (candidates[0].targetKph, candidates[0].distanceM) == (target, distance)
+      assert candidates[0].speedKph == pytest.approx(expected)
+    else:
+      assert result.desiredSource != 'hda_atc' and not candidates
+
+
+@pytest.mark.parametrize('field,value', [
+  ('vehicleNaviTurnNoticeSpeedValid', False), ('vehicleNaviTurnDistanceUnconfirmed', True),
+  ('vehicleNaviTurnNoticeDistance', 0.), ('vehicleNaviTurnNoticeDistance', 101.), ('vehicleNaviTurnNoticeDistance', float('nan')),
+  ('vehicleNaviTurnDisplayType', 0x44), ('vehicleNaviTurnSource', 2), ('vehicleNaviAvailable', False),
+  ('vehicleNaviMainline', True), ('vehicleNaviControlledAccessRoad', True), ('vehicleNaviCurveRoadAllowed', True),
+  ('naviMotorway', True), ('naviRoundabout', True), ('canValid', False), ('canTimeout', True),
+])
+def test_ten_oclock_speed_released_on_bad_input(ten_oclock, field, value):
+  serv, sm, _, update = ten_oclock
+  serv.update_params()
+  assert update()[0].desiredSource == 'hda_atc'
+  setattr(sm['carState'], field, value)
+  result, _ = update()
+  assert result.desiredSource != 'hda_atc'
+  assert all(q.source != 'hda_atc' for q in result.decelerationCandidates)
+
+
+@pytest.mark.parametrize('key', ['AutoTurnControlSpeedTurn', 'AutoNaviSpeedDecelRate'])
+def test_ten_oclock_speed_needs_positive_settings(ten_oclock, key):
+  serv, sm, values, update = ten_oclock
+  serv.update_params()
+  assert update()[0].desiredSource == 'hda_atc'
+  values[key] = 0
+  serv.update_params()
+  result, inst = update()
+  assert inst.navInstructionCarrot.maneuverPrimaryText == '10시 방향 좌회전'
+  assert result.desiredSource != 'hda_atc' and all(q.source != 'hda_atc' for q in result.decelerationCandidates)
+
+
+def test_ten_oclock_yields_to_lower_caps_and_navigation_owner(ten_oclock):
+  serv, sm, values, update = ten_oclock
+  values.update(TurnSpeedControlMode=1, AutoCurveSpeedLowerLimit=10)
+  serv.update_params()
+  sent = {}
+  serv.update_navi('', sm, NS(send=lambda name, msg: sent.update({name: msg})), -18., [], [], 250., 'gpsLocationExternal')
+  result = sent['carrotMan'].carrotMan
+  assert (result.desiredSource, result.desiredSpeed) == ('vturn', 18)
+  assert any(q.source == 'hda_atc' and q.targetKph == 25. for q in result.decelerationCandidates)
+  sm.alive['navInstruction'] = sm.valid['navInstruction'] = True
+  result, inst = update()
+  assert inst.navInstructionCarrot.maneuverPrimaryText == 'Mapbox right' and result.desiredSource != 'hda_atc'
+  sm.alive['navInstruction'] = sm.valid['navInstruction'] = False
+  for invalid, connected in [(True, False), (False, True)]:
+    sm.valid['carState'] = not invalid
+    serv.active_count = 80 if connected else 0
+    result, inst = update()
+    assert not inst.valid and all(q.source != 'hda_atc' for q in result.decelerationCandidates)
+  serv.active_count = 0
+  values['VehicleNaviRouteDrive'] = 0
+  serv.update_params()
+  assert not update()[1].valid and update()[0].desiredSource != 'hda_atc'
+
+
+def test_ten_oclock_does_not_change_other_sources_pedal_history(ten_oclock):
+  serv, sm, values, _ = ten_oclock
+  values.update(TurnSpeedControlMode=1, AutoCurveSpeedLowerLimit=10)
+  serv.update_params()
+  cs = sm['carState']
+  sent = {}
+
+  def advance():
+    serv.update_navi('', sm, NS(send=lambda name, msg: sent.update({name: msg})), 35., [], [], 250., 'gpsLocationExternal')
+    result = sent['carrotMan'].carrotMan
+    return result.desiredSource, result.desiredSpeed
+
+  cs.vehicleNaviTurnNoticeSpeedValid = False
+  cs.vEgo = 40.5 / 3.6
+  assert advance() == ('vturn', 35)
+  cs.gasPressed = True
+  assert advance() == ('gas', 40)
+  cs.gasPressed = False
+  cs.vehicleNaviTurnNoticeSpeedValid = True
+  assert advance() == ('hda_atc', 25)
+  cs.vehicleNaviTurnNoticeSpeedValid = False
+  cs.vehicleNaviTurnNoticeDistance = 0.
+  assert advance() == ('gas', 40)
+  cs.brakePressed = True
+  assert advance() == ('vturn', 35)
+
+
+def test_ten_oclock_resumes_after_pedal_without_affecting_next_turn(ten_oclock):
+  serv, sm, _, update = ten_oclock
+  serv.update_params()
+  cs = sm['carState']
+  cs.gasPressed = True
+  cs.vEgo = 32.5 / 3.6
+  for distance in (65., 56., 47.):
+    cs.vehicleNaviTurnNoticeDistance = distance
+    result, _ = update()
+    assert result.desiredSpeed >= 32
+  cs.gasPressed = False
+  cs.vehicleNaviTurnNoticeDistance = 37.
+  result, _ = update()
+  assert (result.desiredSource, result.desiredSpeed) == ('hda_atc', 25)
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 1, 0x46, 159.
+  result, inst = update()
+  assert result.xTurnInfo == 1 and inst.navInstructionCarrot.maneuverPrimaryText == '좌회전'
+  assert all(q.source != 'hda_atc' or q.distanceM == 159. for q in result.decelerationCandidates)
 
 
 @pytest.mark.parametrize('mode', [0, 1, 2, 3])

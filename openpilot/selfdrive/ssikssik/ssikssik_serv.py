@@ -2458,14 +2458,19 @@ class SsikssikServ:
     atc_source = "hda_atc" if (self.vehicle_navi_tbt_active or post_exit_active) else "atc"
     guidance = self.vehicle_navi_guidance
     notice = guidance is not None and guidance[0] == "notification"
-    if (notice and CS.vehicleNaviTurnInfo == 12 and not CS.vehicleNaviTurnDistanceUnconfirmed and CS.vehicleNaviTurnDistance > 0 and
+    left_limit = None
+    left_approach = notice and CS.vehicleNaviTurnInfo == -1 and getattr(CS, "vehicleNaviTurnNoticeSpeedValid", False)
+    if (notice and (CS.vehicleNaviTurnInfo == 12 or left_approach) and not CS.vehicleNaviTurnDistanceUnconfirmed and 0 < guidance[2] <= 100 and
         atc_mode in (2, 3) and not self.atc_paused and self.autoTurnControlSpeedTurn > 0 and self.autoNaviSpeedDecelRate > 0):
       target = self.autoTurnControlSpeedTurn
       end = self.autoTurnControlTurnEnd * target / 3.6
-      approach = self.calculate_current_speed(CS.vehicleNaviTurnDistance - end, target, 2., self.autoNaviSpeedDecelRate)
+      approach = self.calculate_current_speed(guidance[2] - end, target, 2., self.autoNaviSpeedDecelRate)
       if approach < atc_desired:
-        atc_source = "hda_atc"
-        atc_desired, atc_target, atc_distance = approach, target, CS.vehicleNaviTurnDistance
+        atc_target, atc_distance = target, guidance[2]
+        if left_approach:
+          left_limit = approach
+        else:
+          atc_desired, atc_source = approach, "hda_atc"
     speed_n_sources = [
       (atc_desired, atc_source),
       (atc_desired_next, "atc2"),
@@ -2487,6 +2492,13 @@ class SsikssikServ:
     elif self.turnSpeedControlMode in [3, 4]:
       speed_n_sources.append((route_speed, "route"))
       #speed_n_sources.append((self.calculate_current_speed(dist, speed * self.mapTurnSpeedFactor, 0, 1.2), "route"))
+
+    # Keep the 10 o'clock ceiling out of the other sources' pedal history.
+    # Show it on the HUD, then apply it to the effective target below.
+    desired_speed, source = min(speed_n_sources, key=lambda x: x[0])
+    if left_limit is not None:
+      atc_source = "hda_atc"
+      speed_n_sources[0] = (left_limit, atc_source)
 
     # Endpoint speeds and distances for the HUD, using the candidates already calculated above.
     display_targets = {"road": limit_speed, "vturn": max(abs(vturn_speed), self.autoCurveSpeedLowerLimit), "route": route_speed,
@@ -2511,12 +2523,17 @@ class SsikssikServ:
       display_distances["hda_bump"] = vehicle_bump_dist
     display_candidates = deceleration_candidates(speed_n_sources, display_targets, display_distances)
 
-    desired_speed, source = min(speed_n_sources, key=lambda x: x[0])
-
     if CS is not None:
       desired_speed, source = self._apply_navigation_speed_overrides(
         CS, desired_speed, source, v_ego_kph, road_speed_limit_changed, bump_target,
       )
+      if left_limit is not None:
+        # A current pedal input takes priority. On release resume this
+        # approach even if another source still remembers the earlier press.
+        pedal = CS.gasPressed and not CS.brakePressed and v_ego_kph > left_limit
+        ceiling = v_ego_kph if pedal else left_limit
+        if ceiling < desired_speed:
+          desired_speed, source = ceiling, "gas" if pedal else "hda_atc"
 
       self.debugText += f"route={route_speed:.1f}"#f"desired={desired_speed:.1f},{source},g={self.gas_override_speed:.0f}"
 

@@ -358,6 +358,17 @@ class _ProjectedTurn(NamedTuple):
   odometer: float
   confirmed: bool
   notice_limit: float
+  speed_point: float | None = None  # odometer + raw distance at the start of the approach
+
+  def live_speed_point(self, now: int, odometer: float) -> float | None:
+    # Near the stop line the HU can send the same distance for several
+    # seconds while creeping. Require live receipts and bound both time and
+    # travel from the last verified drop. Never extend past the turn.
+    age, travel = now - self.changed, odometer - self.odometer
+    final_m = VEHICLE_NAVI_TBT_CARPLAY_FINAL_DISTANCE_M
+    creeping = self.meters <= 2 * final_m and travel <= final_m
+    timeout = VEHICLE_NAVI_PROJECTED_TAIL_NS if creeping else VEHICLE_NAVI_TBT_TIMEOUT_NS
+    return self.speed_point if 0 <= age <= timeout and 0 <= travel < self.meters else None
 
   def notice_distance(self, odometer):
     # Extrapolate at most one CarPlay step. A smaller raw distance can still
@@ -2550,8 +2561,8 @@ class CarState(CarStateBase):
     return self.vehicleNaviRoundaboutExpired
 
   def _projected_turn(self, previous, ts, now, link_class):
-    # A fresh LinkClass 0 carries the whole EV4 0x45 countdown. This can
-    # establish a notice only. A 0x44 approach still requires a city road.
+    # A fresh LinkClass 0 can carry the entire EV4 0x45 countdown.
+    # The 0x44 approach still requires a city road.
     icon, raw = self.vehicleNaviCarPlayTbtKey
     left = icon == 0x45
     approach = left or link_class == 5
@@ -2565,6 +2576,8 @@ class CarState(CarStateBase):
       # Keep the original anchor and deadline, as for a final 2 -> 10 m rebound.
       final_hold = max(raw, meters) <= final_m and (not approach or raw >= meters)
       if live_hold and (final_hold or (left and meters < raw <= meters + 5)):
+        if left and raw > meters:
+          previous = previous._replace(speed_point=None)
         self.vehicleNaviProjectedTurn = previous
         return previous
       if approach and (0 <= age <= VEHICLE_NAVI_TBT_TIMEOUT_NS or (left and live_hold)) and 0 <= travel <= meters + final_m:
@@ -2583,7 +2596,18 @@ class CarState(CarStateBase):
         if (ts > previous.changed and travel > 0 and drop > 0 and abs(drop - travel) <= tolerance and
             (confirmed or (progress and raw > final_m))):
           limit = previous.notice_distance(self.totalDistance) if left and confirmed else raw
-          self.vehicleNaviProjectedTurn = _ProjectedTurn(icon, raw, ts, self.totalDistance, True, limit)
+          # Match individual steps and the original turn point. Repeated small
+          # corrections can't walk a speed target towards a stationary car.
+          speed_point = None
+          if left and raw <= VEHICLE_NAVI_TBT_CARPLAY_TRANSITION_DISTANCE_M and abs(drop - travel) <= 5.:
+            point = self.totalDistance + raw
+            prior = previous.live_speed_point(now, self.totalDistance)
+            if prior is not None:
+              if abs(point - prior) <= final_m:
+                speed_point = prior
+            elif age <= VEHICLE_NAVI_TBT_TIMEOUT_NS and progress and raw > final_m:
+              speed_point = point
+          self.vehicleNaviProjectedTurn = _ProjectedTurn(icon, raw, ts, self.totalDistance, True, limit, speed_point)
           return self.vehicleNaviProjectedTurn
     if approach and raw > final_m:
       self.vehicleNaviProjectedTurn = _ProjectedTurn(icon, raw, ts, self.totalDistance, False, raw)
@@ -2594,6 +2618,7 @@ class CarState(CarStateBase):
     # optional receiver separate from their existing 32-byte camera DBC.
     ret.vehicleNaviStockTbtMonoTime = 0
     ret.vehicleNaviTurnNoticeDistance = -1.
+    ret.vehicleNaviTurnNoticeSpeedValid = False
     ret.vehicleNaviTurnDistanceUnconfirmed = False
     projected = None
     if self.canfd_ev4_navi:
@@ -2633,8 +2658,11 @@ class CarState(CarStateBase):
       anchor = self._projected_turn(projected, ts, now, link_class)
       if anchor is not None:
         if anchor.icon == 0x45:
-          # Keep control inputs inactive, including the narrow-road turn guard.
+          # Keep directional inputs neutral, including the narrow-road turn guard.
           ret.vehicleNaviTurnNoticeDistance = anchor.notice_distance(self.totalDistance)
+          ret.vehicleNaviTurnNoticeSpeedValid = (
+            anchor.live_speed_point(now, self.totalDistance) is not None and ret.vehicleNaviTurnNoticeDistance > 0.
+          )
         else:
           sharp_right_m = anchor.meters
     decoded = self._decode_vehicle_navi_tbt(navi_tbt, link_class, ev4=self.canfd_ev4_navi, sharp_right_m=sharp_right_m)
