@@ -3,12 +3,14 @@ use super::{
     lines::{detected_vehicle_scene_forward_m, render_scene_forward_m},
     math::clamp,
     radar_matching::radar_point_hidden_by_detected_vehicle,
+    radar_motion::{radar_point_is_cross_traffic, RADAR_CROSS_TRAFFIC_MIN_LATERAL_SPEED_MPS},
+    surround::surround_vehicle_heading,
     vehicle_sources::merged_radar_point_label,
     vehicle_style::{
         vehicle_badge_has_special_info, vehicle_blocks_path, vehicle_color_for_detection,
     },
     vehicles::{vehicle_box, vehicle_box_with_x_offset, VehicleGeometry, VehicleMetadata},
-    PathBlocker, VehicleBox,
+    EgoModel, PathBlocker, VehicleBox,
 };
 use crate::{
     config::{
@@ -34,6 +36,8 @@ pub struct VehicleSceneInput<'a> {
     pub radar_points: &'a [RadarPoint],
     pub radar_boxes: &'a [VehicleBox],
     pub theme: &'a ClusterTheme,
+    pub surround: bool,
+    pub scale: f64,
 }
 
 pub(super) fn marker_hidden_points(
@@ -55,8 +59,8 @@ pub(super) fn marker_hidden_points(
 }
 
 #[must_use]
-fn ego_vehicle(state: &ClusterUiState, width: f64) -> VehicleBox {
-    vehicle_box(
+fn ego_vehicle(state: &ClusterUiState, width: f64, surround: bool) -> VehicleBox {
+    let vehicle = vehicle_box(
         &VehicleGeometry {
             offset: clamp(state.ego_lane_offset, -1.25, 1.25),
             forward: EGO_FORWARD_M - VEHICLE_LENGTH_M * 0.5,
@@ -71,10 +75,40 @@ fn ego_vehicle(state: &ClusterUiState, width: f64) -> VehicleBox {
         },
         EGO,
         &VehicleMetadata::default(),
-    )
+    );
+    if !surround || state.car_fingerprint != K8_FINGERPRINT {
+        return vehicle;
+    }
+    let parked = matches!(state.gear_text.as_deref(), Some("P" | "R"));
+    k8_ego_box(&vehicle, if parked { 1.0 } else { K8_DRIVING_SCALE })
+}
+
+const K8_FINGERPRINT: &str = "KIA_K8_HEV_PE";
+/// Real K8 width, length and height, reduced while driving to fit the lane.
+const K8_EGO_SIZE_M: (f64, f64, f64) = (1.88, 5.05, 1.48);
+const K8_DRIVING_SCALE: f64 = 0.85;
+
+/// Keep the front bumper in place: path, lead distance and radar use it.
+fn k8_ego_box(vehicle: &VehicleBox, scale: f64) -> VehicleBox {
+    let (width, length, height) = K8_EGO_SIZE_M;
+    let (width, length, height) = (width * scale, length * scale, height * scale);
+    let back = (length - vehicle.length_m) * 0.5;
+    let mut scaled = vehicle.clone();
+    scaled.center.x -= vehicle.forward_x * back;
+    scaled.center.y -= vehicle.forward_y * back;
+    scaled.center.z += (height - vehicle.height_m) * 0.5;
+    scaled.width_m = width;
+    scaled.length_m = length;
+    scaled.height_m = height;
+    scaled.ego_model = EgoModel::K8;
+    scaled
 }
 
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Use the same detections for boxes, blockers, and duplicate filtering"
+)]
 pub fn build_scene_vehicles(input: &VehicleSceneInput<'_>) -> VehicleScene {
     let state = input.state;
     let mut result = VehicleScene {
@@ -83,7 +117,9 @@ pub fn build_scene_vehicles(input: &VehicleSceneInput<'_>) -> VehicleScene {
         merged_radar_labels: HashSet::new(),
     };
     if !cluster_camera_view_is_road_camera(state.camera_view_mode) {
-        result.vehicles.push(ego_vehicle(state, input.width));
+        result
+            .vehicles
+            .push(ego_vehicle(state, input.width, input.surround));
     }
     if !input.route_mode {
         return result;
@@ -110,7 +146,7 @@ pub fn build_scene_vehicles(input: &VehicleSceneInput<'_>) -> VehicleScene {
     for vehicle in &detected {
         let geometry = VehicleGeometry {
             offset: clamp(vehicle.lateral_m / input.width, -2.2, 2.2),
-            forward: detected_vehicle_scene_forward_m(vehicle, state),
+            forward: detected_vehicle_scene_forward_m(vehicle, state, input.surround),
             steering: state.steering,
             lane_width: input.width,
             center_x: Some(vehicle.lateral_m + input.relative_x),
@@ -134,12 +170,22 @@ pub fn build_scene_vehicles(input: &VehicleSceneInput<'_>) -> VehicleScene {
             cut_in: vehicle.cut_in,
             primary: vehicle.primary,
             annotate: vehicle_badge_has_special_info(vehicle),
+            model_key: vehicle.radar_track_id,
+            object_kind: vehicle.object_kind,
         };
-        result.vehicles.push(vehicle_box(
+        let detection = vehicle_box(
             &geometry,
             vehicle_color_for_detection(vehicle, input.theme, state.radar_source_color_mode),
             &metadata,
-        ));
+        );
+        let crossing = vehicle
+            .lateral_speed_mps
+            .is_some_and(|speed| speed.abs() >= RADAR_CROSS_TRAFFIC_MIN_LATERAL_SPEED_MPS);
+        result.vehicles.push(if input.surround && !crossing {
+            surround_vehicle_heading(detection, state, input.scale)
+        } else {
+            detection
+        });
     }
     result.blockers.extend(
         state
@@ -163,9 +209,14 @@ pub fn build_scene_vehicles(input: &VehicleSceneInput<'_>) -> VehicleScene {
             forward_m: vehicle.center.y,
             length_m: vehicle.length_m,
         });
-        result
-            .vehicles
-            .push(vehicle_box_with_x_offset(vehicle, input.relative_x));
+        let vehicle = vehicle_box_with_x_offset(vehicle, input.relative_x);
+        result.vehicles.push(
+            if input.surround && !radar_point_is_cross_traffic(point, 0.0) {
+                surround_vehicle_heading(vehicle, state, input.scale)
+            } else {
+                vehicle
+            },
+        );
     }
     result
 }

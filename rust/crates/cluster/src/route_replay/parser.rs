@@ -1,4 +1,5 @@
 use super::{read_log_bytes, Error, Frame, Metadata};
+use crate::live::projection::FrameClock;
 use crate::{
     live::{projection::Data, Projection},
     runtime_args::CornerSource,
@@ -56,7 +57,9 @@ impl Parser {
                     .to_f64()
                     .ok_or_else(|| Error::Invalid("invalid log timestamp".into()))?
                     / 1e9;
-                let mut state = self.projection.car_frame(car?.into(), time);
+                let mut state = self
+                    .projection
+                    .car_frame(car?.into(), FrameClock::replay(time, event.get_valid()));
                 let points = match self.corner_source {
                     CornerSource::Live => Vec::new(),
                     CornerSource::Stable => self.raw_tracker.points_at(time, state.speed_kph),

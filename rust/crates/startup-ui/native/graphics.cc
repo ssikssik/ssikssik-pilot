@@ -5,7 +5,9 @@
 #include <string>
 namespace startup_ui {
 uint32_t Surface::shader_load(rust::Str vertex, rust::Str fragment) {
-  auto shader=LoadShaderFromMemory(std::string(vertex).c_str(),std::string(fragment).c_str());
+  // An absent vertex source selects the default vertex shader.
+  const std::string vertex_code(vertex), fragment_code(fragment);
+  auto shader=LoadShaderFromMemory(vertex_code.empty()?nullptr:vertex_code.c_str(),fragment_code.c_str());
   if (!shader.id) throw std::runtime_error("shader compilation failed");
   shaders.push_back(shader);
   return shaders.size()-1;
@@ -15,8 +17,13 @@ void Surface::shader_unload(uint32_t id) {
   if (shader.id) UnloadShader(shader);
   shader={};
 }
+int32_t Surface::shader_location(uint32_t id, rust::Str name) const {
+  auto shader=shaders.at(id);
+  if (!shader.id) throw std::runtime_error("shader already released");
+  return GetShaderLocation(shader,std::string(name).c_str());
+}
 void Surface::uniform_floats(uint32_t id, rust::Str name, rust::Slice<const float> values, int32_t kind, int32_t count) {
-  int components=kind==SHADER_UNIFORM_FLOAT ? 1 : kind==SHADER_UNIFORM_VEC2 ? 2 : kind==SHADER_UNIFORM_VEC4 ? 4 : 0;
+  int components=kind==SHADER_UNIFORM_FLOAT ? 1 : kind==SHADER_UNIFORM_VEC2 ? 2 : kind==SHADER_UNIFORM_VEC3 ? 3 : kind==SHADER_UNIFORM_VEC4 ? 4 : 0;
   if (!components || count<0 || uint64_t(count)*components!=values.size()) throw std::runtime_error("invalid shader float uniform length");
   auto shader=shaders.at(id);
   if (!shader.id) throw std::runtime_error("shader already released");

@@ -109,12 +109,22 @@ impl Reader {
         })
     }
     #[must_use]
-    pub fn usb_fps(&self) -> f64 {
-        if self.bytes("UsbGpuActive").as_deref() == Some(b"1") {
-            5.0
-        } else {
-            10.0
-        }
+    pub fn usb_fps(&self, screen_mode: Option<&str>, camera_view_mode: Option<i64>) -> f64 {
+        // Only a broken Params value reaches the default: absent means the shipped 30.
+        let surround = numeric::integer(&self.default_bytes(config::CLUSTER_SURROUND_FPS_PARAM))
+            .map_or(30, i64::from);
+        config::cluster_live_usb_fps(
+            screen_mode.map_or_else(
+                || self.integer(config::CLUSTER_SCREEN_MODE_PARAM).unwrap_or(0),
+                config::normalize_cluster_screen_mode,
+            ),
+            camera_view_mode.unwrap_or_else(|| {
+                self.integer(config::CLUSTER_CAMERA_VIEW_MODE_PARAM)
+                    .unwrap_or(0)
+            }),
+            self.bytes("UsbGpuActive").as_deref() == Some(b"1"),
+            surround,
+        )
     }
     #[must_use]
     pub fn gate(&self) -> OutputGate {
@@ -166,7 +176,7 @@ impl Reader {
             display: self.display(),
             clock_visible: self.params.is_none()
                 || matches!(self.integer("ShowDateTime"), Some(1 | 2)),
-            usb_fps: self.usb_fps(),
+            usb_fps: self.usb_fps(None, None),
             brightness: self
                 .integer(config::CLUSTER_BRIGHTNESS_PARAM)
                 .unwrap_or(0)
@@ -181,7 +191,7 @@ impl Reader {
                 .unwrap_or(0)
                 .clamp(0, 3),
             screen_mode: if (config::CLUSTER_SCREEN_MODE_FULLSCREEN_3D
-                ..=config::CLUSTER_SCREEN_MODE_NAV_MODEL)
+                ..=config::CLUSTER_SCREEN_MODE_SURROUND_MOTION)
                 .contains(&screen)
             {
                 screen
@@ -241,7 +251,7 @@ mod tests {
     use super::Reader;
     use crate::config::{
         CLUSTER_SCREEN_MODE_DEFAULT, CLUSTER_SCREEN_MODE_FULLSCREEN_3D,
-        CLUSTER_SCREEN_MODE_NAV_MODEL, CLUSTER_SCREEN_MODE_PARAM,
+        CLUSTER_SCREEN_MODE_NAV_MODEL, CLUSTER_SCREEN_MODE_PARAM, CLUSTER_SURROUND_FPS_PARAM,
     };
     use openpilot_params::Params;
 
@@ -256,11 +266,31 @@ mod tests {
             (b"0".as_slice(), CLUSTER_SCREEN_MODE_DEFAULT),
             (b"6".as_slice(), 6),
             (b"7".as_slice(), CLUSTER_SCREEN_MODE_NAV_MODEL),
-            (b"8".as_slice(), CLUSTER_SCREEN_MODE_DEFAULT),
+            (b"8".as_slice(), 8),
+            (b"9".as_slice(), 9),
+            (b"10".as_slice(), CLUSTER_SCREEN_MODE_DEFAULT),
             (b"-2".as_slice(), CLUSTER_SCREEN_MODE_DEFAULT),
         ] {
             params.put(CLUSTER_SCREEN_MODE_PARAM, raw).unwrap();
             assert_eq!(reader.snapshot().screen_mode, expected);
         }
+    }
+
+    #[test]
+    fn surround_screens_read_their_own_refresh_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let params = Params::open(dir.path(), "d").unwrap();
+        let reader = Reader::new(Some(params.clone()));
+        let rate = |camera| reader.usb_fps(None, camera).to_bits();
+        params.put("UsbGpuActive", b"1").unwrap();
+        params.put(CLUSTER_SCREEN_MODE_PARAM, b"0").unwrap();
+        assert_eq!(rate(None), 5.0_f64.to_bits());
+        params.put(CLUSTER_SCREEN_MODE_PARAM, b"9").unwrap();
+        assert_eq!(rate(None), 30.0_f64.to_bits());
+        params.put(CLUSTER_SURROUND_FPS_PARAM, b"20").unwrap();
+        assert_eq!(rate(None), 20.0_f64.to_bits());
+        assert_eq!(reader.usb_fps(Some("0"), None).to_bits(), 5.0_f64.to_bits());
+        params.put(CLUSTER_SURROUND_FPS_PARAM, b"broken").unwrap();
+        assert_eq!(rate(None), 30.0_f64.to_bits());
     }
 }

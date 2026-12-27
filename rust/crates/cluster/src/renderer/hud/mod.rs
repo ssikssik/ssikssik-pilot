@@ -17,7 +17,7 @@ pub use signal_draw::SignalSide;
 pub use signals::SignalState;
 
 use crate::config::{
-    cluster_camera_view_is_road_camera, CLUSTER_SCREEN_MODE_DEFAULT,
+    cluster_camera_view_is_road_camera, cluster_screen_is_surround, CLUSTER_SCREEN_MODE_DEFAULT,
     CLUSTER_SCREEN_MODE_FULLSCREEN_3D, CLUSTER_SCREEN_MODE_TRIP_REPORT,
 };
 use crate::models::ClusterUiState;
@@ -31,7 +31,8 @@ pub struct HudState {
 
 #[must_use]
 pub fn effective_screen_mode(requested: i64, state: &ClusterUiState) -> i64 {
-    let requested = if requested == CLUSTER_SCREEN_MODE_FULLSCREEN_3D
+    let requested = if (requested == CLUSTER_SCREEN_MODE_FULLSCREEN_3D
+        || cluster_screen_is_surround(requested))
         && cluster_camera_view_is_road_camera(state.camera_view_mode)
     {
         CLUSTER_SCREEN_MODE_DEFAULT

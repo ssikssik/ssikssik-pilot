@@ -282,6 +282,8 @@ bool Surface::overlay_complete(uint32_t index) const {
   return value.id && value.texture.id && rlFramebufferComplete(value.id);
 }
 void Surface::framebuffer_bind(uint32_t framebuffer) {rlEnableFramebuffer(framebuffer);}
+void Surface::depth_mask(bool enabled) { if (enabled) rlEnableDepthMask(); else rlDisableDepthMask(); }
+bool Surface::desktop_gl() const { const auto version=rlGetVersion(); return version==RL_OPENGL_33 || version==RL_OPENGL_43; }
 void Surface::render_flush() {rlDrawRenderBatchActive();}
 void Surface::coverage_begin() {
   ClearBackground(BLANK);
@@ -344,6 +346,13 @@ uint32_t Surface::model_from_mesh(uint32_t mesh_index) {
 }
 void Surface::model_release(uint32_t index) {auto &value=models.at(index);if(value.meshCount>0){UnloadModel(value);value={};}}
 void Surface::model_draw(uint32_t index,ModelPaint paint) {auto value=models.at(index);if(value.meshCount==0)throw std::runtime_error("model released");DrawModelEx(value,vector3(paint.position),vector3(paint.rotation_axis),paint.rotation_angle,vector3(paint.scale),color(paint.tint));}
+void Surface::model_shader(uint32_t index,uint32_t id) {
+  auto &value=models.at(index);auto shader=shaders.at(id);
+  if(value.meshCount==0)throw std::runtime_error("model released");
+  if(!shader.id)throw std::runtime_error("shader released");
+  // UnloadModel leaves material shaders alone, so several models can share one.
+  for(int material=0;material<value.materialCount;++material)value.materials[material].shader=shader;
+}
 void Surface::shader_begin(uint32_t index) {auto value=shaders.at(index);if(!value.id)throw std::runtime_error("shader released");BeginShaderMode(value);}
 void Surface::shader_end() {EndShaderMode();}
 void Surface::blend_custom(int32_t source,int32_t destination,int32_t equation) {rlSetBlendFactors(source,destination,equation);BeginBlendMode(BLEND_CUSTOM);}

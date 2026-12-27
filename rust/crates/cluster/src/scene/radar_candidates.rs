@@ -15,7 +15,7 @@ use super::{
         radar_point_motion_speed_kph,
     },
 };
-use crate::models::{ClusterUiState, RadarPoint};
+use crate::models::{ClusterUiState, ObjectKind, RadarPoint};
 
 #[must_use]
 pub fn radar_point_is_confirmed_vehicle_source(point: &RadarPoint) -> bool {
@@ -150,6 +150,7 @@ pub fn radar_point_is_vehicle_candidate(
     point: &RadarPoint,
     state: &ClusterUiState,
     width: f64,
+    surround: bool,
 ) -> bool {
     if !(2.5..=150.0).contains(&point.longitudinal_m) || point.lateral_m.abs() > width * 2.75 {
         return false;
@@ -159,6 +160,14 @@ pub fn radar_point_is_vehicle_candidate(
         return false;
     }
     if radar_point_is_confirmed_vehicle_source(point) {
+        return true;
+    }
+    if surround
+        && point.valid == Some(1)
+        && point
+            .object_kind
+            .is_some_and(|kind| kind.vulnerable() || kind == ObjectKind::Cone)
+    {
         return true;
     }
     let moving = radar_point_has_meaningful_motion(point, state);
@@ -211,11 +220,11 @@ pub fn radar_point_is_vehicle_candidate(
 }
 
 #[must_use]
-pub fn radar_vehicle_points(state: &ClusterUiState, width: f64) -> Vec<RadarPoint> {
+pub fn radar_vehicle_points(state: &ClusterUiState, width: f64, surround: bool) -> Vec<RadarPoint> {
     let mut candidates: Vec<_> = state
         .radar_points
         .iter()
-        .filter(|point| radar_point_is_vehicle_candidate(point, state, width))
+        .filter(|point| radar_point_is_vehicle_candidate(point, state, width, surround))
         .collect();
     candidates.sort_by(|left, right| radar_point_display_cmp(left, right, state));
     let mut selected = Vec::new();

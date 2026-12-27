@@ -24,6 +24,7 @@ pub struct ClusterUiRenderer {
     pub profile_enabled: bool,
     pub(super) profile_samples: Vec<(String, f64)>,
     pub(super) hud: super::hud::HudState,
+    pub(super) surround: super::surround::SurroundRenderer,
     pub(super) world: super::world::WorldResources,
     pub(super) camera_overlay: super::camera_overlay::OverlayState,
     pub(super) camera_resources: super::background::CameraResources,
@@ -81,6 +82,7 @@ impl ClusterUiRenderer {
             profile_enabled: std::env::var("CLUSTER_PROFILE_RENDER").as_deref() == Ok("1"),
             profile_samples: Vec::new(),
             hud: super::hud::HudState::default(),
+            surround: super::surround::SurroundRenderer::default(),
             world: super::world::WorldResources::default(),
             camera_overlay: super::camera_overlay::OverlayState::default(),
             camera_resources: super::background::CameraResources::default(),
@@ -172,6 +174,7 @@ impl ClusterUiRenderer {
         let camera_result = self.close_live_road_camera();
         self.scene_cache.clear();
         self.output_resources.clear();
+        self.surround = super::surround::SurroundRenderer::default();
         self.world.close_resources();
         self.static_images.clear();
         self.world_text.clear();
@@ -249,7 +252,7 @@ impl ClusterUiRenderer {
     }
     pub fn set_screen_mode(&mut self, mode: i64) {
         self.screen_mode = if (config::CLUSTER_SCREEN_MODE_FULLSCREEN_3D
-            ..=config::CLUSTER_SCREEN_MODE_NAV_MODEL)
+            ..=config::CLUSTER_SCREEN_MODE_SURROUND_MOTION)
             .contains(&mode)
         {
             mode
@@ -413,7 +416,11 @@ mod tests {
         assert_eq!(renderer.screen_mode, CLUSTER_SCREEN_MODE_NAVI);
         renderer.set_screen_mode(CLUSTER_SCREEN_MODE_NAV_MODEL);
         assert_eq!(renderer.screen_mode, CLUSTER_SCREEN_MODE_NAV_MODEL);
-        renderer.set_screen_mode(8);
+        for mode in [8, 9] {
+            renderer.set_screen_mode(mode);
+            assert_eq!(renderer.screen_mode, mode);
+        }
+        renderer.set_screen_mode(10);
         assert_eq!(renderer.screen_mode, CLUSTER_SCREEN_MODE_DEFAULT);
         renderer.set_screen_mode(-2);
         assert_eq!(renderer.screen_mode, CLUSTER_SCREEN_MODE_DEFAULT);

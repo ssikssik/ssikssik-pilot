@@ -2,10 +2,12 @@ mod car;
 mod change;
 mod lanes;
 mod model;
+mod objects;
 mod plan;
 mod points;
 mod radar;
 mod risk;
+mod stock;
 mod trip;
 mod value;
 mod vehicle;
@@ -17,6 +19,7 @@ pub(crate) use change::animate;
 pub use lanes::Snapshot as LaneSnapshot;
 use num_traits::ToPrimitive;
 use openpilot_cereal::log_capnp::event;
+pub(crate) use stock::FrameClock;
 pub(crate) use value::Data;
 
 pub struct Projection {
@@ -36,6 +39,10 @@ pub struct Projection {
     model_detections: Vec<DetectedVehicle>,
     model_detection_time: f64,
     radar: radar::Radar,
+    activity: stock::Activity,
+    lane_display: stock::LaneDisplay,
+    stock_path_time: f64,
+    icons: objects::Icons,
 }
 
 impl Default for Projection {
@@ -57,6 +64,10 @@ impl Default for Projection {
             model_detections: Vec::new(),
             model_detection_time: -999.0,
             radar: radar::Radar::default(),
+            activity: stock::Activity::default(),
+            lane_display: stock::LaneDisplay::default(),
+            stock_path_time: f64::NEG_INFINITY,
+            icons: objects::Icons::default(),
         }
     }
 }
@@ -116,16 +127,21 @@ impl Projection {
     pub fn apply_data(&mut self, name: &str, data: Reader<'_>, time: f64, valid: bool) {
         let value = Data(data);
         match name {
-            "modelV2" => self.model(value, time),
+            "modelV2" => self.model(value, time, valid),
             "drivingModelData" => self.driving_model(value),
             "controlsState" => self.controls(value),
             "selfdriveState" => {
                 self.selfdrive(value);
+                self.activity.selfdrive(value, time, valid);
                 self.radar.sound(value, time);
             }
             "radarState" => self.radar.update(value, time, self.state.speed_kph),
             "liveTracks" => self.radar.tracks(value, time, self.state.speed_kph),
-            "carControl" => self.state.lfa_active = value.field("latActive").boolean(),
+            "carControl" => {
+                self.state.lfa_active = value.field("latActive").boolean();
+                self.activity.control(value, time, valid);
+            }
+            "carOutput" => self.activity.output(value, time, valid),
             "longitudinalPlan" => self.longitudinal(value, valid),
             "lateralPlan" => self.lateral(value),
             "cameraOdometry" => self.odometry(value, valid),

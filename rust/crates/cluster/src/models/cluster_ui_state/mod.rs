@@ -1,8 +1,8 @@
 use super::{
-    ClusterAlert, CruiseDisplayState, DebugPlotSnapshot, DetectedVehicle, EnergyGaugeLabel,
-    GitBranchStatus, LaneMarking, LiveDebugInfo, ModelPathPoint, ModelRiskPoint,
-    NaviDashboardState, NaviDebugInfo, NaviLiveState, RadarPoint, RouteOverlay, SteeringOutputKind,
-    TpmsInfo, TripReportState,
+    AssistActivity, ClusterAlert, CruiseDisplayState, DebugPlotSnapshot, DetectedVehicle,
+    EnergyGaugeLabel, GitBranchStatus, LaneMarking, LeadStartSample, LiveDebugInfo, ModelPathPoint,
+    ModelRiskPoint, NaviDashboardState, NaviDebugInfo, NaviLiveState, RadarPoint, RearLamps,
+    RouteOverlay, SteeringOutputKind, StockLanes, StockTurn, TpmsInfo, TripReportState,
 };
 #[expect(
     clippy::struct_excessive_bools,
@@ -175,5 +175,41 @@ pub struct ClusterUiState {
     pub recorded_cutin_active: bool,
     pub recorded_cutin_sound: bool,
     pub alert: Option<ClusterAlert>,
+    /// Measured wheelbase (m) and steering ratio, only when both are plausible.
+    #[serde(default)]
+    pub reverse_kinematics: Option<(f64, f64)>,
+    #[serde(default)]
+    pub rear_lamps: Option<RearLamps>,
+    #[serde(default)]
+    pub lead_start_sample: Option<LeadStartSample>,
+    #[serde(default = "blindspot_valid_by_default")]
+    pub blindspot_data_valid: bool,
+    #[serde(default)]
+    pub assist_activity: Option<AssistActivity>,
+    #[serde(default)]
+    pub stock_turn: Option<StockTurn>,
+    #[serde(default)]
+    pub stock_lanes: Option<StockLanes>,
+    /// Fresh longitudinal actuator request, not measured acceleration.
+    #[serde(default)]
+    pub sent_accel_mps2: Option<f64>,
+}
+const fn blindspot_valid_by_default() -> bool {
+    true
+}
+impl ClusterUiState {
+    /// Only a change in overlay eligibility needs a different path representation.
+    #[must_use]
+    pub fn stock_route_can_follow_path(&self) -> bool {
+        self.stock_turn.is_some_and(|turn| {
+            turn.fork.is_none()
+                && !self.external_nav_active
+                && turn.path_fresh
+                && matches!(turn.info, 1..=4)
+                && turn.distance_m > 0.0
+                && turn.distance_m <= 45.0
+                && self.lane_change_phase == "idle"
+        })
+    }
 }
 mod defaults;

@@ -12,6 +12,13 @@ use crate::{
     models::ClusterUiState,
 };
 
+/// Fixed view behind the car on the surround screens.
+pub const SURROUND_DRIVING_CAMERA: CameraSpec = CameraSpec {
+    position: Vec3::new(0.0, -9.3, 6.2),
+    target: Vec3::new(0.0, 10.0, 0.0),
+    fovy_deg: 34.0,
+};
+
 #[must_use]
 pub fn ego_anchor_x_m(state: &ClusterUiState, width: f64) -> f64 {
     road_world_x(

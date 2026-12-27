@@ -309,7 +309,7 @@ mod tests {
                 let params = Params::open(dir.path(), "d").unwrap();
                 params.put(CLUSTER_ENCODER_PARAM, b"0").unwrap();
                 let reader = Reader::new(Some(params));
-                let argv = strings(&[
+                let cli = strings(&[
                     "--input",
                     "live",
                     "--output",
@@ -321,7 +321,7 @@ mod tests {
                 ]);
 
                 let (args, encoder_source) =
-                    resolve_demo_args(Path::new("."), &argv, &reader, true, |_| {
+                    resolve_demo_args(Path::new("."), &cli, &reader, true, |_| {
                         panic!("board mode must not scan PC USB fallback")
                     })
                     .unwrap()
@@ -336,12 +336,12 @@ mod tests {
                 assert!(!args.transport.usb_async);
                 assert_eq!(encoder_source, CLUSTER_ENCODER_PARAM);
 
-                let normal_rate = args.output_rate(true, false).unwrap();
+                let normal_rate = args.output_rate(true, 10.0).unwrap();
                 assert_eq!(normal_rate.fps_source, "fixed USB policy");
                 assert_eq!(normal_rate.target_fps.to_bits(), 10.0_f64.to_bits());
                 assert_eq!(normal_rate.usb_display_fps, 10);
 
-                let egpu_rate = args.output_rate(true, true).unwrap();
+                let egpu_rate = args.output_rate(true, 5.0).unwrap();
                 assert_eq!(egpu_rate.fps_source, "fixed USB policy");
                 assert_eq!(egpu_rate.target_fps.to_bits(), 5.0_f64.to_bits());
                 assert_eq!(egpu_rate.usb_display_fps, 5);

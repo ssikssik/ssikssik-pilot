@@ -11,5 +11,8 @@ pub use camera::{
 pub use colors::*;
 pub use constants::*;
 pub use geometry::*;
-pub use normalize::{normalize_cluster_panel_layout, normalize_cluster_screen_mode};
+pub use normalize::{
+    cluster_live_usb_fps, cluster_screen_is_surround, normalize_cluster_panel_layout,
+    normalize_cluster_screen_mode,
+};
 pub use theme::{dark_theme, light_theme, ClusterTheme};

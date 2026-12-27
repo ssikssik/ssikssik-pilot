@@ -249,6 +249,8 @@ pub mod ffi {
             height: i32,
         ) -> Point;
         fn culling(self: Pin<&mut Surface>, enabled: bool);
+        fn depth_mask(self: Pin<&mut Surface>, enabled: bool);
+        fn desktop_gl(self: &Surface) -> bool;
         fn vertices_begin(self: Pin<&mut Surface>, mode: i32);
         fn vertex3(self: Pin<&mut Surface>, point: Vector3);
         fn color4(self: Pin<&mut Surface>, color: u32);
@@ -285,6 +287,7 @@ pub mod ffi {
         fn model_from_mesh(self: Pin<&mut Surface>, mesh: u32) -> Result<u32>;
         fn model_release(self: Pin<&mut Surface>, model: u32) -> Result<()>;
         fn model_draw(self: Pin<&mut Surface>, model: u32, paint: ModelPaint) -> Result<()>;
+        fn model_shader(self: Pin<&mut Surface>, model: u32, shader: u32) -> Result<()>;
         fn shader_begin(self: Pin<&mut Surface>, shader: u32) -> Result<()>;
         fn shader_end(self: Pin<&mut Surface>);
         fn blend_custom(self: Pin<&mut Surface>, source: i32, destination: i32, equation: i32);
@@ -400,6 +403,7 @@ pub mod ffi {
         fn capture_pixels(self: &Surface) -> Result<Vec<u8>>;
         fn capture_frame_pixels(self: &Surface) -> Result<Vec<u8>>;
         fn shader_load(self: Pin<&mut Surface>, vertex: &str, fragment: &str) -> Result<u32>;
+        fn shader_location(self: &Surface, shader: u32, name: &str) -> Result<i32>;
         fn shader_unload(self: Pin<&mut Surface>, shader: u32) -> Result<()>;
         fn uniform_floats(
             self: Pin<&mut Surface>,

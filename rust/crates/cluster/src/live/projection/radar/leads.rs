@@ -72,8 +72,48 @@ impl Radar {
             self.held_cutins.clear();
             self.debug_text = "LOG CUT-IN: NO".into();
         }
+        if self.icons {
+            self.track_leads(radar, &cuts, &detections, time);
+        }
         self.detections = detections;
         self.detection_time = time;
+    }
+}
+impl Radar {
+    /// When each measured lead ID began its current unbroken track.
+    fn track_leads(
+        &mut self,
+        radar: Data<'_>,
+        cuts: &[Data<'_>],
+        detections: &[DetectedVehicle],
+        time: f64,
+    ) {
+        let measured: BTreeSet<i64> = [radar.field("leadOne"), radar.field("leadTwo")]
+            .iter()
+            .chain(cuts)
+            .filter(|lead| lead.flag("status", false) && lead.flag("radar", false))
+            .filter_map(|lead| lead.field("radarTrackId").int())
+            .filter(|id| *id >= 0)
+            .collect();
+        let connected = (0.0..=0.15).contains(&(time - self.detection_time));
+        self.lead_since = detections
+            .iter()
+            .filter_map(|vehicle| {
+                let id = vehicle.radar_track_id.filter(|id| measured.contains(id))?;
+                let continuous = connected
+                    && self
+                        .detections
+                        .iter()
+                        .rev()
+                        .find(|last| last.radar_track_id == Some(id))
+                        .is_some_and(|last| {
+                            (vehicle.longitudinal_m - last.longitudinal_m).abs() <= 3.0
+                                && (vehicle.lateral_m - last.lateral_m).abs() <= 1.0
+                        });
+                let since = self.lead_since.get(&id).copied().filter(|_| continuous);
+                Some((id, since.unwrap_or(time)))
+            })
+            .collect();
     }
 }
 fn lead_detection(lead: Data<'_>, label: &str, cut: bool, speed: f64) -> Option<DetectedVehicle> {

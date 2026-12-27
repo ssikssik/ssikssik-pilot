@@ -9,13 +9,15 @@ use super::{
     road_edges::{road_edge_strips, EdgeCaches, RoadEdgeCache},
     road_style::{bsd_lane_marking_offsets, lane_highlight_color, lane_marking_color_for_state},
     setup::{setup, SceneSetup},
+    strips::MarkingSpec,
     style_cache::StyleCache,
+    surround::{surround_marking_color, surround_path_strips},
     vehicles::{radar_point_markers, MarkerViewport},
     ClusterScene, MeshStrip,
 };
 use crate::{
     config::{ClusterTheme, ROAD_FAR_M},
-    models::ClusterUiState,
+    models::{ClusterUiState, LaneMarking},
 };
 use std::time::Instant;
 
@@ -28,11 +30,16 @@ pub struct SceneBuilder {
 
 impl SceneBuilder {
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Scene stages stay ordered with their profiling spans"
+    )]
     pub fn build(
         &mut self,
         input: &ClusterUiState,
         highlight_lit: bool,
         theme: &ClusterTheme,
+        surround: bool,
         mut profile: ProfileAdd<'_>,
     ) -> ClusterScene {
         let started = Instant::now();
@@ -47,7 +54,7 @@ impl SceneBuilder {
             radar_boxes,
             route_mode,
             span,
-        } = setup(input, theme);
+        } = setup(input, theme, surround);
         record(&mut profile, "scene.build.setup", started);
         let started = Instant::now();
         let highlight_lanes = state
@@ -67,7 +74,11 @@ impl SceneBuilder {
             .collect();
         record(&mut profile, "scene.build.highlight_lanes", started);
         let started = Instant::now();
-        let lane_markings = self.lane_markings(&state, &span, scale, theme, &mut profile);
+        let lane_markings = if surround {
+            self.surround_lane_markings(&state, &span, scale, theme, &mut profile)
+        } else {
+            self.lane_markings(&state, &span, scale, theme, &mut profile)
+        };
         record(&mut profile, "scene.build.lane_markings", started);
         let started = Instant::now();
         let vehicles = build_scene_vehicles(&VehicleSceneInput {
@@ -79,6 +90,8 @@ impl SceneBuilder {
             radar_points: &radar_points,
             radar_boxes: &radar_boxes,
             theme,
+            surround,
+            scale,
         });
         record(&mut profile, "scene.build.vehicles", started);
         let started = Instant::now();
@@ -88,14 +101,18 @@ impl SceneBuilder {
         let road_edges = self.build_road_edges(&state, route_mode, &span, theme, &mut profile);
         record(&mut profile, "scene.build.road_edges", started);
         let started = Instant::now();
-        let planned_path = planned_path_strips(
-            &mut self.geometry,
-            &state,
-            width,
-            &vehicles.blockers,
-            theme,
-            &mut profile,
-        );
+        let planned_path = if surround {
+            surround_path_strips(&state, width, &vehicles.blockers, theme)
+        } else {
+            planned_path_strips(
+                &mut self.geometry,
+                &state,
+                width,
+                &vehicles.blockers,
+                theme,
+                &mut profile,
+            )
+        };
         record(&mut profile, "scene.build.planned_path", started);
         let started = Instant::now();
         let hidden = marker_hidden_points(
@@ -131,6 +148,8 @@ impl SceneBuilder {
             planned_path,
             radar_points,
             vehicles: vehicles.vehicles,
+            fork_path: false,
+            maneuver_path: Vec::new(),
         };
         record(&mut profile, "scene.build.pack", started);
         scene
@@ -173,19 +192,50 @@ impl SceneBuilder {
         profile: &mut ProfileAdd<'_>,
     ) -> Vec<MeshStrip> {
         let offsets = bsd_lane_marking_offsets(state);
-        let mut strips = Vec::new();
-        let mut model_ms = 0.0;
-        let mut offset_ms = 0.0;
-        let mut collect_ms = 0.0;
-        for marking in state.lanes.iter().filter(|marking| marking.visible) {
-            let specs = [
+        self.styled_lane_markings(state, span, scale, profile, |marking| {
+            vec![
                 (marking.width + 3, theme.lane_marking_border, 0.026),
                 (
                     marking.width,
                     rgba(lane_marking_color_for_state(marking, &offsets), 255),
                     0.044,
                 ),
-            ];
+            ]
+        })
+    }
+
+    /// Surround lanes: no backing layer and no blind-spot recolouring.
+    fn surround_lane_markings(
+        &mut self,
+        state: &ClusterUiState,
+        span: &LaneSpan,
+        scale: f64,
+        theme: &ClusterTheme,
+        profile: &mut ProfileAdd<'_>,
+    ) -> Vec<MeshStrip> {
+        self.styled_lane_markings(state, span, scale, profile, |marking| {
+            vec![(
+                marking.width,
+                surround_marking_color(marking.color, theme),
+                0.044,
+            )]
+        })
+    }
+
+    fn styled_lane_markings(
+        &mut self,
+        state: &ClusterUiState,
+        span: &LaneSpan,
+        scale: f64,
+        profile: &mut ProfileAdd<'_>,
+        layers: impl Fn(&LaneMarking) -> Vec<MarkingSpec>,
+    ) -> Vec<MeshStrip> {
+        let mut strips = Vec::new();
+        let mut model_ms = 0.0;
+        let mut offset_ms = 0.0;
+        let mut collect_ms = 0.0;
+        for marking in state.lanes.iter().filter(|marking| marking.visible) {
+            let specs = layers(marking);
             let mut groups = None;
             if !marking.model_points.is_empty() {
                 let started = Instant::now();

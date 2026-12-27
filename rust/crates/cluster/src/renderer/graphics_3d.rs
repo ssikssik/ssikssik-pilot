@@ -126,6 +126,19 @@ impl Graphics {
         self.backend()?.culling(enabled);
         Ok(())
     }
+    /// Submits the batched primitives before a GL state change.
+    /// # Errors
+    /// Returns an unopened-surface error.
+    pub fn flush_batch(&mut self) -> Result<()> {
+        self.backend()?.flush_batch();
+        Ok(())
+    }
+    /// # Errors
+    /// Returns an unopened-surface error.
+    pub fn depth_mask(&mut self, enabled: bool) -> Result<()> {
+        self.backend()?.depth_mask(enabled);
+        Ok(())
+    }
     /// # Errors
     /// Returns an unopened-surface error.
     pub fn begin_vertices(&mut self, mode: i32) -> Result<()> {

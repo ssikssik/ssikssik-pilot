@@ -1,18 +1,31 @@
 use super::{corner_id, Data, Radar};
-use crate::models::{radar_position_is_zero, RadarPoint};
+use crate::models::{radar_position_is_zero, RadarIdentity, RadarPoint};
 use std::cmp::Ordering;
 
 impl Radar {
     pub fn tracks(&mut self, tracks: Data<'_>, time: f64, speed: f64) {
         let mut points = std::collections::BTreeMap::new();
         for (index, track) in tracks.field("points").items().into_iter().enumerate() {
-            if let Some(point) = track_point(track, index, speed, self.brand == "hyundai") {
+            if let Some(mut point) = track_point(track, index, speed, self.brand == "hyundai") {
                 if self.front_only && point.source == "cornerRadar" {
                     continue;
                 }
                 if point.source == "cornerRadar" {
                     self.corner_seen = true;
                 }
+                point.identity.measured_at = Some(time);
+                point.identity.since = self
+                    .points
+                    .get(&point.label)
+                    .filter(|last| {
+                        (0.0..=0.15).contains(&(time - self.point_time))
+                            && last.valid == Some(1)
+                            && point.valid == Some(1)
+                            && (point.longitudinal_m - last.longitudinal_m).abs() <= 3.0
+                            && (point.lateral_m - last.lateral_m).abs() <= 1.0
+                    })
+                    .and_then(|last| last.identity.since)
+                    .or(Some(time));
                 points.insert(point.label.clone(), point);
             }
         }
@@ -94,6 +107,10 @@ fn track_point(track: Data<'_>, index: usize, speed: f64, legacy: bool) -> Optio
         relative_accel_mps2: track.field("aRel").float(),
         probability: Some(if measured { 0.72 } else { 0.38 }),
         valid: Some(i64::from(measured)),
+        identity: RadarIdentity {
+            track_id: id,
+            ..RadarIdentity::default()
+        },
         ..RadarPoint::default()
     })
 }

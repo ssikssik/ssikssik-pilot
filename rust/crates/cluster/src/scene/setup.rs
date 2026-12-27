@@ -1,5 +1,5 @@
 use super::{
-    camera::{ego_anchor_x_m, scene_camera},
+    camera::{ego_anchor_x_m, scene_camera, SURROUND_DRIVING_CAMERA},
     display_state::display_state,
     geometry::LaneSpan,
     lines::{longitudinal_render_distance_scale, render_scene_forward_m},
@@ -30,7 +30,7 @@ pub(super) struct SceneSetup {
     pub span: LaneSpan,
 }
 
-pub(super) fn setup(input: &ClusterUiState, theme: &ClusterTheme) -> SceneSetup {
+pub(super) fn setup(input: &ClusterUiState, theme: &ClusterTheme, surround: bool) -> SceneSetup {
     let width = clamp(
         if input.lane_width_m == 0.0 {
             DEFAULT_LANE_WIDTH_M
@@ -43,11 +43,15 @@ pub(super) fn setup(input: &ClusterUiState, theme: &ClusterTheme) -> SceneSetup 
     let scale = longitudinal_render_distance_scale(input);
     let (state, raw_corner_active) = display_state(input, width);
     let anchor = ego_anchor_x_m(&state, width);
-    let camera = scene_camera(&state, width, anchor);
-    let radar_points = radar_vehicle_points(&state, width);
+    let camera = if surround && !state.surround_view_active {
+        SURROUND_DRIVING_CAMERA
+    } else {
+        scene_camera(&state, width, anchor)
+    };
+    let radar_points = radar_vehicle_points(&state, width, surround);
     let radar_boxes: Vec<_> = radar_points
         .iter()
-        .map(|point| radar_vehicle_box(point, &state, width, theme, 0.0))
+        .map(|point| radar_vehicle_box(point, &state, width, theme, 0.0, surround))
         .collect();
     let route_mode = data_geometry_mode_for_state(&state);
     let drive_start = EGO_FORWARD_M - 5.0 - 8.0;

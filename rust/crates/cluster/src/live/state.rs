@@ -1,4 +1,8 @@
-use super::{navigation, projection::Data, Error, Input, Projection};
+use super::{
+    navigation,
+    projection::{Data, FrameClock},
+    Error, Input, Projection,
+};
 use crate::models::{ClusterUiState, NaviLiveState};
 use num_traits::ToPrimitive;
 
@@ -82,6 +86,10 @@ impl Input {
         if let Some(onroad) = self.onroad_state()? {
             self.projection.set_onroad(onroad);
         }
+        // card writes CarParams before sending carState. Its first IPC message can be missed.
+        if self.frames == 0 && self.subscriber.state.topic("carState")?.alive {
+            self.reload_car_params();
+        }
         let car = self.subscriber.state.topic("carState")?;
         let frame_start = self.profile.start();
         let frame_stage = if car.alive {
@@ -96,9 +104,18 @@ impl Input {
                 car.log_mono_time.to_f64().ok_or(Error::Clock)? / 1e9
             };
             self.frames = self.frames.checked_add(1).ok_or(Error::Clock)?;
-            self.projection.car_frame(car.data()?, time)
+            let clock = FrameClock {
+                event: time,
+                display: now,
+                valid: car.valid,
+                can_offset: super::boot_clock_offset(),
+            };
+            self.projection.car_frame(car.data()?, clock)
         } else {
-            ClusterUiState::default()
+            ClusterUiState {
+                car_fingerprint: self.projection.state.car_fingerprint.clone(),
+                ..ClusterUiState::default()
+            }
         };
         self.profile.add(frame_stage, frame_start);
         self.navigation.fresh(now);

@@ -81,19 +81,16 @@ impl Projection {
         // carrot fills this only in route replay; live it is set here so the
         // P/R screens show the detected car instead of the EV6 fallback.
         self.state.car_fingerprint = params.field("carFingerprint").text().unwrap_or_default();
-        if let Some(value) = params
+        let wheelbase = params
             .field("wheelbase")
             .float()
-            .filter(|value| (1.5..=5.0).contains(value))
-        {
-            self.wheelbase = value;
-        }
-        if let Some(value) = params
+            .filter(|value| (1.5..=5.0).contains(value));
+        let ratio = params
             .field("steerRatio")
             .float()
-            .filter(|value| (1.0..=40.0).contains(value))
-        {
-            self.steer_ratio = value;
-        }
+            .filter(|value| (1.0..=40.0).contains(value));
+        self.wheelbase = wheelbase.unwrap_or(self.wheelbase);
+        self.steer_ratio = ratio.unwrap_or(self.steer_ratio);
+        self.state.reverse_kinematics = wheelbase.zip(ratio);
     }
 }

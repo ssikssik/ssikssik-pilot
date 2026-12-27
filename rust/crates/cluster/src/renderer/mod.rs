@@ -27,6 +27,7 @@ mod route_video;
 mod scene_cache;
 mod signal_display;
 mod stats;
+mod surround;
 mod system_panel;
 mod text;
 pub mod tokens;

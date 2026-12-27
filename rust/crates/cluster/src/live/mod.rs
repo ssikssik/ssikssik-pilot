@@ -227,6 +227,20 @@ impl Input {
     }
 }
 
+/// `CLOCK_BOOTTIME - CLOCK_MONOTONIC`: CAN producers stamp some samples in boot time.
+fn boot_clock_offset() -> f64 {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::time::{clock_gettime, ClockId};
+        let seconds = |id| {
+            let time = clock_gettime(id);
+            time.tv_sec.to_f64().unwrap_or(0.0) + time.tv_nsec.to_f64().unwrap_or(0.0) / 1e9
+        };
+        (seconds(ClockId::Boottime) - seconds(ClockId::Monotonic)).max(0.0)
+    }
+    #[cfg(not(target_os = "linux"))]
+    0.0
+}
 /// # Errors
 /// Returns a floating-point conversion failure for the native monotonic clock.
 pub fn monotonic() -> Result<f64, Error> {

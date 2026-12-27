@@ -15,4 +15,7 @@ pub const RED: [u8; 3] = [222, 72, 64];
 pub const PURPLE: [u8; 3] = [156, 92, 255];
 pub const VEHICLE_NAVI: [u8; 3] = [199, 125, 255];
 pub const EGO: [u8; 3] = [32, 89, 179];
+/// Body and glass of the sedan drawn for surrounding radar tracks.
+pub const GLASS_DOME_BODY: [u8; 3] = [58, 65, 72];
+pub const GLASS_DOME_GLASS: [u8; 3] = [11, 15, 20];
 pub const CAR_DARK: [u8; 3] = [70, 78, 88];

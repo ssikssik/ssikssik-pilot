@@ -101,6 +101,50 @@ impl Renderer {
             .pin_mut()
             .uniform_floats(shader.id, name, &values, 1, 1)?)
     }
+    pub fn shader_vec3(
+        &mut self,
+        shader: &ShaderResource,
+        name: &str,
+        values: [f32; 3],
+    ) -> Result<(), Error> {
+        self.check_resource(&shader.releases)?;
+        Ok(self
+            .surface
+            .pin_mut()
+            .uniform_floats(shader.id, name, &values, 2, 1)?)
+    }
+    pub fn shader_vec4(
+        &mut self,
+        shader: &ShaderResource,
+        name: &str,
+        values: [f32; 4],
+    ) -> Result<(), Error> {
+        self.check_resource(&shader.releases)?;
+        Ok(self
+            .surface
+            .pin_mut()
+            .uniform_floats(shader.id, name, &values, 3, 1)?)
+    }
+    /// raylib hands back its default program when compilation fails; a uniform
+    /// the source declares is then missing.
+    pub fn shader_has_uniform(&self, shader: &ShaderResource, name: &str) -> Result<bool, Error> {
+        self.check_resource(&shader.releases)?;
+        Ok(self.surface.shader_location(shader.id, name)? >= 0)
+    }
+    /// Desktop GL 3.3/4.3 (`#version 330`) rather than an ES context.
+    pub fn desktop_gl(&self) -> bool {
+        self.surface.desktop_gl()
+    }
+    /// Uses `shader` for every material of `model`.
+    pub fn model_shader(
+        &mut self,
+        model: &ModelResource,
+        shader: &ShaderResource,
+    ) -> Result<(), Error> {
+        self.check_resource(&model.releases)?;
+        self.check_resource(&shader.releases)?;
+        Ok(self.surface.pin_mut().model_shader(model.id, shader.id)?)
+    }
     pub fn shader_integer(
         &mut self,
         shader: &ShaderResource,

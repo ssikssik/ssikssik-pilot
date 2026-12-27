@@ -1,4 +1,4 @@
-use super::{Data, Projection};
+use super::{Data, FrameClock, Projection};
 use crate::{
     config::{MAX_ACCEL_MPS2, MAX_SPEED_KPH, MAX_STEERING_ANGLE_DEG, ROAD_CURVE_M_PER_M2},
     models::{ClusterUiState, CruiseDisplayState, TpmsInfo},
@@ -8,8 +8,9 @@ use num_traits::ToPrimitive;
 
 impl Projection {
     #[must_use]
-    pub fn car_frame(&mut self, car: Reader<'_>, time: f64) -> ClusterUiState {
+    pub(crate) fn car_frame(&mut self, car: Reader<'_>, clock: FrameClock) -> ClusterUiState {
         let car = Data(car);
+        let time = clock.event;
         let speed = self.movement(car);
         self.dashboard(car, time);
         self.state.left_signal = car.flag("leftBlinker", false);
@@ -65,6 +66,8 @@ impl Projection {
         );
         self.state.radar_points = self.radar.visible_points(time);
         self.state.corner_radar_supported = self.radar.active();
+        self.object_frame(car, clock);
+        self.stock_frame(car, clock);
         (
             self.state.recorded_cutin_active,
             self.state.recorded_cutin_sound,

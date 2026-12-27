@@ -1,8 +1,8 @@
-use super::{points, Data, Projection};
+use super::{points, stock::ModelLanes, Data, Projection};
 use crate::config::MAX_ACCEL_MPS2;
 
 impl Projection {
-    pub(super) fn model(&mut self, model: Data<'_>, time: f64) {
+    pub(super) fn model(&mut self, model: Data<'_>, time: f64, valid: bool) {
         self.state.frame_age = model.field("frameAge").int().or(self.state.frame_age);
         if let Some(value) = model.field("frameDropPerc").float() {
             self.state.frame_drop_perc = Some(value.clamp(0.0, 100.0));
@@ -12,7 +12,23 @@ impl Projection {
             .float()
             .map(|value| if value < 10.0 { value * 1000.0 } else { value });
         self.lanes.model(model, &mut self.state);
+        self.lane_display.model(
+            time,
+            valid
+                .then(|| ModelLanes {
+                    lines: &self.lanes.points,
+                    edges: &self.lanes.edges,
+                    probabilities: model.field("laneLineProbs"),
+                    deviations: model.field("roadEdgeStds"),
+                })
+                .as_ref(),
+        );
         let path = points::path_points(model);
+        self.stock_path_time = if valid && !path.is_empty() {
+            time
+        } else {
+            f64::NEG_INFINITY
+        };
         if !path.is_empty() {
             self.state.model_path = path;
         }
