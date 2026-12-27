@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 
 from opendbc.car import structs
+from opendbc.car.drive_profiles import drive_profile
 from opendbc.car.hyundai.values import HyundaiExtFlags
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from opendbc.car.toyota.ars510.objects import encode_slot
@@ -67,7 +68,7 @@ def functions():
                         {'get_ssikssik_man': get_ssikssik_man}, 'SsikssikPlanner')
   planner_path = 'openpilot/selfdrive/controls/lib/longitudinal_planner.py'
   namespace = {'np': np, 'CV': CV, 'V_CRUISE_MAX': V_CRUISE_MAX, 'V_CRUISE_UNSET': V_CRUISE_UNSET,
-               'LongCtrlState': LongCtrlState, 'ACCEL_MAX': ACCEL_MAX, 'ACCEL_MIN': ACCEL_MIN,
+               'drive_profile': drive_profile, 'LongCtrlState': LongCtrlState, 'ACCEL_MAX': ACCEL_MAX, 'ACCEL_MIN': ACCEL_MIN,
                'A_CRUISE_MIN': source_literal(planner_path, 'A_CRUISE_MIN'),
                'get_future_curvature': get_future_curvature, 'limit_accel_in_turns': limit_accel_in_turns,
                'get_cutin_predecel_accel_limit': get_cutin_predecel_accel_limit,
