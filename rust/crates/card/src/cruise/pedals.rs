@@ -441,6 +441,32 @@ impl CruiseCarrot {
         }
         Ok(self.auto_speed_up(speed))
     }
+    /// Whether a road limit may lower the set speed. On an IC/JC ramp the curve
+    /// control slows the car instead. The ramp counts for 1 s after its last
+    /// frame: carrotMan is up to 0.1 s behind the road class, which can drop out.
+    /// Then the current limit applies, even one kept from the ramp.
+    /// Returns (hold, just left a held ramp).
+    fn hold_ramp_limit(&mut self, speed: f64, target: f64) -> (bool, bool) {
+        let s = &mut self.s;
+        s._ramp_limit_frames = if s._on_curve_controlled_ramp {
+            100
+        } else if s._road_limit_live {
+            0 // a navigation app has switched the curve control off
+        } else {
+            (s._ramp_limit_frames - 1).max(0)
+        };
+        if s._ramp_limit_frames == 0 || s.auto_road_speed_adjust == 0. {
+            let held = s._ramp_limit_held > 0.;
+            s._ramp_limit_held = 0.;
+            return (false, held);
+        }
+        // Judge each ramp limit once, so a later button press does not apply it.
+        let limit = s.n_road_limit_speed;
+        if limit != s.n_road_limit_speed_last && limit != s._ramp_limit_held {
+            s._ramp_limit_held = if target < speed { limit } else { 0. };
+        }
+        (s._ramp_limit_held > 0., false)
+    }
     pub(super) fn auto_speed_up(&mut self, mut speed: Number) -> Number {
         if !self.s._pause_auto_speed_up && self.s.apply_model_speed != 0. {
             let model = self.s.model_v_kph * self.s.apply_model_speed.abs();
@@ -464,21 +490,27 @@ impl CruiseCarrot {
             self.s._road_speed_drop_count = 0;
             return speed;
         }
-        if limit >= 1. && self.s.auto_road_speed_limit_offset > 0 {
-            self.s._v_cruise_kph_at_brake = Number::int(
-                self.s.n_road_limit_speed + f64::from(self.s.auto_road_speed_limit_offset),
-            );
-        }
+        let (offset, factor) = (
+            self.s.auto_road_speed_limit_offset,
+            self.s.auto_navi_speed_safety_factor,
+        );
         let target_for = |base: f64| -> Number {
-            if self.s.auto_road_speed_limit_offset >= 0 {
-                Number::int(base + f64::from(self.s.auto_road_speed_limit_offset))
-            } else if self.s.auto_navi_speed_safety_factor > 0. {
-                Number::float(base * self.s.auto_navi_speed_safety_factor)
+            if offset >= 0 {
+                Number::int(base + f64::from(offset))
+            } else if factor > 0. {
+                Number::float(base * factor)
             } else {
                 Number::float(base)
             }
         };
         let engaged = self.s.enabled_last;
+        let (ramp_hold, left_ramp) =
+            self.hold_ramp_limit(speed.value, target_for(self.s.n_road_limit_speed).value);
+        if !ramp_hold && limit >= 1. && self.s.auto_road_speed_limit_offset > 0 {
+            self.s._v_cruise_kph_at_brake = Number::int(
+                self.s.n_road_limit_speed + f64::from(self.s.auto_road_speed_limit_offset),
+            );
+        }
         let mut drop_pending = false;
         if !self.s._pause_auto_speed_up
             && self.s.v_lead_kph + 5. > speed.value
@@ -488,10 +520,13 @@ impl CruiseCarrot {
             speed = Number::float((speed.value + 5.).min(limit));
             self.s._road_speed_drop_target = 0.;
             self.s._road_speed_drop_count = 0;
+        } else if ramp_hold {
+            self.s._road_speed_drop_target = 0.;
+            self.s._road_speed_drop_count = 0;
         } else if engaged
             && limit >= 1.
             && self.s.auto_road_speed_adjust < 0.
-            && self.s.n_road_limit_speed != self.s.n_road_limit_speed_last
+            && (left_ramp || self.s.n_road_limit_speed != self.s.n_road_limit_speed_last)
         {
             speed = target_for(self.s.n_road_limit_speed);
             self.s._road_speed_drop_target = 0.;
@@ -525,7 +560,9 @@ impl CruiseCarrot {
             self.s._road_speed_drop_count = 0;
         }
         self.s.road_limit_kph = limit;
-        if !drop_pending && (engaged || self.s.n_road_limit_speed >= self.s.n_road_limit_speed_last)
+        if !ramp_hold
+            && !drop_pending
+            && (engaged || self.s.n_road_limit_speed >= self.s.n_road_limit_speed_last)
         {
             self.s.n_road_limit_speed_last = self.s.n_road_limit_speed;
         }
@@ -862,6 +899,122 @@ pub(super) mod tests {
             assert_eq!(c.auto_speed_up(Number::float(88.)).value, 88.);
         }
         assert!((c.auto_speed_up(Number::float(88.)).value - 65.).abs() < 1e-9);
+    }
+
+    fn on_ramp_cruise(adjust: f64) -> CruiseCarrot {
+        let mut c = cruise();
+        c.s.enabled_last = true;
+        c.s.auto_speed_upto_road_speed_limit = 1.1;
+        c.s.auto_road_speed_adjust = adjust;
+        c.s.auto_road_speed_limit_offset = 10;
+        c.s.n_road_limit_speed_last = 100.;
+        c.s.n_road_limit_speed = 60.;
+        c.s._on_curve_controlled_ramp = true;
+        c
+    }
+
+    #[test]
+    fn a_ramp_limit_leaves_the_set_speed_and_the_next_road_applies_its_own() {
+        // Replays 000004d1--41: 100 -> 60 on a JC ramp dropped 110 to 70 at 105 km/h.
+        for next in [100., 60., 50.] {
+            let mut c = on_ramp_cruise(-0.01);
+            for limit in [60., 40., 50.] {
+                c.s.n_road_limit_speed = limit;
+                for _ in 0..500 {
+                    assert_eq!(c.auto_speed_up(Number::int(110.)).value, 110.);
+                }
+            }
+            // The link class may drop out for a moment on the ramp.
+            c.s._on_curve_controlled_ramp = false;
+            for _ in 0..99 {
+                assert_eq!(c.auto_speed_up(Number::int(110.)).value, 110.);
+            }
+            c.s._on_curve_controlled_ramp = true;
+            c.auto_speed_up(Number::int(110.));
+            // carrotMan repeats the ramp's limit just after it.
+            c.s._on_curve_controlled_ramp = false;
+            for _ in 0..10 {
+                assert_eq!(c.auto_speed_up(Number::int(80.)).value, 80.);
+            }
+            c.s.n_road_limit_speed = next;
+            for _ in 0..89 {
+                assert_eq!(c.auto_speed_up(Number::int(80.)).value, 80.);
+            }
+            assert_eq!(c.auto_speed_up(Number::int(80.)).value, next + 10.);
+            assert_eq!(c.s.n_road_limit_speed_last, next);
+            assert_eq!(c.auto_speed_up(Number::int(95.)).value, 95.);
+        }
+    }
+
+    #[test]
+    fn a_ramp_limit_waits_with_a_gradual_adjustment_and_raises_as_before() {
+        let mut c = on_ramp_cruise(1.);
+        for _ in 0..500 {
+            assert_eq!(c.auto_speed_up(Number::int(110.)).value, 110.);
+        }
+        c.s._on_curve_controlled_ramp = false;
+        for _ in 0..248 {
+            assert_eq!(c.auto_speed_up(Number::int(110.)).value, 110.);
+        }
+        assert_eq!(c.auto_speed_up(Number::int(110.)).value, 70.);
+
+        let mut c = on_ramp_cruise(-0.01);
+        c.s.n_road_limit_speed_last = 50.;
+        assert_eq!(c.auto_speed_up(Number::int(60.)).value, 70.);
+        // Once clear of the ramp every lower limit applies at once, as before.
+        c.s._on_curve_controlled_ramp = false;
+        for _ in 0..100 {
+            c.auto_speed_up(Number::int(70.));
+        }
+        c.s.n_road_limit_speed = 40.;
+        assert_eq!(c.auto_speed_up(Number::int(70.)).value, 50.);
+    }
+
+    #[test]
+    fn a_ramp_limit_only_blocks_lowering_and_is_judged_once() {
+        // A higher set speed stays even when the ramp raises the limit.
+        let mut c = on_ramp_cruise(-0.01);
+        c.s.n_road_limit_speed_last = 50.;
+        assert_eq!(c.auto_speed_up(Number::int(110.)).value, 110.);
+        // A lower one still rises to the ramp's limit.
+        let mut c = on_ramp_cruise(-0.01);
+        assert_eq!(c.auto_speed_up(Number::int(55.)).value, 70.);
+        // The driver's own lower speed is kept once the limit was held.
+        let mut c = on_ramp_cruise(-0.01);
+        c.auto_speed_up(Number::int(110.));
+        assert_eq!(c.auto_speed_up(Number::int(55.)).value, 55.);
+        // A navigation app takes over: its limit applies at once.
+        let mut c = on_ramp_cruise(-0.01);
+        c.auto_speed_up(Number::int(110.));
+        c.s._on_curve_controlled_ramp = false;
+        c.s._road_limit_live = true;
+        c.s.n_road_limit_speed = 50.;
+        assert_eq!(c.auto_speed_up(Number::int(110.)).value, 60.);
+        // The road class drops out in the very frame the limit arrives.
+        let mut c = on_ramp_cruise(-0.01);
+        c.s.n_road_limit_speed = 100.;
+        c.auto_speed_up(Number::int(110.));
+        c.s.n_road_limit_speed = 60.;
+        c.s._on_curve_controlled_ramp = false;
+        assert_eq!(c.auto_speed_up(Number::int(110.)).value, 110.);
+    }
+
+    #[test]
+    fn a_ramp_limit_does_not_replace_the_speed_kept_for_after_the_brake() {
+        let mut c = on_ramp_cruise(-0.01);
+        c.s._v_cruise_kph_at_brake = Number::int(110.);
+        c.auto_speed_up(Number::int(110.));
+        // Braking on the ramp disengages: the kept speed must survive that too.
+        c.s.enabled_last = false;
+        c.auto_speed_up(Number::int(110.));
+        assert_eq!(c.s._v_cruise_kph_at_brake.value, 110.);
+        c.s.enabled_last = true;
+        assert_eq!(c.auto_speed_up(Number::int(110.)).value, 110.);
+        c.s._on_curve_controlled_ramp = false;
+        for _ in 0..100 {
+            c.auto_speed_up(Number::int(110.));
+        }
+        assert_eq!(c.s._v_cruise_kph_at_brake.value, 70.);
     }
 
     #[test]

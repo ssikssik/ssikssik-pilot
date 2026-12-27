@@ -179,6 +179,9 @@ impl CruiseCarrot {
         self.s.apply_model_speed = self.float("ApplyModelSpeed")? * 0.01;
         self.s.auto_speed_upto_road_speed_limit = self.float("AutoSpeedUptoRoadSpeedLimit")? * 0.01;
         self.s.auto_road_speed_adjust = self.float("AutoRoadSpeedAdjust")? * 0.01;
+        self.s._ramp_curve_control = self.params.get_bool("VehicleNaviCurveControl")?
+            && self.params.get_bool("VehicleNaviRampCurveControl")?
+            && self.params.get_bool("VehicleNaviCurveMppControl")?;
         self.s.use_lane_line_speed = 0.;
         self.s.use_lane_line_speed_apply = 0.;
         self.s.speed_from_pcm = self.int("SpeedFromPCM")?;
@@ -233,6 +236,10 @@ impl CruiseCarrot {
             control.valid && control.alive && (0. ..0.35).contains(&(now - control.receive_time));
         self.long_active = cc.get_long_active();
         self.update_inputs(sm, now, f64::from(cs.get_speed_limit()))?;
+        self.s._on_curve_controlled_ramp = self.s._ramp_curve_control
+            && !self.s._road_limit_live // navigation apps switch the stock curve control off
+            && cs.get_vehicle_navi_curve_road_allowed()
+            && !cs.get_vehicle_navi_mainline();
         self.s._paddle_highway = signal_detection_suspended(sm, now, cs);
         self.s.v_cruise_kph_last = self.s.v_cruise_kph;
         self.s.is_metric = is_metric;

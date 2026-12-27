@@ -257,6 +257,8 @@ At 50%, a current set speed of 100 and new limit of 60 produces 80 km/h. This 1â
 
 For `-1`, a non-negative offset selects limit + offset; a negative offset selects limit Ã— camera safety factor. Immediate synchronization is especially sensitive to incorrect road-limit input.
 
+Where the stock navigation reports an IC or JC ramp, a lower limit does not reduce the set speed; curve control slows the car instead. For example, a set speed of 110 stays when the limit changes from 100 to 60 on a junction ramp. One second after the ramp, the current limit applies as usual. On a ramp without curves the car may accelerate up to the set speed. This requires `VehicleNaviCurveControl`, `VehicleNaviRampCurveControl` and `VehicleNaviCurveMppControl` all on, and no external navigation app providing the limit; otherwise the ramp's limit applies as well.
+
 <a id="speed-bump"></a>
 ## 3. Speed bumps
 

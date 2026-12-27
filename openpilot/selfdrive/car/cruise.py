@@ -169,6 +169,8 @@ class VCruiseSsikssik:
   # Class defaults keep VCruiseSsikssik.__new__ test helpers working; update_v_cruise sets them per instance.
   _road_limit_live = False
   _speed_up_limit = 0
+  _ramp_curve_control = _on_curve_controlled_ramp = False
+  _ramp_limit_held = _ramp_limit_frames = 0
   lead_entry = None
   ev4_alt2 = False
   _preview_accel = None
@@ -306,6 +308,8 @@ class VCruiseSsikssik:
       self.applyModelSpeed = self.params.get_float("ApplyModelSpeed") * 0.01
       self.autoSpeedUptoRoadSpeedLimit = self.params.get_float("AutoSpeedUptoRoadSpeedLimit") * 0.01
       self.autoRoadSpeedAdjust = self.params.get_float("AutoRoadSpeedAdjust") * 0.01
+      self._ramp_curve_control = all(self.params.get_bool(key) for key in (
+        "VehicleNaviCurveControl", "VehicleNaviRampCurveControl", "VehicleNaviCurveMppControl"))
 
 
       self.speed_from_pcm = self.params.get_int("SpeedFromPCM")
@@ -368,6 +372,9 @@ class VCruiseSsikssik:
     self._update_ssikssik_man(sm)
     self._paddle_highway = signal_detection_suspended(sm, car_state=CS)  # card's sm has no carState: pass the HDA road class
     self._speed_up_limit = self._live_road_limit(CS)  # 0 = ssikssik_serv's limit may be stale: no model speed-up raise
+    # A navigation app (live limit) switches the stock curve control off.
+    self._on_curve_controlled_ramp = (self._ramp_curve_control and not self._road_limit_live and
+                                      CS.vehicleNaviCurveRoadAllowed and not CS.vehicleNaviMainline)
     if sm.alive['longitudinalPlan']:
       lp = sm['longitudinalPlan']
       self.xState = lp.xState
@@ -887,6 +894,22 @@ class VCruiseSsikssik:
           break
     return v_cruise_kph
 
+  def _hold_ramp_limit(self, v_cruise_kph, target_kph):
+    # Whether a road limit may lower the set speed. On an IC/JC ramp the curve control slows the car instead. The ramp counts
+    # for 1 s after its last frame: carrotMan is up to 0.1 s behind the road class, which can drop out. Then the current limit
+    # applies, even one kept from the ramp. -> (hold, just left a held ramp)
+    if self._on_curve_controlled_ramp:
+      self._ramp_limit_frames = 100
+    else:  # a navigation app (live limit) has switched the curve control off: end at once
+      self._ramp_limit_frames = 0 if self._road_limit_live else max(self._ramp_limit_frames - 1, 0)
+    if self._ramp_limit_frames == 0 or self.autoRoadSpeedAdjust == 0:
+      held, self._ramp_limit_held = self._ramp_limit_held > 0, 0
+      return False, held
+    # Judge each ramp limit once, so a later button press does not apply it.
+    if self.nRoadLimitSpeed not in (self.nRoadLimitSpeed_last, self._ramp_limit_held):
+      self._ramp_limit_held = self.nRoadLimitSpeed if target_kph < v_cruise_kph else 0
+    return self._ramp_limit_held > 0, False
+
   def _auto_speed_up(self, v_cruise_kph):
     #if self._pause_auto_speed_up:
     #  return v_cruise_kph
@@ -907,9 +930,6 @@ class VCruiseSsikssik:
       return v_cruise_kph
 
     # AutoSpeedUptoRoadSpeedLimit=0 keeps only the downward AutoRoadSpeedAdjust below
-    if road_limit_kph >= 1.0 and self.autoRoadSpeedLimitOffset > 0:
-      self._v_cruise_kph_at_brake = self.nRoadLimitSpeed + self.autoRoadSpeedLimitOffset
-
     def _road_limit_target(limit_kph):
       if self.autoRoadSpeedLimitOffset >= 0:
         return limit_kph + self.autoRoadSpeedLimitOffset
@@ -917,15 +937,22 @@ class VCruiseSsikssik:
         return limit_kph * self.autoNaviSpeedSafetyFactor
       return limit_kph
 
+    engaged = bool(getattr(self, "enabled_last", False))
+    ramp_hold, left_ramp = self._hold_ramp_limit(v_cruise_kph, _road_limit_target(self.nRoadLimitSpeed))
+    if not ramp_hold and road_limit_kph >= 1.0 and self.autoRoadSpeedLimitOffset > 0:
+      self._v_cruise_kph_at_brake = self.nRoadLimitSpeed + self.autoRoadSpeedLimitOffset
+
     # Require engaged cruise before road-limit transitions overwrite v_cruise_kph,
     # apply offset/safety factor, and debounce downward drops for 1.5 s (150 frames).
-    engaged = bool(getattr(self, "enabled_last", False))
     drop_pending = False
     if not self._pause_auto_speed_up and self.v_lead_kph + 5 > v_cruise_kph and v_cruise_kph < road_limit_kph and self.d_rel < 60:
       v_cruise_kph = min(v_cruise_kph + 5, road_limit_kph)
       self._road_speed_drop_target = 0.0
       self._road_speed_drop_count = 0
-    elif engaged and road_limit_kph >= 1.0 and self.autoRoadSpeedAdjust < 0 and self.nRoadLimitSpeed != self.nRoadLimitSpeed_last:
+    elif ramp_hold:
+      self._road_speed_drop_target = 0.0
+      self._road_speed_drop_count = 0
+    elif engaged and road_limit_kph >= 1.0 and self.autoRoadSpeedAdjust < 0 and (left_ramp or self.nRoadLimitSpeed != self.nRoadLimitSpeed_last):
       v_cruise_kph = _road_limit_target(self.nRoadLimitSpeed)
       self._road_speed_drop_target = 0.0
       self._road_speed_drop_count = 0
@@ -953,7 +980,7 @@ class VCruiseSsikssik:
       self._road_speed_drop_target = 0.0
       self._road_speed_drop_count = 0
     self.road_limit_kph = road_limit_kph
-    if not drop_pending and (engaged or self.nRoadLimitSpeed >= self.nRoadLimitSpeed_last):
+    if not ramp_hold and not drop_pending and (engaged or self.nRoadLimitSpeed >= self.nRoadLimitSpeed_last):
       self.nRoadLimitSpeed_last = self.nRoadLimitSpeed
     return v_cruise_kph
 

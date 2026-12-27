@@ -75,6 +75,14 @@ pub(super) struct CruiseState {
     pub _road_speed_drop_target: f64,
     #[serde(default)]
     pub _road_speed_drop_count: i64,
+    #[serde(default)]
+    pub _ramp_curve_control: bool,
+    #[serde(default)]
+    pub _on_curve_controlled_ramp: bool,
+    #[serde(default)]
+    pub _ramp_limit_held: f64,
+    #[serde(default)]
+    pub _ramp_limit_frames: i64,
     pub carrot_cmd_index_last: i32,
     pub carrot_cmd_index: i32,
     pub carrot_cmd: String,
@@ -186,6 +194,10 @@ impl CruiseState {
             n_road_limit_speed_last: 30.,
             _road_speed_drop_target: 0.,
             _road_speed_drop_count: 0,
+            _ramp_curve_control: false,
+            _on_curve_controlled_ramp: false,
+            _ramp_limit_held: 0.,
+            _ramp_limit_frames: 0,
             carrot_cmd_index_last: 0,
             carrot_cmd_index: 0,
             carrot_cmd: String::new(),

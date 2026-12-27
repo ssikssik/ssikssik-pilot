@@ -286,6 +286,8 @@ Kia PV5는 순정 내비의 같은 단속 상태·제한속도가 계속 수신�
 - `AutoRoadSpeedLimitOffset >= 0`: 제한속도 + 오프셋
 - `AutoRoadSpeedLimitOffset < 0`: 제한속도 × 카메라 안전비율
 
+순정 내비가 IC·JC 램프라고 알려주는 구간에서는 제한속도가 낮아져도 설정속도를 내리지 않고, 커브 감속에 맡깁니다. 예를 들어 제한속도가 100에서 60으로 바뀌는 분기점 램프에서도 설정속도 110을 유지합니다. 램프를 벗어나고 1초가 지나면 그때의 제한속도를 평소처럼 적용합니다. 커브가 없는 램프에서는 설정속도까지 가속할 수 있습니다. `VehicleNaviCurveControl`, `VehicleNaviRampCurveControl`, `VehicleNaviCurveMppControl`이 모두 켜져 있고 내비 앱 등 외부 속도 정보를 쓰지 않을 때만 해당하며, 그 밖에는 램프에서도 새 제한속도를 적용합니다.
+
 ### 세 설정을 함께 보는 예
 
 | 원하는 동작 | 시작점 예시 |

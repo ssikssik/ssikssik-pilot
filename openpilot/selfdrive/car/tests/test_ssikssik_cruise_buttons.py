@@ -1067,6 +1067,70 @@ def test_road_speed_adjust_debounces_uses_safety_factor_and_ignores_disengaged()
   assert helper._auto_speed_up(88) == pytest.approx(65.0)
 
 
+@pytest.mark.parametrize('following', [100, 60, 50])
+def test_ramp_limit_leaves_the_set_speed_and_the_next_road_applies_its_own(following):
+  # Replays 000004d1--41: 100 -> 60 on a JC ramp dropped 110 to 70 at 105 km/h.
+  helper = make_auto_speed_helper(1.1, -.01, 100, 60, offset=10)
+  helper._on_curve_controlled_ramp = True
+  helper._v_cruise_kph_at_brake = 110
+  for limit in (60, 40, 50):
+    helper.nRoadLimitSpeed = limit
+    for _ in range(300):
+      assert helper._auto_speed_up(110) == 110
+  assert helper._v_cruise_kph_at_brake == 110
+  helper._on_curve_controlled_ramp = False  # the link class may drop out for a moment on the ramp
+  for _ in range(99):
+    assert helper._auto_speed_up(110) == 110
+  helper._on_curve_controlled_ramp = True
+  helper._auto_speed_up(110)
+  helper._on_curve_controlled_ramp = False
+  helper.nRoadLimitSpeed = following
+  for _ in range(99):
+    assert helper._auto_speed_up(80) == 80
+  assert helper._auto_speed_up(80) == following + 10
+  assert helper._auto_speed_up(95) == 95
+
+
+def test_ramp_limit_only_blocks_lowering_and_is_judged_once():
+  def on_ramp(last=100):
+    helper = make_auto_speed_helper(1.1, -.01, last, 60, offset=10)
+    helper._on_curve_controlled_ramp = True
+    return helper
+  assert on_ramp(50)._auto_speed_up(110) == 110  # a raised ramp limit does not lower a higher set speed
+  assert on_ramp()._auto_speed_up(55) == 70  # a lower set speed still rises
+  helper = on_ramp()
+  assert helper._auto_speed_up(110) == 110
+  assert helper._auto_speed_up(55) == 55  # the driver's own lower speed is kept
+  helper = on_ramp()
+  helper._auto_speed_up(110)
+  helper._on_curve_controlled_ramp, helper._road_limit_live, helper.nRoadLimitSpeed = False, True, 50
+  assert helper._auto_speed_up(110) == 60  # a navigation app takes over
+  helper = on_ramp()
+  helper.nRoadLimitSpeed = 100
+  helper._auto_speed_up(110)
+  helper.nRoadLimitSpeed, helper._on_curve_controlled_ramp = 60, False  # the class drops out as the limit arrives
+  assert helper._auto_speed_up(110) == 110
+
+
+def test_ramp_limit_keeps_the_speed_for_after_the_brake_while_disengaged():
+  helper = make_auto_speed_helper(1.1, -.01, 100, 60, offset=10)
+  helper._on_curve_controlled_ramp, helper._v_cruise_kph_at_brake = True, 110
+  for helper.enabled_last in (True, False, True):
+    assert helper._auto_speed_up(110) == 110
+    assert helper._v_cruise_kph_at_brake == 110
+
+
+def test_ramp_limit_waits_with_a_gradual_adjustment():
+  helper = make_auto_speed_helper(1.1, 1., 100, 60, offset=10)
+  helper._on_curve_controlled_ramp = True
+  for _ in range(300):
+    assert helper._auto_speed_up(110) == 110
+  helper._on_curve_controlled_ramp = False
+  for _ in range(248):
+    assert helper._auto_speed_up(110) == 110
+  assert helper._auto_speed_up(110) == 70
+
+
 def test_road_speed_follow_mode_stays_off_without_auto_speed_up():
   helper = make_auto_speed_helper(0., -1, 60, 100)
   assert helper._auto_speed_up(60) == 60
