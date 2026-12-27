@@ -12,6 +12,7 @@ import uuid
 from contextlib import contextmanager
 from typing import Any, Callable, Dict
 
+from .lte_usage import MAX_LIMIT_MB
 from .params import HAS_PARAMS, Params, get_param_value
 
 NM = "org.freedesktop.NetworkManager"
@@ -58,6 +59,11 @@ def parse_change(body: Any) -> Dict[str, Any]:
     if not re.fullmatch(r"[A-Za-z0-9._-]{0,100}", apn):
       raise ChangeError("invalid_apn")
     return {"action": action, "apn": apn}
+  if action == "data_limit":
+    limit = body.get("mb")
+    if type(limit) is not int or not 0 <= limit <= MAX_LIMIT_MB:
+      raise ChangeError("invalid_data_limit")
+    return {"action": action, "mb": limit}
   if action == "tethering":
     if not isinstance(body.get("enabled"), bool):
       raise ChangeError("bad_request")
@@ -100,7 +106,7 @@ def current_job() -> Dict[str, Any] | None:
 
 
 def start_change(change: Dict[str, Any], finished: Callable[[], Any]) -> bool:
-  """Save the APN now, or start a Wi-Fi change in the background.
+  """Save the APN or data limit now, or start a Wi-Fi change in the background.
 
   False means another change is still running."""
   global _job
@@ -111,6 +117,12 @@ def start_change(change: Dict[str, Any], finished: Callable[[], Any]) -> bool:
       Params().put("GsmApn", change["apn"])
     else:
       Params().remove("GsmApn")
+    return True
+
+  if change["action"] == "data_limit":
+    if not HAS_PARAMS:
+      raise RuntimeError("params unavailable")
+    Params().put_int("GsmDataLimit", change["mb"])
     return True
 
   ssid = tethering_ssid()

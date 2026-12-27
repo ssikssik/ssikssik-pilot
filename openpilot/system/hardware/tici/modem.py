@@ -206,7 +206,7 @@ class Modem:
     return os.path.isfile("/lib/systemd/system/ModemManager.service")
 
   def _is_enabled(self) -> bool:
-    return self._read_param("GsmEnabled") != "0"
+    return self._read_param("GsmEnabled") != "0" and self._read_param("GsmDataBlocked") != "1"
 
   def _is_roaming_allowed(self) -> bool:
     if self.S["iccid"].startswith(WEBBING_ICCID_PREFIX):

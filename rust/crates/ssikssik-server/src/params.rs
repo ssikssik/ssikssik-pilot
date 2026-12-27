@@ -14,6 +14,7 @@ pub fn internal_session(name: &str) -> bool {
         name,
         "DriverMonitoringSessionDisabled"
             | "JetsonLegacyUpdatePending"
+            | "GsmDataBlocked"
             | "SsikssikJetlinkWifi"
             | "SsikssikJetlinkWifiStatus"
     )
@@ -142,6 +143,10 @@ impl Backend {
 
     pub fn has_params(&self) -> bool {
         self.native.is_some()
+    }
+
+    pub fn state(&self) -> &std::path::Path {
+        &self.state
     }
 
     pub fn native_params(&self) -> Option<&Params> {

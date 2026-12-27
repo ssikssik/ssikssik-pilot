@@ -390,6 +390,8 @@ struct CarState {
   stockDisplayFork @188 :StockDisplayFork;
   vehicleNaviTurnAngle @189 :Float32; # signed degrees for an existing ADASIS turn, positive right
 
+  rearGapCheckRequired @190 :Bool; # Apply directional object clearance before assisted lane changes.
+
   struct StockDisplayFork {
     distanceM @0 :Float32;
     selectedDeg @1 :Float32;

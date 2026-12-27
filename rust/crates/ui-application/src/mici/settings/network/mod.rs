@@ -140,6 +140,20 @@ impl Network {
                 }));
             }
             scroller.add(Box::new(button))?;
+            if key == Some("GsmEnabled") {
+                let mut limit = assets.button("monthly cellular limit")?;
+                let weak = Rc::downgrade(&model);
+                limit.state.click = Some(Box::new(move || {
+                    if let Some(model) = weak.upgrade() {
+                        model.data_limit();
+                    }
+                }));
+                scroller.add(Box::new(Control {
+                    button: limit,
+                    model: model.clone(),
+                    kind: ControlKind::DataLimit,
+                }))?;
+            }
         }
         Ok(Self {
             state: WidgetState::default(),
@@ -180,6 +194,7 @@ impl Widget for Network {
                 self.model.report(button.refresh_param());
             }
         }
+        self.model.refresh_data_usage();
         self.scroller.show(frame);
         self.model
             .report(self.model.session.send(Command::SetActive(true)));

@@ -4142,6 +4142,7 @@ dependencies = [
 name = "openpilot-ui-framework"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "num-traits",
  "openpilot-params",
  "openpilot-runtime-core",

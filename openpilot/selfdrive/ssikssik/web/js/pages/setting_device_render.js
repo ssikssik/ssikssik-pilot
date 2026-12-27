@@ -111,6 +111,18 @@ function wifiSignalLabel(signal) {
   return `${signal}%`;
 }
 
+// The same early stop as limit_reached in lte_usage.py
+function dataLimitReached(limit, used) {
+  return limit > 0 && used >= (limit - Math.min(100, limit / 2)) * 1e6;
+}
+
+function dataLimitText({ data_limit_mb: limit = 0, data_used: used = 0 }) {
+  const vars = { used: (used / 1e9).toFixed(2), limit: limit / 1000 };
+  if (!limit) return getUIText("data_limit_none", "{used} GB this month, no limit", vars);
+  if (!dataLimitReached(limit, used)) return getUIText("data_limit_usage", "{used} / {limit} GB this month", vars);
+  return getUIText("data_limit_reached", "{used} / {limit} GB this month. SIM data is off until next month", vars);
+}
+
 function renderNetworkPanel(network) {
   const changing = network.job?.state === "running" ? network.job.action : "";
   const progress = (action, text = "") => changing === action ? getUIText("network_changing", "Changing...") : text;
@@ -126,6 +138,7 @@ function renderNetworkPanel(network) {
       descr: getUIText("enable_cellular_desc", "Use the SIM for data"),
       confirmOffKey: "cellular_off_confirm",
     });
+    html += renderDeviceActionRow(getUIText("data_limit", "Monthly Cellular Limit"), dataLimitText(network), getUIText("edit_upper", "EDIT"), "btnDeviceDataLimit");
   }
   html += renderDeviceToggleRow("GsmRoaming", getUIText("enable_roaming", "Enable Roaming"), Boolean(network.roaming_enabled));
   html += renderDeviceActionRow(getUIText("apn_setting", "APN Setting"), network.apn || getUIText("automatic", "automatic"), getUIText("edit_upper", "EDIT"), "btnDeviceApn");

@@ -215,3 +215,62 @@ fn bytes_on_a_wrong_future_date_do_not_open_the_real_month() {
     assert_eq!(now["since"], "2027-01-01");
     assert_eq!(now["rxBytes"], 0);
 }
+
+#[test]
+fn the_limit_stops_data_until_it_is_raised_or_the_month_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lte_usage.json");
+    let params = Params::open(dir.path(), "d").unwrap();
+    let mut meter = Meter::default();
+    let mut poll = |day: &str, links: Links, limit: &str| {
+        params.put("GsmDataLimit", limit.as_bytes()).unwrap();
+        meter.update(&path, day, links.clone(), Duration::ZERO, false);
+        meter
+            .apply_limit(&path, day, links, Duration::ZERO, &params)
+            .unwrap();
+        params.get_bool("GsmDataBlocked").unwrap()
+    };
+    let day = "2026-12-27";
+    assert!(!poll(day, sample(0, 0, "boot:7"), "1000"));
+    assert!(!poll(
+        day,
+        sample(800_000_000, 99_999_999, "boot:7"),
+        "1000"
+    ));
+    assert!(poll(
+        day,
+        sample(800_000_000, 100_000_000, "boot:7"),
+        "1000"
+    ));
+    let saved = State::load(&path).unwrap().unwrap();
+    assert_eq!(saved.rx + saved.tx, 900_000_000);
+    assert!(poll(day, Links::new(), "1000"));
+    assert!(!poll(day, Links::new(), "2000"));
+    assert!(poll(day, Links::new(), "500"));
+    assert!(!poll(day, Links::new(), "0"));
+    assert!(poll(day, Links::new(), "1000"));
+    // A clock rollback keeps the decision. No link can open the new month
+    // while data is off, yet it must come back.
+    assert!(poll("2026-10-01", Links::new(), "1000"));
+    assert!(!poll("2027-01-01", Links::new(), "1000"));
+    assert!(!poll("2027-01-01", sample(5, 5, "boot:8"), "1000"));
+}
+
+#[test]
+fn unreadable_storage_keeps_the_decision_and_a_lost_checkpoint_does_not() {
+    let mut meter = Meter::default();
+    let dir = tempfile::tempdir().unwrap();
+    // A directory cannot be read as a checkpoint.
+    meter.update(
+        dir.path(),
+        "2026-12-27",
+        Links::new(),
+        Duration::ZERO,
+        false,
+    );
+    assert_eq!(meter.reached("2026-12-27", 1), None);
+    assert_eq!(meter.reached("2026-12-27", 0), Some(false));
+    let missing = dir.path().join("missing");
+    meter.update(&missing, "2026-12-27", Links::new(), Duration::ZERO, false);
+    assert_eq!(meter.reached("2026-12-27", 1), Some(false));
+}

@@ -173,6 +173,8 @@ pub struct Road {
     pub rear_display_active: bool,
     pub rear_object_clear: u8,
     #[serde(default)]
+    pub rear_gap_check_required: bool,
+    #[serde(default)]
     pub rear_diagnostic: u8,
     #[serde(skip)]
     pub rear_observation_ns: u64,
@@ -259,6 +261,12 @@ fn ev4_pass_speed_ok(speed: f64, cruise: f64, configured_drop: i32) -> bool {
 }
 
 impl Road {
+    pub(crate) fn object_gap_ready(&self, direction: u8) -> bool {
+        !self.rear_gap_check_required || (self.rear_available
+            && matches!(direction, 1 | 2) && self.rear_object_clear <= 3
+            && self.rear_object_clear & direction != 0)
+    }
+
     fn second_lane_valid(&self, purpose: Move) -> bool {
         if !self.second_lane_road || !self.known() {
             return false;
@@ -1772,10 +1780,13 @@ impl Policy {
         purpose: Move,
         ev4_strict: bool,
     ) -> bool {
+        if ev4_strict && !r.object_gap_ready(1 << s) {
+            return false;
+        }
         // The HDA-off fallback applies only to zero slots and the observed side.
         // saturated (>=24.85 m) slots clear only on a confirmed receding track while active.
         if ev4_strict
-            && matches!(purpose, Move::Overtake | Move::KeepRight)
+            && (r.rear_gap_check_required || matches!(purpose, Move::Overtake | Move::KeepRight))
             && !(r.rear[s] == 0. && r.rear_object_clear <= 3 && r.rear_object_clear & (1 << s) != 0)
             && !rear_gap_clear(r.rear[s], r.rear_display_active, side.rear.receded_out)
         {
@@ -2116,6 +2127,7 @@ mod tests {
             rear_available: true,
             rear_display_active: true,
             rear_object_clear: 0,
+            rear_gap_check_required: false,
             rear: [23.; 2],
             radar_valid: true,
             ..Default::default()
@@ -2413,6 +2425,22 @@ mod tests {
             }
             assert!(p.clear_side(&i, r, &sides[0], 0, Move::Overtake, true));
             assert!(p.clear_side(&i, r, &sides[1], 1, Move::Dashed, true));
+        }
+    }
+
+    #[test]
+    fn require_observed_side_for_all_assisted_entries() {
+        let (mut i, _, _) = scene();
+        let r = i.ev4.as_mut().unwrap();
+        r.rear_gap_check_required = true;
+        for mask in 0..=4 {
+            r.rear_object_clear = mask;
+            for side in [1, 2] {
+                r.rear_available = true;
+                assert_eq!(r.object_gap_ready(side), mask == side || mask == 3);
+                r.rear_available = false;
+                assert!(!r.object_gap_ready(side));
+            }
         }
     }
 

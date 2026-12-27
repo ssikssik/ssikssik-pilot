@@ -1,11 +1,15 @@
 //! Network settings the web can change, matching the on-device network page.
 use crate::{http::Application, params::Backend, Error, Value};
+use num_traits::ToPrimitive;
 use openpilot_wifi::Control;
 use std::{process::Command, sync::Arc, time::Duration};
+
+const MAX_LIMIT_MB: i64 = 1_000_000;
 
 #[derive(Debug, PartialEq)]
 pub enum Change {
     Apn(String),
+    DataLimit(i64),
     Tethering(bool),
     TetheringPassword(String),
     Hidden { ssid: String, password: String },
@@ -32,6 +36,14 @@ impl Change {
                         .all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte));
                 valid.then_some(Self::Apn(apn)).ok_or("invalid_apn")
             }
+            "data_limit" => match body.get("mb") {
+                Value::Integer(mb) => mb
+                    .to_i64()
+                    .filter(|mb| (0..=MAX_LIMIT_MB).contains(mb))
+                    .map(Self::DataLimit)
+                    .ok_or("invalid_data_limit"),
+                _ => Err("invalid_data_limit"),
+            },
             "tethering" => match body.get("enabled") {
                 Value::Bool(enabled) => Ok(Self::Tethering(*enabled)),
                 _ => Err("bad_request"),
@@ -59,6 +71,7 @@ impl Change {
     fn action(&self) -> &'static str {
         match self {
             Self::Apn(_) => "apn",
+            Self::DataLimit(_) => "data_limit",
             Self::Tethering(_) => "tethering",
             Self::TetheringPassword(_) => "tethering_password",
             Self::Hidden { .. } => "hidden",
@@ -80,7 +93,7 @@ fn shares_cellular(params: &Backend) -> bool {
     matches!(kind.as_deref(), Some(b"0" | b"2"))
 }
 
-/// Saves the APN now, or starts a Wi-Fi change in the background. `false`
+/// Saves the APN or data limit now, or starts a Wi-Fi change in the background. `false`
 /// means another change is still running.
 pub fn start(app: &Arc<Application>, change: Change) -> Result<bool, Error> {
     let mut params = app
@@ -93,6 +106,10 @@ pub fn start(app: &Arc<Application>, change: Change) -> Result<bool, Error> {
         } else {
             params.put("GsmApn", &Value::text(apn), None)?;
         }
+        return Ok(true);
+    }
+    if let Change::DataLimit(mb) = &change {
+        params.put("GsmDataLimit", &Value::integer(*mb), None)?;
         return Ok(true);
     }
     let ssid = tethering_ssid(&params);
@@ -125,7 +142,7 @@ pub fn start(app: &Arc<Application>, change: Change) -> Result<bool, Error> {
 fn apply(change: &Change, hotspot: &str, share: bool) -> Result<(), openpilot_wifi::Error> {
     let control = Control::open()?;
     let result = match change {
-        Change::Apn(_) => return Ok(()),
+        Change::Apn(_) | Change::DataLimit(_) => return Ok(()),
         Change::Tethering(enabled) => control.set_tethering(hotspot, *enabled),
         Change::TetheringPassword(password) => control.set_tethering_password(hotspot, password),
         Change::Hidden { ssid, password } => control.connect_hidden(ssid, password),
@@ -166,6 +183,10 @@ mod tests {
             Ok(Change::Apn("lte.sktelecom.com".into()))
         );
         assert_eq!(
+            parse(r#"{"action":"data_limit","mb":1500}"#),
+            Ok(Change::DataLimit(1500))
+        );
+        assert_eq!(
             parse(r#"{"action":"apn","apn":""}"#),
             Ok(Change::Apn(String::new()))
         );
@@ -197,6 +218,13 @@ mod tests {
     #[test]
     fn rejects_values_the_modem_or_wifi_cannot_take() {
         for (body, code) in [
+            (r#"{"action":"data_limit","mb":-1}"#, "invalid_data_limit"),
+            (
+                r#"{"action":"data_limit","mb":1000001}"#,
+                "invalid_data_limit",
+            ),
+            (r#"{"action":"data_limit","mb":1.5}"#, "invalid_data_limit"),
+            (r#"{"action":"data_limit","mb":true}"#, "invalid_data_limit"),
             (r#"{"action":"apn","apn":"a\",\"b"}"#, "invalid_apn"),
             (r#"{"action":"apn","apn":"a\rAT+CFUN=0"}"#, "invalid_apn"),
             (r#"{"action":"tethering","enabled":1}"#, "bad_request"),

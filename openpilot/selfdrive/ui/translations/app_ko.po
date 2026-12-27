@@ -507,6 +507,22 @@ msgid "Enable Cellular"
 msgstr "셀룰러 사용"
 
 #: openpilot/system/ui/widgets/network.py
+msgid "Monthly Cellular Limit"
+msgstr "셀룰러 월 사용 한도"
+
+#: openpilot/system/ui/widgets/network.py
+msgid "SIM data stops at this amount and returns next month"
+msgstr "이만큼 쓰면 USIM 데이터를 끄고 다음 달에 다시 켬"
+
+#: openpilot/system/ui/widgets/network.py
+msgid "Enter monthly limit in GB"
+msgstr "월 사용 한도를 GB로 입력"
+
+#: openpilot/system/ui/widgets/network.py
+msgid "leave blank for no limit"
+msgstr "비워 두면 한도 없음"
+
+#: openpilot/system/ui/widgets/network.py
 msgid "Enable Roaming"
 msgstr "로밍 사용"
 

@@ -467,6 +467,22 @@ msgid "Enable Cellular"
 msgstr "Enable Cellular"
 
 #: openpilot/system/ui/widgets/network.py
+msgid "Monthly Cellular Limit"
+msgstr "Monthly Cellular Limit"
+
+#: openpilot/system/ui/widgets/network.py
+msgid "SIM data stops at this amount and returns next month"
+msgstr "SIM data stops at this amount and returns next month"
+
+#: openpilot/system/ui/widgets/network.py
+msgid "Enter monthly limit in GB"
+msgstr "Enter monthly limit in GB"
+
+#: openpilot/system/ui/widgets/network.py
+msgid "leave blank for no limit"
+msgstr "leave blank for no limit"
+
+#: openpilot/system/ui/widgets/network.py
 msgid "Enable Roaming"
 msgstr "Enable Roaming"
 

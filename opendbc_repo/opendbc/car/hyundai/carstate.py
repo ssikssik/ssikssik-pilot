@@ -4508,8 +4508,9 @@ class CarState(CarStateBase):
       if self.CP.carFingerprint == CAR.KIA_EV4:
         ev4_rear_targets(cp_cam, now, self.adrv_0x1ea, self.ccnc_0x162, ret)
         ret.ev4RearDisplayActive = ev4_rear_display_active(cp_cam, now, self.lfahda_cluster, self.adrv_0x1ea)
-        if (self.enable_corner_radar > 0 and self.CP.extFlags & _HEF.CORNER_RADAR_OBJECTS_235 and
-            self.lfahda_cluster is not None and self.lfahda_cluster.get("HDA_CntrlModSta") == 0 and
+        ret.rearGapCheckRequired = bool(self.enable_corner_radar > 0 and self.CP.extFlags & _HEF.CORNER_RADAR_OBJECTS_235 and
+                                        self.lfahda_cluster is not None and self.lfahda_cluster.get("HDA_CntrlModSta") == 0)
+        if (ret.rearGapCheckRequired and
             self.adrv_0x1ea is not None and rear_input_fresh(cp_cam, "LFAHDA_CLUSTER", 0x1E0, 16, now) and
             rear_input_fresh(cp_cam, "ADRV_0x1ea", 0x1EA, 32, now) and
             rear_input_fresh(cp_cam, "BLINDSPOTS_REAR_CORNERS", 0x1BA, 24, now)):

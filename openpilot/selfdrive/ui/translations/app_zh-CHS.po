@@ -507,6 +507,22 @@ msgid "Enable Cellular"
 msgstr "启用蜂窝网络"
 
 #: openpilot/system/ui/widgets/network.py
+msgid "Monthly Cellular Limit"
+msgstr "蜂窝数据月上限"
+
+#: openpilot/system/ui/widgets/network.py
+msgid "SIM data stops at this amount and returns next month"
+msgstr "达到此用量后关闭 SIM 数据，下月恢复"
+
+#: openpilot/system/ui/widgets/network.py
+msgid "Enter monthly limit in GB"
+msgstr "输入每月上限（GB）"
+
+#: openpilot/system/ui/widgets/network.py
+msgid "leave blank for no limit"
+msgstr "留空表示无上限"
+
+#: openpilot/system/ui/widgets/network.py
 msgid "Enable Roaming"
 msgstr "启用漫游"
 

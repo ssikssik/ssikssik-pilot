@@ -10,7 +10,7 @@ from openpilot.system.hardware.tici.modem import Modem, State
 
 @pytest.fixture
 def service(monkeypatch, tmp_path):
-  for name in ("SERVICE", "DROP_IN", "PARAM"):
+  for name in ("SERVICE", "DROP_IN", "PARAM", "BLOCKED_PARAM"):
     monkeypatch.setattr(modem_service, name, str(tmp_path / name))
   (tmp_path / "SERVICE").touch()
   # run the real script without root; systemctl only records that it was called
@@ -41,6 +41,20 @@ def test_os_modem_service_follows_the_switch(service):
   assert not drop_in.exists()
 
 
+def test_the_monthly_limit_holds_the_modem_too(service):
+  switch, param, blocked = modem_service.ModemService(), service / "PARAM", service / "BLOCKED_PARAM"
+  param.write_text("1")
+  blocked.write_text("1")
+  assert switch.update()
+  assert (service / "DROP_IN").exists()
+  param.write_text("0")
+  blocked.write_text("0")
+  assert not switch.update()  # still off by the switch
+  param.write_text("1")
+  assert switch.update()
+  assert not (service / "DROP_IN").exists()
+
+
 def test_a_failed_change_is_retried(service, monkeypatch):
   (service / "PARAM").write_text("0")
   switch = modem_service.ModemService()
@@ -69,6 +83,8 @@ def test_own_modem_hangs_up_and_does_not_dial():
   assert Modem._handle_pppd_exit(modem) == State.DISCONNECTING
   values.clear()
   assert modem._is_enabled()
+  values["GsmDataBlocked"] = "1"
+  assert not modem._is_enabled()
 
 
 @pytest.mark.parametrize("device, value, expected", [

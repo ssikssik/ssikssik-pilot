@@ -2,13 +2,16 @@
 
 Coordinates inferred from EV4 captures, not a general Hyundai object protocol.
 Treats the radar as alive while 0x1DB..0x1DE, 0x1BA, and 0x36A stay fresh,
-CRC/counter-valid, and free of status faults, requiring consecutive unoccupied scans.
+CRC/counter-valid, and free of status faults, requiring consecutive empty scans or a single consistently receding vehicle.
 """
 from binascii import crc_hqx
+
+from opendbc.car.rear_opening import RearOpening
 
 
 class Ev4RearObjects:
   def __init__(self):
+    self.opening = [RearOpening(), RearOpening()]
     self.pending = {}
     self.stamp = self.start = self.bsd_stamp = 0
     self.counter = self.bsd_counter = None
@@ -42,6 +45,7 @@ class Ev4RearObjects:
           for s in (0, 1):
             if self.corner & (1 << s):
               self.clear[s] = 0
+              self.opening[s].update(now, None)
           continue
         if bsd:
           if (data[3] & 63 != 3 or data[3] >> 6 > 2 or data[4] & 3 > 2 or data[8] != 3 or data[17] & 3 != 1 or data[23] != 15 or
@@ -56,6 +60,7 @@ class Ev4RearObjects:
           for s in (0, 1):
             if self.bsd & (1 << s):
               self.clear[s] = 0
+              self.opening[s].update(now, None)
           continue
         if self.pending:
           if addr in self.pending or data[2] != self.counter or not 0 <= now - self.start <= 25_000_000:
@@ -74,6 +79,8 @@ class Ev4RearObjects:
       self.__init__()
       return
     occupied = used = 0
+    targets = [None, None]
+    ambiguous = 0
     for z in self.pending.values():
       for bit in (31, 92, 145, 199):
         kind = (z >> (bit - 7)) & 127
@@ -85,6 +92,14 @@ class Ev4RearObjects:
           self.__init__()
           return
         used += 1
+        # Without stable IDs require a unique, laterally consistent target.
+        if -800 <= x <= 300 and 5 <= abs(y) <= 55:
+          side = int(y < 0)
+          if targets[side] is not None or x > -200 or not 20 <= abs(y) <= 50:
+            ambiguous |= 1 << side
+          targets[side] = (-x, abs(y))
+        elif -40 <= x <= 120 and abs(y) < 5:
+          ambiguous |= 3
         # Decimetres, positive forward/left. Block adjacent lane within -50..+12 m, ±5.5 m;
         # keep near centerline (x >= -4 m, |y| < 0.5 m) blocking both sides, but skip same-lane trailing cars.
         if -500 <= x <= 120:
@@ -95,6 +110,8 @@ class Ev4RearObjects:
             occupied |= 1 if y > 0 else 2
     if used == 16:
       # Saturated 16-slot scan can hide a 17th vehicle: block clearance.
+      for track in self.opening:
+        track.update(now, None)
       self.clear = [0, 0]
       self.stamp = now
       self.pending.clear()
@@ -102,6 +119,8 @@ class Ev4RearObjects:
     corner_fresh = 0 < self.corner_stamp <= now <= self.corner_stamp + 100_000_000
     for s in (0, 1):
       bit = 1 << s
+      valid = corner_fresh and not (ambiguous | self.bsd | self.corner) & bit
+      self.opening[s].update(now, targets[s] if valid else None)
       self.clear[s] = min(21, self.clear[s] + 1) if corner_fresh and not (occupied | self.bsd | self.corner) & bit else 0
     self.stamp = now
     self.pending.clear()
@@ -123,11 +142,11 @@ class Ev4RearObjects:
       return 2
     if self.bsd & 1:
       return 3
-    if self.clear[0] != 21:
+    if self.clear[0] != 21 and not self.opening[0].confirmed():
       return 4
     return 6 if self.mask(now) & 1 else 5
 
   def mask(self, now):
     if not self._inputs_fresh(now):
       return 0
-    return sum(1 << s for s in (0, 1) if self.clear[s] == 21)
+    return sum(1 << s for s in (0, 1) if self.clear[s] == 21 or self.opening[s].confirmed())

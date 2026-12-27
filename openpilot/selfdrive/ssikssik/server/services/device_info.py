@@ -11,6 +11,7 @@ from typing import Any, Dict, List
 
 from openpilot.common.modem import uses_qmi_modem
 
+from .lte_usage import month_used
 from .network_control import current_job, tethering_active, tethering_ssid
 from .params import HAS_PARAMS, Params, get_param_value, get_param_values
 from .ssh_keys import get_ssh_key_status
@@ -383,9 +384,12 @@ def _cellular_enabled() -> bool | None:
 
 
 def _network_param_values() -> Dict[str, Any]:
+  cellular = _cellular_enabled()
   return {
     "tethering_ssid": tethering_ssid(),
-    "cellular_enabled": _cellular_enabled(),
+    "cellular_enabled": cellular,
+    "data_limit_mb": get_param_value("GsmDataLimit", 0),
+    "data_used": None if cellular is None else month_used(),
     "roaming_enabled": get_param_value("GsmRoaming", False),
     "gsm_metered": get_param_value("GsmMetered", False),
     "apn": get_param_value("GsmApn", ""),

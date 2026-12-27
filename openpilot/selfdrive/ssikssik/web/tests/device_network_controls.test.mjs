@@ -75,6 +75,42 @@ test("cellular can be turned off only where the device supports it, after a conf
   assert.deepEqual(saved, [["GsmEnabled", 0]]);
 });
 
+test("the monthly limit shows this month's usage and is saved in MB", async () => {
+  const { context } = page();
+  const row = network => context.renderNetworkPanel({ cellular_enabled: true, data_used: 1230000000, ...network });
+  assert.match(row({ data_limit_mb: 0 }), /data_limit_none used=1\.23 limit=0/);
+  assert.match(row({ data_limit_mb: 1500 }), /data_limit_usage used=1\.23 limit=1\.5/);
+  assert.match(row({ data_limit_mb: 1331 }), /data_limit_usage/);
+  assert.match(row({ data_limit_mb: 1330 }), /data_limit_reached used=1\.23 limit=1\.33/);
+  assert.match(row({ data_limit_mb: 100, data_used: 0 }), /data_limit_usage/);
+  assert.doesNotMatch(row({ cellular_enabled: null }), /btnDeviceDataLimit/);
+
+  const saved = page({ answers: ["1.5"] });
+  await saved.node("#btnDeviceDataLimit").fire();
+  assert.deepEqual(saved.calls.posts, [["/api/device_network/control", { action: "data_limit", mb: 1500 }]]);
+  assert.deepEqual(saved.calls.confirms, []);
+
+  const removed = page({ answers: [""] });
+  removed.context.deviceNetworkInfo.data_limit_mb = 1500;
+  await removed.node("#btnDeviceDataLimit").fire();
+  assert.equal(removed.calls.dialogs[0].defaultValue, "1.5");
+  assert.equal(removed.calls.posts[0][1].mb, 0);
+
+  const typo = page({ answers: ["5GB"] });
+  await assert.rejects(typo.node("#btnDeviceDataLimit").fire(), /network_error_invalid_data_limit/);
+  assert.deepEqual(typo.calls.posts, []);
+});
+
+test("a limit that is already used up asks before it cuts the connection", async () => {
+  for (const [confirm, posts] of [[false, 0], [true, 1]]) {
+    const { calls, context, node } = page({ answers: ["1"], confirm });
+    context.deviceNetworkInfo.data_used = 1230000000;
+    await node("#btnDeviceDataLimit").fire();
+    assert.deepEqual(calls.confirms, ["data_limit_confirm"]);
+    assert.equal(calls.posts.length, posts);
+  }
+});
+
 test("tethering says where to reconnect and only starts after a confirmation", async () => {
   const refused = page({ confirm: false });
   refused.tethering.checked = true;

@@ -1,4 +1,4 @@
-use super::Context;
+use super::{data_limit, Context};
 use crate::{
     assets::Texture,
     callback::Callback,
@@ -20,6 +20,8 @@ pub(super) enum Action {
     Tether,
     Password,
     Cellular,
+    DataLimit,
+    DataLimitChanged,
     Roaming,
     CellMetered,
     Apn,
@@ -41,7 +43,7 @@ pub struct AdvancedNetworkSettings {
     pub(super) metered_enabled: Rc<Cell<bool>>,
     pub(super) errors: Rc<RefCell<Vec<Error>>>,
     events: Rc<RefCell<VecDeque<Event>>>,
-    actions: Rc<RefCell<VecDeque<Action>>>,
+    pub(super) actions: Rc<RefCell<VecDeque<Action>>>,
 }
 impl AdvancedNetworkSettings {
     pub fn item(&mut self, index: usize) -> Result<&mut ListItem, Error> {
@@ -60,7 +62,7 @@ impl AdvancedNetworkSettings {
         self.password_enabled.set(true);
         let enabled = !snapshot.tethering_active && !snapshot.ipv4_address.is_empty();
         self.metered_enabled.set(enabled);
-        self.item(7)?
+        self.item(8)?
             .action_mut::<MultipleButtonAction>()
             .ok_or(Error::Contract("metered action missing"))?
             .selected = if enabled {
@@ -76,7 +78,7 @@ impl AdvancedNetworkSettings {
     }
     /// The cellular settings can also be changed from the web.
     pub(super) fn refresh_cellular(&mut self) -> Result<(), Error> {
-        for (index, key) in [(3, "GsmEnabled"), (4, "GsmRoaming"), (6, "GsmMetered")] {
+        for (index, key) in [(3, "GsmEnabled"), (5, "GsmRoaming"), (7, "GsmMetered")] {
             let value = self
                 .params
                 .get_bool(key)
@@ -87,6 +89,23 @@ impl AdvancedNetworkSettings {
                 .toggle
                 .set_value(value);
         }
+        self.refresh_data_limit()
+    }
+    pub(super) fn data_limit(&self) -> Result<i32, Error> {
+        let raw = self
+            .params
+            .get("GsmDataLimit")
+            .map_err(|error| Error::Io(std::io::Error::other(error)))?;
+        Ok(raw
+            .and_then(|raw| String::from_utf8(raw).ok()?.trim().parse().ok())
+            .unwrap_or(0))
+    }
+    pub(super) fn refresh_data_limit(&mut self) -> Result<(), Error> {
+        let text = data_limit::usage_text(self.data_limit()?, data_limit::month_used());
+        self.item(4)?
+            .action_mut::<ButtonAction>()
+            .ok_or(Error::Contract("data limit action missing"))?
+            .value = text.into();
         Ok(())
     }
     pub(super) fn toggle_value(&mut self, index: usize) -> Result<bool, Error> {
@@ -124,8 +143,10 @@ impl Widget for AdvancedNetworkSettings {
         self.context
             .session
             .send(Command::SetIpv4Forward(self.share_cellular.get()))?;
-        self.item(3)?.state.visible = self.cellular_switch.into();
-        for index in [4, 5, 6] {
+        for index in [3, 4] {
+            self.item(index)?.state.visible = self.cellular_switch.into();
+        }
+        for index in [5, 6, 7] {
             self.item(index)?.state.visible = visible.into();
         }
         if let Some(error) = self.errors.borrow_mut().pop() {
@@ -185,8 +206,8 @@ mod tests {
             AdvancedNetworkSettings::new(context, params.clone(), |_, _| Ok(texture)).unwrap();
         for (index, title, key) in [
             (3, "Enable Cellular", "GsmEnabled"),
-            (4, "Enable Roaming", "GsmRoaming"),
-            (6, "Cellular Metered", "GsmMetered"),
+            (5, "Enable Roaming", "GsmRoaming"),
+            (7, "Cellular Metered", "GsmMetered"),
         ] {
             assert_eq!(settings.item(index).unwrap().title.get(), title);
             let changed = !settings.toggle_value(index).unwrap();
@@ -195,6 +216,15 @@ mod tests {
             settings.refresh_cellular().unwrap();
             assert_eq!(settings.toggle_value(index).unwrap(), changed);
         }
+        let shown = |settings: &mut AdvancedNetworkSettings| {
+            let item = settings.item(4).unwrap();
+            assert_eq!(item.title.get(), "Monthly Cellular Limit");
+            item.action_mut::<ButtonAction>().unwrap().value.get()
+        };
+        assert!(!shown(&mut settings).contains('/'));
+        params.put("GsmDataLimit", b"1500").unwrap();
+        settings.refresh_cellular().unwrap();
+        assert!(shown(&mut settings).ends_with(" / 1.5 GB"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

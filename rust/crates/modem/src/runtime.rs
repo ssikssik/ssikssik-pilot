@@ -84,7 +84,7 @@ impl Modem {
         Ok(())
     }
     fn enabled(&self) -> Result<bool, Error> {
-        Ok(self.config.param("GsmEnabled")? != "0")
+        Ok(self.config.param("GsmEnabled")? != "0" && self.config.param("GsmDataBlocked")? != "1")
     }
     fn roaming(&self) -> Result<bool, Error> {
         Ok(self.snapshot.iccid.starts_with("8985235") || self.config.param("GsmRoaming")? == "1")
@@ -346,6 +346,8 @@ mod tests {
         assert_eq!(modem.step(State::Connecting).unwrap(), State::Searching);
         fs::write(dir.path().join("GsmEnabled"), b"1").unwrap();
         assert!(modem.enabled().unwrap());
+        fs::write(dir.path().join("GsmDataBlocked"), b"1").unwrap();
+        assert!(!modem.enabled().unwrap(), "monthly limit reached");
     }
 
     #[test]

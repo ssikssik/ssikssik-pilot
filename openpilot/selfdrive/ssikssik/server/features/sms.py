@@ -12,6 +12,7 @@ import time
 from aiohttp import web
 
 from openpilot.selfdrive.ssikssik.server.services import lte_usage, sms_forward
+from openpilot.selfdrive.ssikssik.server.services.params import HAS_PARAMS, Params
 
 USAGE = web.AppKey("lte_usage", lte_usage.Meter)
 PARAMS = Path("/data/params/d")
@@ -353,14 +354,21 @@ async def usage_context(app):
   meter = app[USAGE]
   stop = asyncio.Event()
 
+  def poll(**options):
+    try:
+      meter.poll(params=Params() if HAS_PARAMS else None, **options)
+    except Exception as exc:
+      # A failed limit check keeps the current connection and is tried again.
+      print(f"[lte_usage] {exc}")
+
   async def worker():
     while not stop.is_set():
-      await asyncio.to_thread(meter.poll)
+      await asyncio.to_thread(poll)
       try:
         await asyncio.wait_for(stop.wait(), lte_usage.SAMPLE_SECONDS)
       except TimeoutError:
         pass
-    await asyncio.to_thread(meter.poll, flush=True)
+    await asyncio.to_thread(poll, flush=True)
 
   task = asyncio.create_task(worker())
   try:
