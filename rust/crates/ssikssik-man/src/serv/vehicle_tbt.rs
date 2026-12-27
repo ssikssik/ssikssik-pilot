@@ -824,13 +824,10 @@ impl CarrotServ {
             road,
             self.turn_status_reader.city_approach,
         );
-        // Preserve the configured completion point including the existing 2 s response.
-        // A smaller target would otherwise shorten the lead and postpone braking.
-        let lead = (self.settings.auto_turn_end + 2.) * configured / 3.6 - 2. * target / 3.6;
-        Some((
-            target,
-            lead.max(0.) + (measured.max(distance) - entry).max(0.),
-        ))
+        // Include the 2 s response once at the configured speed. Changing the radius must
+        // not move the completion point, even with a 0 or 1 s end setting.
+        let lead = (self.settings.auto_turn_end + 2.) * configured / 3.6;
+        Some((target, lead + (measured.max(distance) - entry).max(0.)))
     }
 
     pub(super) fn atc_city_turn_angle(

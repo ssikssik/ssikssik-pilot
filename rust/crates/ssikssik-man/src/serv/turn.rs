@@ -390,7 +390,7 @@ impl CarrotServ {
         if speed > 0. && distance > 0. && !(check && self.speed.fork_cancel.paused) && !keep_mainline
         {
             let decel = self.settings.deceleration;
-            let safe_sec = 2.0;
+            let safe_sec = if city_curve.is_some() { 0. } else { 2. };
             let mut approach_dist = distance - end;
             if let Some(car) = car {
                 if check

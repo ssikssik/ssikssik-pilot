@@ -457,14 +457,19 @@ impl CarrotServ {
             .map(|(c, g)| (c, g.modifier, g.distance))
         {
             let configured = self.settings.auto_turn_speed;
-            let (target, end) = self
-                .atc_city_curve(
-                    c,
-                    ("notification", modifier),
-                    (i64::from(c.vehicle_navi_turn_info), distance),
-                )
-                .unwrap_or((configured, self.settings.auto_turn_end * configured / 3.6));
-            let approach = current_speed(distance - end, (target, 2.), self.settings.deceleration);
+            let curve = self.atc_city_curve(
+                c,
+                ("notification", modifier),
+                (i64::from(c.vehicle_navi_turn_info), distance),
+            );
+            let (target, end) =
+                curve.unwrap_or((configured, self.settings.auto_turn_end * configured / 3.6));
+            let safe_sec = if curve.is_some() { 0. } else { 2. };
+            let approach = current_speed(
+                distance - end,
+                (target, safe_sec),
+                self.settings.deceleration,
+            );
             if approach < atc.desired {
                 atc_target = target;
                 atc_distance = distance;
@@ -1047,9 +1052,16 @@ mod tick_tests {
             (-1, 0x45, "notification", "slight left"),
             (12, 0x44, "notification", "sharp right"),
         ] {
-            for (radius, target) in [(10., 25. * 0.4_f64.sqrt()), (25., 25.), (49., 35.)] {
+            for (setting, end, radius, target) in [
+                (25., 5., 10., 25. * 0.4_f64.sqrt()),
+                (25., 5., 25., 25.),
+                (25., 5., 49., 35.),
+                (10., 0., 36., 12.),
+                (10., 1., 64., 16.),
+            ] {
                 let mut s = stock_vnavi_serv();
-                s.settings.auto_turn_speed = 25.;
+                s.settings.auto_turn_speed = setting;
+                s.settings.auto_turn_end = end;
                 s.settings.deceleration = 1.2;
                 for (i, distance) in [93., 75., 60., 25., 12.].into_iter().enumerate() {
                     let now = 100. + i as f64;
@@ -1096,8 +1108,11 @@ mod tick_tests {
                         .iter()
                         .find(|c| c.source == "hda_atc")
                         .unwrap();
-                    let expected =
-                        super::current_speed(distance - 7. - 7. * 25. / 3.6, (target, 0.), 1.2);
+                    let expected = super::current_speed(
+                        distance - 7. - (end + 2.) * setting / 3.6,
+                        (target, 0.),
+                        1.2,
+                    );
                     assert!(
                         (candidate.target_kph - target).abs() < 1e-6,
                         "{info} {radius} {}",
