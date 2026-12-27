@@ -529,7 +529,6 @@ P/R car images follow the detected supported vehicle, falling back to EV6. Rever
 - `5` always shows the driving report.
 - `6` shows external navigation fullscreen.
 - `7` keeps the driving view on the left and the grayscale Nav model map on the right. It preserves the camera/3D view, speed, steering information and alerts while reusing the shared map image. Missing route, GPS, or map data produces a black image or waiting message. The display refreshes at most twice per second; this setting does not select the driving model.
-- `8` and `9` are available only on `main` (Python). `ssikssik-rust` does not support them yet, so they are not listed there. A previously saved value shows screen `0`.
 - `8` Surround shows nearby traffic, lane and fork guidance, indicator and brake lights, blind spots and lead departure when signals are available. Lane numbers and paths are visual aids only. The K8 Hybrid PE has dedicated driving, parking and reverse artwork.
 - `9` uses the same layout as screen 8 with smoother vehicle motion. It keeps the vehicle type across a radar ID change when position and speed match. Missing vehicles disappear immediately. This only affects the display.
   - With the default colours, the vehicle associated with the lead distance is blue. Vehicles cast contact shadows and the road fades into the background at its edges.
