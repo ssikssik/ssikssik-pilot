@@ -1838,10 +1838,17 @@ class DesireHelper:
         return False
     return True
 
-  def _second_lane_road(self, cs, count):
-    return (self.second_lane_enabled and self.keepRightLaneTime > 0 and count >= 3 and
-            cs.vehicleNaviControlledAccessRoad and (cs.vehicleNaviMainline or cs.vehicleNaviExpresswayMainline) and
-            not cs.vehicleNaviCurveIsRamp and cs.vehicleNaviMappedLaneCount in (0, count))
+  def _second_lane_road(self, cs, count, *, timed_return=False):
+    if not self.second_lane_enabled or self.keepRightLaneTime <= 0:
+      return False
+    # Only the timed return may use a two-lane mainline. Require both lane counts, including on arrival.
+    if count == 2:
+      if not timed_return or cs.vehicleNaviMappedLaneCount != 2:
+        return False
+    elif count < 3 or cs.vehicleNaviMappedLaneCount not in (0, count):
+      return False
+    return (cs.vehicleNaviControlledAccessRoad and (cs.vehicleNaviMainline or cs.vehicleNaviExpresswayMainline) and
+            not cs.vehicleNaviCurveIsRamp)
 
   def _update_second_lane(self, cs, model, nav, radar, enabled, driver_busy):
     """Queue just one step. Recheck its origin and clearance until the FSM actually starts."""
@@ -1850,7 +1857,7 @@ class DesireHelper:
     direction = BLINKER_LEFT if left else BLINKER_RIGHT
     queued = self.second_lane_queued
     now = time.monotonic()
-    road = self._second_lane_road(cs, count)
+    road = self._second_lane_road(cs, count, timed_return=True)
     continuous = 0 <= now - self.second_lane_last <= .15
     # A single lane-index flicker must not unlock another step after crossing.
     if (not continuous or not enabled or not road or not self.second_lane_expected or

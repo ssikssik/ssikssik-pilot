@@ -36,11 +36,12 @@ def drive(monkeypatch):
   return h, cs, nav, radar, step
 
 
-@pytest.mark.parametrize('lane', [1, 3, 4])
+@pytest.mark.parametrize('lane,count', [(1, 2), (1, 4), (3, 4), (4, 4)])
 @pytest.mark.parametrize('express', [True, False])
-def test_move_one_lane(drive, lane, express):
+def test_move_one_lane(drive, lane, count, express):
   h, cs, _, _, step = drive
   cs.vehicleNaviCurrentLane = lane
+  cs.vehicleNaviLaneCount = cs.vehicleNaviMappedLaneCount = count
   cs.vehicleNaviMainline, cs.vehicleNaviExpresswayMainline = not express, express
   assert step(159) == State.off
   assert step(6) == State.laneChangeStarting
@@ -48,15 +49,20 @@ def test_move_one_lane(drive, lane, express):
   assert not h.auto_overtake_in_progress
   assert h.keep_right_lane_change == (lane == 1)
   assert not h.atc_lane_change and h.auto_overtake_direction == Direction.none
-  assert h.second_lane_expected == (lane - 1 if lane > 2 else 2, 4)
+  assert h.second_lane_expected == (lane - 1 if lane > 2 else 2, count)
 
 
+@pytest.mark.parametrize('lane,count', [(4, 4), (1, 2)])
 @pytest.mark.parametrize('block', [
-  'disabled', 'delay', 'second', 'two', 'invalid', 'conflict', 'road', 'ramp', 'junction', 'exit', 'stale', 'nav', 'torque',
+  'disabled', 'delay', 'second', 'resize', 'invalid', 'conflict', 'road', 'ramp', 'junction', 'exit', 'stale', 'nav', 'torque',
   'solid', 'bus', 'unknown', 'blind', 'rear', 'radar', 'pressed', 'slow', 'fault', 'brake', 'inputs', 'approach',
+  'no_bsm', 'fork', 'unconfirmed', 'front', 'cruise',
 ])
-def test_block_and_recheck(drive, block):
+def test_block_and_recheck(drive, block, lane, count):
   h, cs, nav, radar, step = drive
+  cs.vehicleNaviCurrentLane = lane
+  cs.vehicleNaviLaneCount = cs.vehicleNaviMappedLaneCount = count
+  side = 'right' if lane == 1 else 'left'
   for _ in range(165):
     step()
     if h.second_lane_queued:
@@ -68,8 +74,8 @@ def test_block_and_recheck(drive, block):
     h.keepRightLaneTime = 0
   elif block == 'second':
     cs.vehicleNaviCurrentLane = 2
-  elif block == 'two':
-    cs.vehicleNaviLaneCount = cs.vehicleNaviMappedLaneCount = 2
+  elif block == 'resize':
+    cs.vehicleNaviLaneCount = cs.vehicleNaviMappedLaneCount = 3 if count == 2 else 2
     cs.vehicleNaviCurrentLane = 1
   elif block == 'invalid':
     cs.vehicleNaviCurrentLane = 0
@@ -86,11 +92,11 @@ def test_block_and_recheck(drive, block):
   elif block == 'torque':
     h.laneChangeNeedTorque = 1
   elif block in ('solid', 'bus', 'unknown'):
-    cs.leftLaneLine = {'solid': 11, 'bus': 30, 'unknown': 0}[block]
+    setattr(cs, side + 'LaneLine', {'solid': 11, 'bus': 30, 'unknown': 0}[block])
   elif block == 'blind':
-    cs.leftBlindspotOem = True
+    setattr(cs, side + 'BlindspotOem', True)
   elif block == 'rear':
-    cs.tbtLeftRearBlocked = True
+    setattr(cs, 'tbt' + side.title() + 'RearBlocked', True)
   elif block == 'radar':
     radar.radarErrors.radarFault = True
   elif block == 'pressed':
@@ -104,7 +110,17 @@ def test_block_and_recheck(drive, block):
   elif block == 'inputs':
     cs.tbtRearInputsAvailable = False
   elif block == 'approach':
-    cs.leftRearLongDist = 5.
+    setattr(cs, side + 'RearLongDist', 5.)
+  elif block == 'no_bsm':
+    h.has_rear_bsm = False
+  elif block == 'fork':
+    cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDistance = 4, 2000
+  elif block == 'unconfirmed':
+    cs.vehicleNaviTurnDistanceUnconfirmed = True
+  elif block == 'front':
+    setattr(cs, side + 'LongDist', 5.)
+  elif block == 'cruise':
+    cs.cruiseState.enabled = False
   assert step(valid=block != 'nav', stale=block == 'stale') != State.laneChangeStarting
   assert not h.second_lane_queued and not h.ssikssik_lane_change_count
 
@@ -149,13 +165,65 @@ def test_pass_ending_in_second_does_not_return_to_third(drive):
   assert not h.auto_overtake_return_pending and not h.auto_overtake_return_in_progress
 
 
-@pytest.mark.parametrize('lane,count', [(2, 3), (2, 4), (1, 2), (3, 2), (0, 0)])
-def test_never_arm_at_target_or_without_three_lanes(drive, lane, count):
+def test_two_lane_post_pass_return_keeps_its_own_wait(drive):
+  h, cs, _, radar, step = drive
+  h.autoOvertakeEnabled = h.auto_overtake_return_pending = True
+  h.keepRightLaneTime = 20
+  cs.vehicleNaviCurrentLane = 1
+  cs.vehicleNaviLaneCount = cs.vehicleNaviMappedLaneCount = 2
+  radar.leadOne.status = False
+  assert step(99) == State.off
+  assert step(6) == State.laneChangeStarting
+  assert h.lane_change_direction == Direction.right and h.auto_overtake_return_in_progress
+  assert not h.keep_right_lane_change and not h.second_lane_queued
+
+
+@pytest.mark.parametrize('lane,count,mapped', [
+  (2, 2, 2), (2, 3, 3), (2, 4, 4), (1, 1, 1), (3, 2, 2), (0, 0, 0),
+  (1, 2, 0), (1, 2, 3), (1, 3, 2),
+])
+def test_never_arm_at_target_or_without_confirmed_road(drive, lane, count, mapped):
   h, cs, _, _, step = drive
   cs.vehicleNaviCurrentLane = lane
-  cs.vehicleNaviLaneCount = cs.vehicleNaviMappedLaneCount = count
+  cs.vehicleNaviLaneCount, cs.vehicleNaviMappedLaneCount = count, mapped
   assert all(step() == State.off for _ in range(200))
   assert not h.second_lane_queued
+
+
+def test_two_lane_return_restarts_delay_on_map_loss_and_confirms_arrival(drive):
+  h, cs, _, _, step = drive
+  h.keepRightLaneTime = 20
+  cs.vehicleNaviCurrentLane = 1
+  cs.vehicleNaviLaneCount = cs.vehicleNaviMappedLaneCount = 2
+  cs.ev4RearDisplayActive, cs.rightRearLongDist, cs.ev4RearObjectClear = False, 0., 2
+  assert step(450) == State.off
+  cs.vehicleNaviMappedLaneCount = 0
+  assert step() == State.off
+  cs.vehicleNaviMappedLaneCount = 2
+  assert all(step() == State.off for _ in range(459))
+  assert step(6) == State.laneChangeStarting
+  assert h.lane_change_direction == Direction.right and h.keep_right_lane_change
+  assert h.second_lane_expected == (2, 2)
+  cs.vehicleNaviCurrentLane = 2
+  assert step(250) == State.off and h.second_lane_expected is None
+  assert not h.second_lane_queued
+
+
+def test_two_lane_return_needs_right_rear_confirmation_and_a_new_clear_interval(drive):
+  h, cs, _, _, step = drive
+  cs.vehicleNaviCurrentLane = 1
+  cs.vehicleNaviLaneCount = cs.vehicleNaviMappedLaneCount = 2
+  cs.ev4RearDisplayActive, cs.rightRearLongDist, cs.ev4RearObjectClear = False, 0., 2
+  for _ in range(165):
+    if step() == State.preLaneChange:
+      break
+  assert h.second_lane_queued
+  cs.ev4RearObjectClear = 1  # Only the left side is clear.
+  assert step() == State.off and not h.second_lane_queued
+  cs.ev4RearObjectClear = 2
+  assert all(step() == State.off for _ in range(59))
+  assert step(6) == State.laneChangeStarting
+  assert h.lane_change_direction == Direction.right
 
 
 def test_three_lanes_and_delay(drive):
