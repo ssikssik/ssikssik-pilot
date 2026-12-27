@@ -135,7 +135,7 @@ ssikssik_compiler() {
     cache="$store/gcc-$key"
     local need_llvm=0
     case "$mode" in
-      offline|all|verify|runtime|release-pack|device) need_llvm=1 ;;
+      offline|all|verify|runtime|release-pack|release-test|device) need_llvm=1 ;;
     esac
     for part in gcc llvm; do
       if [[ $part == llvm && $need_llvm == 0 ]]; then continue; fi

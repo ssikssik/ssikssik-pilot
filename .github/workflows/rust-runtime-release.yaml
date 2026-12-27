@@ -31,7 +31,7 @@ concurrency:
 jobs:
   build-and-publish:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       OPENPILOT_BUILD_STORE: /tmp/ssikssik-store
       CARGO_TARGET_DIR: /tmp/ssikssik-target
@@ -122,6 +122,12 @@ jobs:
           python3 rust/tools/ci_restore_git_mtime.py save \
             --repo . \
             --state "$CARGO_TARGET_DIR/.source-mtimes.json"
+
+      - name: Test driving, settings and external HUD crates before publishing
+        run: |
+          set -euo pipefail
+          export CARGO_BUILD_JOBS=$(nproc)
+          bash rust/tools/ssikssik_build.sh release-test
 
       # Patches only shrink device downloads; a failure here must not block the release.
       - name: Build binary patches from recent releases

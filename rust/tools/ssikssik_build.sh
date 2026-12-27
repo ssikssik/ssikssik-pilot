@@ -11,8 +11,8 @@ case "$mode" in
     [[ $# == 2 && ( $2 == cd210 || $2 == cheddar || $2 == dtr6 || $2 == scarab || $2 == k-model ) ]] || { echo "usage: $0 runtime cd210|cheddar|dtr6|scarab|k-model" >&2; exit 2; } ;;
   release-pack)
     shift ;;
-  services|support|guidance|offline|offline-test|obd|ccnc|xiaoge|pose|estimators|sensors|sensor-compare|peripherals|peripherals-test|scarab|modeld|modeld-test|all|replay|test|verify) ;;
-  *) echo "usage: $0 [services|support|guidance|offline|offline-test|obd|ccnc|xiaoge|pose|estimators|sensors|sensor-compare|peripherals|peripherals-test|scarab|modeld|modeld-test|all|replay|test|verify|runtime cd210|runtime cheddar|runtime dtr6|runtime scarab|runtime k-model|release-pack ...]" >&2; exit 2 ;;
+  services|support|guidance|offline|offline-test|release-test|obd|ccnc|xiaoge|pose|estimators|sensors|sensor-compare|peripherals|peripherals-test|scarab|modeld|modeld-test|all|replay|test|verify) ;;
+  *) echo "usage: $0 [services|support|guidance|offline|offline-test|release-test|obd|ccnc|xiaoge|pose|estimators|sensors|sensor-compare|peripherals|peripherals-test|scarab|modeld|modeld-test|all|replay|test|verify|runtime cd210|runtime cheddar|runtime dtr6|runtime scarab|runtime k-model|release-pack ...]" >&2; exit 2 ;;
 esac
 [[ $(uname -sm) == "Linux aarch64" ]] || { echo "AArch64 Linux required" >&2; exit 1; }
 store=${OPENPILOT_BUILD_STORE:-"$HOME/.cache/ssikssik-rust"}
@@ -70,7 +70,7 @@ cleanup_x264() {
     x264_stage=""
   fi
 }
-if [[ $mode == offline || $mode == offline-test || $mode == release-pack ]]; then
+if [[ $mode == offline || $mode == offline-test || $mode == release-pack || $mode == release-test ]]; then
   x264_required=1
   if [[ $mode == offline && -n ${SSIKSSIK_UPDATE_OUT:-} ]]; then
     if ! ssikssik_offline_needs_x264 "${SSIKSSIK_UPDATE_BINS:-}"; then
@@ -187,6 +187,15 @@ case $mode in
     done
     args+=(--features openpilot-card/native,openpilot-ssikssik-man/native-skip-miri,openpilot-ssikssik-navi/native,openpilot-controlsd/native,openpilot-plannerd/native-skip-miri,openpilot-radard/native-skip-miri
            -- --include-ignored) ;;
+  release-test)
+    # Gate the published runtime on the driving, settings and external HUD crates.
+    # Same features as the release build, limited to the packages under test.
+    command=test
+    args=(--lib --no-fail-fast)
+    for crate in blink can card cluster controlsd desire driving-modeld mapsd plannerd ssikssik-man ssikssik-server; do
+      args+=(-p "openpilot-$crate")
+    done
+    args+=(--features openpilot-card/native,openpilot-cluster/native-media,openpilot-controlsd/native,openpilot-driving-modeld/visionipc-ion,openpilot-mapsd/native,openpilot-plannerd/native-skip-miri,openpilot-ssikssik-man/native-skip-miri) ;;
   sensor-compare) args=(-p openpilot-ssikssik --example ssikssik_sensors) ;;
   replay) args=(-p openpilot-driving-modeld --example desire_replay) ;;
 esac
