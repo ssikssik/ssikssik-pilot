@@ -1369,9 +1369,13 @@ def test_ev4_isolated_ic_speed_does_not_leak_to_other_forks(navigation):
   (1, 0x46, 'turn', 'left'), (2, 0x43, 'turn', 'right'), (1, 0x47, 'turn', 'slight left'),
   (-1, 0x45, 'notification', 'slight left'), (12, 0x44, 'notification', 'sharp right'),
 ])
-@pytest.mark.parametrize('radius,target', [(10., 25 * math.sqrt(.4)), (25., 25.), (49., 35.)])
-def test_atc_city_curve_speed_and_entry_distance(sharp_right, monkeypatch, turn, display, kind, modifier, radius, target):
+@pytest.mark.parametrize('setting,end,radius,target', [
+  (25, 5, 10., 25 * math.sqrt(.4)), (25, 5, 25., 25.), (25, 5, 49., 35.),
+  (10, 0, 36., 12.), (10, 1, 64., 16.),
+])
+def test_atc_city_curve_speed_and_entry_distance(sharp_right, monkeypatch, turn, display, kind, modifier, setting, end, radius, target):
   serv, sm, values, update = sharp_right
+  values.update(AutoTurnControlSpeedTurn=setting, AutoTurnControlTurnEnd=end)
   cs = sm['carState']
   cs.vehicleNaviRoadLimit, cs.vEgo = 60., 60 / 3.6
   cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType = turn, display
@@ -1393,7 +1397,7 @@ def test_atc_city_curve_speed_and_entry_distance(sharp_right, monkeypatch, turn,
       assert result.atcType == 'none' and serv.vehicle_navi_tbt_hold is None
     candidate, = [q for q in result.decelerationCandidates if q.source == 'hda_atc']
     assert candidate.targetKph == pytest.approx(target)
-    expected = serv.calculate_current_speed(distance - 7. - 7. * values['AutoTurnControlSpeedTurn'] / 3.6, target, 0., 1.2)
+    expected = serv.calculate_current_speed(distance - 7. - (end + 2.) * setting / 3.6, target, 0., 1.2)
     assert candidate.speedKph == pytest.approx(expected)
     assert (result.desiredSource, result.desiredSpeed) == ('hda_atc', int(expected))
 

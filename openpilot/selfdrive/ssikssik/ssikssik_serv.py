@@ -1638,10 +1638,10 @@ class SsikssikServ:
       fallback = configured if self.atc_curve_had_limit else min(30., configured + 5.)
       road = min(self.nRoadLimitSpeed, fallback)
     target = atc_city_curve_speed(radius, configured, road, self.atc_curve_approach)
-    # Keep the configured completion point (including the existing 2 s response).
-    # Otherwise a smaller target can shorten the lead and actually postpone braking.
-    lead = (self.autoTurnControlTurnEnd + 2.) * configured / 3.6 - 2. * target / 3.6
-    return target, max(0., lead) + max(0., max(measured, distance) - entry)
+    # Include the 2 s response once at the configured speed. Changing the radius must not
+    # move the completion point, even with a 0 or 1 s end setting.
+    lead = (self.autoTurnControlTurnEnd + 2.) * configured / 3.6
+    return target, lead + max(0., max(measured, distance) - entry)
 
   def _atc_city_turn_angle(self, x_turn_info, x_dist_to_turn, now=None):
     """Sharpest junction angle mapsd measured for the current stock-navi city turn, latched for the approach."""
@@ -1913,7 +1913,7 @@ class SsikssikServ:
       return atc_desired, atc_type, atc_speed, atc_dist
     if atc_speed > 0 and x_dist_to_turn > 0 and not (check_steer and self.atc_paused) and not keep_mainline:
       decel = self.autoNaviSpeedDecelRate
-      safe_sec = 2.0
+      safe_sec = 0. if city_curve is not None else 2.
       approach_dist = x_dist_to_turn - atc_dist
       if (check_steer and ramp_fork_speed is not None and
           self._atc_confirmed_exit_taper(sm["carState"], x_turn_info, x_dist_to_turn)):
@@ -2565,7 +2565,8 @@ class SsikssikServ:
       curve = self._atc_city_curve(sm, guidance[:2], CS.vehicleNaviTurnInfo, guidance[2], now)
       if curve is not None:
         target, end = curve
-      approach = self.calculate_current_speed(guidance[2] - end, target, 2., self.autoNaviSpeedDecelRate)
+      safe_sec = 0. if curve is not None else 2.
+      approach = self.calculate_current_speed(guidance[2] - end, target, safe_sec, self.autoNaviSpeedDecelRate)
       if approach < atc_desired:
         atc_target, atc_distance = target, guidance[2]
         if left_approach:
