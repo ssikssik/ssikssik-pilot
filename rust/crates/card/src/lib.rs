@@ -13,6 +13,7 @@ pub mod identification;
 pub mod isotp;
 pub mod query;
 mod query_io;
+mod rear_opening;
 pub mod registry;
 #[cfg(feature = "native")]
 pub mod runtime;

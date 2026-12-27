@@ -1,5 +1,5 @@
 //! EV4 ECAN object list. Treat the radar as alive while 0x1DB..0x1DE, 0x1BA, and 0x36A stay fresh,
-//! CRC/counter-valid, and free of status faults; require consecutive unoccupied scans.
+//! CRC/counter-valid, and free of status faults; require empty scans or a single consistently receding vehicle.
 use openpilot_can::Packet;
 use openpilot_control_policy::math::clip;
 
@@ -13,6 +13,7 @@ pub struct RearDisplay {
 
 #[derive(Default)]
 pub(super) struct RearObjects {
+    opening: [crate::rear_opening::RearOpening; 2],
     pending: u8,
     data: [[u8; 32]; 4],
     start: u64,
@@ -97,6 +98,7 @@ impl RearObjects {
                     for s in 0..2 {
                         if self.corner & (1 << s) != 0 {
                             self.count[s] = 0;
+                            self.opening[s].update(now, None);
                         }
                     }
                     continue;
@@ -126,6 +128,7 @@ impl RearObjects {
                     for s in 0..2 {
                         if self.bsd & (1 << s) != 0 {
                             self.count[s] = 0;
+                            self.opening[s].update(now, None);
                         }
                     }
                     continue;
@@ -168,6 +171,8 @@ impl RearObjects {
             return;
         }
         let (mut occupied, mut used) = (0u8, 0);
+        let mut targets = [None; 2];
+        let mut ambiguous = 0u8;
         let mut nearest: [Option<(i32, i32)>; 2] = [None, None];
         for d in &self.data {
             for bit in [31, 92, 145, 199] {
@@ -185,6 +190,16 @@ impl RearObjects {
                 // Decimetres, positive forward/left. Block adjacent lane within -50..+12 m, ±5.5 m;
                 // keep near centerline (x >= -4 m, |y| < 0.5 m) blocking both sides, skip same-lane trailing cars.
                 let side = if y > 0 { 1 } else { 2 };
+                // No stable IDs: require a unique, laterally consistent target.
+                if (-800..=300).contains(&x) && (5..=55).contains(&y.abs()) {
+                    let idx = usize::from(y < 0);
+                    if targets[idx].is_some() || x > -200 || !(20..=50).contains(&y.abs()) {
+                        ambiguous |= side;
+                    }
+                    targets[idx] = Some((-x, y.abs()));
+                } else if (-40..=120).contains(&x) && y.abs() < 5 {
+                    ambiguous |= 3;
+                }
                 if (-500..=120).contains(&x) {
                     if y.abs() < 5 {
                         if x >= -40 {
@@ -214,14 +229,17 @@ impl RearObjects {
         });
         if used == 16 {
             // Saturated 16-slot scan can hide a 17th vehicle: block clearance.
+            self.opening = Default::default();
             self.count = [0; 2];
             self.pending = 0;
             self.stamp = now;
             return;
         }
         let corner_fresh = self.corner_fresh(now);
-        for s in 0..2 {
+        for (s, target) in targets.into_iter().enumerate() {
             let bit = 1 << s;
+            let valid = corner_fresh && (ambiguous | self.bsd | self.corner) & bit == 0;
+            self.opening[s].update(now, if valid { target } else { None });
             self.count[s] = if corner_fresh && (occupied | self.bsd | self.corner) & bit == 0 {
                 (self.count[s] + 1).min(21)
             } else {
@@ -257,7 +275,7 @@ impl RearObjects {
             2
         } else if self.bsd & 1 != 0 {
             3
-        } else if self.count[0] != 21 {
+        } else if self.count[0] != 21 && !self.opening[0].confirmed() {
             4
         } else if self.mask(now) & 1 == 0 {
             5
@@ -271,7 +289,7 @@ impl RearObjects {
         }
         let mut mask = 0;
         for s in 0..2 {
-            if self.count[s] == 21 {
+            if self.count[s] == 21 || self.opening[s].confirmed() {
                 mask |= 1 << s;
             }
         }
