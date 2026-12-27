@@ -357,6 +357,71 @@ def test_signed_rear_gap_uses_live_complete_banks(monkeypatch, side, bit, addr):
     parser.update([(now, frames)])
     cs.gv80_radar.update(parser, ret, now)
     assert ret.rearGapBlocked == (0 if i == 40 else bit)
+    assert cs.gv80_radar.clear_mask(ret, now) & bit == (bit if i == 40 else 0)
   parser.update([(now + 100_000_000, [])])
   cs.gv80_radar.update(parser, ret, now + 100_000_000)
   assert ret.rearGapBlocked == bit
+
+
+def test_gv80_rear_display_and_hda_off_object_clear(monkeypatch):
+  cs, parsers = _setup(monkeypatch)
+  packer = CANPacker("hyundai_canfd_generated")
+  pt, radar, cam = parsers[Bus.pt], parsers[Bus.radar], parsers[Bus.cam]
+  pt.controls_ready = radar.controls_ready = cam.controls_ready = True
+  for msg in ("LFAHDA_CLUSTER", "ADRV_0x1ea"):
+    _ = cam.vl[msg]
+  _ = pt.vl["BLINDSPOTS_REAR_CORNERS"]
+
+  def step(ms, hda_sta=0, occupied_addr=None, bsm_vals=None):
+    frames = [
+      packer.make_can_msg("LFAHDA_CLUSTER", cam.bus, {"HDA_CntrlModSta": hda_sta}),
+      packer.make_can_msg("ADRV_0x1ea", cam.bus, {}),
+      packer.make_can_msg("BLINDSPOTS_REAR_CORNERS", pt.bus, bsm_vals or {}),
+      *[_frame(addr=a, x=-15, speed=0, y=3.5) if a == occupied_addr else _frame(addr=a, obj=0)
+        for a in CORNER_OBJECT_241_ADDRS],
+    ]
+    for parser in parsers.values():
+      parser.update([(ms * 1_000_000, frames)])
+    return cs.update(parsers)
+
+  # Initial discovery frame, then HDA active -> ev4RearDisplayActive True without rearGapCheckRequired.
+  step(1000, hda_sta=2)
+  out = step(1050, hda_sta=2)
+  assert out.ev4RearDisplayActive and not out.rearGapCheckRequired
+
+  # Extended 0x1BA stage-2 warning bits are honored on GV80.
+  out_warn = step(1100, hda_sta=2, bsm_vals={"WARNING_LEFT_STAGE2": 1, "INDICATOR_RIGHT_THREE": 1})
+  assert out_warn.leftBlindspot and out_warn.rightBlindspot and out_warn.tbtRightRearBlocked
+
+  # HDA off -> requires 21 consecutive clear scans after the mode change.
+  for i in range(21):
+    out = step(1150 + i * 50, hda_sta=0)
+    assert out.rearGapCheckRequired and not out.ev4RearDisplayActive
+    assert out.ev4RearObjectClear == (0 if i < 20 else 3)
+
+  # An occupied left slot immediately clears bit 1 while preserving confirmed right clearance (bit 2).
+  out = step(2200, hda_sta=0, occupied_addr=0x241)
+  assert out.ev4RearObjectClear == 2
+
+
+def test_gv80_clear_counts_complete_scans_only(monkeypatch):
+  from opendbc.car import structs
+  cs, parsers = _setup(monkeypatch)
+  parser = parsers[Bus.radar]
+  radar = cs.gv80_radar
+  ret = structs.CarState()
+  for i in range(42):
+    now = (100 + i) * 25_000_000
+    frames = [_frame(addr=a, obj=0) for a in CORNER_OBJECT_241_ADDRS if (a >= 0x279) == bool(i % 2)]
+    parser.update([(now, frames)])
+    radar.update(parser, ret, now)
+    assert radar.clear_mask(ret, now) == (3 if i == 41 else 0), i
+  ret.leftBlindspot = True
+  assert radar.clear_mask(ret, now) == 2
+  ret.leftBlindspot = False
+  assert radar.clear_mask(ret, now) == 2
+  assert radar.clear_mask(ret, now + 100_000_000) == 0
+  now += 25_000_000
+  parser.update([(now, [_frame(addr=0x279, x=-15, speed=0, y=-3.5)])])
+  radar.update(parser, ret, now)
+  assert radar.clear_mask(ret, now) == 0

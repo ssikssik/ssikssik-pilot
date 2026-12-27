@@ -55,11 +55,16 @@ class EarlyRouteTurn:
 
   def update(self, cs, nav, model, radar, *, active, stamp):
     raw = model.action.desiredCurvature
-    distance = min(cs.vehicleNaviTurnDistance, nav.xDistToTurn)
-    city_right = (nav.vehicleNaviAtcActive and nav.xTurnInfo == cs.vehicleNaviTurnInfo == 2 and
-                  cs.vehicleNaviTurnDisplayType == 0x43 and not getattr(cs, 'vehicleNaviTurnDistanceUnconfirmed', False) and
+    stock_city_right = (nav.vehicleNaviAtcActive and nav.xTurnInfo == cs.vehicleNaviTurnInfo == 2 and
+                        (cs.vehicleNaviTurnDisplayType == 0x43 or
+                         (cs.vehicleNaviTurnDisplayType == 0 and getattr(cs, 'vehicleNaviTurnSource', 0) == 2)) and
+                        not getattr(cs, 'vehicleNaviTurnDistanceUnconfirmed', False))
+    external_city_right = (not nav.vehicleNaviAtcActive and getattr(nav, "externalRouteActive", False) and
+                           nav.xTurnInfo == 2 and nav.xDistToTurn > 0)
+    distance = min(cs.vehicleNaviTurnDistance, nav.xDistToTurn) if stock_city_right else nav.xDistToTurn
+    city_right = ((stock_city_right or external_city_right) and
                   nav.atcType in ('turn right prepare', 'atc right', 'turn right') and
-                  not (cs.naviMotorway or cs.vehicleNaviControlledAccessRoad))
+                  not (cs.naviMotorway or cs.vehicleNaviControlledAccessRoad or getattr(cs, 'vehicleNaviMainline', False)))
     manual = (cs.leftBlinker or cs.rightBlinker or (cs.steeringPressed and cs.steeringTorque < 0) or
               (cs.turnSignalDriverValid and cs.turnSignalDriverDirection != 0))
     lead = radar.leadOne

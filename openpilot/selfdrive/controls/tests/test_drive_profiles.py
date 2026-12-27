@@ -21,6 +21,12 @@ def test_vehicle_table():
   assert profile.hyundai_stop_motion and profile.hyundai_lead_restart and profile.closing_merge_coast
   assert profile.prefer_second_lane and profile.lane_clear_s == .8 and profile.route_notice
   assert (profile.lane_change_rise_mps3, profile.ignored_lead_cap_mps2) == (.9, .8)
+  gv80 = profiles.drive_profile("GENESIS_GV80")
+  assert gv80.early_route_turn and gv80.narrow_curve and gv80.propulsion_guard and gv80.lead_margin
+  assert gv80.closing_merge_coast and gv80.prefer_second_lane and gv80.lane_clear_s == .8 and gv80.jetlink_handback
+  assert (gv80.lane_change_rise_mps3, gv80.ignored_lead_cap_mps2) == (.9, .8)
+  assert not (gv80.route_notice or gv80.turn_apex or gv80.hyundai_city_signal or gv80.hyundai_angle_damping or
+              gv80.hyundai_pass_recovery or gv80.hyundai_stop_motion or gv80.hyundai_lead_restart or gv80.hyundai_wrapped_nav)
 
 
 @pytest.mark.parametrize("name", ["", None, "KIA_EV4 ", "kia_ev4", "KIA_EV4_UNKNOWN", "OTHER"])
@@ -79,3 +85,35 @@ def test_lane_profile_does_not_grant_bsm_or_native_lamp_authority(monkeypatch):
   assert not helper.drive_profile.hyundai_city_signal
   assert not helper.drive_profile.hyundai_wrapped_nav
   assert not helper.drive_profile.hyundai_angle_damping
+
+
+def test_unwrapped_nav_lane_profile_uses_sensor_fallback_without_relaxing_wrapped_nav():
+  from openpilot.selfdrive.controls.lib.desire_lib.lane_estimator import LanePositionEstimate
+
+  gv80 = DesireHelper(fingerprint="GENESIS_GV80", has_rear_bsm=True)
+  ev4 = DesireHelper(fingerprint="KIA_EV4", has_rear_bsm=True)
+  cs = NS(canValid=True, vehicleNaviCurrentLane=0, vehicleNaviLaneCount=0, vehicleNaviMappedLaneCount=3,
+          vehicleNaviControlledAccessRoad=False, naviMotorway=False, vehicleNaviCurveRoadAllowed=False,
+          leftLaneLine=10)
+  gv80.lane_position = ev4.lane_position = LanePositionEstimate(current_lane=3, total_lanes=3, confidence=0.82, source="sensor")
+  assert gv80._second_lane_position(cs) == (3, 3)
+  assert ev4._second_lane_position(cs) == (0, 0)
+
+  gv80.left.lane_available = gv80.left.lane_change_available = True
+  ev4.left.lane_available = ev4.left.lane_change_available = True
+  assert gv80._overtake_lane_confirmed(cs)
+  assert not ev4._overtake_lane_confirmed(cs)
+
+  cs.leftLaneLine = 20  # yellow centerline on ordinary road stays blocked
+  assert not gv80._overtake_lane_confirmed(cs)
+
+  # Highway lane 1 estimated by multi-sensor fallback blocks dusk 20/25 overtake toward median.
+  cs.vehicleNaviControlledAccessRoad = True
+  gv80.lane_position = LanePositionEstimate(current_lane=1, total_lanes=3, confidence=0.80, source="sensor")
+  assert not gv80._overtake_lane_confirmed(cs)
+  gv80.lane_position = LanePositionEstimate(current_lane=2, total_lanes=3, confidence=0.80, source="sensor")
+  assert gv80._overtake_lane_confirmed(cs)
+
+  for confidence, source, lanes in ((0.7, "sensor", 3), (0.9, "sensor", 4), (0.9, "unknown", 3)):
+    gv80.lane_position = LanePositionEstimate(current_lane=2, total_lanes=lanes, confidence=confidence, source=source)
+    assert not gv80._overtake_lane_confirmed(cs)
