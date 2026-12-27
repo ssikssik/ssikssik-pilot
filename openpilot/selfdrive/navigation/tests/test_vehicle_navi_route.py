@@ -615,3 +615,137 @@ def test_main_road_curves_are_not_ramp_curves():
   synth = VehicleNaviRouteSynthesizer()
   assert synth.synthesize(_gps(0, 0, bearing=0.0, speed=25.0), _inst('off ramp', 'right', 600.0), renderer, now=10.0) is not None
   assert synth.ramp_status['curves'] == []
+
+def _city_arc(radius, degrees, side=1, *, road='secondary'):
+  # Same junction, independent total heading and radius. No coordinate reaches an external tile service.
+  steps = max(3, round(radius * math.radians(degrees) / 7))
+  angles = np.linspace(0., math.radians(degrees), steps + 1)
+  arc = [(side * radius * (1 - math.cos(a)), 80 + radius * math.sin(a)) for a in angles]
+  arc.append((arc[-1][0] + side * 130 * math.sin(angles[-1]), arc[-1][1] + 130 * math.cos(angles[-1])))
+  return [([(0, -150), (0, 80), (0, 320)], 'primary', 'none', False), (arc, road, 'none', True)]
+
+
+@pytest.mark.parametrize('mtype,modifier,side,degrees,radius', [
+  ('turn', 'right', 1, 90, 12), ('turn', 'right', 1, 90, 45),
+  ('turn', 'left', -1, 90, 12), ('turn', 'left', -1, 90, 45),
+  ('notification', 'sharp right', 1, 120, 16), ('notification', 'sharp right', 1, 120, 45),
+  ('notification', 'slight left', -1, 60, 15), ('notification', 'slight left', -1, 60, 45),
+])
+def test_city_curve_matches_real_vertices_without_promoting_notices(mtype, modifier, side, degrees, radius):
+  renderer = MapRenderer(_FakeMapboxArchive(_city_arc(radius, degrees, side)))
+  synth = VehicleNaviRouteSynthesizer()
+  instruction = _inst(mtype, modifier, 87.)
+  if mtype == 'notification':
+    instruction.allManeuvers = []
+  route = synth.synthesize(_gps(), instruction, renderer, now=10.)
+  if mtype == 'notification':
+    assert route is None and synth.ramp_status is None and synth.missing_branch == 0
+  assert synth.turn_status['type'] == mtype and synth.turn_status['modifier'] == modifier
+  entry, measured = synth.turn_status['curve']
+  assert entry == pytest.approx(80., abs=1.)
+  assert measured == pytest.approx(radius, rel=.18)
+  # Moves with GPS even while the original route is locked.
+  instruction = _inst(mtype, modifier, 48.)
+  synth.synthesize(_gps(north=37, t=11.), instruction, renderer, now=11.)
+  assert synth.turn_status['curve'][0] == pytest.approx(43., abs=1.)
+  synth.synthesize(_gps(north=37, t=11.), instruction, renderer, now=15.)
+  assert 'curve' not in (synth.turn_status or {})
+  synth.synthesize(_gps(t=16.), _inst('fork', modifier, 80.), renderer, now=16.)
+  assert synth.turn_status is None
+
+
+@pytest.mark.parametrize('roads,distance,modifier', [
+  (_cross_roads(), 80, 'right'), (_fork_roads(15.), 80, 'right'),
+  (_city_arc(42, 90, road='primary_link'), 80, 'right'), (_city_arc(42, 90), 108, 'right'),
+  (_city_arc(42, 90), 80, 'left'), (_city_arc(42, 90), 80, 'uturn'),
+  (_city_arc(42, 90) + [([(0, 105), (170, 105)], 'secondary', 'none', False)], 80, 'right'),
+  (_city_arc(42, 90) + [([(0, 80), (170, 80)], 'secondary', 'none', False)], 80, 'right'),
+  (_cross_roads() + [([(90, 80), (100, 70), (105, 50), (107, 20)], 'secondary', 'none', False)], 80, 'right'),
+])
+def test_city_curve_rejects_ambiguous_sparse_or_unrelated_geometry(roads, distance, modifier):
+  synth = VehicleNaviRouteSynthesizer()
+  synth.synthesize(_gps(), _inst('turn', modifier, distance), MapRenderer(_FakeMapboxArchive(roads)), now=10.)
+  assert 'curve' not in (synth.turn_status or {})
+
+
+@pytest.mark.parametrize('info,display,valid', [(12, 0x44, False), (-1, 0x45, True)])
+def test_city_speed_probe_does_not_enable_a_model_route(info, display, valid):
+  from openpilot.selfdrive.navigation.mapsd import stock_notice_probe_active
+
+  class SM(dict):
+    pass
+
+  sm = SM(carrotMan=NS(vehicleNaviAvailable=True, xTurnInfo=-1, externalRouteActive=False, nGoPosDist=0, nGoPosTime=0),
+          carrotNavi=NS(connected=False),
+          carState=NS(canValid=True, canTimeout=False, vehicleNaviTurnDistanceUnconfirmed=False,
+                      vehicleNaviTurnSource=1, vehicleNaviTurnInfo=info, vehicleNaviTurnDisplayType=display,
+                      vehicleNaviTurnNoticeSpeedValid=valid))
+  sm.valid = sm.alive = dict.fromkeys(sm, True)
+  assert not stock_navi_map_active(sm, 777, None, True, True)
+  assert stock_notice_probe_active(sm, 777, None, True, True)
+  assert not stock_notice_probe_active(sm, 777, object(), True, True)
+  assert not stock_notice_probe_active(sm, 777, None, False, True)
+  assert not stock_notice_probe_active(sm, 777, None, True, False)
+  for item, key, bad in [('carrotMan', 'externalRouteActive', True), ('carrotNavi', 'connected', True),
+                         ('carState', 'canValid', False), ('carState', 'canTimeout', True),
+                         ('carState', 'vehicleNaviTurnDistanceUnconfirmed', True), ('carState', 'vehicleNaviTurnSource', 2),
+                         ('carState', 'vehicleNaviTurnDisplayType', 0)]:
+    old = getattr(sm[item], key)
+    setattr(sm[item], key, bad)
+    assert not stock_notice_probe_active(sm, 777, None, True, True)
+    setattr(sm[item], key, old)
+  if valid:
+    sm['carState'].vehicleNaviTurnNoticeSpeedValid = False
+    assert not stock_notice_probe_active(sm, 777, None, True, True)
+
+
+@pytest.mark.parametrize('radius,has_curve', [(14., True), (45., False)])
+def test_city_curve_opposing_bend_never_relaxes_turn(radius, has_curve):
+  roads = _city_arc(radius, 90.)
+  arc = roads[1][0]
+  x, y = arc[-2]
+  arc[-1:] = [(x + 7, y), (x + 13, y + 3), (x + 18, y + 8), (x + 30, y + 40)]
+  synth = VehicleNaviRouteSynthesizer()
+  synth.synthesize(_gps(), _inst('turn', 'right', 80.), MapRenderer(_FakeMapboxArchive(roads)), now=10.)
+  assert ('curve' in synth.turn_status) == has_curve
+  if has_curve:
+    assert synth.turn_status['curve'][1] == pytest.approx(radius, rel=.15)
+
+
+def test_tight_city_curve_uses_incoming_heading_and_drops_after_distance_jump():
+  renderer = MapRenderer(_FakeMapboxArchive(_city_arc(15., 90.)))
+  synth = VehicleNaviRouteSynthesizer()
+  for north in (0., 60., 79.):
+    t = 10. + north / 10.
+    assert synth.synthesize(_gps(north=north, t=t), _inst('turn', 'right', 80. - north), renderer, now=t) is not None
+    assert synth.turn_status['curve'][0] == pytest.approx(80. - north, abs=.5)
+  for distance in (27., 2.):
+    synth.synthesize(_gps(north=79., t=18.), _inst('turn', 'right', distance), renderer, now=18.)
+    assert 'curve' not in (synth.turn_status or {})
+
+
+@pytest.mark.parametrize('radius,entry,age,offset,retained', [
+  (15., 2.8, .6, 0., True), (15., 2.8, .95, 0., False), (15., 4., .5, 0., False),
+  (45., 2.8, .6, 0., False), (15., 2.8, .6, 15., False),
+])
+def test_last_city_fix_cannot_rearm_or_raise_speed_on_ambiguous_junction(monkeypatch, radius, entry, age, offset, retained):
+  from openpilot.selfdrive.navigation.vehicle_navi_route import _LocalRoadGraph
+  renderer = MapRenderer(_FakeMapboxArchive(_city_arc(radius, 120.)))
+  synth = VehicleNaviRouteSynthesizer()
+  synth.synthesize(_gps(north=75.), _inst('notification', 'sharp right', 5.), renderer, now=10.)
+  before = synth.turn_status
+  assert 'curve' in before
+  monkeypatch.setattr(_LocalRoadGraph, 'match_ego', lambda *args: None)
+  synth.synthesize(_gps(east=offset, north=80. - entry, t=10. + age), _inst('notification', 'sharp right', entry), renderer, now=10. + age)
+  assert ('curve' in synth.turn_status) == retained
+  assert synth.turn_status['mono'] == 10. and 'curve' in before
+  synth.synthesize(_gps(north=79., t=11.), _inst('notification', 'slight left', 1.), renderer, now=11.)
+  assert 'curve' not in (synth.turn_status or {})
+
+
+def test_clock_direction_without_matching_turn_class_can_only_tighten_a_supported_turn():
+  for radius in (12., 45.):
+    renderer = MapRenderer(_FakeMapboxArchive(_city_arc(radius, 115., -1)))
+    synth = VehicleNaviRouteSynthesizer()
+    synth.synthesize(_gps(), _inst('notification', 'slight left', 80.), renderer, now=10.)
+    assert ('curve' in synth.turn_status) == (radius < 25.)

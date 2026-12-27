@@ -44,6 +44,11 @@ MIN_ROUTE_LENGTH_M = 25.0
 TURN_MEASURE_WINDOW_M = 35.0
 TURN_MEASURE_MIN_DEG = 5.0
 TURN_MEASURE_MAX_DEG = 170.0
+# Only a uniquely matched street can replace the angle estimate with a measured radius.
+CITY_CURVE_MAX_ALIGNMENT_M = 15.0
+CITY_CURVE_MAX_FIX_AGE_S = 1.5
+CITY_CURVE_MAX_MATCH_M = 12.0
+CITY_CURVE_MAX_BEARING_DEG = 30.0
 TURN_MEASURE_RESET_JUMP_M = 60.0
 TURN_STATUS_PATH = os.environ.get('CARROT_NAVI_TURN_STATUS', '/dev/shm/carrot_navi_turn.json')
 # Ramp curves read from the Mapbox road graph along the synthesized route, for exits where stock navi sends no
@@ -178,6 +183,14 @@ class _Edge:
   is_minor: bool
   reverse_idx: int = -1
   polyline: int = -1
+
+
+@dataclass(frozen=True)
+class _CityCurve:
+  branch: int
+  entry: float
+  radius: float
+  incoming_heading: float
 
 
 class _LocalRoadGraph:
@@ -489,7 +502,7 @@ class _LocalRoadGraph:
     return nxt
 
   def trace_with_turn(self, start_edge: _Edge, start_pt: np.ndarray, initial_remaining: float,
-                      spec: TurnSpec, maneuver_dist: float) -> tuple[list[np.ndarray], np.ndarray] | None:
+                      spec: TurnSpec, maneuver_dist: float) -> tuple[list[np.ndarray], np.ndarray, int] | None:
     """Walk forward along the ego road, select the best matching turn junction, and trace post-turn."""
     search_min = max(-5.0, maneuver_dist - JUNCTION_EARLY_WINDOW_M)
     search_max = max(35.0, maneuver_dist + JUNCTION_LATE_WINDOW_M)
@@ -560,7 +573,7 @@ class _LocalRoadGraph:
     chosen_prefix, branch_edge, junction_pt = best_choice
     post_pts = self.trace_straight(branch_edge, branch_edge.p0, branch_edge.length, POST_TURN_TRACE_M)
     # post_pts[0] is branch_edge.p0 == chosen_prefix[-1], so skip duplicate vertex.
-    return chosen_prefix + post_pts[1:], junction_pt
+    return chosen_prefix + post_pts[1:], junction_pt, branch_edge.idx
 
 
   def link_at(self, pt: np.ndarray) -> bool:
@@ -576,9 +589,68 @@ class _LocalRoadGraph:
         best, best_d = e, dist
     return best is not None and best.is_link
 
-  def measure_turn_angle(self, start_edge: _Edge, initial_remaining: float, maneuver_dist: float,
-                         side: int) -> float | None:
-    """Sharpest branch angle (deg, >0) on `side` (+1 right, -1 left) at junctions near maneuver_dist.
+  def _city_curve_radius(self, incoming: _Edge, branch: _Edge, side: int, spec: TurnSpec, min_chord: float) -> float | None:
+    """Tightest sustained curvature on the first unbranched arc of a city turn."""
+    if incoming.is_minor or incoming.is_link or incoming.rank >= 5:
+      return None
+    # Use real vertices. Resampling a single junction corner would manufacture a radius.
+    cur, origin = branch, branch.p0
+    visited = set()
+    chords = []
+    length, radius = 0., math.inf
+    tighten_only = False
+    exit_heading = incoming.heading
+    while length < 120. and cur.idx not in visited and not (cur.is_minor or cur.is_link or cur.rank >= 5):
+      visited.add(cur.idx)
+      length += cur.length
+      chord = math.hypot(*(cur.p1 - origin))
+      heading = segment_heading_deg(origin, cur.p1)
+      if chord > 20.:
+        # A long tangent can confirm the exit heading, never the radius.
+        if chords and abs(angle_diff_deg(chords[-1][1], heading)) <= 15.:
+          exit_heading = heading
+        break
+      if chord >= min_chord:
+        bend = side * angle_diff_deg(exit_heading, heading)
+        if not chords:
+          if not -5. <= bend <= 38.:
+            return None
+          tighten_only = bend > 25.
+        elif bend < -5.:
+          # An opposing bend farther along cannot erase an already measured tight arc.
+          tighten_only = True
+          break
+        elif bend > 80.:
+          return None
+        elif bend > 60.:
+          tighten_only = True
+        chords.append((chord, heading))
+        exit_heading, origin = heading, cur.p1
+      exits = [self.edges[i] for i in self.outgoing[cur.v] if self.edges[i].v != cur.u]
+      if len(exits) != 1:
+        break
+      cur = exits[0]
+
+    for i in range(len(chords) - 2):
+      # Midpoint spacing / signed heading change, supported by two consecutive bends.
+      a, b, c = chords[i:i + 3]
+      first, second = side * angle_diff_deg(a[1], b[1]), side * angle_diff_deg(b[1], c[1])
+      if min(first, second) >= 3. and first + second >= 10.:
+        radius = min(radius, (.5 * a[0] + b[0] + .5 * c[0]) / math.radians(first + second))
+      elif i >= 1 and not math.isfinite(radius):
+        return None  # a later curve after a straight cannot describe this junction
+    # Clock-face labels can understate the full deflection. Require agreement
+    # with the exact turn class for any relaxation, and always reject U-turns.
+    angle = angle_diff_deg(incoming.heading, exit_heading)
+    if not 5. <= radius <= 150. or not 10. <= angle * side <= 160.:
+      return None
+    if tighten_only or not spec.min_angle <= angle <= spec.max_angle:
+      return radius if radius < 25. and angle * side >= 25. else None
+    return radius
+
+  def measure_city_turn(self, start_edge: _Edge, initial_remaining: float, maneuver_dist: float,
+                        side: int, spec: TurnSpec | None) -> tuple[float | None, _CityCurve | None]:
+    """Sharpest branch angle and, only for one matching street, (edge, distance to entry, radius).
 
     Unlike trace_with_turn this ignores the maneuver's angle range, so a stock-navi "turn right" onto a near-straight
     fork still reports its real (shallow) angle. Taking the sharpest branch of every junction in the window keeps the
@@ -590,6 +662,7 @@ class _LocalRoadGraph:
     dist_to_v = initial_remaining
     visited = {cur.idx}
     best = None
+    candidates = []
     while True:
       if lo <= dist_to_v <= hi:
         outs = [self.edges[eid] for eid in self.outgoing[cur.v] if eid != cur.reverse_idx]
@@ -600,6 +673,7 @@ class _LocalRoadGraph:
             ang = angle_diff_deg(cur.heading, self.branch_heading(cand)) * side
             if TURN_MEASURE_MIN_DEG <= ang <= TURN_MEASURE_MAX_DEG:
               best = ang if best is None else max(best, ang)
+              candidates.append((cur, cand, dist_to_v))
       if dist_to_v >= hi:
         break
       nxt = self._straightest_next(cur, visited=visited)
@@ -608,7 +682,18 @@ class _LocalRoadGraph:
       visited.add(nxt.idx)
       dist_to_v += nxt.length
       cur = nxt
-    return best
+    if len(candidates) == 1 and spec is not None and 0 < maneuver_dist <= TURN_LOOKAHEAD_M:
+      incoming, branch, entry = candidates[0]
+      if abs(entry - maneuver_dist) <= CITY_CURVE_MAX_ALIGNMENT_M:
+        radius = self._city_curve_radius(incoming, branch, side, spec, 6.)
+        if radius is None:
+          # Short chords preserve compact turns. Their quantization error must never relax ATC.
+          compact = self._city_curve_radius(incoming, branch, side, spec, 3.)
+          if compact is not None and compact <= 20.:
+            radius = compact
+        if radius is not None:
+          return best, _CityCurve(branch.idx, entry, radius, incoming.heading)
+    return best, None
 
 
 def turn_side(maneuver_type: str, maneuver_modifier: str) -> int:
@@ -727,6 +812,7 @@ class VehicleNaviRouteSynthesizer:
     self._locked = None
     self._straight = None
     self.turn_status: dict | None = None
+    self._city_fix = None
     self.ramp_status: dict | None = None
     self.last_failure: str | None = None
     self.missing_branch = 0
@@ -735,6 +821,7 @@ class VehicleNaviRouteSynthesizer:
     self._locked = None
     self._straight = None
     self.turn_status = None
+    self._city_fix = None
     self.ramp_status = None
     self.last_failure = None
     self.missing_branch = 0
@@ -780,6 +867,29 @@ class VehicleNaviRouteSynthesizer:
     self.turn_status = {'type': maneuver_key[0], 'modifier': maneuver_key[1], 'distance': float(mdist),
                         'angle': None if angle is None else round(float(angle), 1), 'mono': float(now)}
 
+  def _publish_city_curve(self, entry, radius, gps, now, lateral_error, bearing_error):
+    status = self.turn_status
+    if (radius is not None and status is not None and 0. < status['distance'] <= TURN_LOOKAHEAD_M and
+        0. <= now - gps.fix_time <= CITY_CURVE_MAX_FIX_AGE_S and lateral_error <= CITY_CURVE_MAX_MATCH_M and
+        abs(bearing_error) <= CITY_CURVE_MAX_BEARING_DEG and entry >= 0. and
+        abs(entry - status['distance']) <= CITY_CURVE_MAX_ALIGNMENT_M):
+      status['curve'] = [round(float(entry), 1), round(float(radius), 1)]
+      self._city_fix = (gps.longitude, gps.latitude, gps.bearing)
+
+  def _keep_final_curve(self, previous, gps, now, maneuver):
+    # At the shared node the incoming and outgoing edges can tie for a single fix.
+    # Keep only an already confirmed tighter turn, without refreshing its timestamp.
+    mtype, modifier, distance = maneuver
+    if (previous is None or self._city_fix is None or 'curve' not in previous or previous['curve'][1] >= 25. or
+        (previous['type'], previous['modifier']) != (mtype, modifier) or
+        not 0. < distance <= 3.5 or not distance <= previous['distance'] <= 10. or
+        not 0. <= now - previous['mono'] <= 0.9 or not 0. <= now - gps.fix_time <= CITY_CURVE_MAX_FIX_AGE_S):
+      return
+    x, y, heading = self._city_fix
+    moved = math.hypot((x - gps.longitude) * 111320. * math.cos(math.radians(y)), (y - gps.latitude) * 110540.)
+    if moved <= 10. and abs(angle_diff_deg(heading, gps.bearing)) <= CITY_CURVE_MAX_BEARING_DEG:
+      self.turn_status = previous
+
   def _try_locked(self, gps, lon: float, lat: float, bearing: float, maneuver_key: tuple[str, str],
                   mdist: float, now: float) -> tuple[np.ndarray, tuple[float, float, float]] | None:
     lock = self._locked
@@ -792,6 +902,8 @@ class VehicleNaviRouteSynthesizer:
     if mdist > lock['last_mdist'] + 60.0:
       self._locked = None
       return None
+    if lock['last_mdist'] <= 0. or mdist > lock['last_mdist'] + CITY_CURVE_MAX_ALIGNMENT_M:
+      lock['city_curve'] = None
     tracker: RouteTracker = lock['tracker']
     dt = min(0.5, max(0.0, now - float(getattr(gps, 'time', now))))
     advance = max(0.0, float(getattr(gps, 'speed', 0.0)) * dt)
@@ -815,6 +927,10 @@ class VehicleNaviRouteSynthesizer:
                  now: float | None = None) -> tuple[np.ndarray, tuple[float, float, float]] | None:
     self.missing_branch = 0
     self.last_failure = None
+    # Only the fallback angle is latched. A failed fix/match must never renew the radius.
+    previous = self.turn_status
+    if previous is not None and 'curve' in previous:
+      self.turn_status = {key: value for key, value in previous.items() if key != 'curve'}
     if gps is None or renderer is None:
       self.reset()
       return None
@@ -835,7 +951,8 @@ class VehicleNaviRouteSynthesizer:
     if not all(math.isfinite(v) for v in (lon, lat, bearing)):
       return None
 
-    side = turn_side(mtype, mmod)
+    notice = mtype == 'notification' and mmod in ('sharp right', 'slight left')
+    side = turn_side('turn' if notice else mtype, mmod)
     if side == 0:
       self.turn_status = None
     spec = turn_spec(mtype, mmod)
@@ -845,6 +962,14 @@ class VehicleNaviRouteSynthesizer:
         self._straight = None
         if side != 0:
           self._update_turn_status((mtype, mmod), mdist, None, now)
+          lock = self._locked
+          if (curve := lock['city_curve']) is not None:
+            entry = lock['junction_progress'] - lock['tracker'].progress
+            x, y, heading = locked_result[1]
+            error = math.hypot((x - lon) * 111320. * math.cos(math.radians(lat)), (y - lat) * 110540.)
+            # The renderer's ±50 m chord already points into the turn near the junction.
+            incoming = curve.incoming_heading if entry <= 30. else heading
+            self._publish_city_curve(entry, curve.radius, gps, now, error, angle_diff_deg(bearing, incoming))
         return locked_result
     else:
       self._locked = None
@@ -876,20 +1001,33 @@ class VehicleNaviRouteSynthesizer:
     match = graph.match_ego(bearing)
     if match is None:
       self.last_failure = 'match_ego'
+      self._keep_final_curve(previous, gps, now, maneuver)
       return None
     edge, t_ego, ego_proj = match
     initial_remaining = (1.0 - t_ego) * edge.length
 
+    curve = None
     if side != 0:
-      angle = graph.measure_turn_angle(edge, initial_remaining, mdist, side) if mdist <= TURN_LOOKAHEAD_M else None
+      angle = None
+      if mdist <= TURN_LOOKAHEAD_M:
+        angle, curve = graph.measure_city_turn(edge, initial_remaining, mdist, side, turn_spec('turn', mmod))
       self._update_turn_status((mtype, mmod), mdist, angle, now)
+      if curve is not None and self.turn_status['angle'] <= angle + 5.:
+        self._publish_city_curve(curve.entry, curve.radius, gps, now, math.hypot(*ego_proj), angle_diff_deg(bearing, edge.heading))
+    if notice:
+      self.ramp_status = None
+      return None  # speed probe only, never synthesize a model route from a notification
 
     back_pts = graph.trace_backward(edge, t_ego, BACK_TRACE_M)
     junction_pt = None
     if spec is not None and mdist <= TURN_LOOKAHEAD_M:
       turn_res = graph.trace_with_turn(edge, ego_proj, initial_remaining, spec, mdist)
+      # A gradual arc can be shallower than the route renderer's short heading test.
+      # An ambiguous or contradictory renderer match, however, vetoes the curve.
+      if curve is not None and graph.turn_candidates and (turn_res is None or turn_res[2] != curve.branch):
+        self.turn_status.pop('curve', None)
       if turn_res is not None:
-        fwd_pts, junction_pt = turn_res
+        fwd_pts, junction_pt, _ = turn_res
       elif mdist <= TURN_FAIL_CLOSED_M:
         # Never draw a misleading straight route through an imminent unmatched turn.
         if spec.ordinary_turn and 0 < mdist <= 25 and not graph.turn_candidates and graph.isolated_street(edge, ego_proj, mdist):
@@ -941,6 +1079,7 @@ class VehicleNaviRouteSynthesizer:
         'route': route_lonlat,
         'tracker': tracker,
         'junction_progress': j_progress,
+        'city_curve': curve if self.turn_status and 'curve' in self.turn_status else None,
         'last_mdist': mdist,
         'expires': now + LOCK_TIMEOUT_S,
         'ramp_curves': ramp_curves,

@@ -27,7 +27,9 @@ from openpilot.selfdrive.ssikssik.gps_sources import GPSSources
 from openpilot.selfdrive.ssikssik.signal_road_policy import ROAD_TIMEOUT, navi_motorway
 from openpilot.selfdrive.ssikssik.ssikssik_navi_control import SsikssikNaviControl, atc_recommended_lanes, parse_ssikssik_navi_control
 from openpilot.selfdrive.ssikssik.speed_calib import camera_target_kph
-from openpilot.selfdrive.navigation.vehicle_navi_route import read_ramp_status, read_turn_status, turn_side
+from openpilot.selfdrive.navigation.vehicle_navi_route import (
+  CITY_CURVE_MAX_ALIGNMENT_M, TURN_LOOKAHEAD_M, read_ramp_status, read_turn_status, turn_side,
+)
 
 STOCK_ROUNDABOUT_GUIDANCE = {
   0x43: ("right", {"ko": "회전교차로 출구", "en": "Roundabout exit", "zh": "环岛出口"}),
@@ -180,6 +182,17 @@ def atc_city_turn_speed(angle_deg, turn_speed, road_speed, approach_kph):
   if road_speed > 0:
     target = min(target, road_speed)
   return max(turn_speed, target)
+
+
+def atc_city_curve_speed(radius, configured, road_speed, approach_kph):
+  """Use the configured speed at R=25 m, scaling v² with radius for a matched city arc."""
+  scaled = configured * math.sqrt(radius / 25.)
+  ceiling = min(40., 1.6 * configured, 3.6 * math.sqrt(2.5 * radius))
+  # Unknown road limit or low approach speed must not invite a faster turn.
+  limit = min(road_speed, max(configured, approach_kph)) if road_speed > 0 else configured
+  return min(limit, max(min(10., configured), min(scaled, ceiling)))
+
+
 SCHOOL_ZONE_GAS_OVERRIDE_TIMEOUT_S = 3.0
 
 
@@ -330,6 +343,10 @@ class SsikssikServ:
     self.map_ramp_curves = []  # active [(distance ahead m, target kph)]
     self.atc_turn_status = None
     self.atc_turn_status_read = 0.
+    self.atc_curve_cue = None
+    self.atc_curve_since = 0.
+    self.atc_curve_approach = 0.
+    self.atc_curve_had_limit = False
     self.gas_override_speed = 0
     self.gas_pressed_state = False
     self.speed_event_gas_pressed = False
@@ -592,11 +609,14 @@ class SsikssikServ:
     event = min(self.rear_camera_events, key=lambda event: event["speed"])
     return event["speed"], max(0.0, event["target"] + hold_distance - self.totalDistance)
 
+  @staticmethod
+  def _stock_road_limit(cs):
+    road = getattr(cs, "vehicleNaviRoadLimit", -1)
+    return cs.speedLimit if road == -1 else road
+
   def _update_stock_road_limit(self, CS):
     if not self.external_navigation_active and CS is not None:
-      road = getattr(CS, "vehicleNaviRoadLimit", -1)
-      if road == -1:
-        road = CS.speedLimit
+      road = self._stock_road_limit(CS)
       if road > 0:
         self.nRoadLimitSpeed = road
 
@@ -1548,24 +1568,96 @@ class SsikssikServ:
         prev[3] = max(prev[3], road)
     return self.atc_approach[2], self.atc_approach[3]
 
-  def _atc_city_turn_angle(self, x_turn_info, x_dist_to_turn, now=None):
-    """Sharpest junction angle mapsd measured for the current stock-navi city turn, latched for the approach."""
-    now = time.monotonic() if now is None else now
+  def _read_atc_turn_status(self, now):
     if now - self.atc_turn_status_read >= ATC_TURN_STATUS_READ_INTERVAL_S or now < self.atc_turn_status_read:
       self.atc_turn_status = read_turn_status()
       self.atc_turn_status_read = now
+    return self.atc_turn_status
+
+  def _observe_city_cue(self, cs, valid, now):
+    # A same-side replacement must not inherit the previous file or its read cache.
+    cue = None
+    if (cs is not None and valid and getattr(cs, "canValid", False) and not cs.canTimeout and cs.vehicleNaviAvailable and
+        cs.vehicleNaviTurnSource == 1 and not cs.vehicleNaviTurnDistanceUnconfirmed and self.autoTurnControl in (2, 3) and
+        self.autoTurnControlSpeedTurn > 0 and self.autoNaviSpeedDecelRate > 0 and
+        not (cs.naviRoundabout or cs.naviMotorway or cs.naviTunnel or cs.vehicleNaviMainline or
+             cs.vehicleNaviControlledAccessRoad or cs.vehicleNaviCurveRoadAllowed)):
+      info = cs.vehicleNaviTurnInfo
+      # During the intersection hold, the displayed turn can lag the live TBT, even on the same side.
+      if (self.vehicle_navi_tbt_active and info == self.xTurnInfo and info in (1, 2) and
+          cs.vehicleNaviTurnDisplayType == self.vehicle_navi_tbt_display_type and
+          cs.vehicleNaviTurnDistance == self.xDistToTurn and 0. < self.xDistToTurn <= TURN_LOOKAHEAD_M):
+        cue = (info, cs.vehicleNaviTurnDisplayType, self.xDistToTurn)
+      elif (self.vehicle_navi_guidance is not None and self.vehicle_navi_guidance[0] == 'notification' and
+            (info == 12 or cs.vehicleNaviTurnNoticeSpeedValid) and 0. < self.vehicle_navi_guidance[2] <= 100.):
+        cue = (info, cs.vehicleNaviTurnDisplayType, self.vehicle_navi_guidance[2])
+    prev = self.atc_curve_cue
+    if cue is None or (prev is not None and (cue[:2] != prev[:2] or cue[2] > prev[2] + CITY_CURVE_MAX_ALIGNMENT_M)):
+      self.atc_curve_since = now
+      self.atc_curve_approach = 0.
+      self.atc_curve_had_limit = False
+    if cue is not None:
+      self.atc_curve_approach = max(self.atc_curve_approach, cs.vEgo * 3.6)
+      self.atc_curve_had_limit |= self._stock_road_limit(cs) > 0.
+    self.atc_curve_cue = cue
+
+  def _atc_city_curve(self, sm, maneuver, turn_info, distance, now):
+    """Return the speed and braking lead for the live maneuver only. Never latch a radius."""
+    configured = self.autoTurnControlSpeedTurn
+    if (not self.vehicleNaviRouteDrive or self.external_navigation_active or getattr(self, "mapbox_nav_active", False) or
+        getattr(self, "autoTurnControl", 0) not in (2, 3) or configured <= 0 or self.autoNaviSpeedDecelRate <= 0 or
+        not 0. < distance <= TURN_LOOKAHEAD_M or maneuver[0] not in ('turn', 'notification')):
+      return None
+    if self.atc_curve_cue is None or not sm.valid['carState']:
+      return None
+    cs = sm['carState']
+    if cs.vehicleNaviTurnInfo != turn_info or self.atc_curve_cue != (turn_info, cs.vehicleNaviTurnDisplayType, distance):
+      return None
+    status = self._read_atc_turn_status(now)
+    if not status or (status.get('type'), status.get('modifier')) != maneuver:
+      return None
+    curve = status.get('curve')
+    if not isinstance(curve, list) or len(curve) != 2:
+      return None
+    entry, radius = curve
+    measured, mono, angle = status.get('distance'), status.get('mono'), status.get('angle')
+    if (not all(type(x) in (int, float) for x in (entry, radius, measured, mono, angle)) or
+        mono < self.atc_curve_since or not now - 1.5 <= mono <= now or not 0. < measured <= TURN_LOOKAHEAD_M or
+        not 0. < angle < 180. or not 5. <= radius <= 150. or not 0. <= entry <= TURN_LOOKAHEAD_M + CITY_CURVE_MAX_ALIGNMENT_M or
+        abs(entry - measured) > CITY_CURVE_MAX_ALIGNMENT_M):
+      return None
+    # A rounded distance correction can straddle a probe. Only allow the wider
+    # correction window when it can tighten the target, never to speed up.
+    low, high = (-15., 20.) if radius < 25. else (-3., CITY_CURVE_MAX_ALIGNMENT_M)
+    if not low <= measured - distance <= high:
+      return None
+    road = self._stock_road_limit(cs)
+    if road <= 0.:
+      # Some city approaches never carry a limit. Bound any relief to +5 km/h and 30 km/h.
+      # A lost sign cannot grant relief, and a retained lower limit still wins.
+      fallback = configured if self.atc_curve_had_limit else min(30., configured + 5.)
+      road = min(self.nRoadLimitSpeed, fallback)
+    target = atc_city_curve_speed(radius, configured, road, self.atc_curve_approach)
+    # Keep the configured completion point (including the existing 2 s response).
+    # Otherwise a smaller target can shorten the lead and actually postpone braking.
+    lead = (self.autoTurnControlTurnEnd + 2.) * configured / 3.6 - 2. * target / 3.6
+    return target, max(0., lead) + max(0., max(measured, distance) - entry)
+
+  def _atc_city_turn_angle(self, x_turn_info, x_dist_to_turn, now=None):
+    """Sharpest junction angle mapsd measured for the current stock-navi city turn, latched for the approach."""
+    now = time.monotonic() if now is None else now
+    status = self._read_atc_turn_status(now)
     prev = self.atc_turn_angle
     if prev is None or prev[0] != x_turn_info or x_dist_to_turn > prev[1] + 50.0:
       prev = self.atc_turn_angle = [x_turn_info, x_dist_to_turn, None]
     prev[1] = x_dist_to_turn
-    status = self.atc_turn_status
     try:
       fresh = (status is not None and status.get('angle') is not None and
                0 <= now - float(status['mono']) <= ATC_TURN_STATUS_MAX_AGE_S and
                turn_side(status['type'], status['modifier']) == (1 if x_turn_info == 2 else -1) and
                abs(float(status['distance']) - x_dist_to_turn) <= ATC_TURN_STATUS_MAX_DIST_ERR_M)
       angle = float(status['angle']) if fresh else None
-    except (KeyError, TypeError, ValueError):
+    except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
       angle = None
     if angle is not None and math.isfinite(angle):
       prev[2] = angle if prev[2] is None else max(prev[2], angle)
@@ -1702,6 +1794,7 @@ class SsikssikServ:
     controlled_access = highway if controlled_access is None else (controlled_access or highway)
     highway_speed = getattr(self, "autoTurnControlHighwaySpeed", 0)
     ramp_fork_speed = None
+    city_curve = None
     if controlled_access and x_turn_info in (1, 2, 3, 4, 11) and check_steer:
       approach, _ = self._atc_approach_speed(x_turn_info, x_dist_to_turn, v_ego_kph, True)
       ramp_fork_speed = self._atc_ramp_fork_speed(sm, x_turn_info, x_dist_to_turn, approach, highway=highway)
@@ -1719,7 +1812,7 @@ class SsikssikServ:
         and (disp_type in ATC_OFF_RAMP_DISPLAY_TYPES or (disp_type == 0x2C and x_turn_info in (2, 4)))
       )
       turn_speed = fork_speed = adaptive if is_off_ramp_exit else max(road_speed, adaptive)
-    elif x_turn_info in (1, 2) and self.vehicle_navi_tbt_active:
+    elif x_turn_info in (1, 2) and self.vehicle_navi_tbt_active and turn_speed > 0:
       configured = turn_speed
       disp_type = getattr(self, "vehicle_navi_tbt_display_type", 0)
       approach = v_ego_kph
@@ -1727,6 +1820,8 @@ class SsikssikServ:
       if check_steer:
         approach, _ = self._atc_approach_speed(x_turn_info, x_dist_to_turn, v_ego_kph, True)
         angle = self._atc_city_turn_angle(x_turn_info, x_dist_to_turn)
+        city_curve = self._atc_city_curve(sm, self._vehicle_navi_tbt_maneuver(disp_type, x_turn_info),
+                                          x_turn_info, x_dist_to_turn, time.monotonic())
       if disp_type in ATC_SLIGHT_TURN_DISPLAY_TYPES:
         slight_floor = ATC_SLIGHT_TURN_MIN_KPH
         if road_speed >= ATC_SLIGHT_TURN_ARTERIAL_LIMIT_KPH and (angle is None or angle < ATC_TURN_MODERATE_DEG):
@@ -1736,7 +1831,9 @@ class SsikssikServ:
         turn_speed = max(turn_speed, atc_city_turn_speed(angle, configured, road_speed, approach))
     stop_speed = 1
     tg_speed = 0 if getattr(self, "useHiPass", False) else road_speed
-    turn_dist_for_speed = turn_end * turn_speed / 3.6 # 5
+    turn_dist_for_speed = turn_end * turn_speed / 3.6
+    if city_curve is not None:
+      turn_speed, turn_dist_for_speed = city_curve
     fork_dist_for_speed = turn_end * fork_speed / 3.6 # 5
     stop_dist_for_speed = 5
     start_fork_dist = atc_activation_distance(self.nRoadLimitSpeed)
@@ -2390,6 +2487,7 @@ class SsikssikServ:
     # Stock navi also knows when the car is on an IC/JC ramp (LinkClass 2/3), where forks carry ramp speed signs.
     atc_controlled_access = bool(atc_highway or (self.vehicle_navi_tbt_active and sm.valid['carState'] and
                                                  getattr(CS, "vehicleNaviCurveRoadAllowed", False)))
+    self._observe_city_cue(CS, sm.valid['carState'], now)
     atc_desired, self.atcType, self.atcSpeed, self.atcDist = self.update_auto_turn(
       v_ego * 3.6, sm, self.xTurnInfo, self.xDistToTurn, True, highway=atc_highway,
       controlled_access=atc_controlled_access)
@@ -2464,6 +2562,9 @@ class SsikssikServ:
         atc_mode in (2, 3) and not self.atc_paused and self.autoTurnControlSpeedTurn > 0 and self.autoNaviSpeedDecelRate > 0):
       target = self.autoTurnControlSpeedTurn
       end = self.autoTurnControlTurnEnd * target / 3.6
+      curve = self._atc_city_curve(sm, guidance[:2], CS.vehicleNaviTurnInfo, guidance[2], now)
+      if curve is not None:
+        target, end = curve
       approach = self.calculate_current_speed(guidance[2] - end, target, 2., self.autoNaviSpeedDecelRate)
       if approach < atc_desired:
         atc_target, atc_distance = target, guidance[2]

@@ -1,3 +1,4 @@
+import math
 from types import SimpleNamespace as NS
 
 import pytest
@@ -1362,3 +1363,218 @@ def test_ev4_isolated_ic_speed_does_not_leak_to_other_forks(navigation):
   assert speed() == pytest.approx(60.)
   cs.vehicleNaviIsolatedRightFork = False
   assert speed() == pytest.approx(75.)
+
+
+@pytest.mark.parametrize('turn,display,kind,modifier', [
+  (1, 0x46, 'turn', 'left'), (2, 0x43, 'turn', 'right'), (1, 0x47, 'turn', 'slight left'),
+  (-1, 0x45, 'notification', 'slight left'), (12, 0x44, 'notification', 'sharp right'),
+])
+@pytest.mark.parametrize('radius,target', [(10., 25 * math.sqrt(.4)), (25., 25.), (49., 35.)])
+def test_atc_city_curve_speed_and_entry_distance(sharp_right, monkeypatch, turn, display, kind, modifier, radius, target):
+  serv, sm, values, update = sharp_right
+  cs = sm['carState']
+  cs.vehicleNaviRoadLimit, cs.vEgo = 60., 60 / 3.6
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType = turn, display
+  cs.vehicleNaviTurnNoticeSpeedValid = turn == -1
+  monkeypatch.setattr(ssikssik_serv.time, 'monotonic', lambda: 100.)
+  for distance in (93., 75., 60., 25., 12.):
+    cs.vehicleNaviTurnDistance = distance if turn != -1 else 0.
+    cs.vehicleNaviTurnNoticeDistance = distance if turn == -1 else -1.
+    status = {"type": kind, "modifier": modifier, "distance": distance, "angle": 25., "curve": [distance - 7., radius], "mono": 99.8}
+    serv.atc_turn_status_read = 0.
+    monkeypatch.setattr(ssikssik_serv, 'read_turn_status', lambda s=status: s)
+    result, inst = update()
+    nav = inst.navInstructionCarrot
+    assert (nav.maneuverType, nav.maneuverModifier, nav.maneuverDistance) == (kind, modifier, distance)
+    assert bool(nav.allManeuvers) == (kind == 'turn')
+    assert result.vehicleNaviAtcActive == (kind == 'turn')
+    assert result.xTurnInfo == (turn if kind == 'turn' else -1)
+    if kind == 'notification':
+      assert result.atcType == 'none' and serv.vehicle_navi_tbt_hold is None
+    candidate, = [q for q in result.decelerationCandidates if q.source == 'hda_atc']
+    assert candidate.targetKph == pytest.approx(target)
+    expected = serv.calculate_current_speed(distance - 7. - 7. * values['AutoTurnControlSpeedTurn'] / 3.6, target, 0., 1.2)
+    assert candidate.speedKph == pytest.approx(expected)
+    assert (result.desiredSource, result.desiredSpeed) == ('hda_atc', int(expected))
+
+
+@pytest.mark.parametrize('change', [
+  {'curve': None}, {'curve': []}, {'curve': [60.]}, {'curve': ['60', 11]}, {'curve': [60, True]},
+  {'curve': [60, 0]}, {'curve': [60, math.inf]}, {'curve': [60, 151]}, {'curve': [60, math.nan]},
+  {'curve': [44, 10]}, {'curve': [76, 10]}, {'distance': 100}, {'distance': math.nan}, {'mono': 98.},
+  {'mono': 100.1}, {'type': 'notification'}, {'modifier': 'left'}, {'modifier': 'sharp right'},
+  {'type': 123}, {'modifier': ['right']}, {'curve': [60., 10**350]}, {'angle': 10**350},
+])
+def test_atc_city_curve_needs_exact_current_guidance(sharp_right, monkeypatch, change):
+  serv, sm, _, update = sharp_right
+  cs = sm['carState']
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 2, 0x43, 60.
+  status = {"type": "turn", "modifier": "right", "distance": 60., "angle": 90., "curve": [60., 10.], "mono": 99.8}
+  status.update(change)
+  monkeypatch.setattr(ssikssik_serv.time, 'monotonic', lambda: 100.)
+  monkeypatch.setattr(ssikssik_serv, 'read_turn_status', lambda: status)
+  update()
+  assert serv.atcSpeed == 25.
+
+
+@pytest.mark.parametrize('field,value', [
+  ('canValid', False), ('canTimeout', True), ('vehicleNaviAvailable', False), ('vehicleNaviTurnSource', 2),
+  ('naviRoundabout', True), ('naviMotorway', True), ('vehicleNaviMainline', True), ('naviTunnel', True),
+])
+def test_atc_city_curve_requires_live_surface_street(sharp_right, monkeypatch, field, value):
+  serv, sm, _, update = sharp_right
+  cs = sm['carState']
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 2, 0x43, 60.
+  setattr(cs, field, value)
+  status = {"type": "turn", "modifier": "right", "distance": 60., "angle": 90., "curve": [60., 10.], "mono": 99.8}
+  monkeypatch.setattr(ssikssik_serv.time, 'monotonic', lambda: 100.)
+  monkeypatch.setattr(ssikssik_serv, 'read_turn_status', lambda: status)
+  update()
+  assert serv.atcSpeed == 25.
+
+
+@pytest.mark.parametrize('field,value', [
+  ('vehicleNaviTurnDistance', 125.), ('naviTunnel', True), ('naviRoundabout', True),
+])
+def test_city_turn_hold_or_road_change_retires_old_radius(sharp_right, monkeypatch, field, value):
+  serv, sm, _, update = sharp_right
+  cs = sm['carState']
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 1, 0x46, 25.
+  clock = [100.]
+  status = {"type": "turn", "modifier": "left", "distance": 25., "angle": 90., "curve": [25., 12.], "mono": 99.9}
+  monkeypatch.setattr(ssikssik_serv.time, 'monotonic', lambda: clock[0])
+  monkeypatch.setattr(ssikssik_serv, 'read_turn_status', lambda: dict(status))
+  update()
+  assert serv.atcSpeed < 25.
+  saved = getattr(cs, field)
+  setattr(cs, field, value)
+  clock[0] = 100.05
+  update()
+  assert serv.xDistToTurn == 25. and serv.atcSpeed == 25.
+  setattr(cs, field, saved)
+  clock[0] = 100.3
+  update()
+  assert serv.atcSpeed == 25.
+  clock[0] = status['mono'] = 100.6
+  update()
+  assert serv.atcSpeed < 25.
+
+
+def test_gentle_city_turn_needs_current_limit_and_current_approach(sharp_right, monkeypatch):
+  serv, sm, _, update = sharp_right
+  cs = sm['carState']
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 2, 0x43, 60.
+  status = {"type": "turn", "modifier": "right", "distance": 60., "angle": 90., "curve": [60., 49.], "mono": 99.9}
+  monkeypatch.setattr(ssikssik_serv.time, 'monotonic', lambda: status['mono'])
+  monkeypatch.setattr(ssikssik_serv, 'read_turn_status', lambda: dict(status))
+
+  def target(speed, limit):
+    status['mono'] += .3
+    cs.vehicleNaviRoadLimit, cs.vEgo = limit, speed / 3.6
+    update()
+    return serv.atcSpeed
+
+  serv.nRoadLimitSpeed = 90.
+  assert target(50., 0.) == 30.  # No road-limit feed on this approach. Ignore a high cached value.
+  assert target(50., 50.) == 35.
+  assert target(30., 50.) == 35.  # Do not follow our own braking down.
+  cs.speedLimit = 50.
+  assert target(30., 0.) == 25.  # No live limit, despite a remembered limit and a camera speed.
+  assert target(30., -1.) == 35.  # Legacy car without a separate road-limit field.
+  cs.naviTunnel = True
+  assert target(28., 50.) == 25.
+  cs.naviTunnel = False
+  assert target(28., 50.) == pytest.approx(28.)  # No old approach speed.
+  assert target(28., 20.) == 20.
+  assert target(28., 0.) == 20.  # Dropping a low sign cannot relax the target.
+
+
+@pytest.mark.parametrize('speed,setting,previous,expected', [(50., 20, 90., 25.), (29., 25, 60., 29.), (60., 25, 20., 20.)])
+def test_gentle_notice_without_a_road_limit_feed(sharp_right, monkeypatch, speed, setting, previous, expected):
+  serv, sm, values, update = sharp_right
+  serv.nRoadLimitSpeed = previous
+  values['AutoTurnControlSpeedTurn'] = setting
+  sm['carState'].vehicleNaviRoadLimit = 0.
+  sm['carState'].vEgo = speed / 3.6
+  status = {"type": "notification", "modifier": "sharp right", "distance": 22., "angle": 65., "curve": [22., 60.], "mono": 99.9}
+  monkeypatch.setattr(ssikssik_serv.time, 'monotonic', lambda: 100.)
+  monkeypatch.setattr(ssikssik_serv, 'read_turn_status', lambda: status)
+  result, _ = update()
+  candidate, = [c for c in result.decelerationCandidates if c.source == 'hda_atc']
+  assert candidate.targetKph == pytest.approx(expected)
+
+
+def test_atc_city_curve_speed_bounds():
+  speed = ssikssik_serv.atc_city_curve_speed
+  for setting in (15., 20., 25.):
+    speeds = [speed(r, setting, 60., 55.) for r in (6., 12., 20., 25., 30., 45., 80., 150.)]
+    assert speeds == sorted(speeds)
+    assert 10. <= speeds[0] < setting == speeds[3] < speeds[-1] <= min(setting * 1.6, 40.)
+  assert speed(75., 25., 30., 55.) == 30.
+  assert speed(75., 25., 50., 28.) == 28.
+  assert speed(75., 25., 0., 55.) == 25.
+  assert speed(10., 60., 80., 60.) == 18.
+  assert speed(75., 0., 50., 55.) == 0.
+
+
+@pytest.mark.parametrize('field,bad', [
+  ('vehicleNaviTurnNoticeSpeedValid', False), ('vehicleNaviTurnNoticeDistance', 0.),
+  ('vehicleNaviTurnDistanceUnconfirmed', True), ('canValid', False),
+])
+def test_same_notice_needs_a_new_measurement_after_interruption(ten_oclock, monkeypatch, field, bad):
+  serv, sm, values, update = ten_oclock
+  cs = sm['carState']
+  clock = [100.]
+  status = {"type": "notification", "modifier": "slight left", "distance": 47., "angle": 24., "curve": [47., 12.], "mono": 99.9}
+  monkeypatch.setattr(ssikssik_serv.time, 'monotonic', lambda: clock[0])
+  monkeypatch.setattr(ssikssik_serv, 'read_turn_status', lambda: dict(status))
+
+  def target():
+    result, _ = update()
+    return next((c.targetKph for c in result.decelerationCandidates if c.source == 'hda_atc'), None)
+
+  assert target() < 25.
+  saved = getattr(cs, field)
+  setattr(cs, field, bad)
+  clock[0] = 100.05
+  assert target() is None
+  setattr(cs, field, saved)
+  clock[0] = 100.1
+  assert target() == 25.
+  clock[0] = 100.3
+  assert target() == 25.
+  clock[0] = status['mono'] = 100.6
+  assert target() < 25.
+  clock[0] = 102.2
+  assert target() == 25.
+  values['AutoTurnControlSpeedTurn'] = 0
+  clock[0] = status['mono'] = 102.5
+  assert target() is None
+
+
+@pytest.mark.parametrize('mode,configured', [(0, 25), (1, 25), (2, 0), (3, 0)])
+def test_gentle_city_curve_cannot_reenable_disabled_speed(sharp_right, monkeypatch, mode, configured):
+  _, sm, values, update = sharp_right
+  cs = sm['carState']
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 2, 0x42, 60.
+  values.update(AutoTurnControl=mode, AutoTurnControlSpeedTurn=configured)
+  status = {"type": "turn", "modifier": "right", "distance": 60., "angle": 18., "curve": [60., 55.], "mono": 99.9}
+  monkeypatch.setattr(ssikssik_serv.time, 'monotonic', lambda: 100.)
+  monkeypatch.setattr(ssikssik_serv, 'read_turn_status', lambda: status)
+  result, _ = update()
+  assert result.desiredSource != 'hda_atc' and not any(c.source == 'hda_atc' for c in result.decelerationCandidates)
+
+
+def test_city_curve_rounded_distance_correction_only_loosens_alignment_for_lower_target(sharp_right, monkeypatch):
+  serv, sm, _, update = sharp_right
+  sm['carState'].vehicleNaviTurnDistance = 87.
+  status = {"type": "notification", "modifier": "sharp right", "distance": 78., "angle": 50., "curve": [78., 12.], "mono": 99.8}
+  monkeypatch.setattr(ssikssik_serv.time, 'monotonic', lambda: 100.)
+  monkeypatch.setattr(ssikssik_serv, 'read_turn_status', lambda: status)
+  for radius, expected in [(12., 25. * math.sqrt(12. / 25.)), (55., 25.)]:
+    status['curve'][1] = radius
+    result, _ = update()
+    candidate, = [c for c in result.decelerationCandidates if c.source == 'hda_atc']
+    assert candidate.targetKph == pytest.approx(expected)
+    if radius < 25.:
+      assert candidate.speedKph == pytest.approx(serv.calculate_current_speed(78. - 7. * 25. / 3.6, expected, 0., 1.2))

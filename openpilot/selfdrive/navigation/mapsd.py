@@ -14,8 +14,7 @@ from openpilot.selfdrive.navigation.route import RouteTracker, car_pose, route_c
 from openpilot.selfdrive.navigation.vehicle_navi_route import VehicleNaviRouteSynthesizer, write_ramp_status, write_turn_status
 
 
-def stock_navi_map_active(sm, route_id: int, tracker, fresh_tbt: bool, enabled: bool) -> bool:
-  """True when stock-navi 0x2A3 TBT should synthesize a local Mapbox-tile route."""
+def _stock_owner(sm, route_id: int, tracker, fresh_tbt: bool, enabled: bool) -> bool:
   if not (enabled and tracker is None and route_id != 0 and fresh_tbt):
     return False
   if (sm.alive.get('carrotNavi', False) and sm.valid.get('carrotNavi', False) and
@@ -24,11 +23,7 @@ def stock_navi_map_active(sm, route_id: int, tracker, fresh_tbt: bool, enabled: 
   if not sm.valid.get('carrotMan', False):
     return False
   cm = sm['carrotMan']
-  guidance_only = (
-    sm.valid.get('carState', False) and
-    getattr(sm['carState'], 'vehicleNaviTurnInfo', -1) in (9, 10)
-  )
-  if not (cm.vehicleNaviAvailable and (cm.xTurnInfo > 0 or guidance_only)):
+  if not cm.vehicleNaviAvailable:
     return False
   if cm.nGoPosDist > 0 or cm.nGoPosTime > 0:
     return False
@@ -37,6 +32,23 @@ def stock_navi_map_active(sm, route_id: int, tracker, fresh_tbt: bool, enabled: 
   if cm.remote:
     return False
   return cm.activeCarrot not in (1, 2, 3)
+
+
+def stock_navi_map_active(sm, route_id: int, tracker, fresh_tbt: bool, enabled: bool) -> bool:
+  """True when stock-navi 0x2A3 TBT should synthesize a local Mapbox-tile route."""
+  if not _stock_owner(sm, route_id, tracker, fresh_tbt, enabled):
+    return False
+  guidance_only = sm.valid.get('carState', False) and getattr(sm['carState'], 'vehicleNaviTurnInfo', -1) in (9, 10)
+  return sm['carrotMan'].xTurnInfo > 0 or guidance_only
+
+
+def stock_notice_probe_active(sm, route_id: int, tracker, fresh_tbt: bool, enabled: bool) -> bool:
+  if not _stock_owner(sm, route_id, tracker, fresh_tbt, enabled) or not sm.valid.get('carState', False):
+    return False
+  cs = sm['carState']
+  return (cs.canValid and not cs.canTimeout and cs.vehicleNaviTurnSource == 1 and not cs.vehicleNaviTurnDistanceUnconfirmed and
+          ((cs.vehicleNaviTurnInfo == 12 and cs.vehicleNaviTurnDisplayType == 0x44) or
+           (cs.vehicleNaviTurnInfo == -1 and cs.vehicleNaviTurnDisplayType == 0x45 and cs.vehicleNaviTurnNoticeSpeedValid)))
 
 
 MAP_RETRY_MIN_SECONDS = 2.
@@ -186,10 +198,11 @@ def main():
         demand_checked = now + 1.
       stock_navi_mode = stock_navi_map_active(sm, route_id, tracker, fresh_tbt, vehicle_navi_route_drive)
       area = stock_area_requested(sm, now, tracker, vehicle_navi_route_drive, display, stock_navi_mode)
-      if not stock_navi_mode:
+      probe = stock_navi_mode or stock_notice_probe_active(sm, route_id, tracker, fresh_tbt, vehicle_navi_route_drive)
+      if not probe:
         synthesizer.reset()
       ready = demand and (tracker is not None or stock_navi_mode) and gps is not None and fresh_tbt
-      if stock_navi_mode and not ready and gps is not None and now >= next_turn_probe and now >= retry_at:
+      if probe and not ready and gps is not None and now >= next_turn_probe and now >= retry_at:
         next_turn_probe = now + TURN_PROBE_INTERVAL_S
         try:
           if renderer is None:
@@ -310,7 +323,7 @@ def main():
                            context={'map_valid': valid, 'route_points': rendered_route_points, 'interval': render_interval(cpu),
                                     'parked_position_hold': position.held, 'stock_navi_route': stock_navi_mode,
                                     'synth_failure': synthesizer.last_failure if stock_navi_mode else None})
-      turn_status = synthesizer.turn_status if stock_navi_mode else None
+      turn_status = synthesizer.turn_status if probe and gps is not None else None
       if turn_status != last_turn_status:
         write_turn_status(turn_status)
         last_turn_status = turn_status
