@@ -1,4 +1,5 @@
 import Foundation
+import JetlinkRegistry
 
 /// The integrated graph lives under its own digest. USB clients still consume
 /// the unmodified Parallax row followed by 166 corrected lateral values.
@@ -12,6 +13,40 @@ final class NooV8 {
   static let s2bBytes: Int64 = 841148567
   static func isIntegrated(_ sha: String) -> Bool { sha == integrated || sha == previous || sha == s2b }
   static let bytes: Int64 = 840876760
+  static let s2bKey = "ssikssik_noo_v8_s2b"
+  let modelSHA: String
+  let modelBytes: Int64
+
+  init(useS2b: Bool = false) {
+    modelSHA = useS2b ? Self.s2b : Self.integrated
+    modelBytes = useS2b ? Self.s2bBytes : Self.bytes
+  }
+
+  static func verifiedS2b(runtime: String?, entry: CacheEntry) -> Bool {
+    guard let name = marker(for: runtime) else { return false }
+    let root = URL(fileURLWithPath: "/opt/ssikssik-noo-v8-s2b")
+    let receipt = root.appending(path: name + ".json")
+    func owned(_ url: URL, type: FileAttributeType) -> [FileAttributeKey: Any]? {
+      guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+            attrs[.type] as? FileAttributeType == type,
+            (attrs[.ownerAccountID] as? NSNumber)?.intValue == 0,
+            let mode = attrs[.posixPermissions] as? NSNumber, mode.intValue & 0o022 == 0 else { return nil }
+      return attrs
+    }
+    guard owned(root, type: .typeDirectory) != nil,
+          let attrs = owned(receipt, type: .typeRegular), ((attrs[.size] as? NSNumber)?.intValue ?? 4096) < 4096,
+          let data = try? Data(contentsOf: receipt),
+          let recorded = (try? JSONSerialization.jsonObject(with: data)) as? [String: [UInt64]] else { return false }
+    return [entry.path, entry.metaPath].allSatisfy { url in
+      guard let attrs = owned(url, type: .typeRegular),
+            let device = attrs[.systemNumber] as? NSNumber, let inode = attrs[.systemFileNumber] as? NSNumber,
+            let size = attrs[.size] as? NSNumber, let date = attrs[.modificationDate] as? Date,
+            date.timeIntervalSince1970 >= 0, date.timeIntervalSince1970 < 1e11 else { return false }
+      return recorded[url.lastPathComponent] == [device.uint64Value, inode.uint64Value, size.uint64Value,
+                                                UInt64(date.timeIntervalSince1970.rounded(.down))]
+    }
+  }
+
   static let stockBytes: Int64 = 766236295
   static func marker(for runtime: String?) -> String? {
     switch runtime {
@@ -27,6 +62,10 @@ final class NooV8 {
 
   static func accepts(_ flags: Wire.Flag, spec: ModelSpec) -> Bool {
     spec.sha256 == integrated && spec.nbytes == bytes && acceptsLayout(flags, spec: spec)
+  }
+
+  func acceptsFrame(_ flags: Wire.Flag, spec: ModelSpec) -> Bool {
+    spec.sha256 == modelSHA && spec.nbytes == modelBytes && Self.acceptsLayout(flags, spec: spec)
   }
 
   static func acceptsProbe(spec: ModelSpec) -> Bool {
