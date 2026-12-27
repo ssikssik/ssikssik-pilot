@@ -1,4 +1,7 @@
-use super::advanced::{Action, AdvancedNetworkSettings};
+use super::{
+    advanced::{Action, AdvancedNetworkSettings},
+    data_limit,
+};
 use crate::{
     callback::Callback,
     keyboard::Keyboard,
@@ -22,8 +25,8 @@ impl AdvancedNetworkSettings {
             Action::Cellular | Action::Roaming | Action::CellMetered => {
                 let (key, index) = match action {
                     Action::Cellular => ("GsmEnabled", 3),
-                    Action::Roaming => ("GsmRoaming", 4),
-                    _ => ("GsmMetered", 6),
+                    Action::Roaming => ("GsmRoaming", 5),
+                    _ => ("GsmMetered", 7),
                 };
                 let value = self.toggle_value(index)?;
                 self.params
@@ -41,7 +44,8 @@ impl AdvancedNetworkSettings {
                     .session
                     .send(Command::SetCurrentNetworkMetered(value))?;
             }
-            Action::Apn | Action::Password => self.edit_text(action, frame)?,
+            Action::DataLimitChanged => self.refresh_data_limit()?,
+            Action::Apn | Action::DataLimit | Action::Password => self.edit_text(action, frame)?,
             Action::Hidden => self.hidden(frame)?,
         }
         Ok(())
@@ -60,6 +64,12 @@ impl AdvancedNetworkSettings {
                 )
                 .map_err(|_| Error::Contract("APN is not UTF-8"))?,
             ),
+            Action::DataLimit => (
+                0,
+                self.context.text("Enter monthly limit in GB"),
+                self.context.text("leave blank for no limit"),
+                data_limit::limit_text(self.data_limit()?),
+            ),
             Action::Password => (
                 8,
                 self.context.text("Enter new tethering password"),
@@ -68,6 +78,7 @@ impl AdvancedNetworkSettings {
             ),
             Action::Tether
             | Action::Cellular
+            | Action::DataLimitChanged
             | Action::Roaming
             | Action::CellMetered
             | Action::WifiMetered(_)
@@ -81,6 +92,7 @@ impl AdvancedNetworkSettings {
         let context = self.context.clone();
         let params = self.params.clone();
         let enabled = self.password_enabled.clone();
+        let actions = self.actions.clone();
         let errors = self.errors.clone();
         keyboard.callback = Some(Callback::new(move |result| {
             if result != DialogResult::Confirm {
@@ -100,6 +112,15 @@ impl AdvancedNetworkSettings {
                             params.put("GsmApn", value.as_bytes())
                         }
                         .map_err(|error| Error::Io(std::io::Error::other(error)))?;
+                    }
+                    Action::DataLimit => {
+                        let Some(limit) = data_limit::parse_limit(&text) else {
+                            return Ok(());
+                        };
+                        params
+                            .put("GsmDataLimit", limit.to_string().as_bytes())
+                            .map_err(|error| Error::Io(std::io::Error::other(error)))?;
+                        actions.borrow_mut().push_back(Action::DataLimitChanged);
                     }
                     Action::Password => {
                         context.session.send(Command::SetTetheringPassword(text))?;

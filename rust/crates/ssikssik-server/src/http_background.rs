@@ -40,6 +40,10 @@ impl Background {
         let lte_usage = tokio::spawn(crate::sms::usage::worker(
             app.config.state.join("lte_usage.json"),
             Arc::clone(&app.lte_usage),
+            app.params
+                .lock()
+                .ok()
+                .and_then(|params| params.native_params().cloned()),
             network_stopped.clone(),
         ));
         let network = app.network_refresh.then(|| {

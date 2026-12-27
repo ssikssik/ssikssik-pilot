@@ -3,7 +3,10 @@ use crate::{
     mici::widgets::dialog::InputOptions,
     params::Read,
 };
-use openpilot_ui_framework::{network::WifiSession, Error};
+use openpilot_ui_framework::{
+    network::{data_limit, WifiSession},
+    Error,
+};
 use openpilot_wifi::{Command, Event, MeteredType};
 use std::{
     cell::{Cell, RefCell},
@@ -19,6 +22,7 @@ pub(super) struct MenuModel {
     meter_ready: Cell<bool>,
     tether_when_updated: Cell<bool>,
     pub meter_value: RefCell<String>,
+    pub data_usage: RefCell<String>,
     events: Rc<RefCell<VecDeque<Event>>>,
 }
 impl MenuModel {
@@ -34,6 +38,7 @@ impl MenuModel {
             meter_ready: Cell::new(false),
             tether_when_updated: Cell::new(false),
             meter_value: RefCell::new("default".into()),
+            data_usage: RefCell::default(),
         })
     }
     pub fn process_callbacks(&self) {
@@ -106,6 +111,36 @@ impl MenuModel {
                         model.report(model.session.send(Command::SetTetheringPassword(password)));
                     }
                 }
+            })),
+        }));
+    }
+    pub fn refresh_data_usage(&self) {
+        let limit = self.context.params.integer("GsmDataLimit").unwrap_or(0);
+        let used = data_limit::month_used();
+        // The button has room for one short line.
+        *self.data_usage.borrow_mut() = if data_limit::reached(limit, used) {
+            format!("{} GB reached", data_limit::limit_text(limit))
+        } else {
+            data_limit::usage_text(limit, used)
+        };
+    }
+    pub fn data_limit(self: &Rc<Self>) {
+        let limit = self.context.params.integer("GsmDataLimit").unwrap_or(0);
+        let weak = Rc::downgrade(self);
+        self.context.actions.push(Action::MiciInput(InputOptions {
+            hint: "GB, blank for no limit...".into(),
+            text: data_limit::limit_text(limit),
+            minimum_length: 0,
+            auto_return: String::new(),
+            callback: Some(Rc::new(move |text: String| {
+                let (Some(model), Some(limit)) = (weak.upgrade(), data_limit::parse_limit(&text))
+                else {
+                    return;
+                };
+                if let Err(error) = model.context.params.put_int("GsmDataLimit", limit) {
+                    model.context.actions.push(Action::Failure(error));
+                }
+                model.refresh_data_usage();
             })),
         }));
     }

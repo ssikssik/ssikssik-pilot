@@ -1,5 +1,6 @@
 //! The web server samples only the modem interfaces. Share lte_usage.json with Python.
 use chrono::{NaiveDate, Utc};
+use openpilot_params::Params;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -129,15 +130,80 @@ impl State {
     }
 }
 
+fn today() -> String {
+    (Utc::now() + chrono::Duration::hours(9))
+        .date_naive()
+        .to_string()
+}
+
+/// Bytes used this month, for the settings page. They can be up to a minute old.
+pub(crate) fn month_used(path: &Path) -> u64 {
+    State::load(path)
+        .ok()
+        .flatten()
+        .filter(|state| state.since[..7] == today()[..7])
+        .map_or(0, |state| state.rx.saturating_add(state.tx))
+}
+
 #[derive(Default)]
 struct Meter {
     current: Option<State>,
     saved: Option<State>,
     saved_at: Duration,
     save_failed: bool,
+    unreadable: bool,
 }
 
 impl Meter {
+    /// Whether SIM data must stop. `None`: the clock or storage cannot tell, so
+    /// keep the last decision.
+    fn reached(&self, today: &str, limit_mb: u64) -> Option<bool> {
+        if limit_mb == 0 {
+            return Some(false);
+        }
+        if self.unreadable {
+            return None;
+        }
+        let Some(state) = &self.current else {
+            return Some(false);
+        };
+        // Without a link the meter does not open the new month, but last
+        // month's total must not hold it off.
+        match state.since[..7].cmp(&today[..7]) {
+            std::cmp::Ordering::Greater => None,
+            std::cmp::Ordering::Less => Some(false),
+            std::cmp::Ordering::Equal => {
+                Some(state.rx.saturating_add(state.tx) >= limit_mb.saturating_mul(1_000_000))
+            }
+        }
+    }
+
+    /// Tell hardwared and the modem daemon through `GsmDataBlocked`.
+    fn apply_limit(
+        &mut self,
+        path: &Path,
+        today: &str,
+        links: Links,
+        now: Duration,
+        params: &Params,
+    ) -> Result<(), openpilot_params::Error> {
+        let limit = params
+            .get("GsmDataLimit")?
+            .and_then(|raw| String::from_utf8(raw).ok()?.trim().parse().ok())
+            .unwrap_or(0);
+        let Some(blocked) = self.reached(today, limit) else {
+            return Ok(());
+        };
+        if blocked == params.get_bool("GsmDataBlocked")? {
+            return Ok(());
+        }
+        if blocked {
+            // The screens read the checkpoint: show the usage that reached the limit.
+            self.update(path, today, links, now, true);
+        }
+        params.put_bool("GsmDataBlocked", blocked)
+    }
+
     fn update(
         &mut self,
         path: &Path,
@@ -147,7 +213,9 @@ impl Meter {
         flush: bool,
     ) -> Option<Value> {
         if self.current.is_none() {
-            self.saved = State::load(path).ok()?;
+            let loaded = State::load(path);
+            self.unreadable = loaded.is_err();
+            self.saved = loaded.ok()?;
             self.current.clone_from(&self.saved);
         }
         let month = &today[..7];
@@ -214,21 +282,33 @@ impl Meter {
     }
 }
 
-pub(crate) async fn worker(path: PathBuf, latest: Latest, mut stop: watch::Receiver<bool>) {
+pub(crate) async fn worker(
+    path: PathBuf,
+    latest: Latest,
+    params: Option<Params>,
+    mut stop: watch::Receiver<bool>,
+) {
     let mut meter = Meter::default();
     let start = Instant::now();
     loop {
         let flush = *stop.borrow();
         let file = path.clone();
+        let limits = params.clone();
         let tick = tokio::task::spawn_blocking(move || {
-            let today = (Utc::now() + chrono::Duration::hours(9))
-                .date_naive()
-                .to_string();
+            let today = today();
             let links = counters(
                 Path::new("/sys/class/net"),
                 Path::new("/proc/sys/kernel/random/boot_id"),
             );
-            let summary = meter.update(&file, &today, links, start.elapsed(), flush);
+            let summary = meter.update(&file, &today, links.clone(), start.elapsed(), flush);
+            if let Some(params) = limits {
+                // A failed limit check keeps the current connection and is tried again.
+                if let Err(error) =
+                    meter.apply_limit(&file, &today, links, start.elapsed(), &params)
+                {
+                    eprintln!("[lte_usage] {error}");
+                }
+            }
             (meter, summary)
         })
         .await;

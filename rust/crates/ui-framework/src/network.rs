@@ -8,6 +8,7 @@ pub use session::{Context, WifiBackend, WifiSession};
 pub use wifi::WifiManagerUi;
 mod advanced;
 mod advanced_actions;
+pub mod data_limit;
 mod panel;
 pub use advanced::AdvancedNetworkSettings;
 pub use panel::{NavButton, NetworkUi, Panel};

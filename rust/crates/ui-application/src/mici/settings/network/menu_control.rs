@@ -10,6 +10,7 @@ use std::rc::Rc;
 pub(super) enum ControlKind {
     Tether,
     Meter,
+    DataLimit,
 }
 pub(super) struct Control {
     pub button: BigButton,
@@ -36,6 +37,7 @@ impl Widget for Control {
         match self.kind {
             ControlKind::Tether => self.button.set_checked(self.model.tether_checked.get()),
             ControlKind::Meter => self.button.value = self.model.meter_value.borrow().clone(),
+            ControlKind::DataLimit => self.button.value = self.model.data_usage.borrow().clone(),
         }
         self.button.render(frame, draw)
     }

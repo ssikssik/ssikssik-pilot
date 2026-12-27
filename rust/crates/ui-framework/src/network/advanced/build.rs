@@ -29,6 +29,7 @@ impl AdvancedNetworkSettings {
             "Tethering Password",
             "IP Address",
             "Enable Cellular",
+            "Monthly Cellular Limit",
             "Enable Roaming",
             "APN Setting",
             "Cellular Metered",
@@ -48,11 +49,11 @@ impl AdvancedNetworkSettings {
                     action.state.enabled = Property::Dynamic(Box::new(move || flag.get()));
                     Box::new(action)
                 }
-                1 | 5 | 8 => {
+                1 | 4 | 6 | 9 => {
                     let mut action = ButtonAction::new("");
                     let translator = context.translate.clone();
                     action.text = Property::Dynamic(Box::new(move || {
-                        translator(if index == 8 { "CONNECT" } else { "EDIT" })
+                        translator(if index == 9 { "CONNECT" } else { "EDIT" })
                     }));
                     if index == 1 {
                         let flag = password_enabled.clone();
@@ -72,17 +73,17 @@ impl AdvancedNetworkSettings {
                         .get_bool("GsmEnabled")
                         .map_err(|error| Error::Io(std::io::Error::other(error)))?,
                 )),
-                4 => Box::new(ToggleAction::new(
+                5 => Box::new(ToggleAction::new(
                     params
                         .get_bool("GsmRoaming")
                         .map_err(|error| Error::Io(std::io::Error::other(error)))?,
                 )),
-                6 => Box::new(ToggleAction::new(
+                7 => Box::new(ToggleAction::new(
                     params
                         .get_bool("GsmMetered")
                         .map_err(|error| Error::Io(std::io::Error::other(error)))?,
                 )),
-                7 => {
+                8 => {
                     let labels = ["default", "metered", "unmetered"]
                         .into_iter()
                         .map(|label| {
@@ -101,13 +102,13 @@ impl AdvancedNetworkSettings {
                 }
                 _ => return Err(Error::Contract("invalid advanced network item")),
             });
-            if matches!(index, 6 | 7) {
+            if matches!(index, 4 | 7 | 8) {
                 let tr = context.translate.clone();
                 item.description = Property::Dynamic(Box::new(move || {
-                    tr(if index == 6 {
-                        "Prevent large data uploads when on a metered cellular connection"
-                    } else {
-                        "Prevent large data uploads when on a metered Wi-Fi connection"
+                    tr(match index {
+                        4 => "SIM data stops at this amount and returns next month",
+                        7 => "Prevent large data uploads when on a metered cellular connection",
+                        _ => "Prevent large data uploads when on a metered Wi-Fi connection",
                     })
                 }));
             }
@@ -115,10 +116,11 @@ impl AdvancedNetworkSettings {
                 0 => Some(Action::Tether),
                 1 => Some(Action::Password),
                 3 => Some(Action::Cellular),
-                4 => Some(Action::Roaming),
-                5 => Some(Action::Apn),
-                6 => Some(Action::CellMetered),
-                8 => Some(Action::Hidden),
+                4 => Some(Action::DataLimit),
+                5 => Some(Action::Roaming),
+                6 => Some(Action::Apn),
+                7 => Some(Action::CellMetered),
+                9 => Some(Action::Hidden),
                 _ => None,
             };
             if let Some(action) = action {
@@ -130,7 +132,7 @@ impl AdvancedNetworkSettings {
             scroller.add(Box::new(item));
         }
         let events = context.session.subscribe();
-        Ok(Self {
+        let mut settings = Self {
             state: WidgetState::default(),
             show_cell_settings: true.into(),
             share_cellular: true.into(),
@@ -145,6 +147,8 @@ impl AdvancedNetworkSettings {
             errors: Rc::new(RefCell::new(Vec::new())),
             events,
             actions,
-        })
+        };
+        settings.refresh_data_limit()?;
+        Ok(settings)
     }
 }

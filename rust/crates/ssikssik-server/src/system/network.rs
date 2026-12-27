@@ -162,15 +162,21 @@ impl Network {
                 ("state", Value::text(job.state)),
             ])
         });
+        let cellular = cellular_enabled(params, &crate::params_http::device_type());
+        let used = match cellular {
+            Value::Null => Value::Null,
+            _ => Value::integer(crate::sms::usage::month_used(
+                &params.state().join("lte_usage.json"),
+            )),
+        };
         for (name, current) in [
             (
                 "tethering_ssid",
                 Value::text(&super::network_change::tethering_ssid(params)),
             ),
-            (
-                "cellular_enabled",
-                cellular_enabled(params, &crate::params_http::device_type()),
-            ),
+            ("cellular_enabled", cellular),
+            ("data_limit_mb", Value::integer(data_limit(params))),
+            ("data_used", used),
             (
                 "roaming_enabled",
                 params.get("GsmRoaming", &Value::Bool(false)),
@@ -188,6 +194,15 @@ impl Network {
         }
         Ok(())
     }
+}
+
+/// A damaged value is no limit, as in the meter. `Backend::get` would end the server.
+fn data_limit(params: &Backend) -> u64 {
+    params
+        .native_params()
+        .and_then(|params| params.get("GsmDataLimit").ok().flatten())
+        .and_then(|raw| String::from_utf8(raw).ok()?.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 /// Null on C3: ModemManager owns that modem and does not read the switch.
@@ -252,6 +267,13 @@ mod tests {
         native.put_bool("GsmRoaming", true).unwrap();
         native.put_bool("GsmMetered", true).unwrap();
         native.put("GsmApn", b"test").unwrap();
+        native.put("GsmDataLimit", b"1500").unwrap();
+        let since = (chrono::Utc::now() + chrono::Duration::hours(9)).format("%Y-%m-%d");
+        std::fs::write(
+            tmp.path().join("lte_usage.json"),
+            format!(r#"{{"since":"{since}","rx":1200,"tx":34,"links":{{"ppp0":{{"id":"a:1","rx":1,"tx":1}}}}}}"#),
+        )
+        .unwrap();
         let current = snapshot();
         assert_eq!(
             current,
@@ -264,12 +286,14 @@ mod tests {
                 ],
                 "ip_address":"192.0.2.33",
                 "tethering_enabled":true, "tethering_ssid":"weedle-ba67",
-                "cellular_enabled":true, "roaming_enabled":true, "gsm_metered":true, "apn":"test", "job":null,
+                "cellular_enabled":true, "data_limit_mb":1500, "data_used":1234, "roaming_enabled":true, "gsm_metered":true, "apn":"test", "job":null,
             })
         );
         native.put_bool("GsmEnabled", false).unwrap();
         assert_eq!(snapshot()["cellular_enabled"], false);
         assert!(matches!(cellular_enabled(&params, "tici"), Value::Null));
+        native.put("GsmDataLimit", b"abc").unwrap();
+        assert_eq!(snapshot()["data_limit_mb"], 0);
         network.refresh(&params).unwrap();
         let offline = snapshot();
         assert_eq!(offline["wifi"], json!([]));
