@@ -492,6 +492,7 @@ class JetlinkModelState:
       self._parsed[1].pop('_parallax', None)
       self._parsed[1].pop('_parallax_scene', None)
       self._parsed[1].pop('_parallax_horn', None)
+      self._parsed[1].pop('_parallax_row', None)
       return self._parsed[1]
     # the server checks first (Status.NOT_FINITE, which the client raises as
     # this). This is for one that did not, or bytes the link changed: a raw
@@ -510,6 +511,7 @@ class JetlinkModelState:
     if self.spec.sha256 == PARALLAX_SHA:
       req, self._parallax_req = self._parallax_req, None
       stock = model_output if self.orin_noo is None else raw[:22040]
+      outputs_dict['_parallax_row'] = stock   # its vision features are for the Reality View
       result = self._step_parallax(stock, req, outputs_dict)
       if self.orin_noo is not None:
         correction = self.orin_noo.predict(result)

@@ -210,6 +210,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CarrotUiRenderer", {PERSISTENT, INT, "0"}},
     {"ScreenOn", {PERSISTENT, BOOL, "1"}},
     {"ShowModelView", {PERSISTENT, INT, "0"}},
+    {"RealityView", {PERSISTENT, BOOL, "0"}},
     {"ShowCameraWithCluster", {PERSISTENT, INT, "0"}},
     {"ExternalHudEnabled", {PERSISTENT, BOOL, "1"}},
     {"ClusterHud", {PERSISTENT, INT, "0"}},

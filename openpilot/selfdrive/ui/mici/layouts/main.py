@@ -162,8 +162,9 @@ class MiciMainLayout(Scroller):
 
   def _setup_surfaces(self):
     # Pages hold still and ignore touches only during a fade. Onroad the road view (and the plot when shown) are
-    # the last pages, so swiping reaches the home and settings and back like the offroad pages.
-    self._scroller.set_scrolling_enabled(lambda: self._surface.start_time is None)
+    # the last pages, so swiping reaches the home and settings and back like the offroad pages. A finger that turns the
+    # Reality View does not move the pages.
+    self._scroller.set_scrolling_enabled(lambda: self._surface.start_time is None and not self._onroad_layout.is_swiping_view())
     self._scroller.set_enabled(lambda: self.enabled and self._surface.start_time is None)
     self._onroad_layout.set_visible(lambda: self._shown_surface != 'offroad')
     self._debug_layout.set_visible(lambda: self._shown_surface == 'plot')

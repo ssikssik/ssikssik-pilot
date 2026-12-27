@@ -40,6 +40,7 @@ def view():
   obj = namespace['UnderTest']()
   obj.rect = rl.Rectangle(0, 0, 536, 240)
   obj._last_rect_dims = (0, 0, 0, 0)
+  obj._reality_view = NS(ready=False, close=lambda: None)
   obj._mochi_screensaver = NS(update_gesture=lambda _: None, is_active=lambda _: False, render_press_progress=lambda _: None)
   obj._suppress_camera_for_cluster = False
   obj._refresh_plot_mode = lambda *_: None
@@ -98,7 +99,7 @@ def test_full_width_composition(view, mode, suppress):
   assert names.index('corner_badges') > names.index('hud')
   assert ('guidance' in names) == (not suppress and mode in (0, 1))
   assert v.obj._hud_renderer.lane_position_visible == ('guidance' in names)
-  assert ('overlay', (suppress, mode, False)) in v.calls
+  assert ('overlay', (suppress, mode, False, False)) in v.calls
   assert {'wayon_dm', 'bookmark', 'uiDebug'} <= set(names)
   assert next(c[2] for c in v.calls if c[0] == 'wayon_dm') is False
   if not suppress:
