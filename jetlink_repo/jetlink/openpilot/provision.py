@@ -279,6 +279,7 @@ class ProvisioningRun:
     server's pick and whether it downloads for the comma (Models.heard)."""
     models = self.parts.models
     self.client.request_noo_v8 = not update_probe and getattr(models, 'orin_noo_v8', lambda: False)() is True
+    self.client.request_noo_s2b = getattr(models, 'orin_noo_s2b', lambda: False)() is True
     self.client.request_host_ip = self.loan is not None and self.can_read_ip()
     sent = models.hello_pick()
     hello = models.heard(self.client.hello(timeout=10.0, pick=sent), sent)

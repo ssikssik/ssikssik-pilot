@@ -192,6 +192,9 @@ class DrivingModels(Models):
   local_selection = True
 
   # The local selector owns this slot. Never overwrite it with another host's last pick.
+  def orin_noo_s2b(self):
+    return self.op.get("JetlinkOrinNooS2b") is True
+
   def orin_noo_v8(self):
     return selected_sha(self.op) == PARALLAX_SHA and self.op.get("JetlinkOrinNooV8") is True
 

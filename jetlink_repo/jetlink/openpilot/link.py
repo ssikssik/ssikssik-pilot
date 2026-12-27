@@ -418,6 +418,7 @@ def open_link(parts, link: Link, should_stop=None):
   client = connect_patiently(link, should_stop)
   try:
     client.request_noo_v8 = getattr(parts.models, 'orin_noo_v8', lambda: False)() is True
+    client.request_noo_s2b = getattr(parts.models, 'orin_noo_s2b', lambda: False)() is True
     sent = parts.models.hello_pick()
     hello = parts.models.heard(client.hello(timeout=10.0, pick=sent), sent)
     parts.log.warning("jetlink: %s trt %s, engine %s, loaded %s",
