@@ -397,7 +397,7 @@ def test_developer_diagnostics_and_experiments(settings):
     "ShowPlotMode": ("DEV_DEBUG", "디버그 그래프", 0),
     "SoftwareMenu": ("DEV_DEBUG", "소프트웨어 메뉴 사용", 1),
     "ModelWideFov": ("DEV_EXPERIMENTS", "모델 광각 시야 (실험)", 0),
-    "WideTurnGuide": ("DEV_EXPERIMENTS", "광각 좌회전 유도선 보조 (실험)", 0),
+    "WideTurnGuide": ("DEV_EXPERIMENTS", "광각 좌회전 유도선 보조 (실험)", 2),
   }
   for name, (section_id, title, default) in expected.items():
     locations = [(cat["id"], group["id"], section["id"]) for cat in menu for group in cat["groups"]
@@ -409,7 +409,8 @@ def test_developer_diagnostics_and_experiments(settings):
   guide = by_name["WideTurnGuide"]
   assert (guide["control"], guide["risk"], guide["min"], guide["max"], guide["unit"]) == ("select", "high", 0, 2, 1)
   assert guide["options"]["ko"] == ["꺼짐", "기록만", "보조"]
-  assert '{"WideTurnGuide", {PERSISTENT, INT, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+  assert guide["options"]["ko"][guide["default"]] == "보조"
+  assert '{"WideTurnGuide", {PERSISTENT, INT, "2"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
 
 
 def test_rear_camera_hold_uses_meter_values_and_persistent_default(settings, params):

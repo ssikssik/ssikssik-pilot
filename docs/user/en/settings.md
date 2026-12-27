@@ -574,7 +574,7 @@ System includes 33 settings covering recording, power, cameras, network, maps, s
 
 In **Settings → System → Developer settings → Experimental features**, choose **Wide model FOV (trial)** (`ModelWideFov`). The available angles are stock (about 59°), 65°, 70°, 75°, and 80°. The setting changes only the calibrated wide camera input in about 0.25 seconds. Stock restores the original projection. The narrow input and camera display stay the same. Vehicle steering and braking behavior are unvalidated.
 
-**Wide-camera left-turn guide assist (experimental)** in the same menu defaults to **Off** for all vehicles. It requires synchronized road and wide camera frames and a reliable approach lane estimate. **Record only** logs the approach lane, guide colour, path difference and exit lane match in `modelV2.turnGuide` with steering unchanged. It leaves the model field of view and video recording settings unchanged.
+**Wide-camera left-turn guide assist (experimental)** in the same menu defaults to **Assist** for all vehicles. Updates preserve a saved **Off** or **Record only** setting. It requires synchronized road and wide camera frames and a reliable approach lane estimate. **Record only** logs the approach lane, guide colour, path difference and exit lane match in `modelV2.turnGuide` with steering unchanged. It leaves the model field of view and video recording settings unchanged.
 
 Below the vehicle’s minimum steering speed, the camera can keep tracking the stripe during the initial straight roll. If lateral control first activates after turn-in or disengages during the turn, guide assistance stays off for the rest of that turn.
 

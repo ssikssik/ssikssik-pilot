@@ -440,7 +440,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
 
     {"HapticFeedbackWhenSpeedCamera", {PERSISTENT, INT, "0"}},
     {"ModelWideFov", {PERSISTENT, INT, "0"}},
-    {"WideTurnGuide", {PERSISTENT, INT, "0"}},
+    {"WideTurnGuide", {PERSISTENT, INT, "2"}},
 
     {"LaneChangeNeedTorque", {PERSISTENT, INT, "0"}},
     {"LaneChangeDelay", {PERSISTENT, INT, "0"}},
