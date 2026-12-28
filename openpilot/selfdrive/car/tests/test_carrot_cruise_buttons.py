@@ -896,10 +896,12 @@ class CardSM(dict):  # card's SubMaster: carrotNavi but no carState (card publis
     self.recv_time = {'carrotNavi': now}
 
 
-@pytest.mark.parametrize('category,hda,ignored', [(None, True, True), (None, False, False), (8, True, False)])
-def test_paddle_motorway_falls_back_to_hda_only_when_carrot_navi_cannot_say(category, hda, ignored):
+@pytest.mark.parametrize('category,hda,valid,ignored', [
+  (None, True, True, True), (None, True, False, False), (None, False, True, False), (8, True, True, False),
+])
+def test_paddle_motorway_falls_back_to_hda_only_when_carrot_navi_cannot_say(category, hda, valid, ignored):
   helper, _, CC = paddle_helper()
-  CS = car.CarState(cruiseState={"standstill": False}, gearShifter="drive", naviMotorway=hda)
+  CS = car.CarState(cruiseState={"standstill": False}, gearShifter="drive", naviMotorway=hda, canValid=valid)
   helper.v_cruise_kph, helper.frame = 70, 0
   helper.update_params = lambda is_metric: None
   helper._update_carrot_man = lambda sm: None
