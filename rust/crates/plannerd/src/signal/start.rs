@@ -1,3 +1,4 @@
+mod night;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -16,6 +17,10 @@ struct Track {
     time: f64,
     /// Green while no red light counts in this observation.
     only_green: bool,
+    #[serde(default)]
+    core: bool,
+    #[serde(default)]
+    template: bool,
 }
 #[derive(Clone, Debug)]
 struct Anchor {
@@ -49,6 +54,7 @@ pub struct Guard {
     since: f64,
     count: u64,
     anchors: Vec<Anchor>,
+    night_change: Option<night::Change>,
     /// Identity and last place of every red wide enough to count at this stop.
     accepted: Vec<(Option<i64>, [f64; 4])>,
     track_id: Option<i64>,
@@ -80,6 +86,7 @@ impl Default for Guard {
             since: 0.,
             count: 0,
             anchors: Vec::new(),
+            night_change: None,
             accepted: Vec::new(),
             track_id: None,
             track_wide: false,
@@ -159,6 +166,7 @@ impl Guard {
         self.cooldown = cooldown;
     }
     fn reset_votes(&mut self) {
+        self.night_change = None;
         self.green_evidence = false;
         self.pending.clear();
         self.count = 0;
@@ -169,6 +177,7 @@ impl Guard {
     }
     /// A restarted observer numbers its lights anew; the places stay valid.
     fn forget_identities(&mut self) {
+        self.night_change = None;
         for (id, _) in &mut self.accepted {
             *id = None;
         }
@@ -285,7 +294,7 @@ impl Guard {
         }
         None
     }
-    fn observe(&mut self, now: f64, value: Option<&Value>) -> &'static str {
+    fn observe(&mut self, now: f64, value: Option<&Value>, model_go: bool) -> &'static str {
         let Some(value) = value.filter(|v| match v {
             Value::Null => false,
             Value::Bool(v) => *v,
@@ -294,6 +303,7 @@ impl Guard {
             Value::String(v) => !v.is_empty(),
             Value::Number(v) => v.as_f64() != Some(0.),
         }) else {
+            self.night_change = None;
             return "missing";
         };
         // Parse time before identity/tracks to retain source stale-data precedence.
@@ -330,6 +340,18 @@ impl Guard {
             self.anchors.clear();
             self.forget_identities();
         }
+        if ts < self.timestamp
+            || frame < self.frame
+            || (ts == self.timestamp) != (frame == self.frame)
+        {
+            self.night_change = None;
+            self.green_evidence = false;
+        }
+        if !model_go {
+            if let Some(change) = self.night_change.as_mut() {
+                change.green_since = f64::INFINITY;
+            }
+        }
         if ts <= self.timestamp || frame <= self.frame {
             return "repeated_or_reordered";
         }
@@ -337,6 +359,7 @@ impl Guard {
         self.timestamp = ts;
         self.frame = frame;
         let mut tracks = Vec::new();
+        let mut conflict = false;
         let Some(values) = value.get("tracks").and_then(Value::as_array) else {
             self.reset_votes();
             return "malformed";
@@ -368,6 +391,7 @@ impl Guard {
                 self.reset_votes();
                 return "malformed";
             };
+            conflict |= value["night"] == "conflict";
             tracks.push(Track {
                 bounds,
                 raw: raw.as_str().unwrap_or("unknown").into(),
@@ -379,8 +403,22 @@ impl Guard {
                 wide,
                 time,
                 only_green: false,
+                core: value["night"] == "core",
+                template: value["night"] == "template",
             });
         }
+        if gap > 0.2 {
+            self.night_change = None;
+        }
+        self.night_change = if !conflict
+            && (self.hold || self.release_authorized)
+            && now - ts <= 0.35
+            && tracks.len() <= 8
+        {
+            night::Change::step(self.night_change.take(), &tracks, ts, model_go)
+        } else {
+            None
+        };
         tracks.retain(|t| t.raw != "red" || self.accept_red(t));
         if tracks.iter().all(|t| t.raw != "red") {
             for t in &mut tracks {
@@ -451,6 +489,9 @@ impl Guard {
         {
             color = "unknown";
         }
+        if model_go && self.night_change.as_ref().is_some_and(|a| a.confirmed(ts)) {
+            return "night_transition";
+        }
         if let Some(g) = group {
             return g;
         }
@@ -485,6 +526,9 @@ impl Guard {
             "last_now":self.last_now,"cooldown":self.cooldown})
     }
     pub fn update(&mut self, input: &Input) -> Decision {
+        self.update_with_model(input, false)
+    }
+    pub(crate) fn update_with_model(&mut self, input: &Input, model_go: bool) -> Decision {
         let Input {
             now,
             enabled,
@@ -557,9 +601,23 @@ impl Guard {
             self.reset();
             return decision(false, "moving_no_entry");
         }
-        let evidence = self.observe(now, input.observation.as_ref());
+        let evidence = self.observe(
+            now,
+            input.observation.as_ref(),
+            // Initial release requires a stop. Keep the same evidence during
+            // initial creep until the existing red latch speed limit.
+            model_go
+                && departure
+                && (speed.abs() < 0.1 || self.release_authorized && speed.abs() <= 0.3),
+        );
         let mut released = false;
-        let green = ["green", "green_group", "green_transition"].contains(&evidence);
+        let green = [
+            "green",
+            "green_group",
+            "green_transition",
+            "night_transition",
+        ]
+        .contains(&evidence);
         if evidence != "repeated_or_reordered" {
             self.green_evidence = green;
         }

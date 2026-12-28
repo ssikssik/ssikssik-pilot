@@ -750,6 +750,14 @@ impl LongitudinalPlanner {
                 now,
                 dt: self.dt,
                 prepare_active: carrot.prepare_decision.as_ref().is_some_and(|d| d.active),
+                ease_only: carrot
+                    .prepare_decision
+                    .as_ref()
+                    .is_some_and(|d| d.ease_only),
+                recovering: carrot
+                    .prepare_decision
+                    .as_ref()
+                    .is_some_and(|d| d.recovering),
                 control_active: carrot.prepare_control_active,
                 hold: !crate::signal::start::departed_signal_stop(car.v_ego)
                     && carrot.start_decision.as_ref().is_some_and(|d| d.hold),

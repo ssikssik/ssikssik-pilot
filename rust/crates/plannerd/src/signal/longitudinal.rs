@@ -7,6 +7,10 @@ pub struct Input {
     pub now: f64,
     pub dt: f64,
     pub prepare_active: bool,
+    #[serde(default)]
+    pub ease_only: bool,
+    #[serde(default)]
+    pub recovering: bool,
     pub control_active: bool,
     pub hold: bool,
     pub reset: bool,
@@ -58,7 +62,7 @@ impl Constraints {
             |last| input.now - last,
         );
         self.time = Some(input.now);
-        let prepare_active = input.prepare_active
+        let prepare_active = (input.prepare_active || input.ease_only)
             && input.control_active
             && !input.reset
             && !input.gas
@@ -85,9 +89,16 @@ impl Constraints {
             });
         let previous = self.previous.unwrap_or(input.ego_accel);
         let uncapped = output.accel;
-        output.accel = self
-            .accel
-            .apply(output.accel, previous, elapsed, prepare_active);
+        output.accel = self.accel.apply(
+            output.accel,
+            previous,
+            elapsed,
+            prepare_active && !input.ease_only,
+        );
+        if prepare_active && input.ease_only && previous.is_finite() && output.accel.is_finite() {
+            let rate = if input.recovering { 1. } else { -1.5 };
+            output.accel = output.accel.min((previous + rate * elapsed).max(0.));
+        }
         output.accel = course(output.accel, previous, elapsed, prepare_active);
         let model_course_active = !prepare_active && output.accel < uncapped;
         let active = prepare_active || model_course_active;
@@ -134,13 +145,13 @@ pub fn action(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn stopped_veto_keeps_stronger_braking_and_preparation_clears_coasting() {
-        let mut constraints = Constraints::default();
-        let mut input = Input {
+    fn sample() -> (Input, Output) {
+        let input = Input {
             now: 10.,
             dt: 0.05,
             prepare_active: true,
+            ease_only: false,
+            recovering: false,
             control_active: true,
             hold: false,
             reset: false,
@@ -155,7 +166,7 @@ mod tests {
             ego_speed: 10.,
             ego_accel: 0.,
         };
-        let mut output = Output {
+        let output = Output {
             should_stop: false,
             speed: 11.,
             accel: 0.,
@@ -163,6 +174,43 @@ mod tests {
             a_desired: 0.,
             coasting: 10.,
         };
+        (input, output)
+    }
+
+    #[test]
+    fn early_night_confirmation_only_limits_positive_acceleration() {
+        let (mut input, mut output) = sample();
+        input.prepare_active = false;
+        input.ease_only = true;
+        input.ego_accel = 0.1;
+        let mut constraints = Constraints::default();
+        for (recovering, target, expected) in [
+            (false, 0.4, 0.025),
+            (false, 0.4, 0.),
+            (true, 0.4, 0.05),
+            (true, -1., -1.),
+        ] {
+            input.now += 0.05;
+            input.recovering = recovering;
+            output.accel = target;
+            constraints.apply(&input, &mut output);
+            assert!((output.accel - expected).abs() < 1e-9);
+            assert!(!output.should_stop);
+        }
+        for gas in [false, true] {
+            input.now += 0.05;
+            input.gas = gas;
+            input.control_active = gas;
+            output.accel = 0.4;
+            constraints.apply(&input, &mut output);
+            assert_eq!(output.accel, 0.4);
+        }
+    }
+
+    #[test]
+    fn stopped_veto_keeps_stronger_braking_and_preparation_clears_coasting() {
+        let mut constraints = Constraints::default();
+        let (mut input, mut output) = sample();
         constraints.apply(&input, &mut output);
         assert!(output.accel < 0.);
         assert_eq!(output.coasting, 0.);
@@ -188,6 +236,8 @@ mod tests {
             now: 10.,
             dt: 0.05,
             prepare_active: false,
+            ease_only: false,
+            recovering: false,
             control_active: false,
             hold: false,
             reset: false,

@@ -26,6 +26,8 @@ pub struct Input {
 #[derive(Debug, Serialize)]
 pub struct Decision {
     pub active: bool,
+    pub ease_only: bool,
+    pub recovering: bool,
     pub entered: bool,
     pub reason: String,
     pub track_id: i64,
@@ -41,6 +43,8 @@ impl Decision {
     fn reason(reason: &str) -> Self {
         Self {
             active: false,
+            ease_only: false,
+            recovering: false,
             entered: false,
             reason: reason.into(),
             track_id: -1,
@@ -67,6 +71,7 @@ pub struct Prepare {
     last_now: Option<f64>,
     cooldown: f64,
     last_sound: f64,
+    easing: bool,
     last_night_support: f64,
     night_anchors: BTreeMap<i64, (f64, f64, [f64; 4])>,
 }
@@ -84,6 +89,7 @@ impl Default for Prepare {
             last_now: None,
             cooldown: f64::NEG_INFINITY,
             last_sound: f64::NEG_INFINITY,
+            easing: false,
             last_night_support: f64::NEG_INFINITY,
             night_anchors: BTreeMap::new(),
         }
@@ -120,6 +126,7 @@ impl Prepare {
         self.priority_since = None;
         self.priority_count = 0;
         self.active = false;
+        self.easing = false;
         self.last_night_support = f64::NEG_INFINITY;
         Decision::reason(reason)
     }
@@ -216,6 +223,7 @@ impl Prepare {
                 && now - stamp <= 0.25 + 0.2
             {
                 self.active = false;
+                self.easing = false;
                 return Ok(Decision::reason("awaiting_fresh"));
             }
             return Err("stale");
@@ -272,6 +280,7 @@ impl Prepare {
                 }
             }
         }
+        let mut direct_reds = BTreeSet::new();
         let mut reds = Vec::new();
         let mut greens = Vec::new();
         for t in tracks {
@@ -287,6 +296,14 @@ impl Prepare {
                 continue;
             }
             let mut b = bounds(t)?;
+            let strong_red = (0.4..=1.).contains(&e["red_score"].as_f64().unwrap_or(0.))
+                && (0. ..0.08).contains(&e["green_score"].as_f64().unwrap_or(1.));
+            if night && state == "red" && strong_red && e["source"] == "night_lamp_core" {
+                let id = ident(t)?;
+                if self.night_anchors.get(&id).is_some_and(|a| a.0 == stamp) {
+                    direct_reds.insert(id);
+                }
+            }
             let Some(distance) = geometry.range(b, night) else {
                 continue;
             };
@@ -297,9 +314,7 @@ impl Prepare {
                     distance,
                     bounds: b,
                 });
-            } else if (0.4..=1.).contains(&e["red_score"].as_f64().unwrap_or(0.))
-                && (0. ..0.08).contains(&e["green_score"].as_f64().unwrap_or(1.))
-            {
+            } else if strong_red {
                 if night {
                     let Some(anchor) = self.night_anchors.get(&id) else {
                         continue;
@@ -348,6 +363,15 @@ impl Prepare {
                 self.active = false;
                 let mut d = Decision::reason("night_waiting");
                 d.evidence_kind = "night_lamp_group";
+                // Release only an existing cap, with the same two direct red
+                // cores still visible. Never extend the geometry deadline.
+                self.easing &= self.histories.keys().all(|id| direct_reds.contains(id));
+                if self.easing {
+                    d.reason = "night_recover".into();
+                    d.track_ids = self.histories.keys().copied().collect();
+                    d.ease_only = true;
+                    d.recovering = true;
+                }
                 return Ok(d);
             }
             return Err(if reds.len() < required {
@@ -369,16 +393,30 @@ impl Prepare {
         if ids.iter().collect::<BTreeSet<_>>().len() != ids.len() || distance[0] >= distance[1] {
             return Err("incompatible_red_group");
         }
+        let mut row_jitter = false;
         for (i, a) in reds.iter().enumerate() {
             for b in &reds[i + 1..] {
                 let (a, b) = (a.bounds, b.bounds);
                 let (aw, bw) = (a[2] - a[0], b[2] - b[0]);
                 if (a[2].min(b[2]) > a[0].max(b[0]) && a[3].min(b[3]) > a[1].max(b[1]))
                     || aw.max(bw) > 2. * aw.min(bw)
-                    || ((a[1] + a[3] - b[1] - b[3]) / 2.).abs()
-                        > 2. * (a[3] - a[1]).max(b[3] - b[1])
                 {
                     return Err("incompatible_red_group");
+                }
+                let excess =
+                    ((a[1] + a[3] - b[1] - b[3]) / 2.).abs() - 2. * (a[3] - a[1]).max(b[3] - b[1]);
+                if excess > 0. {
+                    // Allow one pixel per core only on an established pair.
+                    // Never count this frame or extend the support deadline.
+                    if !(night
+                        && ids.len() == 2
+                        && excess <= 2.
+                        && self.histories.keys().eq(ids.iter())
+                        && stamp - self.last_night_support <= 0.25)
+                    {
+                        return Err("incompatible_red_group");
+                    }
+                    row_jitter = true;
                 }
             }
         }
@@ -403,7 +441,7 @@ impl Prepare {
             self.priority_since = None;
             self.priority_count = 0;
         }
-        if fresh {
+        if fresh && !row_jitter {
             if night {
                 self.last_night_support = stamp;
             }
@@ -411,7 +449,7 @@ impl Prepare {
             self.priority_count += 1;
         }
         self.histories.retain(|id, _| ids.contains(id));
-        if fresh {
+        if fresh && !row_jitter {
             for id in &ids {
                 let entry = self.histories.entry(*id).or_insert((stamp, 0));
                 entry.1 += 1;
@@ -426,7 +464,7 @@ impl Prepare {
         let mut id = confirmed.first().copied().unwrap_or(ids[0]);
         let was_active = self.active;
         self.active = if night {
-            confirmed.len() >= 2
+            !row_jitter && confirmed.len() >= 2
         } else {
             !confirmed.is_empty()
         };
@@ -437,15 +475,31 @@ impl Prepare {
                 && self.priority_since.is_some_and(|s| stamp - s >= 0.6 - 1e-9);
             id = priority.support[0];
         }
+        // No braking until full confirmation. Require two direct red cores
+        // now, both with current road support and five compatible votes.
+        let ease_only = night
+            && !self.active
+            && ids.len() == 2
+            && self.histories.len() == 2
+            && self.histories.iter().all(|(id, (since, count))| {
+                *count >= 5
+                    && self.last_night_support - since >= 0.3 - 1e-9
+                    && direct_reds.contains(id)
+            });
+        self.easing = ease_only;
         let entered = self.active && !was_active && now - self.last_sound >= 10.;
         if entered {
             self.last_sound = now;
         }
         Ok(Decision {
             active: self.active,
+            ease_only,
+            recovering: false,
             entered,
             reason: if self.active {
                 "red_prepare"
+            } else if ease_only {
+                "night_ease"
             } else {
                 "confirming"
             }
@@ -459,5 +513,91 @@ impl Prepare {
             evidence_kind: if night { "night_lamp_group" } else { "housing" },
             support_interval: if night { Some(distance) } else { None },
         })
+    }
+}
+
+#[cfg(test)]
+mod night_pair_tests {
+    use super::*;
+    use serde_json::json;
+
+    struct Road(bool);
+    impl Geometry for Road {
+        fn range(&mut self, _: [f64; 4], night: bool) -> Option<[f64; 2]> {
+            assert!(night);
+            self.0.then_some([60., 105.])
+        }
+        fn alignment(&mut self, _: &Candidate) -> Option<[f64; 2]> {
+            None
+        }
+        fn night(&self) -> bool {
+            true
+        }
+    }
+    fn sample(frame: i64, offset: i64) -> Input {
+        let ts = frame as f64 * 0.05;
+        let lamp = |id: i64, x: i64, y: i64| {
+            json!({"id":id,"box":[x,y,x+16,y+8],"age":0,"state":"red","observations":8,
+            "evidence":{"raw":"red","quality":0.8,"core_diameter":4,"source":"night_lamp_core","red_score":0.8,"green_score":0}})
+        };
+        Input {
+            now: ts + 0.1,
+            observation: Some(
+                json!({"version":1,"session":"s","frame_id":frame,"timestamp":ts,"stream":"road","size":[1344,760],
+                "tracks":[lamp(1,650,300),lamp(2,700,300+offset)]}),
+            ),
+            enabled: true,
+            valid: true,
+            drive: true,
+            speed: 16.,
+            gas: false,
+            brake: false,
+            lead: false,
+            turning: false,
+            model_stopping: false,
+            entry_allowed: true,
+        }
+    }
+    fn pair() -> Prepare {
+        let mut gate = Prepare::default();
+        for frame in 0..=7 {
+            let d = gate.update(
+                &sample(frame, if frame == 2 { 10 } else { 8 }),
+                &mut Road(true),
+            );
+            assert_eq!(d.ease_only, frame >= 6);
+            assert!(!d.active && !d.entered);
+        }
+        assert_eq!(gate.histories[&1].1, 7);
+        gate
+    }
+    #[test]
+    fn row_jitter_has_no_votes_and_does_not_extend_support() {
+        let mut gate = pair();
+        for frame in 8..=14 {
+            let d = gate.update(&sample(frame, 9), &mut Road(true));
+            assert!(!d.active);
+        }
+        assert!(gate.histories.is_empty());
+        let mut gate = pair();
+        assert!(!gate.update(&sample(8, 11), &mut Road(true)).ease_only);
+    }
+    #[test]
+    fn recovery_cannot_start_or_renew_the_cap() {
+        let mut gate = pair();
+        let d = gate.update(&sample(8, 8), &mut Road(false));
+        assert!(d.ease_only && d.recovering && !d.active);
+        let mut other = sample(9, 8);
+        other.observation.as_mut().unwrap()["tracks"][1]["id"] = json!(3);
+        assert!(!gate.update(&other, &mut Road(false)).ease_only);
+        assert!(!gate.update(&sample(10, 8), &mut Road(false)).ease_only);
+        let mut gate = pair();
+        let mut green = sample(8, 8);
+        green.observation.as_mut().unwrap()["tracks"][1]["evidence"]["raw"] = json!("green");
+        assert_eq!(
+            gate.update(&green, &mut Road(false)).reason,
+            "night_green_conflict"
+        );
+        assert!(!gate.update(&sample(9, 8), &mut Road(true)).ease_only);
     }
 }

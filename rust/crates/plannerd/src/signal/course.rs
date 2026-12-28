@@ -443,6 +443,8 @@ mod tests {
 
     fn prepare_decision(reason: &str) -> PrepareDecision {
         PrepareDecision {
+            ease_only: false,
+            recovering: false,
             active: false,
             entered: false,
             reason: reason.into(),
@@ -645,6 +647,8 @@ mod tests {
                 || self.mpc_source != MpcSource::Cruise
                 || self.coasting_target > 0.;
             let signal_input = SignalInput {
+                ease_only: false,
+                recovering: false,
                 now,
                 dt: 0.05,
                 prepare_active: self

@@ -454,7 +454,8 @@ impl<C: Clock, O: Output> SignalSource for Source<'_, '_, C, O> {
             Mode::Observe => 1,
             Mode::Prepare => 2,
         });
-        fields["control_active"] = serde_json::json!(decision.active && mode.actuate());
+        fields["control_active"] =
+            serde_json::json!((decision.active || decision.ease_only) && mode.actuate());
         if self.runtime.last_prepare.as_ref() != Some(&fields) {
             self.output.event("signalStopPrepare", fields.clone())?;
             self.runtime.last_prepare = Some(fields);

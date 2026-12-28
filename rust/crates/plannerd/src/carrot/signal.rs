@@ -144,21 +144,10 @@ impl CarrotPlanner {
                 || !self.stopping(),
         };
         self.signal_observation_color = start::observation_color(&request);
-        let mut decision = self.start_guard.update(&request);
-        if lead_follow && decision.hold {
-            self.start_guard.clear_unemitted_warning();
-            decision = start::Decision {
-                reason: "lead_follow".into(),
-                ..start::Decision::default()
-            };
-        }
-        if decision.green_confirmed
-            && input.car.v_ego < 5. / 3.6
-            && matches!(
-                self.x_state,
-                XState::E2eStop | XState::E2eStopped | XState::E2eCruise
-            )
-            && self.soft_hold_active == 0
+        let can_use_green = matches!(
+            self.x_state,
+            XState::E2eStop | XState::E2eStopped | XState::E2eCruise
+        ) && self.soft_hold_active == 0
             && !self.carrot_stay_stop
             && self.user_stop_distance < 0.
             && !(input.car.brake_pressed
@@ -166,8 +155,34 @@ impl CarrotPlanner {
                 || input.car.left_blinker
                 || input.car.right_blinker)
             && self.config.traffic_light_mode == 2
-            && self.driving_mode != DrivingMode::High
-        {
+            && self.driving_mode != DrivingMode::High;
+        let model_go = can_use_green
+            && self.traffic_state == TrafficState::Green
+            && (input.car.standstill || !self.start_guard.holding())
+            && !input.traffic_lead()
+            && !input.radar.lead_two.status
+            && input
+                .model
+                .position
+                .x
+                .last()
+                .is_some_and(|x| x.is_finite() && *x > 20.)
+            && input
+                .model
+                .velocity
+                .x
+                .last()
+                .is_some_and(|v| v.is_finite() && *v > 5.)
+            && input.model.position.y.last().is_some_and(|y| y.abs() < 2.);
+        let mut decision = self.start_guard.update_with_model(&request, model_go);
+        if lead_follow && decision.hold {
+            self.start_guard.clear_unemitted_warning();
+            decision = start::Decision {
+                reason: "lead_follow".into(),
+                ..start::Decision::default()
+            };
+        }
+        if decision.green_confirmed && input.car.v_ego < 5. / 3.6 && can_use_green {
             self.traffic_state = TrafficState::Green;
             self.signal_green_active = true;
             if decision.released
@@ -221,8 +236,8 @@ impl CarrotPlanner {
         let decision = self
             .stop_prepare
             .update(&request, &mut GeometryRef(s.geometry));
-        self.prepare_control_active = decision.active && s.actuate;
-        if self.prepare_control_active {
+        self.prepare_control_active = (decision.active || decision.ease_only) && s.actuate;
+        if self.prepare_control_active && decision.active {
             self.x_state = XState::E2eStopPrepare;
         }
         if decision.entered {

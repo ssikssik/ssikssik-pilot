@@ -87,7 +87,10 @@ pub fn longitudinal(
     plan.set_signal_observation_color(carrot.signal_observation_color);
     plan.set_signal_assist_action(crate::signal::longitudinal::action(
         carrot.start_decision.as_ref().is_some_and(|d| d.hold),
-        carrot.prepare_decision.as_ref().is_some_and(|d| d.active),
+        carrot
+            .prepare_decision
+            .as_ref()
+            .is_some_and(|d| d.active || d.ease_only),
         carrot.prepare_control_active,
         owner.model_course_active,
         carrot.signal_green_active,

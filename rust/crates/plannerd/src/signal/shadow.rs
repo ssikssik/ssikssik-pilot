@@ -383,6 +383,8 @@ mod tests {
 
     fn prepare_decision(reason: &str) -> PrepareDecision {
         PrepareDecision {
+            ease_only: false,
+            recovering: false,
             active: false,
             entered: false,
             reason: reason.into(),

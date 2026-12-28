@@ -34,6 +34,25 @@ fn header(record: &Value, tracks: Vec<Value>) -> Result<Value, Error> {
         json!({"version":1,"stream":"road","size":[1344,760],"session":field(record,"session")?,"frame_id":field(record,"frame_id")?,"timestamp":timestamp,"tracks":tracks}),
     )
 }
+// Only high-confidence, direct night colours can establish a lens transition.
+fn night_source(e: &Value, raw: &str) -> Option<&'static str> {
+    if raw == "red"
+        && e["source"] == "causal_template"
+        && (0.9..=1.).contains(&e["match_score"].as_f64()?)
+    {
+        return Some("template");
+    }
+    let (score, other) = match raw {
+        "red" => ("red_score", "green_score"),
+        "green" => ("green_score", "red_score"),
+        _ => return None,
+    };
+    (e["source"] == "night_lamp_core"
+        && (0.7..=1.).contains(&e["quality"].as_f64()?)
+        && (0.7..=1.).contains(&e[score].as_f64()?)
+        && (0. ..0.08).contains(&e[other].as_f64()?))
+    .then_some("core")
+}
 pub fn start(record: &Value) -> Result<Value, Error> {
     let neural = record
         .get("neural")
@@ -74,7 +93,16 @@ pub fn start(record: &Value) -> Result<Value, Error> {
         if t.get("age").and_then(Value::as_f64) != Some(0.) {
             raw = "unknown";
         }
-        out.push(json!({"box":field(t,"box")?,"raw":raw,"id":t.get("id"),"seen_red":t.get("seen_red").and_then(Value::as_bool).unwrap_or(false)&&!neural}));
+        let mut item = json!({"box":field(t,"box")?,"raw":raw,"id":t.get("id"),"seen_red":t.get("seen_red").and_then(Value::as_bool).unwrap_or(false)&&!neural});
+        if !neural {
+            if raw == "unknown" && t["age"].as_f64() == Some(0.) && t["evidence"]["raw"] == "red" {
+                // A new red can veto a night change even before its third observation.
+                item["night"] = "conflict".into();
+            } else if let Some(source) = night_source(&t["evidence"], raw) {
+                item["night"] = source.into();
+            }
+        }
+        out.push(item);
     }
     // Continued above the road view; the guard accepts these only by this mark.
     if let (false, Some(wide)) = (neural, record.get("wide_tracks").and_then(Value::as_array)) {
@@ -186,5 +214,27 @@ mod tests {
         record["neural"] = json!(true);
         record["backend"] = json!("cpu");
         assert_eq!(start(&record).unwrap()["tracks"], json!([]));
+    }
+}
+
+#[cfg(test)]
+mod night_tests {
+    use super::*;
+
+    #[test]
+    fn night_provenance_is_only_for_current_verified_evidence() {
+        let light = json!({"box":[650,270,694,292],"observations":12,"age":0,"evidence":{
+            "source":"night_lamp_core","raw":"green","green_score":0.8,"red_score":0.,"quality":0.85}});
+        let mut record = json!({"timestamp_eof":123,"frame_id":1,"session":"s","tracks":[light,light,light,light]});
+        record["tracks"][1]["age"] = json!(0.1);
+        record["tracks"][2]["evidence"]["red_score"] = json!(0.1);
+        record["tracks"][3]["observations"] = json!(1);
+        let out = start(&record).unwrap();
+        assert_eq!(out["tracks"][0]["night"], "core");
+        for i in 1..4 {
+            assert!(out["tracks"][i].get("night").is_none());
+        }
+        record["neural"] = true.into();
+        assert!(start(&record).unwrap()["tracks"][0].get("night").is_none());
     }
 }
