@@ -41,6 +41,8 @@ pub struct RuntimeSignals {
     prepare_path: PathBuf,
     prepare_mode: Option<Mode>,
     mode_since: f64,
+    paint_enabled: bool,
+    next_paint_check: f64,
     yaw_deg_s: Option<f64>,
     course_observation: Option<serde_json::Value>,
     extra: Option<SubMaster>,
@@ -59,6 +61,8 @@ impl RuntimeSignals {
             prepare_path: transport::PREPARE_PATH.into(),
             prepare_mode: None,
             mode_since: f64::NEG_INFINITY,
+            paint_enabled: false,
+            next_paint_check: 0.,
             yaw_deg_s: None,
             course_observation: None,
             extra: None,
@@ -170,10 +174,20 @@ fn suspended(views: &Views<'_>, now: f64) -> Result<bool, Error> {
     Ok(car.get_can_valid() && car.get_navi_motorway())
 }
 #[derive(Default)]
-struct ModelGeometry(Option<Geometry>);
+struct ModelGeometry {
+    road: Option<Geometry>,
+    paint_enabled: bool,
+    paint_camera: Option<[f64; 4]>,
+}
 impl prepare::Geometry for ModelGeometry {
+    fn paint_enabled(&self) -> bool {
+        self.paint_enabled
+    }
+    fn paint_camera(&self) -> Option<[f64; 4]> {
+        self.paint_camera
+    }
     fn range(&mut self, bounds: [f64; 4], night: bool) -> Option<[f64; 2]> {
-        let g = self.0.as_ref()?;
+        let g = self.road.as_ref()?;
         if night {
             g.night_support(bounds)
         } else {
@@ -181,15 +195,15 @@ impl prepare::Geometry for ModelGeometry {
         }
     }
     fn alignment(&mut self, candidate: &Candidate) -> Option<[f64; 2]> {
-        self.0
+        self.road
             .as_ref()?
             .alignment(candidate.bounds, candidate.distance)
     }
     fn night_follow(&mut self, bounds: [f64; 4]) -> Option<[f64; 2]> {
-        self.0.as_ref()?.night_projection(bounds, true)
+        self.road.as_ref()?.night_projection(bounds, true)
     }
     fn night(&self) -> bool {
-        self.0.is_some()
+        self.road.is_some()
     }
 }
 pub struct Source<'a, 's, C: Clock, O: Output> {
@@ -346,6 +360,17 @@ impl<C: Clock, O: Output> SignalSource for Source<'_, '_, C, O> {
         {
             observation = None;
         }
+        if mode_changed || context.now >= self.runtime.next_paint_check {
+            self.runtime.paint_enabled = mode.actuate()
+                && self
+                    .runtime
+                    .params
+                    .as_ref()
+                    .is_some_and(|p| p.get_bool("SignalPaintStop").unwrap_or(false));
+            self.runtime.next_paint_check = context.now + 0.5;
+        }
+        self.geometry.paint_enabled = self.runtime.paint_enabled && mode.actuate();
+        self.geometry.paint_camera = None;
         let mut turning = true;
         if self.runtime.prepare.enabled() {
             if self.runtime.extra.is_none() {
@@ -369,7 +394,18 @@ impl<C: Clock, O: Output> SignalSource for Source<'_, '_, C, O> {
             if let Some(g) = current {
                 self.runtime.yaw_deg_s = g.yaw_deg_s;
                 turning = g.turning;
-                self.geometry.0 = Some(Geometry {
+                if self.geometry.paint_enabled && g.focal == 1141.5 {
+                    self.geometry.paint_camera = (|| {
+                        let message = extra.state.topic("liveCalibration").ok()?.event().ok()?;
+                        let event::LiveCalibration(cal) = message.which().ok()? else {
+                            return None;
+                        };
+                        let height = cal.ok()?.get_height().ok()?;
+                        (height.len() == 1)
+                            .then(|| [g.rpy[0], g.rpy[1], g.rpy[2], f64::from(height.get(0))])
+                    })();
+                }
+                self.geometry.road = Some(Geometry {
                     focal: g.focal,
                     rpy: g.rpy,
                     edges: self.model.road_edges.clone(),

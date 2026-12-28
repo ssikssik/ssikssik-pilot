@@ -153,6 +153,7 @@ pub struct CarrotPlanner {
     start_guard: crate::signal::start::Guard,
     signal_stop_owned: bool,
     red_stop: crate::signal::red_stop::RedStop,
+    pub paint_stop: crate::signal::paint_stop::PaintStop,
     stop_prepare: crate::signal::prepare::Prepare,
     pub vehicle_navi_junction_accel_limited: bool,
 }
@@ -248,6 +249,7 @@ impl CarrotPlanner {
             start_guard: crate::signal::start::Guard::default(),
             signal_stop_owned: false,
             red_stop: crate::signal::red_stop::RedStop::default(),
+            paint_stop: Default::default(),
             stop_prepare: crate::signal::prepare::Prepare::default(),
             vehicle_navi_junction_accel_limited: false,
         })
@@ -536,6 +538,12 @@ mod stop_release_tests {
 
     struct Road;
     impl crate::signal::prepare::Geometry for Road {
+        fn paint_enabled(&self) -> bool {
+            true
+        }
+        fn paint_camera(&self) -> Option<[f64; 4]> {
+            Some([0., 0., 0., 1.2])
+        }
         fn range(&mut self, _: [f64; 4], _: bool) -> Option<[f64; 2]> {
             None
         }
@@ -587,6 +595,51 @@ mod stop_release_tests {
             &mut || now,
             Some(&mut source),
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn measured_line_is_independent_of_cruising_model_and_rechecks_vetoes() -> Result<(), Error> {
+        for veto in ["none", "observe", "turn", "brake", "gas", "lead", "indicator", "steer"] {
+            let mut planner = CarrotPlanner::new(&mut Settings)?;
+            let mut model = Model::default();
+            model.position.x = vec![160.; 33];
+            model.position.y = vec![0.; 33];
+            model.velocity.x = vec![5.; 33];
+            let car = CarState {
+                v_ego: 5.,
+                v_ego_cluster: 5.,
+                gas_pressed: veto == "gas",
+                brake_pressed: veto == "brake",
+                right_blinker: veto == "indicator",
+                steering_angle_deg: if veto == "steer" { 12. } else { 0. },
+                ..CarState::default()
+            };
+            let mut radar = Radar::default();
+            radar.lead_two.status = veto == "lead";
+            for k in 0..10 {
+                let mut input = observation(&car, &model, &radar);
+                input.model_ns = (k + 1) as u64 * 50_000_000;
+                let mut o = red_frame(k);
+                let mut second = o["tracks"][0].clone();
+                o["tracks"][0]["box"] = serde_json::json!([592, 240, 632, 260]);
+                second["id"] = serde_json::json!(2);
+                second["box"] = serde_json::json!([712, 240, 752, 260]);
+                o["tracks"].as_array_mut().unwrap().push(second);
+                let d = 20. - 0.25 * k as f64;
+                o["paint"] = serde_json::json!([
+                    380. + 1369.8 / d - 0.5, 380. + 1369.8 / (d + 0.65) + 0.5,
+                    240., 380. + 1369.8 / (d + 3.), 1141.5 / (d + 3.)
+                ]);
+                signal_step(&mut planner, &input, k as f64 * 0.05, o, veto != "observe", veto == "turn")?;
+            }
+            assert_eq!(planner.stop_distance, 1000.);
+            if veto == "none" {
+                assert!((planner.paint_stop.target.unwrap() - 13.75).abs() < 1e-8);
+            } else {
+                assert_eq!(planner.paint_stop.target, None, "{veto}");
+            }
+        }
         Ok(())
     }
 

@@ -55,6 +55,7 @@ impl LongitudinalPlanner {
             && !reset
             && !car.gas_pressed
             && !car.brake_pressed
+            && carrot.paint_stop.target.is_none()
             && !tesla_active;
         let request = preview::request(PreviewInput {
             lead_status: preview_enabled && lead.status && lead.radar && lead.radar_track_id >= 0,

@@ -422,11 +422,26 @@ impl LongitudinalPlanner {
             self.stop_line_decision = None;
             self.tesla_blended = false;
         }
+        if reset
+            || !self.vehicle.longitudinal_control
+            || !input.long_active_checks
+            || !input.long_active
+            || self.mpc.mode != PlannerMode::Acc
+            || input.force_deceleration
+            || self.tesla_stop.is_some()
+            || self
+                .stop_line_decision
+                .as_ref()
+                .is_some_and(|d| d.active || d.warn || d.fault)
+        {
+            carrot.paint_stop.clear();
+        }
         let tesla_stop_distance = self
             .stop_line_decision
             .as_ref()
             .filter(|d| d.active)
-            .map(|d| maximum(0., d.distance - crate::tesla_traffic_stop::STOP_BUFFER));
+            .map(|d| maximum(0., d.distance - crate::tesla_traffic_stop::STOP_BUFFER))
+            .or(carrot.paint_stop.target);
         // Keep the MPC warm across brief engaged gas taps (gas-tok speed steps).
         // Non-MPC safety/override guards continue to observe base `reset`.
         let mpc_reset = update_gas_tok_hold_step(
@@ -587,8 +602,7 @@ impl LongitudinalPlanner {
             && !carrot.prepare_control_active
             && !carrot.start_decision.as_ref().is_some_and(|d| d.hold)
             && !matches!(carrot.signal_observation_color, 1 | 3)
-            // Tesla CAN or the NOO model holds a stop line.
-            && !self.stop_line_decision.as_ref().is_some_and(|d| d.active);
+            && tesla_stop_distance.is_none();
         let rolling_relief = self.queue_follow.update(
             car,
             &input.carrot.radar.lead_one,
@@ -683,7 +697,8 @@ impl LongitudinalPlanner {
             fcw: self.fcw,
             cutin_predecel_active: cutin.is_some(),
             lane_change_active: carrot.lane_change_active,
-            prepare_control_active: carrot.prepare_control_active,
+            prepare_control_active: carrot.prepare_control_active
+                || carrot.paint_stop.target.is_some(),
             start_hold: carrot.start_decision.as_ref().is_some_and(|d| d.hold),
             smooth_lead_checks: input.smooth_lead_checks,
             lead_one: &input.carrot.radar.lead_one,
@@ -821,6 +836,18 @@ impl LongitudinalPlanner {
         }
         self.limit_lane_change_acceleration(input, carrot, previous_a_target, reset);
         self.apply_closing_merge_coast(input, carrot, previous_a_target, reset);
+        if carrot.paint_stop.target.is_some() {
+            self.coasting_target = 0.;
+            self.coasting.reset();
+            self.target_acceleration = minimum(self.target_acceleration, 0.);
+            self.desired_acceleration = minimum(self.desired_acceleration, 0.);
+            self.target_speed = minimum(self.target_speed, speed);
+            if carrot.paint_stop.hold {
+                self.smooth_lead_stop = false;
+                self.should_stop = true;
+                self.target_speed = 0.;
+            }
+        }
         Ok(warning)
     }
 

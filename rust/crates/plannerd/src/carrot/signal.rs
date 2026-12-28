@@ -257,6 +257,7 @@ impl CarrotPlanner {
 
     pub(super) fn signal_prepare(&mut self, input: &Input<'_>, signals: Option<PrepareRead<'_>>) {
         let Some(s) = signals else {
+            self.paint_stop.clear();
             self.prepare_decision = None;
             self.prepare_control_active = false;
             return;
@@ -265,6 +266,38 @@ impl CarrotPlanner {
             self.stop_prepare.reset_mode();
         }
         let context = &s.context;
+        let car = input.car;
+        self.paint_stop.update(crate::signal::paint_stop::Input {
+            observation: s.observation.as_ref(),
+            now: context.now,
+            speed: car.v_ego,
+            enabled: s.geometry.paint_enabled()
+                && s.actuate
+                && !s.mode_changed
+                && context.enabled
+                && context.drive
+                && car.is_forward_driving()
+                && !self.signal_detection_suspended
+                && self.mode == crate::types::PlannerMode::Acc
+                && self.driving_mode != DrivingMode::High
+                && matches!(self.config.traffic_light_mode, 1 | 2)
+                && self.soft_hold_active == 0
+                && self.user_stop_distance < 0.,
+            driver: car.gas_pressed || car.brake_pressed || self.paddle_stop,
+            straight: context.valid
+                && !s.turning
+                && !self.lane_change_active
+                && !car.left_blinker
+                && !car.right_blinker
+                && car.steering_angle_deg.abs() <= 8.
+                && !matches!(self.signal_observation_color, 2 | 3)
+                && !self.signal_green_active,
+            entry: matches!(self.x_state, XState::E2eCruise | XState::E2eStopPrepare)
+                && self.traffic_starting_count == 0
+                && !input.radar.lead_one.status
+                && !input.radar.lead_two.status,
+            camera: s.geometry.paint_camera(),
+        });
         let request = prepare::Input {
             now: context.now,
             observation: s.observation.clone(),

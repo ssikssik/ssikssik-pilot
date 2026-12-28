@@ -116,6 +116,9 @@ fn run_classical_selected(
     let mut last_shadow_sig: Option<ShadowLogSignature> = None;
     let mut last_shadow_log = 0.;
     let mut tracker = Process::default();
+    let mut paint_enabled = false;
+    let mut next_paint_check = 0.;
+    let paint_params = openpilot_params::Params::for_runtime().ok();
     let mut brake_observer = crate::lead_brake::runtime::Runtime::default();
     let mut wide = crate::wide::runtime::Runtime::default();
     let mut identity = session();
@@ -197,6 +200,23 @@ fn run_classical_selected(
             continue;
         }
         let result = tracker.process(&rgb, meta.timestamp_eof as f64 / 1e9, true)?;
+        if work_start >= next_paint_check {
+            paint_enabled = paint_params
+                .as_ref()
+                .is_some_and(|p| p.get_bool("SignalPaintStop").unwrap_or(false));
+            next_paint_check = work_start + 0.5;
+        }
+        let paint = if paint_enabled
+            && view.allows_assist()
+            && mode().actuate()
+            && result["tracks"].as_array().is_some_and(|t| {
+                (2..=20).contains(&t.len())
+                    && t.iter().filter(|v| v["state"] == "red").take(2).count() == 2
+            }) {
+            crate::paint::rows(&rgb.data)
+        } else {
+            None
+        };
         let result_now = monotonic_ns();
         let fresh = worker::result_fresh(meta.timestamp_eof, result_now);
         let recorded_monotonic_ns = monotonic_ns();
@@ -205,7 +225,10 @@ fn run_classical_selected(
         let start_guard_transport =
             view.allows_assist() && observation_requested(config, "start_guard_enabled", mode)?;
         let wide_tracks = wide.take(&identity, &result["tracks"]);
-        let record = json!({"mode":"tracking_observation","algorithm_sha256":algorithm,"stream":"road","frame_id":meta.frame_id,"frame_gap":gap,"timestamp_eof":meta.timestamp_eof,"recorded_monotonic_ns":recorded_monotonic_ns,"reference_width":1344,"reference_height":760,"input_age_ms":(i128::from(input_now)-i128::from(meta.timestamp_eof)) as f64/1e6,"result_age_ms":(i128::from(result_now)-i128::from(meta.timestamp_eof)) as f64/1e6,"work_ms":work_ms,"cpu_ms":cpu_ms,"tracks":result["tracks"],"wide_tracks":wide_tracks,"daytime_comparison":true,"start_guard_transport":start_guard_transport,"assist_transport":false,"revalidated":true,"single_tracker":true,"verified_lamps":true,"session":identity,"prediction":if fresh{result["state"].clone()}else{json!("unknown")},"fresh":fresh,"reason":if fresh{result["reason"].clone()}else{json!("stale_result")},"control_permission":false});
+        let mut record = json!({"mode":"tracking_observation","algorithm_sha256":algorithm,"stream":"road","frame_id":meta.frame_id,"frame_gap":gap,"timestamp_eof":meta.timestamp_eof,"recorded_monotonic_ns":recorded_monotonic_ns,"reference_width":1344,"reference_height":760,"input_age_ms":(i128::from(input_now)-i128::from(meta.timestamp_eof)) as f64/1e6,"result_age_ms":(i128::from(result_now)-i128::from(meta.timestamp_eof)) as f64/1e6,"work_ms":work_ms,"cpu_ms":cpu_ms,"tracks":result["tracks"],"wide_tracks":wide_tracks,"daytime_comparison":true,"start_guard_transport":start_guard_transport,"assist_transport":false,"revalidated":true,"single_tracker":true,"verified_lamps":true,"session":identity,"prediction":if fresh{result["state"].clone()}else{json!("unknown")},"fresh":fresh,"reason":if fresh{result["reason"].clone()}else{json!("stale_result")},"control_permission":false});
+        if let Some(rows) = paint {
+            record["paint"] = json!(rows);
+        }
         let log_now = now();
         let (log_shadow, next_sig) =
             should_log_shadow(&record, last_shadow_sig.as_ref(), last_shadow_log, log_now);

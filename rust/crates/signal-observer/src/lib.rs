@@ -1,6 +1,7 @@
 //! Native camera signal evidence. Control decisions remain in the planner.
 #[cfg(feature = "native-skip-miri")]
 pub mod detector;
+pub mod paint;
 #[cfg(feature = "native-skip-miri")]
 pub mod pixels;
 #[cfg(feature = "native-skip-miri")]

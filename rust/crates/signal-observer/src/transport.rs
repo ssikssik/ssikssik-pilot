@@ -111,7 +111,14 @@ pub fn start(record: &Value) -> Result<Value, Error> {
     header(record, out)
 }
 pub fn prepare(record: &Value) -> Result<Value, Error> {
-    header(record, tracks(record)?.cloned().collect())
+    let mut value = header(record, tracks(record)?.cloned().collect())?;
+    if let Some(rows) = record
+        .get("paint")
+        .filter(|_| record["tracks"].as_array().is_some_and(|t| t.len() <= 20))
+    {
+        value["paint"] = rows.clone();
+    }
+    Ok(value)
 }
 pub fn display(record: &Value) -> Result<Value, Error> {
     let mut out = Vec::new();

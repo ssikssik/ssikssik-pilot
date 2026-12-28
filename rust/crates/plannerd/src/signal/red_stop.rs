@@ -2,7 +2,7 @@
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-fn direct_red(tracks: &[Value]) -> Option<(i64, f64, f64)> {
+pub(super) fn direct_red(tracks: &[Value]) -> Option<(i64, f64, f64)> {
     let mut ids = BTreeSet::new();
     let mut best: Option<(i64, f64, f64)> = None;
     for t in tracks {

@@ -4,6 +4,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 pub trait Geometry {
+    fn paint_camera(&self) -> Option<[f64; 4]> {
+        None
+    }
+    fn paint_enabled(&self) -> bool {
+        false
+    }
     fn range(&mut self, bounds: [f64; 4], night: bool) -> Option<[f64; 2]>;
     fn alignment(&mut self, candidate: &Candidate) -> Option<[f64; 2]>;
     fn night_follow(&mut self, _bounds: [f64; 4]) -> Option<[f64; 2]> {

@@ -45,6 +45,7 @@ pub fn backup_excluded(name: &str) -> bool {
             name,
             "DriverMonitoringEnabled"
                 | "ModelVSignalDecel"
+                | "SignalPaintStop"
                 | "LaneCenterEnable"
                 | "LaneCenterMinSpeed"
                 | "LaneCenterThreshold"

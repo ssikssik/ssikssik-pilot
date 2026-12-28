@@ -6,6 +6,7 @@ pub mod evidence;
 #[cfg(feature = "native-skip-miri")]
 pub mod geometry;
 pub mod longitudinal;
+pub mod paint_stop;
 pub mod prepare;
 pub mod priority;
 pub mod red_stop;
