@@ -24,6 +24,7 @@ class DriveProfile:
   hyundai_city_signal: bool = False
   hyundai_angle_damping: bool = False
   hyundai_pass_recovery: bool = False
+  hyundai_steering_release_only: bool = False
   hyundai_stop_motion: bool = False
   hyundai_lead_restart: bool = False
   hyundai_wrapped_nav: bool = False

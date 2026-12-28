@@ -1257,10 +1257,11 @@ class CarController(CarControllerBase):
       model_valid = (model is not None and 0 <= now_nanos - self.handover_model_time <= 150_000_000 and
                      len(model.position.yStd) > 10 and np.isfinite(model.position.yStd[10]) and
                      0 <= model.position.yStd[10] <= 0.3)
+      # Mode 2 waits for release. Mode 3 can also offer assistance during a sustained press.
+      handover_mode = 2 if profile.hyundai_steering_release_only else 3
       previous_handover_state = self.steer_handover.state
       steering_authority = self.steer_handover.update(
-        # Combined convergence/release recovery is standard for angle control.
-        mode=3, now=now_nanos * 1e-9, baseline=self.lkas_max_torque,
+        mode=handover_mode, now=now_nanos * 1e-9, baseline=self.lkas_max_torque,
         minimum=self.params.ANGLE_MIN_TORQUE, maximum=angle_torque_cap,
         driver=driver_torque, threshold=torque_threshold, pressed=CS.out.steeringPressed,
         target_error=actuators.steeringAngleDeg - CS.out.steeringAngleDeg,
@@ -1270,8 +1271,8 @@ class CarController(CarControllerBase):
       )
       if previous_handover_state != self.steer_handover.state or (
           self.steer_handover.state != "waiting" and self.frame % 100 == 0):
-        carlog.info("SteeringHandover mode=3 state=%s effort=%.3f error=%.3f legacy=%.1f cap=%.1f",
-                    self.steer_handover.state, self.steer_handover.effort or 0.0,
+        carlog.info("SteeringHandover mode=%d state=%s effort=%.3f error=%.3f legacy=%.1f cap=%.1f",
+                    handover_mode, self.steer_handover.state, self.steer_handover.effort or 0.0,
                     self.steer_handover.error, self.lkas_max_torque, steering_authority)
 
     # EV4: keep full torque, but briefly lower the ceiling only while the column rings at 9-10 Hz.
