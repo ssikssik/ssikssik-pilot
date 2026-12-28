@@ -257,6 +257,8 @@ CANFD_JERK_LOWER_LIMIT_V = [1.2, 1.2, 1.2, 1.7, 3.0, 3.3, 3.7]
 _INTERP_TABLES = {
   "canfd_jerk_lower": (CANFD_JERK_LOWER_ACCEL_BP, CANFD_JERK_LOWER_LIMIT_V),
   "angle_rate_y_std": ([0.1, 0.2, 0.4], [2.0, 1.5, 0.8]),
+  # EV4 deg/tick for sharp low-speed turns, back to the shared limits by 25 kph. The wheel has followed 140 deg/s hands-off.
+  "ev4_low_speed_angle_rate": ([0.0, 10.0 * CV.KPH_TO_MS, 20.0 * CV.KPH_TO_MS, 25.0 * CV.KPH_TO_MS], [0.8, 1.3, 1.3, 0.0]),
   "angle_rate_low_mid_speed": ([0.0, LOW_SPEED_ANGLE_RATE_RAMP_SPEED, MID_SPEED_ANGLE_RATE_LIMIT_SPEED], [0.8, 1.1, 0.8]),
   "pre_override_yield": ([PRE_OVERRIDE_START_RATIO, PRE_OVERRIDE_FULL_RATIO], [0.0, 1.0]),
   "recovery_time_y_std": ([0.1, 0.2, 0.3, 0.4], [0.5, 0.8, 1.5, 3.0]),
@@ -330,12 +332,15 @@ def apply_steer_angle_limits_physics(desired_sw_deg: float,
   max_lat_accel = 8.5   # m/s^2
   max_lat_jerk  = 4.0   # m/s^3
   y_std_1s = 0.1
+  y_std_valid = False
   if model_v2 is not None and len(model_v2.position.yStd) > 10:
     model_y_std_1s = float(model_v2.position.yStd[10])
     if np.isfinite(model_y_std_1s) and model_y_std_1s >= 0.0:
       y_std_1s = model_y_std_1s
+      y_std_valid = True
   max_sw_rate_deg_per_tick = interp_float(y_std_1s, *_INTERP_TABLES["angle_rate_y_std"])
   v = max(float(v_ego), 1.0)
+  ev4_low_speed_rate = interp_float(v_ego, *_INTERP_TABLES["ev4_low_speed_angle_rate"]) if ev4 and y_std_valid else 0.0
 
   target_sw = clip_float(desired_sw_deg, -steer_sw_max_deg, steer_sw_max_deg)
   if v_ego < MID_SPEED_ANGLE_RATE_LIMIT_SPEED:
@@ -343,6 +348,8 @@ def apply_steer_angle_limits_physics(desired_sw_deg: float,
     # Allow the angle, but slow the arrival: 0~15 kph ramps 0.8->1.1 deg/tick,
     # then 15~40 kph tapers 1.1->0.8 deg/tick. Above 40 kph, physics limits take over.
     low_mid_speed_cap = interp_float(v_ego, *_INTERP_TABLES["angle_rate_low_mid_speed"])
+    if ev4:
+      low_mid_speed_cap = max(low_mid_speed_cap, ev4_low_speed_rate)
     max_sw_rate_deg_per_tick = min(max_sw_rate_deg_per_tick, low_mid_speed_cap)
 
   target_rw = target_sw / steer_ratio
@@ -360,7 +367,7 @@ def apply_steer_angle_limits_physics(desired_sw_deg: float,
 
   err = abs(target_sw - last_sw_deg)
   if err > 20.0:
-    max_sw_rate_deg_per_tick = min(max_sw_rate_deg_per_tick, 1.0)
+    max_sw_rate_deg_per_tick = min(max_sw_rate_deg_per_tick, max(1.0, ev4_low_speed_rate))
 
   # Once steering is in the large-angle region, do not make the return toward center wait on
   # the normal low-speed/large-error cap. This only relaxes unwinding; winding farther into the

@@ -294,3 +294,80 @@ def test_confirmed_recovery_yields_to_force_before_pressed_flag():
   trace.run(30, driver=0, pressed=False)
   before = trace.controller.cap
   assert trace.step(driver=220, pressed=False) == pytest.approx(before - 20)
+
+
+def released_trace(mode, kph, error):
+  trace = Trace(mode)
+  trace.args |= dict(driver=0.0, pressed=False, target_error=error, command_error=error, speed=kph / 3.6)
+  trace.step()
+  trace.controller.state, trace.controller.cap = "blocked", 25.0
+  trace.args["baseline"] = 250.0
+  return trace
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+@pytest.mark.parametrize("mode,kph,error,sooner", [(2, 15, 1, True), (2, 15, 40, False), (2, 40, 1, False),
+                                                   (2, 100, 1, False), (3, 15, 1, False)])
+def test_release_only_returns_sooner_only_at_low_speed_with_small_error(sign, mode, kph, error, sooner):
+  caps = released_trace(mode, kph, sign * error).run(400)
+  assert caps[18] == 25 and caps[-1] == 250
+  assert all(0 <= b - a <= 4.5 + 1e-9 for a, b in pairwise(caps))
+  time = caps.index(250) / 100
+  assert time < 0.8 if sooner else 2.1 <= time <= 2.35
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_a_new_press_yields_at_once_during_the_faster_return(sign):
+  trace = released_trace(2, 15, 1)
+  assert 150 < trace.run(55)[-1] < 250
+  caps = trace.run(13, driver=sign * 300, pressed=True)
+  assert all(b < a or a == 25 for a, b in pairwise(caps))
+  assert caps[-1] == 25
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_low_speed_return_keeps_watching_while_the_baseline_still_rises(sign):
+  def rising():
+    trace = released_trace(2, 15, 1)
+    trace.controller.state, trace.controller.slow_return = "returning", 25.0
+    for tick in range(30):
+      caps.append(trace.step(baseline=25 + 2.8 * (tick + 1)))
+    assert trace.controller.state == "returning" and caps[-1] == pytest.approx(109)
+    return trace
+
+  caps = []
+  trace = rising()
+  # An unconfirmed lean yields although the baseline keeps rising.
+  assert trace.run(7, baseline=112.0, driver=sign * 300)[-1] == 25
+  trace = rising()
+  # A growing error slows the rest of the return.
+  before = trace.controller.cap
+  assert trace.run(20, baseline=250.0, target_error=40.0, command_error=40.0)[-1] < before + 40
+  trace = rising()
+  assert trace.step(baseline=60.0) == 60  # and it never outruns a yielding baseline
+  # Passing 40 km/h does not end the checks early.
+  trace = rising()
+  trace.step(baseline=109.0, speed=40.1 / 3.6)
+  assert trace.controller.state == "returning"
+  assert trace.run(7, baseline=112.0, driver=sign * 300)[-1] == 25
+
+
+@pytest.mark.parametrize("error", [1, 40])
+def test_low_speed_return_ends_with_the_plain_return(error):
+  """Baseline dips and speed changes never make it finish later or fall below."""
+  def ended(speed):
+    trace = released_trace(2, 15, error)
+    trace.controller.state, trace.controller.slow_return = "returning", 25.0
+    caps = []
+    for tick in range(400):
+      baseline = 25 + 2.8 * (tick + 1) if tick < 30 else 45 + 4.5 * (tick - 30)
+      caps.append(trace.step(baseline=min(baseline, 250.0), speed=speed(tick)))
+      if trace.controller.state == "waiting":
+        return tick, caps
+    raise AssertionError("never ended")
+
+  plain, slow_caps = ended(lambda tick: 12.0)
+  for speed in (lambda tick: 4.0, lambda tick: 11.1 + 0.03 * (-1) ** (tick // 5)):
+    end, caps = ended(speed)
+    assert end <= plain
+    assert all(c >= s - 1e-9 for c, s in zip(caps, slow_caps, strict=False))

@@ -153,8 +153,14 @@ pub struct AngleInput {
     pub y_std: Option<f64>,
 }
 
+/// EV4 deg/tick for sharp low-speed turns, back to the shared limits by 25 kph.
+/// The wheel has followed 140 deg/s hands-off.
+const EV4_LOW_SPEED_ANGLE_RATE: [[f64; 4]; 2] =
+    [[0., 10. / 3.6, 20. / 3.6, 25. / 3.6], [0.8, 1.3, 1.3, 0.]];
+
 pub fn angle_limit(i: AngleInput) -> Result<f64, Error> {
-    let y_std = i.y_std.filter(|v| v.is_finite() && *v >= 0.).unwrap_or(0.1);
+    let known_y_std = i.y_std.filter(|v| v.is_finite() && *v >= 0.);
+    let y_std = known_y_std.unwrap_or(0.1);
     let mut sw_rate = interp(y_std, &[0.1, 0.2, 0.4], &[2., 1.5, 0.8])?;
     let speed = i.speed.max(1.);
     let limit = if i.ev4 {
@@ -163,19 +169,22 @@ pub fn angle_limit(i: AngleInput) -> Result<f64, Error> {
         i.max_angle
     };
     let target_sw = clip(i.desired, -limit, limit);
+    let low_speed_rate = if i.ev4 && known_y_std.is_some() {
+        let [speeds, rates] = &EV4_LOW_SPEED_ANGLE_RATE;
+        interp(i.speed, speeds, rates)?
+    } else {
+        0.
+    };
     if i.speed < 40. / 3.6 {
-        sw_rate = sw_rate.min(interp(
-            i.speed,
-            &[0., 15. / 3.6, 40. / 3.6],
-            &[0.8, 1.1, 0.8],
-        )?);
+        let cap = interp(i.speed, &[0., 15. / 3.6, 40. / 3.6], &[0.8, 1.1, 0.8])?;
+        sw_rate = sw_rate.min(cap.max(low_speed_rate));
     }
     let target_rw = target_sw / i.ratio;
     let last_rw = i.previous / i.ratio;
     let rw_max = ((8.5 * i.wheelbase) / (speed * speed)).atan().to_degrees();
     let mut rw_step = ((4. * i.wheelbase) / (speed * speed * 1.2) * 0.01).to_degrees();
     if (target_sw - i.previous).abs() > 20. {
-        sw_rate = sw_rate.min(1.);
+        sw_rate = sw_rate.min(low_speed_rate.max(1.));
     }
     if i.previous.abs() >= 85. && i.previous * (target_sw - i.previous) < 0. {
         sw_rate = sw_rate.max(if i.ev4 { 2.4 } else { 2.2 });
@@ -231,6 +240,47 @@ mod ev4_tests {
                 i.active = false;
                 assert_eq!(angle_limit(i).unwrap(), -sign * 175.);
             }
+        }
+    }
+
+    #[test]
+    fn ev4_turns_faster_only_at_low_speed() {
+        for sign in [-1., 1.] {
+            let input = |kph: f64, target: f64, y_std: Option<f64>, ev4: bool| {
+                let i = AngleInput {
+                    ev4,
+                    desired: sign * target,
+                    previous: 0.,
+                    speed: kph / 3.6,
+                    measured: 0.,
+                    active: true,
+                    wheelbase: 2.82,
+                    ratio: 14.5,
+                    max_angle: 175.,
+                    y_std,
+                };
+                sign * angle_limit(i).unwrap()
+            };
+            let step = |kph, target, y_std, ev4| input(kph, target, Some(y_std), ev4);
+            for y_std in [None, Some(f64::NAN), Some(-0.1)] {
+                assert!((input(14., 170., y_std, true) - 1.).abs() < 1e-9);
+            }
+            for (kph, target, y_std, expected) in [
+                (0., 170., 0.1, 0.8),
+                (10., 170., 0.1, 1.3),
+                (14., 170., 0.1, 1.3),
+                (20., 170., 0.1, 1.3),
+                (22.5, 170., 0.1, 1.),
+                (14., 15., 0.1, 1.3),
+                (14., 0.5, 0.1, 0.5),
+                (14., 170., 0.4, 0.8), // an uncertain model still slows it
+            ] {
+                assert!((step(kph, target, y_std, true) - expected).abs() < 1e-9);
+            }
+            for kph in [0., 25., 30., 40., 60., 110.] {
+                assert_eq!(step(kph, 170., 0.1, true), step(kph, 170., 0.1, false));
+            }
+            assert!((step(14., 170., 0.1, false) - 1.).abs() < 1e-9);
         }
     }
 

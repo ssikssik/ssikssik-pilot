@@ -32,6 +32,24 @@ def test_large_angle_unwind(sign):
     assert command(last, target, kph) == command(last, target, kph, ev4=False)
 
 
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_ev4_turns_faster_only_at_low_speed(sign):
+  def step(kph, target=170, y_std=0.1, ev4=True):
+    model = SimpleNamespace(position=SimpleNamespace(yStd=[y_std] * 33))
+    return sign * apply_steer_angle_limits_physics(sign * target, 0, kph / 3.6, 0, True, 2.82, 14.5, 175., model, ev4=ev4)
+
+  for kph, expected in ((0, 0.8), (10, 1.3), (14, 1.3), (20, 1.3), (22.5, 1.0)):
+    assert step(kph) == pytest.approx(expected)
+  assert step(14, target=15) == pytest.approx(1.3)   # near the target as well
+  assert step(14, target=0.5) == pytest.approx(0.5)  # never past it
+  assert step(14, y_std=0.4) == pytest.approx(0.8)   # an uncertain model still slows it
+  for kph in (0, 25, 30, 40, 60, 110):
+    assert step(kph) == step(kph, ev4=False)
+  assert step(14, ev4=False) == pytest.approx(1.0)
+  for y_std in (float("nan"), -0.1):                 # no usable uncertainty, no faster turn
+    assert step(14, y_std=y_std) == pytest.approx(1.0)
+
+
 def test_park_assist_stand_aside_only_at_parking_speeds():
   from opendbc.car.hyundai.carcontroller import park_assist_active
   cs = lambda value63, kph: SimpleNamespace(lfa={'VALUE63': value63}, out=SimpleNamespace(vEgoRaw=kph / 3.6))

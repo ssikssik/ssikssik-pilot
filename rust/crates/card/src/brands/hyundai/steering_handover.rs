@@ -48,6 +48,8 @@ pub struct SteeringHandover {
     pub capture_since: f64,
     pub previous_driver: f64,
     pub direction_time: f64,
+    /// Where the plain 110/s return would be.
+    pub slow_return: f64,
 }
 impl Default for SteeringHandover {
     fn default() -> Self {
@@ -73,6 +75,7 @@ impl Default for SteeringHandover {
             capture_since: 0.,
             previous_driver: 0.,
             direction_time: 0.,
+            slow_return: 0.,
         }
     }
 }
@@ -283,6 +286,7 @@ impl SteeringHandover {
                 self.state = Blocked;
             } else if self.state == Offering && self.release >= 0.1 {
                 self.state = Returning;
+                self.slow_return = self.cap;
             } else if self.state == Offering
                 && ((elapsed >= 0.6 && self.offer_effort - effort < 0.1) || elapsed >= 1.5)
             {
@@ -347,6 +351,7 @@ impl SteeringHandover {
                 self.cap = approach(self.cap, i.minimum, 2000. * dt);
                 if self.release >= 0.2 && self.cap == i.minimum {
                     self.state = Returning;
+                    self.slow_return = self.cap;
                 }
             }
             Returning => {
@@ -354,8 +359,26 @@ impl SteeringHandover {
                     self.state = Blocked;
                     self.cap = approach(self.cap, i.minimum, 2000. * dt);
                 } else {
-                    self.cap = approach(self.cap, self.cap.max(i.baseline), 110. * dt);
-                    if self.cap == i.baseline {
+                    // A release-only handover has no offer to finish, so at low
+                    // speed it runs ahead of the plain 110/s return at the
+                    // recover rate, never past the baseline. Driver and error
+                    // checks still last as long as the plain one.
+                    let low_speed = if mode == 2 {
+                        0_f64.max(1_f64.min((40. - i.speed * 3.6) / 10.))
+                    } else {
+                        0.
+                    };
+                    let quality = 0.25_f64.max(margin / margin.max(error).max(self.error));
+                    let rate = 110. + low_speed * ((i.maximum - i.minimum) / 0.5 * quality - 110.);
+                    self.slow_return = approach(
+                        self.slow_return,
+                        self.slow_return.max(i.baseline),
+                        110. * dt,
+                    );
+                    self.cap = self.slow_return.max(i.baseline.min(self.cap + rate * dt));
+                    if self.slow_return == i.baseline
+                        || (self.cap == i.baseline && i.baseline == i.maximum)
+                    {
                         self.state = Waiting;
                     }
                 }
@@ -393,6 +416,157 @@ impl ModelFreshness {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Seconds from release until full authority through the returning state.
+    fn return_time(mode: i32, kph: f64, error: f64) -> f64 {
+        let mut h = SteeringHandover::default();
+        let mut input = Input {
+            mode,
+            now: 0.,
+            baseline: 25.,
+            minimum: 25.,
+            maximum: 250.,
+            driver: 0.,
+            threshold: 250.,
+            pressed: false,
+            assisting: false,
+            target_error: error,
+            command_error: error,
+            speed: kph / 3.6,
+            wheelbase: 2.82,
+            steer_ratio: 14.5,
+            active: true,
+            valid: true,
+        };
+        h.update(input);
+        h.state = State::Blocked;
+        h.cap = 25.;
+        let mut previous = 25.;
+        for frame in 1..400 {
+            input.now = f64::from(frame) / 100.;
+            input.baseline = 250.;
+            let cap = h.update(input);
+            assert!(frame >= 20 || cap == 25.);
+            assert!(cap >= previous && cap - previous <= 4.5 + 1e-9);
+            if cap == 250. {
+                return input.now;
+            }
+            previous = cap;
+        }
+        panic!("never recovered");
+    }
+
+    #[test]
+    fn release_only_returns_sooner_at_low_speed_with_small_error() {
+        for sign in [-1., 1.] {
+            assert!(return_time(2, 15., sign) < 0.8);
+            // Large error, higher speed and the offering mode keep the old rate.
+            for (mode, kph, error) in [(2, 15., 40.), (2, 40., 1.), (2, 100., 1.), (3, 15., 1.)] {
+                let time = return_time(mode, kph, sign * error);
+                assert!((2.1..2.35).contains(&time), "{mode} {kph} {error} {time}");
+            }
+        }
+    }
+
+    #[test]
+    fn low_speed_return_keeps_watching_while_the_baseline_still_rises() {
+        for sign in [-1., 1.] {
+            for growing_error in [false, true] {
+                let mut h = SteeringHandover::default();
+                let mut input = Input {
+                    mode: 2,
+                    now: 0.,
+                    baseline: 25.,
+                    minimum: 25.,
+                    maximum: 250.,
+                    driver: 0.,
+                    threshold: 250.,
+                    pressed: false,
+                    assisting: false,
+                    target_error: sign,
+                    command_error: sign,
+                    speed: 4.,
+                    wheelbase: 2.82,
+                    steer_ratio: 14.5,
+                    active: true,
+                    valid: true,
+                };
+                h.update(input);
+                h.state = State::Returning;
+                (h.cap, h.slow_return) = (25., 25.);
+                let mut step = |h: &mut SteeringHandover, i: &mut Input| {
+                    i.now += 0.01;
+                    h.update(*i)
+                };
+                for tick in 1..=30 {
+                    input.baseline = 25. + 2.8 * f64::from(tick);
+                    step(&mut h, &mut input);
+                }
+                assert!(h.state == State::Returning && (h.cap - 109.).abs() < 1e-9);
+                // Passing 40 km/h does not end the checks early.
+                input.speed = 40.1 / 3.6;
+                step(&mut h, &mut input);
+                assert!(h.state == State::Returning);
+                input.speed = 4.;
+                if growing_error {
+                    (input.baseline, input.target_error) = (250., sign * 40.);
+                    let before = h.cap;
+                    for _ in 0..20 {
+                        step(&mut h, &mut input);
+                    }
+                    assert!(h.cap < before + 40.);
+                } else {
+                    // An unconfirmed lean yields although the baseline rises.
+                    input.driver = sign * 300.;
+                    for _ in 0..7 {
+                        input.baseline += 2.8;
+                        step(&mut h, &mut input);
+                    }
+                    assert_eq!(h.cap, 25.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_press_yields_at_once_during_the_faster_return() {
+        for sign in [-1., 1.] {
+            let mut h = SteeringHandover::default();
+            let mut input = Input {
+                mode: 2,
+                now: 0.,
+                baseline: 250.,
+                minimum: 25.,
+                maximum: 250.,
+                driver: 0.,
+                threshold: 250.,
+                pressed: false,
+                assisting: false,
+                target_error: 1.,
+                command_error: 1.,
+                speed: 4.,
+                wheelbase: 2.82,
+                steer_ratio: 14.5,
+                active: true,
+                valid: true,
+            };
+            h.update(input);
+            h.state = State::Returning;
+            (h.cap, h.slow_return) = (25., 25.);
+            for frame in 1..=30 {
+                input.now = f64::from(frame) / 100.;
+                h.update(input);
+            }
+            assert!(h.state == State::Returning && h.cap > 150.);
+            (input.driver, input.pressed) = (sign * 300., true);
+            for frame in 31..=42 {
+                input.now = f64::from(frame) / 100.;
+                let before = h.cap;
+                assert!(h.update(input) < before || before == 25.);
+            }
+            assert_eq!(h.cap, 25.);
+        }
+    }
 
     #[test]
     fn release_only_yields_on_a_light_repress_during_withdrawal() {

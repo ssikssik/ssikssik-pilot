@@ -47,6 +47,7 @@ class SteeringHandover:
     self.capture_since = 0.0
     self.previous_driver = 0.0
     self.direction_time = 0.0
+    self.slow_return = 0.0
 
   def update(self, *, mode, now, baseline, minimum, maximum, driver, threshold,
              pressed, target_error, command_error, speed, wheelbase, steer_ratio,
@@ -151,6 +152,7 @@ class SteeringHandover:
       elif self.state == "offering" and self.release >= 0.1:
         # Mode 1 hands back to legacy recovery with a bounded ceiling transition.
         self.state = "returning"
+        self.slow_return = self.cap
       elif self.state == "offering" and ((elapsed >= 0.6 and self.offer_effort - self.effort < 0.1) or elapsed >= 1.5):
         self.state = "withdrawing"
 
@@ -194,6 +196,7 @@ class SteeringHandover:
       self.cap = approach(self.cap, minimum, 2000.0 * dt)
       if self.release >= 0.2 and self.cap == minimum:
         self.state = "returning"
+        self.slow_return = self.cap
     elif self.state == "returning":
       if pressed or raw > 0.8:
         self.state = "blocked"
@@ -201,8 +204,15 @@ class SteeringHandover:
       else:
         # Hold an accepted offer until legacy catches up, then join its ramp.
         # Do not shed assistance solely because legacy is still release-latched.
-        self.cap = approach(self.cap, max(self.cap, baseline), 110.0 * dt)
-        if self.cap == baseline:
+        # A release-only handover has no offer to finish, so at low speed it
+        # runs ahead of that plain return at the recover rate, never past the
+        # baseline. Driver and error checks still last as long as the plain one.
+        low_speed = max(0.0, min(1.0, (40.0 - speed * 3.6) / 10.0)) if mode == 2 else 0.0
+        quality = max(0.25, margin / max(margin, error, self.error))
+        rate = 110.0 + low_speed * ((maximum - minimum) / 0.5 * quality - 110.0)
+        self.slow_return = approach(self.slow_return, max(self.slow_return, baseline), 110.0 * dt)
+        self.cap = max(self.slow_return, min(baseline, self.cap + rate * dt))
+        if self.slow_return == baseline or self.cap == baseline == maximum:
           self.state = "waiting"
 
     if self.state == "waiting":
