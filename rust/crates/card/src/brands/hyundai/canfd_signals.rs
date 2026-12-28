@@ -1,6 +1,7 @@
 //! carrot 51058773 `canfd_signals.py`: optional Hyundai CAN-FD observations,
 //! each with an explicit length and freshness.
 use super::{parser_inputs::Channel, parser_inputs::Inputs, wire::Values, Error};
+use openpilot_cereal::car_capnp::car_state::VehicleDriveMode;
 
 pub const EV4_STOP_MAX_AGE_NS: u64 = 60_000_000;
 
@@ -26,6 +27,24 @@ pub fn fresh_values(
         return Ok(None);
     }
     inputs.values(channel, name).map(Some)
+}
+
+/// Wayon display only. EV4 0x205 arrives every 200 ms. A missing sample must
+/// never be interpreted as the valid zero code for My Drive.
+pub fn ev4_drive_mode(inputs: &Inputs, now: u64) -> Option<VehicleDriveMode> {
+    let name = "EV4_RX_205";
+    if inputs.pt.bus != 0 || !inputs.message_fresh(Channel::Pt, name, 24, now, 600_000_000) {
+        return None;
+    }
+    Some(match inputs.pt.signal(name, "DRIVE_MODE").ok()? {
+        0.0 => VehicleDriveMode::MyDrive,
+        1.0 => VehicleDriveMode::Snow,
+        2.0 => VehicleDriveMode::Normal,
+        4.0 => VehicleDriveMode::Eco,
+        5.0 => VehicleDriveMode::Sport,
+        10.0 => VehicleDriveMode::Gt,
+        _ => return None,
+    })
 }
 
 /// EV4 low-speed wheel direction and standstill observation from accepted ECAN
@@ -167,6 +186,45 @@ mod tests {
             kick_alt_stalk: false,
             kick_no_stock: false,
             classic_cgw: false,
+        }
+    }
+
+    #[test]
+    fn ev4_drive_mode_requires_fresh_full_ecan_frame() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc");
+        let mut inputs = Inputs::new(&path, &ev4_config(), 0).unwrap();
+        let mut now = 1_000_000_000;
+        assert_eq!(ev4_drive_mode(&inputs, now), None);
+        use VehicleDriveMode::*;
+        for (bus, size, byte, expected) in [
+            (1, 24, 4, None),
+            (0, 24, 4, Some(Eco)),
+            (0, 24, 2, Some(Normal)),
+            (0, 24, 5, Some(Sport)),
+            (0, 24, 1, Some(Snow)),
+            (0, 24, 10, Some(Gt)),
+            (0, 24, 0, Some(MyDrive)),
+            (0, 8, 0, None),
+            (0, 24, 255, None),
+        ] {
+            now += 200_000_000;
+            let mut data = vec![0; size];
+            data[3] = byte;
+            inputs
+                .update(&[Packet {
+                    mono_time: now,
+                    frames: vec![Frame {
+                        address: 0x205,
+                        bus,
+                        data,
+                    }],
+                }])
+                .unwrap();
+            assert_eq!(ev4_drive_mode(&inputs, now), expected);
+            assert_eq!(ev4_drive_mode(&inputs, now + 600_000_000), expected);
+            assert_eq!(ev4_drive_mode(&inputs, now + 600_000_001), None);
+            assert_eq!(ev4_drive_mode(&inputs, now - 1), None);
         }
     }
 

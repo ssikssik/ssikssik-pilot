@@ -32,6 +32,7 @@ pub(crate) struct Plan {
     /// timers take this space immediately, not after a fade-out.
     pub set_speed: Option<bool>,
     pub deceleration: bool,
+    pub drive_mode: bool,
     pub blind_spots: bool,
     pub wheel_alpha: f64,
     pub wheel_y: f64,
@@ -62,6 +63,7 @@ pub(crate) fn plan(input: Inputs) -> Plan {
         bottom_clear,
         set_speed: (fresh && clear && !left_blind_spot).then_some(set_speed_recent),
         deceleration: fresh && clear && !critical,
+        drive_mode: bottom_clear && clear && !left_blind_spot,
         blind_spots: !critical && !status_timer,
         wheel_alpha: if critical {
             255.
@@ -105,6 +107,36 @@ mod tests {
             top_icons: true,
             set_speed_recent: true,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn drive_mode_yields_to_alerts_and_left_blind_spot() {
+        let mut input = engaged();
+        assert!(plan(input).drive_mode);
+        input.blind_spot = true;
+        assert!(plan(input).drive_mode);
+        input.left_blind_spot = true;
+        assert!(!plan(input).drive_mode);
+        for blocked in [
+            Inputs {
+                fresh: false,
+                ..engaged()
+            },
+            Inputs {
+                top_icons: false,
+                ..engaged()
+            },
+            Inputs {
+                critical: true,
+                ..engaged()
+            },
+            Inputs {
+                status_timer: true,
+                ..engaged()
+            },
+        ] {
+            assert!(!plan(blocked).drive_mode);
         }
     }
 

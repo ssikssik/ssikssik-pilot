@@ -51,6 +51,12 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
         .pt
         .last_update
         .max(state.inputs.cam.last_update);
+    if state.config.candidate == "KIA_EV4" {
+        if let Some(mode) = super::canfd_signals::ev4_drive_mode(&state.inputs, latest) {
+            ret.set_vehicle_drive_mode(mode);
+            ret.set_vehicle_drive_mode_fresh(true);
+        }
+    }
     let lamp_412 = super::canfd_signals::fresh_values(
         &state.inputs,
         Channel::Pt,

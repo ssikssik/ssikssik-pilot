@@ -1,9 +1,10 @@
-//! C4 status badges, stacked from the bottom right: navigation, jetSON or eGPU, then NOO.
+//! C4 drive mode on the left and navigation, jetSON or eGPU, then NOO on the right.
 use crate::{
     onroad::hud::presentation::external_connected,
     paint::{color, Image},
     state::{messages, SlowParams},
 };
+use openpilot_cereal::car_capnp::car_state::VehicleDriveMode;
 use openpilot_messaging::state::State;
 use openpilot_ui_framework::{
     assets::Texture,
@@ -104,14 +105,7 @@ fn alpha(value: f64) -> u8 {
     num_traits::ToPrimitive::to_u8(&value.clamp(0., 255.).round_ties_even()).unwrap_or(0)
 }
 
-fn draw_box(
-    draw: &mut dyn Draw,
-    right: f64,
-    bottom: f64,
-    fill: u32,
-    outline: u32,
-) -> Result<Rect, Error> {
-    let bounds = badge_bounds(right, bottom);
+fn draw_box(draw: &mut dyn Draw, bounds: Rect, fill: u32, outline: u32) -> Result<Rect, Error> {
     draw.rounded_segments(bounds, BADGE_ROUNDNESS, 8, fill, false)?;
     draw.rounded_outline(
         bounds,
@@ -125,6 +119,59 @@ fn draw_box(
     Ok(bounds)
 }
 
+fn drive_mode_style(mode: VehicleDriveMode) -> Option<(&'static str, f64, u32)> {
+    use VehicleDriveMode::*;
+    Some(match mode {
+        Eco => ("ECO", 18., color(64, 229, 193, 255)),
+        Normal => ("NORM", 15., color(255, 225, 0, 255)),
+        Sport => ("SPORT", 14., color(255, 53, 53, 255)),
+        Snow => ("SNOW", 15., color(255, 255, 255, 255)),
+        Gt => ("GT", 20., color(182, 255, 0, 255)),
+        MyDrive => ("MY", 20., color(186, 123, 255, 255)),
+        Unknown => return None,
+    })
+}
+
+fn drive_mode_bounds(rect: Rect) -> Rect {
+    Rect {
+        x: rect.x + 79.,
+        y: rect.y + rect.height - 37.,
+        width: 56.,
+        height: 26.,
+    }
+}
+
+pub(crate) fn draw_drive_mode(
+    draw: &mut dyn Draw,
+    rect: Rect,
+    mode: VehicleDriveMode,
+) -> Result<(), Error> {
+    let Some((text, mut size, tint)) = drive_mode_style(mode) else {
+        return Ok(());
+    };
+    let bounds = draw_box(draw, drive_mode_bounds(rect), color(4, 7, 11, 222), tint)?;
+    let font = Font::SemiBold;
+    let mut measured = text_layout::measure(draw, font, text, size, 0.);
+    if measured.x > 52. {
+        size *= 52. / f64::from(measured.x);
+        measured = text_layout::measure(draw, font, text, size, 0.);
+    }
+    crate::paint::text(
+        draw,
+        Point {
+            x: bounds.x + (bounds.width - measured.x) / 2.,
+            y: bounds.y + (bounds.height - measured.y) / 2.,
+        },
+        crate::paint::Text {
+            value: text,
+            font,
+            size,
+            color: tint,
+            spacing: 0.,
+        },
+    )
+}
+
 fn draw_wordmark(
     draw: &mut dyn Draw,
     wordmark: Texture,
@@ -136,8 +183,7 @@ fn draw_wordmark(
     let tint = faded(tint, opacity);
     let bounds = draw_box(
         draw,
-        right,
-        bottom,
+        badge_bounds(right, bottom),
         color(0, 0, 0, alpha(150. * opacity)),
         tint,
     )?;
@@ -258,8 +304,7 @@ fn draw_label(
     let (fill, outline, tint) = colors;
     let badge = draw_box(
         draw,
-        right,
-        bottom,
+        badge_bounds(right, bottom),
         faded(fill, opacity),
         faded(outline, opacity),
     )?;
@@ -367,6 +412,33 @@ mod tests {
         assert_eq!(navigation(true, false), Some(Navigation::Vehicle));
         assert_eq!(navigation(false, true), Some(Navigation::External));
         assert_eq!(navigation(false, false), None);
+    }
+
+    #[test]
+    fn drive_mode_matches_approved_position_and_colors() {
+        use VehicleDriveMode::*;
+        let bounds = drive_mode_bounds(Rect {
+            x: 3.,
+            y: 4.,
+            width: 536.,
+            height: 240.,
+        });
+        assert_eq!(
+            (bounds.x, bounds.y, bounds.width, bounds.height),
+            (82., 207., 56., 26.)
+        );
+        assert_eq!(drive_mode_style(Unknown), None);
+        for (mode, label, rgb) in [
+            (Eco, "ECO", 0x40E5C1),
+            (Normal, "NORM", 0xFFE100),
+            (Sport, "SPORT", 0xFF3535),
+            (Snow, "SNOW", 0xFFFFFF),
+            (Gt, "GT", 0xB6FF00),
+            (MyDrive, "MY", 0xBA7BFF),
+        ] {
+            let (text, _, tint) = drive_mode_style(mode).unwrap();
+            assert_eq!((text, tint.swap_bytes() >> 8), (label, rgb));
+        }
     }
 
     #[test]

@@ -115,6 +115,9 @@ impl Inputs {
                 }
             }
             if config.candidate == "KIA_EV4" {
+                if config.bus.ecan == 0 && pt_dbc.names.get("EV4_RX_205") == Some(&0x205) {
+                    pt.add("EV4_RX_205", Some(f64::NAN), false, now)?;
+                }
                 for name in [
                     "EV4_DISPLAY_POWER_ESTIMATE",
                     "EV4_DRIVE_MOTOR_ESTIMATE",

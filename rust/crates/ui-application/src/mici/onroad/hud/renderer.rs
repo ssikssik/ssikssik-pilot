@@ -171,7 +171,7 @@ impl Hud {
         if self.started_frame != started_frame {
             self.reset(started_frame);
         }
-        let (fresh, lateral_active, angle) = {
+        let (fresh, lateral_active, angle, drive_mode) = {
             let messages = self.context.messages.borrow();
             let sm = &messages.state;
             let car_topic = sm.topic("carState").map_err(crate::Error::from)?;
@@ -195,7 +195,12 @@ impl Hud {
             } else {
                 0.0
             };
-            (fresh, lateral_active, angle)
+            let drive_mode = if fresh && car.get_can_valid() && car.get_vehicle_drive_mode_fresh() {
+                car.get_vehicle_drive_mode().ok()
+            } else {
+                None
+            };
+            (fresh, lateral_active, angle, drive_mode)
         };
         self.update_blind_spots()?;
         self.torque_bar.lateral_active = lateral_active;
@@ -237,6 +242,11 @@ impl Hud {
         };
         self.deceleration
             .draw(draw, rect, verdict.as_ref(), frame.now)?;
+        if plan.drive_mode {
+            if let Some(mode) = drive_mode {
+                badges::draw_drive_mode(draw, rect, mode)?;
+            }
+        }
         if plan.blind_spots {
             let textures = if self.lane_position_visible {
                 self.compact_warnings
