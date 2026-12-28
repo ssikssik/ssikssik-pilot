@@ -164,6 +164,10 @@ ssikssik and stock navigation share the existing general ATC values. Previous vN
 
 The Driving category contains 157 settings. Change one item at a time.
 
+### Vehicle drive mode
+
+`VehicleDriveModeProfile` is off by default and has no separate switch in web settings. On the EV4, enabling it lets Eco, Snow, Sport and GT adjust acceleration, braking, following time, steering smoothing and route curve speed relative to your current settings. Normal, My Drive and an unknown mode leave the existing values unchanged.
+
 <a id="start-auto"></a>
 ### Startup and auto (10 settings) and Tesla (6 settings)
 

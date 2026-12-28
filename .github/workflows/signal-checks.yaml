@@ -8,6 +8,12 @@ on:
       - 'openpilot/selfdrive/car/**'
       - 'openpilot/selfdrive/controls/**'
       - 'openpilot/selfdrive/modeld/modeld.py'
+      - 'openpilot/selfdrive/ssikssik/drive_mode_profile.py'
+      - 'openpilot/selfdrive/ssikssik/ssikssik_functions.py'
+      - 'openpilot/selfdrive/ssikssik/tests/test_drive_mode_profile.py'
+      - 'openpilot/selfdrive/ssikssik/tests/test_red_stop_hold.py'
+      - 'tools/signal_analysis/replay_signal_assist.py'
+      - 'tools/signal_analysis/test_signal_assist_planner.py'
       - 'openpilot/selfdrive/ssikssik/xiaoge_data.py'
       - 'openpilot/selfdrive/ssikssik/assistant_speed.py'
       - 'openpilot/selfdrive/ssikssik/tests/test_xiaoge_data.py'
@@ -120,6 +126,8 @@ jobs:
             opendbc_repo/opendbc/safety/tests/test_hyundai_canfd_spas_piggyback.py \
             openpilot/selfdrive/ssikssik/tests/test_radar_moving_lead_shield.py \
             openpilot/selfdrive/ssikssik/tests/test_red_stop_hold.py \
+            openpilot/selfdrive/ssikssik/tests/test_drive_mode_profile.py \
+            tools/signal_analysis/test_signal_assist_planner.py \
             openpilot/selfdrive/controls/tests/test_stop_go_assist.py \
             openpilot/selfdrive/controls/tests/test_lead_close_brake.py
           python tools/signal_validation/run.py \
