@@ -77,8 +77,8 @@ jobs:
           python -m pytest -c /dev/null --rootdir=. --confcutdir=openpilot/selfdrive/monitoring -q
           openpilot/selfdrive/monitoring/test_dm2_cadence.py
 
-  lane_model_speed:
-    name: Lane-mode model speed fallback
+  model_path_planner:
+    name: Model path and lateral readiness
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -86,11 +86,12 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install pytest numpy pycapnp
-      - name: Check speed mismatch, original deceleration and planner routing
+      - name: Check model path publication, roadside clearance and lateral readiness
         run: >-
           python -m pytest -c /dev/null --rootdir=. --confcutdir=openpilot/selfdrive/controls/tests -q
-          openpilot/selfdrive/controls/tests/test_lane_model_speed.py
-          openpilot/selfdrive/controls/tests/test_lane_model_speed_planner.py
+          openpilot/selfdrive/controls/tests/test_model_path_planner.py
+          openpilot/selfdrive/controls/tests/test_lane_avoidance.py
+          openpilot/selfdrive/controls/tests/test_lateral_readiness.py
 
   git_update:
     name: Git update lifecycle
@@ -116,6 +117,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: true
+      # uv 0.14 rejects the capnpc-c++ entry point in the locked capnproto wheel.
+      - name: Install the compatible release builder
+        run: |
+          python3 -m pip install --target "$RUNNER_TEMP/build-tools" uv==0.13.17
+          echo "$RUNNER_TEMP/build-tools/bin" >> "$GITHUB_PATH"
       - run: ./tools/op.sh setup
       - name: Build openpilot
         run: scons
