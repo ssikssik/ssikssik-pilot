@@ -269,6 +269,17 @@ def test_invalidity_during_owned_low_cap_does_not_jump_to_full_legacy():
   assert max(b - a for a, b in pairwise(caps)) <= 1.100001
 
 
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_release_only_yields_on_a_light_repress_during_withdrawal(sign):
+  trace = Trace(2)
+  trace.run(100, driver=400 * sign)
+  trace.run(34, driver=210 * sign, pressed=False)
+  trace.run(5, driver=255 * sign, pressed=False)
+  assert trace.controller.state == "withdrawing"
+  assert 25 < trace.controller.cap < 45
+  assert trace.step(driver=255 * sign, pressed=True) == 25
+
+
 def test_hard_opposition_also_interrupts_soft_withdrawal():
   trace = Trace(1)
   trace.run(115)
