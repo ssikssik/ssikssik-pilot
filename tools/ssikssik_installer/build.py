@@ -1,4 +1,4 @@
-"""Build the standalone comma 4 setup ELF with a native or cross compiler."""
+"""Build the standalone comma 3X / comma 4 setup ELF with a native or cross compiler."""
 import argparse
 import hashlib
 import json

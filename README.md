@@ -31,7 +31,7 @@
 
 이미 씩씩파일럿을 쓰는 기기는 씩씩웹 **도구 → 업데이트**에서 변경 내용을 확인한 뒤 받습니다. 브랜치를 바꿀 때는 실행 방식과 지원 기기를 먼저 확인하세요. Jetson 서버는 콤마 앱과 별도로 설치합니다.
 
-> **콤마 4 초기 설치용 시험판** · Custom Software에서 `ssikssik.github.io/install/main`을 입력하면 설치 시점의 main을 받습니다. AGNOS 20.8과 20.8-carrot-bt1용이며 실기기 첫 부팅은 아직 검증하지 않았습니다. 주차·시동 OFF 조건에서 bt2 시험판이 별도 확인 없이 설치될 수 있습니다. [설치 전 확인 사항](tools/ssikssik_installer/README.md) · [OS 변경과 복귀 안내](tools/agnos/c4_bluetooth/README.md)
+> **콤마 3X·4 통합 초기 설치용 시험판** · Custom Software에서 `ssikssik.github.io/install/main`을 입력하면 설치 시점의 main을 받습니다. AGNOS 20.8과 20.8-carrot-bt1용이며 실기기 첫 부팅은 아직 검증하지 않았습니다. 3X는 20.8-carrot-bt1을 사용합니다. 콤마 4는 주차·시동 OFF 조건에서 bt2 시험판이 별도 확인 없이 설치될 수 있습니다. [설치 전 확인 사항](tools/ssikssik_installer/README.md) · [OS 변경과 복귀 안내](tools/agnos/c4_bluetooth/README.md)
 >
 > `installer.comma.ai/ssikssik/…`는 다른 저장소인 [ssikssik/openpilot](https://github.com/ssikssik/openpilot)에 연결됩니다.
 

@@ -10,25 +10,34 @@
 #include <unistd.h>
 #include "raylib.h"
 #include "payload.h"
+#include "device.h"
 
-static int matches(const char *path, const char *a, const char *b) {
-  char line[128] = {0};
+static int read_value(const char *path, char *line, int size) {
   FILE *f = fopen(path, "r");
   if (!f) return 0;
-  int read_ok = fgets(line, sizeof(line), f) != NULL;
+  int read_ok = fgets(line, size, f) != NULL;
   fclose(f);
+  if (!read_ok) return 0;
   line[strcspn(line, "\r\n")] = 0;
-  return read_ok && (!strcmp(line, a) || !strcmp(line, b));
+  return 1;
 }
 
+static const DisplayProfile *display;
+
 static void show(Font font, const char *message, int progress) {
+  const int scale = display->scale;
+  const int x = (display->width - 488 * scale) / 2;
+  const int y = (display->height - 240 * scale) / 2;
+  const int width = 488 * scale;
+  int size = 30 * scale;
+  while (size > 16 && MeasureTextEx(font, message, size, 0).x > width) --size;
   BeginDrawing();
   ClearBackground((Color){13, 20, 30, 255});
-  DrawTextEx(font, "ssikssik-pilot", (Vector2){24, 20}, 46, 0, WHITE);
-  DrawTextEx(font, "main", (Vector2){416, 30}, 32, 0, SKYBLUE);
-  DrawTextEx(font, message, (Vector2){24, 106}, 30, 0, WHITE);
-  DrawRectangle(24, 178, 488, 12, DARKGRAY);
-  DrawRectangle(24, 178, 488 * progress / 100, 12, SKYBLUE);
+  DrawTextEx(font, "ssikssik-pilot", (Vector2){x, y + 20 * scale}, 46 * scale, 0, WHITE);
+  DrawTextEx(font, "main", (Vector2){x + 392 * scale, y + 30 * scale}, 32 * scale, 0, SKYBLUE);
+  DrawTextEx(font, message, (Vector2){x, y + 106 * scale}, size, 0, WHITE);
+  DrawRectangle(x, y + 178 * scale, width, 12 * scale, DARKGRAY);
+  DrawRectangle(x, y + 178 * scale, width * progress / 100, 12 * scale, SKYBLUE);
   EndDrawing();
 }
 
@@ -80,14 +89,17 @@ static int install(Font font) {
 }
 
 int main(void) {
-  if (access("/AGNOS", F_OK) || chdir("/data") ||
-      !matches("/sys/firmware/devicetree/base/model", "comma mici", "mici") ||
-      !matches("/VERSION", "20.8", "20.8-carrot-bt1")) return 1;
+  char model[128], version[128];
+  if (access("/AGNOS", F_OK) ||
+      !read_value("/sys/firmware/devicetree/base/model", model, sizeof(model)) ||
+      !read_value("/VERSION", version, sizeof(version))) return 1;
+  display = display_profile(model, version);
+  if (!display || chdir("/data")) return 1;
   int lock = open(".", O_RDONLY | O_DIRECTORY);
   if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB)) return 1;
-  InitWindow(536, 240, "ssikssik-pilot");
+  InitWindow(display->width, display->height, "ssikssik-pilot");
   if (!IsWindowReady()) return 1;
-  Font font = LoadFontFromMemory(".ttf", font_data, sizeof(font_data), 48, NULL, 0);
+  Font font = LoadFontFromMemory(".ttf", font_data, sizeof(font_data), 48 * display->scale, NULL, 0);
   // A freshly reset board may still be waiting for network time for TLS.
   if (time(NULL) < 1704067200) {
     show(font, "Waiting for network time...", 0);
