@@ -1398,6 +1398,50 @@ mod tick_tests {
     }
 
     #[test]
+    fn camera_confirmed_wide_left_turn_is_eased_within_the_limit() {
+        use crate::serv::{gentle_turn::tests::path, CarState, TickInput};
+        // 000004db--3: a wide left turn was driven at 40 km/h while ATC asked for 25.
+        let speed = |turn: i64, display_type, limit, radius: f64| {
+            let mut s = stock_vnavi_serv();
+            s.settings.auto_turn_speed = 25.;
+            s.turn_status_reader.status_override = Some(None);
+            (0..25).fold(0., |_, i| {
+                s.gentle_turn.model = Some(path(6., radius, 60.));
+                s.tick(TickInput {
+                    now: 100. + f64::from(i) * 0.05,
+                    car: Some(CarState {
+                        can_valid: true,
+                        vehicle_navi_available: true,
+                        vehicle_navi_turn_source: 1,
+                        v_ego: 6.,
+                        v_ego_cluster: 6.,
+                        speed_limit: limit,
+                        vehicle_navi_turn_info: turn.try_into().unwrap(),
+                        vehicle_navi_turn_display_type: display_type,
+                        vehicle_navi_turn_distance: 40.,
+                        ..CarState::default()
+                    }),
+                    selfdrive_alive: true,
+                    distance_traveled: 0.,
+                    vision_speed: 250.,
+                    route_speed: 250.,
+                    gps: Default::default(),
+                    nav_instruction: None,
+                    lane_change_wait: 0,
+                    long_active_at: None,
+                    v2_motorway: None,
+                });
+                s.auto_turn((turn, 40.), None, true).speed
+            })
+        };
+        let wide = 3.6 * (1.93 * 50_f64).sqrt();
+        assert!((speed(1, 0x46, 60., -50.) - wide).abs() < 1e-6);
+        assert_eq!(speed(1, 0x46, 30., -50.), 30.);
+        assert_eq!(speed(1, 0x46, 60., -20.), 25.);
+        assert_eq!(speed(2, 0x43, 60., 50.), 25.);
+    }
+
+    #[test]
     fn stock_city_curve_cannot_reenable_disabled_turn_speed() {
         use crate::serv::{vehicle_tbt::TurnStatus, CarState, TickInput};
         for (mode, setting) in [(0, 25.), (1, 25.), (2, 0.), (3, 0.)] {

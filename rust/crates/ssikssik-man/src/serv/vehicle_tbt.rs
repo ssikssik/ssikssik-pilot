@@ -733,8 +733,10 @@ impl CarrotServ {
     pub(super) fn observe_gentle_turn(&mut self, now: f64) {
         let display_type = self.vehicle_navi_tbt_display_type;
         let cue = (self.vehicle_navi_tbt_active
-            && matches!(self.nav.turn_info, 1 | 2)
-            && is_slight_turn_display_type(display_type))
+            && ((matches!(self.nav.turn_info, 1 | 2)
+                && is_slight_turn_display_type(display_type))
+                || (self.nav.turn_info == 1
+                    && display_type == super::gentle_turn::PLAIN_LEFT_DISPLAY_TYPE)))
         .then_some((self.nav.turn_info, display_type));
         self.gentle_turn_kph = self
             .gentle_turn

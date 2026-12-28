@@ -200,6 +200,12 @@ impl CarrotServ {
                     slight_floor = slight_floor.max(self.gentle_turn_kph);
                 }
                 turn_speed = turn_speed.max(road_speed.min(slight_floor));
+            } else if check
+                && turn_info == 1
+                && disp_type == super::gentle_turn::PLAIN_LEFT_DISPLAY_TYPE
+            {
+                // A matched map radius still replaces it.
+                turn_speed = turn_speed.max(road_speed.min(self.gentle_turn_kph));
             }
             if angle.is_some() {
                 turn_speed =

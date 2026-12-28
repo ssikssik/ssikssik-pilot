@@ -26,7 +26,7 @@ from openpilot.common.atc_params import atc_activation_distance
 from openpilot.common.tbt_signal import StockTurnResumeGuard
 from openpilot.common.gps import get_gps_location_service
 from openpilot.selfdrive.ssikssik.deceleration_source import deceleration_candidates
-from openpilot.selfdrive.ssikssik.gentle_turn import GentleTurn
+from openpilot.selfdrive.ssikssik.gentle_turn import PLAIN_LEFT_DISPLAY_TYPE, GentleTurn
 from openpilot.selfdrive.ssikssik.gps_sources import GPSSources
 from openpilot.selfdrive.ssikssik.signal_road_policy import ROAD_TIMEOUT, navi_motorway
 from openpilot.selfdrive.ssikssik.ssikssik_navi_control import SsikssikNaviControl, atc_recommended_lanes, parse_ssikssik_navi_control
@@ -339,7 +339,7 @@ class SsikssikServ:
     self.atc_turn_angle = None  # [x_turn_info, x_dist_to_turn, angle]
     self.gentle_turn = GentleTurn()
     self.gentle_turn_stamp = 0
-    self.gentle_turn_kph = 0.  # speed the camera path confirmed for a guided slight turn
+    self.gentle_turn_kph = 0.  # speed the camera path confirmed for a guided slight or wide left turn
     self.atc_ramp_fork = None  # [x_turn_info, x_dist_to_turn, fork speed from the ramp curve]
     self.atc_post_exit_arm = None
     self.atc_post_exit_hold = None
@@ -1619,8 +1619,10 @@ class SsikssikServ:
 
   def _observe_gentle_turn(self, sm, now):
     cue = None
-    if self.vehicle_navi_tbt_active and self.xTurnInfo in (1, 2) and self.vehicle_navi_tbt_display_type in ATC_SLIGHT_TURN_DISPLAY_TYPES:
-      cue = (self.xTurnInfo, self.vehicle_navi_tbt_display_type)
+    display_type = self.vehicle_navi_tbt_display_type
+    if self.vehicle_navi_tbt_active and (self.xTurnInfo in (1, 2) and display_type in ATC_SLIGHT_TURN_DISPLAY_TYPES or
+                                         self.xTurnInfo == 1 and display_type == PLAIN_LEFT_DISPLAY_TYPE):
+      cue = (self.xTurnInfo, display_type)
     model = None
     if cue is not None and all(sm.alive.get(name) and sm.valid.get(name) for name in ('carState', 'modelV2')):
       stamp = sm.logMonoTime['modelV2']
@@ -1867,6 +1869,8 @@ class SsikssikServ:
         if check_steer and (angle is None or angle < ATC_TURN_SHARP_DEG):
           slight_floor = max(slight_floor, getattr(self, "gentle_turn_kph", 0.))
         turn_speed = max(turn_speed, min(road_speed, slight_floor))
+      elif check_steer and x_turn_info == 1 and disp_type == PLAIN_LEFT_DISPLAY_TYPE:
+        turn_speed = max(turn_speed, min(road_speed, getattr(self, "gentle_turn_kph", 0.)))  # a matched map radius still replaces it
       if angle is not None:
         turn_speed = max(turn_speed, atc_city_turn_speed(angle, configured, road_speed, approach))
     stop_speed = 1

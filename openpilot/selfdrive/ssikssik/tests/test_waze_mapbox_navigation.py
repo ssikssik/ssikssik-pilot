@@ -869,6 +869,30 @@ def test_camera_confirmed_gentle_turn_keeps_more_speed_within_the_limit_and_angl
   assert speed() == 25
 
 
+def test_camera_confirmed_wide_left_turn_is_eased_within_the_limit(navigation, monkeypatch):
+  # 000004db--3: a wide left turn was driven at 40 km/h while ATC asked for 25.
+  serv, sm, values, _ = navigation
+  values.update(AutoTurnControlSpeedTurn=25, AutoTurnControlHighwaySpeed=0)
+  serv.update_params()
+  serv.vehicle_navi_tbt_active = True
+  times = [10. * (i / 32.) ** 2 for i in range(33)]
+  sm.alive.update(carState=True, modelV2=True)
+  sm.valid.update(carState=True, modelV2=True)
+
+  def speed(turn, display_type, limit, radius, now):
+    serv.nRoadLimitSpeed = limit
+    serv.xTurnInfo, serv.xDistToTurn, serv.vehicle_navi_tbt_display_type = turn, 40., display_type
+    monkeypatch.setitem(sm, 'modelV2', NS(position=NS(x=[t * 6. for t in times]), velocity=NS(x=[6.] * 33),
+                                          orientationRate=NS(z=[6. / radius if t < 7. else 0. for t in times])))
+    for i in range(25):
+      serv._observe_gentle_turn(sm, now + i * 0.05)
+    return serv.update_auto_turn(22., sm, turn, 40., True)[2]
+  assert speed(1, 0x46, 60, -50., 100.) == pytest.approx(3.6 * (1.93 * 50.) ** 0.5)
+  assert speed(1, 0x46, 30, -50., 110.) == 30
+  assert speed(1, 0x46, 60, -20., 120.) == 25
+  assert speed(2, 0x43, 60, 50., 130.) == 25
+
+
 def test_city_turns_keep_configured_speed_and_slight_turns_are_eased(navigation):
   serv, sm, values, _ = navigation
   values.update(AutoTurnControlSpeedTurn=25, AutoTurnControlHighwaySpeed=0)

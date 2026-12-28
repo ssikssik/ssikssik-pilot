@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from openpilot.selfdrive.ssikssik.gentle_turn import GentleTurn, T_IDXS
+from openpilot.selfdrive.ssikssik.gentle_turn import PLAIN_LEFT_DISPLAY_TYPE, GentleTurn, T_IDXS
 
 
 def path(speed=13., radius=120., heading=40.):
@@ -75,3 +75,51 @@ def test_a_new_cue_or_a_time_gap_starts_over(time, cue, distance):
   turn.update(1., (2, 0x42), 72., path())
   assert turn.update(1.45, (2, 0x42), 71., path()) > 0.
   assert turn.update(time, cue, distance, path()) == 0.
+
+
+def run_left(model, distance=40., ticks=25):
+  turn = GentleTurn()
+  return [turn.update(i * 0.05, (1, PLAIN_LEFT_DISPLAY_TYPE), distance, model) for i in range(ticks)][-1]
+
+
+def test_a_plain_left_turn_is_eased_when_the_camera_sees_it_turn_wide():
+  wide = pytest.approx(3.6 * math.sqrt(1.93 * 50.))
+  model = path(speed=6., radius=-50., heading=60.)
+  assert run_left(model) == wide
+  assert run_left(model, ticks=18) == 0.  # not confirmed yet
+  assert run_left(path(speed=6., radius=-100., heading=60.)) == 40.
+  x, velocity, yaw_rate = model
+  assert run_left((x, [0.5] * 6 + velocity[6:], yaw_rate)) == wide  # crawling start of a launch
+
+
+@pytest.mark.parametrize("model, distance", [
+  (path(speed=6., radius=-20., heading=90.), 40.), (path(speed=6., radius=50., heading=60.), 40.),
+  (path(speed=6., radius=-50., heading=15.), 40.), (path(speed=6., radius=-50., heading=60.), 61.),
+  (path(speed=6., radius=-50., heading=60.), 0.), (([], [], []), 40.), (None, 40.),
+  ((path()[0], [math.nan] * 33, path()[2]), 40.),
+])
+def test_other_plain_left_turns_keep_the_configured_speed(model, distance):
+  assert run_left(model, distance) == 0.
+
+
+def test_a_tight_crawl_or_a_bend_behind_the_guided_turn_is_not_a_wide_turn():
+  x, velocity, _ = path(speed=6.)
+  crawl = x, [6.] + [1.5] * 11 + velocity[12:], [0.] + [-0.4] * 11 + [0.] * 21
+  assert run_left(crawl) == 0.
+  x, velocity, _ = path(speed=8.)
+  assert run_left((x, velocity, [-8. / 60. if s < 30. else 8. / 60. if s < 58. else 0. for s in x])) == 0.  # S-bend
+  x, velocity, _ = path(speed=12.)
+  late = x, velocity, [-0.17 if s > 72. else 0. for s in x]
+  assert run_left(late, 30.) == 0.
+  assert run_left(late, 60.) == 40.
+
+
+@pytest.mark.parametrize("model, distance", [
+  (path(speed=6., radius=-20., heading=60.), 40.), (path(speed=6., radius=-10., heading=14.), 40.),
+  (path(speed=6., radius=-50., heading=60.), 56.),
+])
+def test_a_tight_path_or_the_next_turn_ends_the_wide_left_turn_at_once(model, distance):
+  turn, cue = GentleTurn(), (1, PLAIN_LEFT_DISPLAY_TYPE)
+  speeds = [turn.update(i * 0.05, cue, 40., path(speed=6., radius=-50., heading=60.)) for i in range(25)]
+  speeds += [turn.update(i * 0.05, cue, distance, model) for i in range(25, 30)]
+  assert speeds[24] > 30. and not any(speeds[25:])
