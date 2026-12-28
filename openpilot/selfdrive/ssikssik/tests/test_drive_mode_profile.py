@@ -74,3 +74,31 @@ def test_ev4_drive_mode_dbc_signal_roundtrip():
     msg = packer.make_can_msg("EV4_RX_205", 0, {"DRIVE_MODE": raw})
     parser.update([(0, [msg])])
     assert decode_ev4_drive_mode(parser.vl["EV4_RX_205"]["DRIVE_MODE"]) == expected
+
+
+def test_wayon_mode_requires_recent_full_frame_and_keeps_profile_value():
+  from opendbc.can import CANParser
+  from opendbc.car import structs
+  from opendbc.car.hyundai.carstate import CarState
+  from opendbc.car.hyundai.values import DBC, CAR
+
+  parser = CANParser(DBC[CAR.KIA_EV4]["pt"], [("EV4_RX_205", float("nan"))], bus=0)
+
+  def sample(now):
+    ret = structs.CarState()
+    CarState._update_ev4_drive_mode(parser, ret, now)
+    return ret
+
+  t = 1_000_000_000
+  parser.update([(t, [(0x205, bytes(24), 1)])])
+  assert not sample(t).vehicleDriveModeFresh
+  parser.update([(t, [(0x205, bytes(24), 0)])])
+  assert sample(t).vehicleDriveMode == "myDrive"
+  assert sample(t + 600_000_000).vehicleDriveModeFresh
+  assert not sample(t - 1).vehicleDriveModeFresh
+  expired = sample(t + 600_000_001)
+  assert not expired.vehicleDriveModeFresh and expired.vehicleDriveMode == "myDrive"
+  for data in (bytes(8), bytes([255]) * 24):
+    t += 200_000_000
+    parser.update([(t, [(0x205, data, 0)])])
+    assert not sample(t).vehicleDriveModeFresh

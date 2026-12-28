@@ -4697,10 +4697,18 @@ class CarState(CarStateBase):
     if self.stock_can is not None and self.stock_can.enabled:
       self.stock_can.publish(now, ret)
     if self.CP.carFingerprint == CAR.KIA_EV4:
-      drive_mode_msg = cp.vl.get(EV4_DRIVE_MODE_MSG)
-      if drive_mode_msg is not None and cp.can_valid and cp.ts_nanos.get(EV4_DRIVE_MODE_MSG, {}).get("DRIVE_MODE", 0) > 0:
-        ret.vehicleDriveMode = int(decode_ev4_drive_mode(drive_mode_msg["DRIVE_MODE"]))
+      self._update_ev4_drive_mode(cp, ret, now)
     return ret
+
+  @staticmethod
+  def _update_ev4_drive_mode(cp, ret, now):
+    drive_mode_msg = cp.vl.get(EV4_DRIVE_MODE_MSG)
+    if drive_mode_msg is not None and cp.can_valid and cp.ts_nanos.get(EV4_DRIVE_MODE_MSG, {}).get("DRIVE_MODE", 0) > 0:
+      mode = decode_ev4_drive_mode(drive_mode_msg["DRIVE_MODE"])
+      ret.vehicleDriveMode = int(mode)
+      # Only the HUD requires a recent observation (three 200 ms periods).
+      ret.vehicleDriveModeFresh = (bool(mode) and cp.bus == 0 and
+                                   fresh_values(cp, EV4_DRIVE_MODE_MSG, 0x205, 24, now, 600_000_000) is not None)
 
   def get_can_parsers_canfd(self, CP):
     # Register stock-navigation position/route/profile messages as optional

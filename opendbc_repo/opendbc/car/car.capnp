@@ -593,6 +593,7 @@ struct CarState {
   }
 
   vehicleDriveMode @192 :VehicleDriveMode;
+  vehicleDriveModeFresh @193 :Bool; # HUD only. False when the vehicle mode sample is absent or expired.
 
   enum VehicleDriveMode {
     unknown @0;
