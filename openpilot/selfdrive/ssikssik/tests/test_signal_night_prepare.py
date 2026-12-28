@@ -327,3 +327,69 @@ def test_dropout_recovery_needs_both_valid_direct_colours(change):
     lamp['evidence']['green_score'] = .3
   d = gate.update(.48, o, **dict(ctx(), night_geometry=lambda _: None))
   assert not d.active and not d.ease_only
+
+
+def test_dense_pair_hands_easing_to_braking_only_on_strict_geometry():
+  from openpilot.selfdrive.ssikssik.signal_stop_prepare import PrepareAccel
+  cap = PrepareAccel()
+  gate = tracked_pair()
+  for i in range(8, 11):
+    d = gate.update(i*.05+.08, night_obs(i*.05), **ctx())
+    assert d.active == (i == 10)
+  assert d.entered and d.distance_range is None
+  a = cap.apply(.4, .13, .05, True, ease_only=True)
+  assert cap.apply(.4, a, .05, d.active) == 0.
+  assert cap.apply(.4, 0., .05, d.active) == pytest.approx(-.0125)
+  c = dict(ctx(), night_geometry=lambda b: None, night_follow=lambda b: (80., 120.))
+  for i in range(11, 17):
+    d = gate.update(i*.05+.08, night_obs(i*.05), **c)
+    assert d.active == (i <= 15)
+    assert d.recovering == (i == 16)
+    assert not d.entered and d.distance_range is None
+    assert gate.last_night_support == .5
+  gate = tracked_pair()
+  for i in range(8, 20):
+    assert not gate.update(i*.05+.08, night_obs(i*.05), **c).active
+
+
+@pytest.mark.parametrize('bad', ['single', 'disjoint', 'row', 'green', 'template', 'third', 'replacement', 'lost', 'pedal'])
+def test_night_follow_never_borrows_another_lamp(bad):
+  gate = primed()
+  o = night_obs(.8)
+  c = dict(ctx(), night_geometry=lambda b: None, night_follow=lambda b: (80., 120.))
+  if bad == 'single':
+    o['tracks'].pop()
+  elif bad == 'disjoint':
+    c['night_follow'] = lambda b: (80., 120.) if b[0] < 655 else (125., 155.)
+  elif bad == 'row':
+    o['tracks'][1]['box'] = [658.5, 320, 670.5, 326]
+  elif bad == 'green':
+    o['tracks'][0]['evidence']['raw'] = 'green'
+  elif bad == 'template':
+    o = night_obs(.8, source='causal_template')
+  elif bad == 'third':
+    o = night_obs(.8, ids=(1, 2, 3))
+  elif bad == 'replacement':
+    o = night_obs(.8, ids=(1, 3))
+  elif bad == 'lost':
+    c['night_follow'] = lambda b: None
+  elif bad == 'pedal':
+    c['brake'] = True
+  assert not gate.update(.88, o, **c).active
+
+
+def test_night_follow_projection_is_narrower_and_still_needs_both_lanes():
+  g = geometry()
+  g.update(edges=[], edge_stds=[], lane_probs=[.6]*4, lane_stds=[.6]*4)
+  b = night_obs(0.)['tracks'][0]['box']
+  assert night_lamp_support(b, **g) is None
+  assert night_lamp_support(b, **g, continuation=True) is not None
+  g['lane_stds'][1] = .71
+  assert night_lamp_support(b, **g, continuation=True) is None
+  g['lane_stds'][1] = .5
+  g['lane_probs'][2] = .54
+  assert night_lamp_support(b, **g, continuation=True) is None
+  g.update(lane_probs=[.9]*4, lane_stds=[.2]*4)
+  side = [756, 297, 768, 303]
+  assert night_lamp_support(side, **g) is not None
+  assert night_lamp_support(side, **g, continuation=True) is None

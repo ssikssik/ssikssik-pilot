@@ -153,6 +153,8 @@ class SsikssikPlanner:
     self._start_runtime = SignalStartRuntime() if start_guard is None else None
     self.start_guard = start_guard if start_guard is not None else self._start_runtime.guard
     self.start_decision = None
+    from openpilot.selfdrive.ssikssik.signal_red_stop import RedStop
+    self._red_stop = RedStop()
     from openpilot.selfdrive.ssikssik.signal_stop_prepare_runtime import SignalPrepareRuntime
     self._prepare_runtime = SignalPrepareRuntime() if stop_prepare is None else None
     self.stop_prepare = stop_prepare if stop_prepare is not None else self._prepare_runtime.prepare
@@ -1046,6 +1048,26 @@ class SsikssikPlanner:
       if self._signal_runtime is not None:
         self._signal_runtime.record(self.signal_decision, v_ego, stop_model_x_rl)
 
+    if self.stop_prepare is not None and prepare_context is None and self._prepare_runtime is not None:
+      prepare_observation, prepare_context = self._prepare_runtime.read(sm)
+    prep = prepare_context or {}
+    # A blinker alone need not discard a confirmed stop before the car turns.
+    # Use only the remaining model distance, never the predicted turn endpoint.
+    retain_stop = self._red_stop.update(
+      prepare_observation, prep.get('now', -1),
+      eligible=(self.xState == XState.e2eStop and 0 < self.actual_stop_distance <= 60 and 0.3 <= v_ego < 82/3.6
+                and prep.get('actuate') and prep.get('enabled') and prep.get('valid') and prep.get('drive')
+                and not prep.get('turning', True) and forward_driving and not suspended and mode == 'acc'
+                and self.myDrivingMode != DrivingMode.High and self.trafficLightDetectMode != 0
+                and not (lead_detected or radarstate.leadTwo.status or carstate.gasPressed or carstate.brakePressed)
+                and not self._paddle_stop and self.soft_hold_active == 0 and self.user_stop_distance < 0
+                and self.traffic_starting_count == 0 and is_traffic_stop_entry_allowed(carstate.steeringAngleDeg)
+                and 0 < x[-1] < 120 and np.isfinite(y[-1]) and np.isfinite(v[-1]) and np.isfinite(v[0])),
+      model_stop=self.trafficState == TrafficState.red and abs(y[-1]) < 5 and v[-1] < max(3., .7*v[0]),
+      turning_path=self.trafficState == TrafficState.off and abs(y[-1]) >= 5 and v[-1] < max(5., .7*v[0]))
+    if retain_stop:
+      self.trafficState = TrafficState.red
+
     #self.update_user_control()
     if carstate.gasPressed or carstate.brakePressed:
       self.user_stop_distance = -1
@@ -1098,10 +1120,10 @@ class SsikssikPlanner:
           self.trafficStopAdjustRatio = np.interp(v_ego_kph, [0, 100], [1.0, 0.7])
           # 속도가 높을수록 먼 정지거리 추정값을 줄여 보정함.
           stop_dist = stop_model_x_rl * np.interp(stop_model_x_rl, [0, 50], [1.0, self.trafficStopAdjustRatio])
-          if stop_hold:
+          if stop_hold or retain_stop:
             # A green/off flicker carries the model's go plan (~140 m) into xStopFilter and _stop_x_rl for ~1 s. Track
             # only frames that plan a stop, so the target dead-reckons through flickers and still converges on the line.
-            if self.actual_stop_distance > 10.0 and v[-1] < max(3.0, v[0] * 0.7):
+            if not retain_stop and self.actual_stop_distance > 10.0 and v[-1] < max(3.0, v[0] * 0.7):
               paddle_x = x[31] * np.interp(x[31], [0, 50], [1.0, self.trafficStopAdjustRatio])
               self.actual_stop_distance += 0.1 * (paddle_x - self.actual_stop_distance)
           elif stop_dist > 10.0:  # 10m 이상일 때만 실제 정지거리를 갱신함.
@@ -1109,6 +1131,7 @@ class SsikssikPlanner:
           stop_model_x = 0
           self.fakeCruiseDistance = 0 if self.actual_stop_distance > 10.0 else 10.0
           if v_ego < 0.3:
+            v_cruise = 0.  # No residual speed request on the first stopped tick.
             self.stopping_count = 0.5 / DT_MDL
             self.xState = XState.e2eStopped
     elif self.xState == XState.e2ePrepare:
@@ -1219,8 +1242,6 @@ class SsikssikPlanner:
     self.mode = mode
     if self.stop_prepare is not None:
       from openpilot.selfdrive.ssikssik.signal_stop_prepare import prepare_lead_blocked
-      if prepare_context is None and self._prepare_runtime is not None:
-        prepare_observation, prepare_context = self._prepare_runtime.read(sm)
       context = prepare_context or {'now': time.monotonic(), 'enabled': False, 'valid': False, 'drive': False}
       self.prepare_decision = self.stop_prepare.update(
         context['now'], prepare_observation,
@@ -1232,7 +1253,7 @@ class SsikssikPlanner:
         model_stopping=self.xState in (XState.e2eStop, XState.e2eStopped, XState.e2ePrepare),
         entry_allowed=self.traffic_starting_count == 0 and self.user_stop_distance < 0 and mode == 'acc' and self.soft_hold_active == 0,
         geometry=context.get('geometry', lambda box: None), alignment=context.get('alignment'),
-        night_geometry=context.get('night_geometry'))
+        night_geometry=context.get('night_geometry'), night_follow=context.get('night_follow'))
       self.prepare_control_active = (self.prepare_decision.active or self.prepare_decision.ease_only) and context.get('actuate', True)
       if self.prepare_control_active and self.prepare_decision.active:
         self.xState = XState.e2eStopPrepare

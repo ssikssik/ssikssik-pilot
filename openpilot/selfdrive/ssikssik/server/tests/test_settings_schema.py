@@ -147,6 +147,14 @@ def test_model_v_signal_trial_is_an_opt_in_speed_switch(settings):
   assert name not in filter_param_backup_values({name: 1})
 
 
+def test_signal_mode_explains_model_stop_and_driver_responsibility(settings):
+  _, by_name, _ = group_index(settings)
+  item = by_name["SignalAssistMode"]
+  assert (item["default"], item["min"], item["max"], item["risk"]) == (0, 0, 2, "high")
+  for prefix, target, brake in (("", "정차 목표", "직접 제동"), ("e", "planned stop", "Brake when needed"), ("c", "停车目标", "主动制动")):
+    assert all(word in item[prefix + "descr"] for word in (target, brake, "1928×1208"))
+
+
 def test_tesla_switches_have_a_dedicated_browser_group(settings):
   _, by_name, _ = group_index(settings)
   categories = build_menu_categories(settings, by_name)
