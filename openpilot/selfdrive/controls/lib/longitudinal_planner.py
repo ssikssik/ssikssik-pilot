@@ -723,7 +723,8 @@ class LongitudinalPlanner:
     uncapped = self.output_a_target
     self.output_a_target = self._signal_prepare_accel.apply(
       self.output_a_target, previous, elapsed, active, ease_only=ease_only,
-      recovering=getattr(ssikssik.prepare_decision, 'recovering', False))
+      recovering=getattr(ssikssik.prepare_decision, 'recovering', False),
+      ease_entry=getattr(ssikssik.prepare_decision, 'ease_entry', False))
     self._model_course_active = False
     course = getattr(self, '_model_course', None)
     if course is not None:
