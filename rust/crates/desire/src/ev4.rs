@@ -885,6 +885,9 @@ impl Policy {
     pub fn note_busy(&mut self, now: f64) {
         self.last_busy = now;
     }
+    pub(crate) fn confirming_dashes(&self, side: usize) -> bool {
+        self.dashed_frames[side] > 0 && !self.dashed_ready(side as u8 + 1)
+    }
     pub fn dashed_ready(&self, direction: u8) -> bool {
         matches!(direction, 1 | 2) && self.dashed_frames[usize::from(direction - 1)] > 4
     }

@@ -5,7 +5,7 @@ use openpilot_cereal::{
     log_capnp::{self, model_data_v2, radar_state},
 };
 use openpilot_desire::{
-    helper::DesireHelper,
+    helper::{DesireHelper, WaitReason},
     types::{Car, Indicator, Input, Lead, Model, Navigation, State},
 };
 
@@ -261,6 +261,27 @@ pub fn apply_desire(
     let direction = |value: u8| log_capnp::LaneChangeDirection::try_from(u16::from(value));
     let nanos = |seconds: f64| (seconds * 1e9) as u64;
     meta.set_lane_change_alert_direction(direction(helper.lane_change_alert_direction)?);
+    use log_capnp::LaneChangeWaitReason as Reason;
+    meta.set_lane_change_wait_reason(match helper.lane_change_wait_reason {
+        WaitReason::None => Reason::None,
+        WaitReason::Steering => Reason::Steering,
+        WaitReason::Blindspot => Reason::Blindspot,
+        WaitReason::Rear => Reason::Rear,
+        WaitReason::Front => Reason::Front,
+        WaitReason::Side => Reason::Side,
+        WaitReason::Lane => Reason::Lane,
+        WaitReason::Line => Reason::Line,
+        WaitReason::Dashed => Reason::Dashed,
+        WaitReason::Delay => Reason::Delay,
+        WaitReason::Crossing => Reason::Crossing,
+        WaitReason::Route => Reason::Route,
+        WaitReason::Lever => Reason::Lever,
+        WaitReason::Signal => Reason::Signal,
+        WaitReason::DriverSignal => Reason::DriverSignal,
+        WaitReason::Inputs => Reason::Inputs,
+        WaitReason::Restricted => Reason::Restricted,
+        WaitReason::Clearance => Reason::Clearance,
+    });
     meta.set_auto_turn_signal(direction(helper.auto_turn_signal)?);
     meta.set_auto_turn_signal_lane_change(helper.auto_turn_signal_lane_change);
     meta.set_atc_lane_change(helper.atc_lane_change);
@@ -496,11 +517,25 @@ mod tests {
         model.init_root::<model_data_v2::Builder>().init_meta();
         for (side, expected) in [(1, LCD::Left), (2, LCD::Right), (0, LCD::None)] {
             helper.lane_change_alert_direction = side;
+            helper.lane_change_wait_reason = if side == 0 {
+                WaitReason::None
+            } else {
+                WaitReason::Rear
+            };
             apply_desire(model.get_root()?, &helper)?;
             let wire = capnp::serialize::write_message_to_words(&model);
             let read = capnp::serialize::read_message(&wire[..], Default::default())?;
             let meta = read.get_root::<model_data_v2::Reader>()?.get_meta()?;
             assert_eq!(meta.get_lane_change_alert_direction()?, expected);
+            use log_capnp::LaneChangeWaitReason as Reason;
+            assert_eq!(
+                meta.get_lane_change_wait_reason()?,
+                if side == 0 {
+                    Reason::None
+                } else {
+                    Reason::Rear
+                }
+            );
             assert_eq!(meta.get_lane_change_direction()?, LCD::None);
             assert_eq!(meta.get_lane_change_blinker_hold()?, LCD::None);
             assert_eq!(meta.get_auto_turn_signal()?, LCD::None);

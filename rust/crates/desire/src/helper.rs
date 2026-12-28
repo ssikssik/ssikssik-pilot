@@ -18,6 +18,29 @@ use serde::Serialize;
 
 const CITY_LANE_BOUNDARY_FRAMES: u8 = 4;
 
+/// Output only. Never use the displayed reason for steering or lamp admission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitReason {
+    None,
+    Steering,
+    Blindspot,
+    Rear,
+    Front,
+    Side,
+    Lane,
+    Line,
+    Dashed,
+    Delay,
+    Crossing,
+    Route,
+    Lever,
+    Signal,
+    DriverSignal,
+    Inputs,
+    Restricted,
+    Clearance,
+}
+
 #[derive(Serialize)]
 pub struct DesireHelper {
     #[serde(skip)]
@@ -55,6 +78,8 @@ pub struct DesireHelper {
     /// Selected side for wait alerts only. Do not use for steering or lamp requests.
     #[serde(skip)]
     pub lane_change_alert_direction: u8,
+    #[serde(skip)]
+    pub lane_change_wait_reason: WaitReason,
     /// This frame's lane change waited on NooLaneLineGuard.
     pub noo_line_blocked: bool,
     pub lane_change_timer: f64,
@@ -229,6 +254,7 @@ impl Default for DesireHelper {
             lane_change_state: State::Off,
             lane_change_direction: 0,
             lane_change_alert_direction: 0,
+            lane_change_wait_reason: WaitReason::None,
             noo_line_blocked: false,
             lane_change_timer: 0.0,
             lane_change_ll_prob: 1.0,
@@ -1366,6 +1392,7 @@ impl DesireHelper {
             lamp
         };
         let previous_state = self.lane_change_state;
+        let mut wait_reason = WaitReason::None;
         let crossing = matches!(previous_state, State::Starting | State::Finishing);
         let auto_allowed = self.has_rear_bsm
             && (!self.require_live_bsm
@@ -2390,6 +2417,7 @@ impl DesireHelper {
                                     || solid
                                     || block_released
                                     || line_release;
+                                let mut steering_wait = false;
                                 let start = if solid {
                                     line_release
                                         || (torque && !(bsd_active && self.config.bsd == 1))
@@ -2402,8 +2430,12 @@ impl DesireHelper {
                                     || (self.next_lane_change
                                         && !(atc_auto || atc_repeat_ready))
                                 {
+                                    // An ATC repeat can admit itself after dash confirmation.
+                                    steering_wait = self.config.need_torque > 0 || !atc_only;
                                     torque
                                 } else if unverified {
+                                    steering_wait =
+                                        !torque && (side.lane_change_available || line_release);
                                     torque && (side.lane_change_available || line_release)
                                 } else if driver_enabled || atc_auto {
                                     side.lane_change_available || line_release
@@ -2530,10 +2562,12 @@ impl DesireHelper {
                                     can_start = self.ev4.rear_gap_blocked & blinker == 0
                                         && input.ev4.as_ref().is_none_or(|r| r.object_gap_ready(blinker));
                                 }
+                                let mut risk_wait = false;
                                 if can_start && self.ev4_enabled && !torque {
                                     self.ev4.receding =
                                         driver_enabled && side.rear.receding && target_blindspot;
                                     can_start = !self.ev4.lane_risk(input, side, blinker);
+                                    risk_wait = !can_start;
                                 }
                                 if hold_route_lane && !torque {
                                     can_start = false;
@@ -2549,6 +2583,7 @@ impl DesireHelper {
                                 if city_lines_lost {
                                     can_start = false;
                                 }
+                                let mut signal_wait = !signal_ready;
                                 let pending_city_signal = self.ev4.city.pending();
                                 let guidance_side = match self.atc_type.as_str() {
                                     "atc left" | "turn left prepare" => 1,
@@ -2610,6 +2645,7 @@ impl DesireHelper {
                                         self.boundary_indicator.own(now, blinker);
                                         self.own_lamp_solo = false;
                                     }
+                                    signal_wait |= city_checked && !ready;
                                     can_start &= ready
                                         && front_clear
                                         && side.lane_available
@@ -2633,6 +2669,7 @@ impl DesireHelper {
                                     self.own_lamp_solo = false;
                                     let d = assistant_direction.as_deref().unwrap_or_default();
                                     can_start = self.assistant.request_signal(now, d, car);
+                                    signal_wait = !can_start;
                                 } else if !self.assistant.signal_id().is_empty() {
                                     // Once armed, losing admission cancels the attempt.
                                     can_start = false;
@@ -2644,6 +2681,121 @@ impl DesireHelper {
                                     self.carrot_lane_change_count = 0;
                                     self.lane_change_state = State::Off;
                                     self.lane_change_direction = 0;
+                                }
+                                // Diagnostics only. Report safety and route holds ahead of steering.
+                                if !can_start && self.lane_change_state == State::PreLaneChange {
+                                    let auto_atc = atc_only || atc_pre_lane_move;
+                                    let road = input.ev4.as_ref();
+                                    wait_reason = if bsd_active
+                                        || auto_atc
+                                            && (target_blindspot
+                                                || road.is_some_and(|r| {
+                                                    r.oem_blind[target_idx]
+                                                        || r.vision_blind[target_idx]
+                                                        || r.legacy_blind[target_idx]
+                                                })
+                                                || self.ev4_enabled
+                                                    && now < self.ev4.oem_until(target_idx))
+                                    {
+                                        WaitReason::Blindspot
+                                    } else if !vehicle_ready
+                                        || auto_atc
+                                            && (!input.indicator.navigation_valid
+                                                || !input.indicator.valid
+                                                || !input.indicator.assistant_valid
+                                                || road.is_some_and(|r| {
+                                                    !r.rear_available || !r.radar_valid
+                                                }))
+                                    {
+                                        WaitReason::Inputs
+                                    } else if side.rear.far_blocked()
+                                        || side.rear.ttc_blocked()
+                                        || self.ev4.rear_gap_blocked & blinker != 0
+                                        || road.is_some_and(|r| {
+                                            !r.object_gap_ready(blinker)
+                                                || auto_atc && r.rear_block[target_idx]
+                                        })
+                                    {
+                                        WaitReason::Rear
+                                    } else if auto_atc
+                                        && (!target_front_clear(input, target_idx)
+                                            || self.ev4_enabled
+                                                && road.is_some_and(|r| {
+                                                    r.front[target_idx] > 0.
+                                                        && r.front[target_idx] < 7.
+                                                }))
+                                    {
+                                        WaitReason::Front
+                                    } else if side.side_object_detected {
+                                        WaitReason::Side
+                                    } else if risk_wait {
+                                        WaitReason::Clearance
+                                    } else if in_tunnel {
+                                        WaitReason::Restricted
+                                    } else if hold_route_lane {
+                                        WaitReason::Route
+                                    } else if unconfirmed_repeat
+                                        || auto_atc
+                                            && self.ev4_enabled
+                                            && road.is_some_and(|r| {
+                                                r.controlled
+                                                    && !self.ev4.previous_crossed(r, blinker)
+                                            })
+                                    {
+                                        WaitReason::Crossing
+                                    } else if lever_undecided {
+                                        WaitReason::Lever
+                                    } else if !auto_allowed
+                                        && !(driver_enabled && driver == blinker)
+                                    {
+                                        WaitReason::DriverSignal
+                                    } else if !(side.lane_available || side.edge_available) {
+                                        WaitReason::Lane
+                                    } else if city_lines_lost
+                                        || auto_atc && !crate::ev4::fresh_line(input)
+                                    {
+                                        WaitReason::Line
+                                    } else if self.noo_line_blocked
+                                        || yellow[target_idx]
+                                        || city_atc_auto && !city_dashed_ok
+                                        || auto_atc
+                                            && !atc_manual_only
+                                            && retry_blocked
+                                            && !ramp_ready
+                                    {
+                                        WaitReason::Dashed
+                                    } else if (!side.lane_change_available_geom && !line_release)
+                                        || (auto_atc
+                                            && self.ev4_enabled
+                                            && !ramp_ready
+                                            && !short_ready
+                                            && now < self.ev4.solid_until(target_idx))
+                                    {
+                                        WaitReason::Line
+                                    } else if self.lane_change_delay > 0.
+                                        && !self.ev4.fast_triggered()
+                                    {
+                                        WaitReason::Delay
+                                    } else if signal_wait {
+                                        WaitReason::Signal
+                                    } else if gate
+                                        && !torque
+                                        && (steering_wait
+                                            || atc_manual_only
+                                            || pending_turn
+                                            || !auto_allowed)
+                                    {
+                                        WaitReason::Steering
+                                    } else if auto_atc
+                                        && !atc_auto
+                                        && !atc_dashed_ready
+                                        && (self.atc_dashed_count > 0
+                                            || self.ev4.confirming_dashes(target_idx))
+                                    {
+                                        WaitReason::Dashed
+                                    } else {
+                                        WaitReason::None
+                                    };
                                 }
                                 if can_start {
                                     if city_direction != 0 && city_pre_lane_move {
@@ -2826,6 +2978,11 @@ impl DesireHelper {
             } else {
                 0
             };
+        self.lane_change_wait_reason = if self.lane_change_alert_direction != 0 {
+            wait_reason
+        } else {
+            WaitReason::None
+        };
         self.lever_turn = lever_decided_turn && self.turn_direction != 0;
         self.desire = if self.turn_direction != 0 {
             self.lane_change_direction = self.turn_direction;
@@ -4325,6 +4482,55 @@ mod atc_lane_line_check_tests {
         config: Config,
         now: f64,
         stale_line: bool,
+    }
+
+    #[test]
+    fn wait_reason_tracks_live_admission_and_clears_on_start() {
+        use super::WaitReason;
+        let mut d = AtcDrive::new(false);
+        d.input.car.right_lane_line = 11;
+        assert_eq!(d.step(10), State::PreLaneChange);
+        assert_eq!(d.helper.lane_change_wait_reason, WaitReason::Dashed);
+        d.input.car.right_lane_line = 10;
+        d.helper.lane_change_delay = 0.5;
+        assert_eq!(d.step(2), State::PreLaneChange);
+        assert_eq!(d.helper.lane_change_wait_reason, WaitReason::Delay);
+        d.config.need_torque = 1;
+        d.helper.config.need_torque = 1;
+        assert_eq!(d.step(20), State::PreLaneChange);
+        assert_eq!(d.helper.lane_change_wait_reason, WaitReason::Steering);
+        d.input.ev4.as_mut().unwrap().rear_block[1] = true;
+        assert_eq!(d.step(1), State::PreLaneChange);
+        assert_eq!(d.helper.lane_change_wait_reason, WaitReason::Rear);
+        d.input.ev4.as_mut().unwrap().rear_block[1] = false;
+        d.config.need_torque = 0;
+        d.helper.config.need_torque = 0;
+        assert_eq!(d.step(10), State::Starting);
+        assert!(d.helper.atc_lane_change && !d.input.car.steering_pressed);
+        assert_eq!(d.helper.lane_change_wait_reason, WaitReason::None);
+    }
+
+    #[test]
+    fn ev4_wait_reports_conflicting_traffic_and_stale_inputs_before_steering() {
+        use super::WaitReason;
+        let mut d = AtcDrive::new(true);
+        d.input.car.right_lane_line = 10;
+        d.input.car.right_blindspot = true;
+        assert_eq!(d.step(2), State::PreLaneChange);
+        assert_eq!(d.helper.lane_change_wait_reason, WaitReason::Blindspot);
+        let mut d = AtcDrive::new(true);
+        d.input.car.right_lane_line = 10;
+        d.input.leads[1].status = true;
+        d.input.leads[1].d_rel = 22.49;
+        d.input.leads[1].v_rel = Some(-5.9);
+        assert_eq!(d.step(2), State::PreLaneChange);
+        assert_eq!(d.helper.lane_change_wait_reason, WaitReason::Front);
+        d.input.ev4.as_mut().unwrap().radar_valid = false;
+        assert_eq!(d.step(1), State::PreLaneChange);
+        assert_eq!(d.helper.lane_change_wait_reason, WaitReason::Inputs);
+        d.input.lateral_active = false;
+        assert_eq!(d.step(1), State::Off);
+        assert_eq!(d.helper.lane_change_wait_reason, WaitReason::None);
     }
 
     #[test]

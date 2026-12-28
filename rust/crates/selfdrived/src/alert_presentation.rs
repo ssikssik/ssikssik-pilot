@@ -489,6 +489,40 @@ fn resolve_field(key: &str, config: &Config, state: &State, metric: bool) -> Opt
             let mem = f64::from(device.get_memory_temp_c());
             format_fixed(max_finite(max_finite(cpu, gpu), mem), 0)
         }
+        "laneChangeWait" => {
+            use openpilot_cereal::log_capnp::LaneChangeWaitReason as Wait;
+            let reason = state
+                .all_checks(&["modelV2"])
+                .unwrap_or(false)
+                .then(|| views.model().ok())
+                .flatten()
+                .and_then(|model| model.get_meta().ok())
+                .and_then(|meta| meta.get_lane_change_wait_reason().ok())
+                .unwrap_or(Wait::None);
+            Some(
+                match reason {
+                    Wait::None => "변경 조건 확인 중",
+                    Wait::Steering => "운전자 조향 입력 대기",
+                    Wait::Blindspot => "사각지대 확인 중",
+                    Wait::Rear => "후방 간격 확인 중",
+                    Wait::Front => "앞차와 거리 확보 대기",
+                    Wait::Side => "옆 차량 통과 대기",
+                    Wait::Lane => "옆 차로 확인 중",
+                    Wait::Line => "차선 표시 확인 중",
+                    Wait::Dashed => "점선 확인 중",
+                    Wait::Delay => "설정된 지연 시간 대기",
+                    Wait::Crossing => "이전 차선 변경 확인 중",
+                    Wait::Route => "진입 위치 확인 중",
+                    Wait::Lever => "레버 입력 확인 중",
+                    Wait::Signal => "방향지시등 점등 대기",
+                    Wait::DriverSignal => "운전자 방향지시등 대기",
+                    Wait::Inputs => "센서 정보 확인 중",
+                    Wait::Restricted => "자동 변경 제한 구간",
+                    Wait::Clearance => "주변 차량 확인 중",
+                }
+                .to_owned(),
+            )
+        }
         "frameDropPerc" => format_fixed(f64::from(views.model().ok()?.get_frame_drop_perc()), 1),
         "offset" => format_fixed(
             f64::from(views.parameters().ok()?.get_angle_offset_deg()),
@@ -714,7 +748,11 @@ mod tests {
             let mut m = capnp::message::Builder::new_default();
             let mut root = m.init_root::<log_capnp::event::Builder<'_>>();
             root.set_valid(make_valid("modelV2"));
-            root.init_model_v2().set_frame_drop_perc(12.3);
+            let mut model = root.init_model_v2();
+            model.set_frame_drop_perc(12.3);
+            model
+                .init_meta()
+                .set_lane_change_wait_reason(log_capnp::LaneChangeWaitReason::Rear);
             batch.push(capnp::serialize::write_message_to_words(&m));
         }
         {
@@ -912,7 +950,33 @@ mod tests {
     }
 
     #[test]
-    fn all_fifteen_placeholders_resolve_with_service_cap_and_missing_or_nan_fallback() {
+    fn lane_wait_uses_current_reason_and_never_defaults_to_steering() {
+        let config = test_config(0., 0.);
+        let state = full_diagnostic_state(&[]);
+        let missing = State::new(&["modelV2"], Options::default()).unwrap();
+        let invalid = full_diagnostic_state(&["modelV2"]);
+        for (name, title) in [
+            ("preLaneChangeLeft", "좌측 차선 변경 대기"),
+            ("preLaneChangeRight", "우측 차선 변경 대기"),
+        ] {
+            let kind = EventType::Warning;
+            let fields = format_fields(name, kind);
+            for (input, subtitle) in [
+                (&state, "후방 간격 확인 중"),
+                (&missing, "변경 조건 확인 중"),
+                (&invalid, "변경 조건 확인 중"),
+            ] {
+                let values = format_values(&config, input, true, &fields);
+                let mut alert = Alert::default();
+                apply_text(&mut alert, name, kind, &values, false, true);
+                assert_eq!(alert.alert_text_1, title);
+                assert_eq!(alert.alert_text_2.as_deref(), Some(subtitle));
+            }
+        }
+    }
+
+    #[test]
+    fn diagnostic_placeholders_resolve_with_service_cap_and_missing_or_nan_fallback() {
         let all_fields: BTreeSet<String> = [
             "minSteerSpeed",
             "minEnableSpeed",
