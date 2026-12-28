@@ -18,7 +18,7 @@ _Y = np.arange(-150, 81)[None, :] * .05
 _FLANK = 11  # compare to pavement 55 cm either side of each sample
 
 
-def paint_rows(buf, stock_warp, height):
+def paint_rows(buf, stock_warp, height, *, blue=False):
   """Sparse NV12 sampling with the stock wide warp, including row and UV padding."""
   w, h, stride, uv = buf.width, buf.height, buf.stride, buf.uv_offset
   try:
@@ -47,20 +47,25 @@ def paint_rows(buf, stock_warp, height):
   # Require directional chroma, contrast to both flanks and a bounded physical
   # width. This rejects white arrows, uniformly tinted roads and isolated red lights.
   f = _FLANK
-  score = u + v
+  score = u - v if blue else u + v
   mid = score[:, f:-f]
   lower, upper = np.minimum(score[:, :-2*f], score[:, 2*f:]), np.maximum(score[:, :-2*f], score[:, 2*f:])
   ok = valid[:, f:-f] & valid[:, :-2*f] & valid[:, 2*f:] & (y[:, f:-f] >= 28) & (y[:, f:-f] < 224)
   u, v = u[:, f:-f], v[:, f:-f]
-  green = ok & (mid <= -8) & (u <= -2) & (v <= 1) & (lower - mid >= 5)
-  pink = ok & (mid >= 10) & (u >= 1) & (v >= 5) & (mid - upper >= 6)
-  codes = green.astype(np.int8) + 2 * pink
+  if blue:
+    # Blue/cyan must be distinct from the road on both sides, including in shadow.
+    codes = (ok & (u >= 4) & (v <= -5) & (mid - upper >= 9)).astype(np.int8)
+  else:
+    green = ok & (mid <= -8) & (u <= -2) & (v <= 1) & (lower - mid >= 5)
+    pink = ok & (mid >= 10) & (u >= 1) & (v >= 5) & (mid - upper >= 6)
+    codes = green.astype(np.int8) + 2 * pink
   edges = np.diff(codes, axis=1, prepend=0, append=0)
   rows = [[] for _ in range(8)]
+  minimum, maximum = (5, 14) if blue else (3, 16)
   for k, row in enumerate(codes):
     boundaries = np.flatnonzero(edges[k])
     for start, end in zip(boundaries[:-1], boundaries[1:], strict=True):
-      if row[start] and 3 <= end - start <= 16:
+      if row[start] and minimum <= end - start <= maximum:
         rows[k].append((int(row[start]), (int(start + end) - 1 + 2 * (f - 150)) * .025))
   return rows
 

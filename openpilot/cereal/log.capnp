@@ -1124,6 +1124,18 @@ struct ModelDataV2 {
   nooMapValid @35 :Bool;  # received a fresh, matching, nonblank map input
   turnGuide @36 :TurnGuide; # Optional wide-camera observation, independent of either model action.
 
+  hiPassGuide @37 :HiPassGuide;  # Same-frame observation, never a choice of toll lane.
+  struct HiPassGuide {
+    mode @0 :UInt8;          # 1 observe (default), 2 opt-in attenuation
+    distance @1 :UInt16;     # metres to toll gate, carrotMan turn 6
+    matches @2 :UInt8;       # consecutive single blue stripes
+    anchored @3 :Bool;       # acquired between reliable ego lane lines
+    support @4 :UInt8;       # consecutive weak-lane frames with consistent path divergence
+    centerY @5 :Float32;     # metres right at 8 m, valid with matches
+    pathError @6 :Float32;   # model path minus stripe at 8 m
+    diagnostic @7 :UInt8;    # 1 input/override, 2 lost/ambiguous, 3 unanchored, 4 tracking, 5 supported
+  }
+
   struct TurnGuide {
     mode @0 :UInt8;         # 0 off, 1 observe only, 2 bounded assistance
     phase @1 :UInt8;        # 0 idle, 1 stopped, 2 following, 3 connected to exit
