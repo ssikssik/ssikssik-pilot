@@ -15,6 +15,7 @@
     "hyundai_city_signal": true,
     "hyundai_angle_damping": true,
     "hyundai_pass_recovery": true,
+    "hyundai_steering_release_only": true,
     "hyundai_stop_motion": true,
     "hyundai_lead_restart": true,
     "hyundai_wrapped_nav": true

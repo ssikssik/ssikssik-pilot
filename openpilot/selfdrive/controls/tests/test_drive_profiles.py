@@ -18,6 +18,8 @@ def test_vehicle_table():
   profile = profiles.drive_profile("KIA_EV4")
   assert profile.early_route_turn and profile.narrow_curve and profile.propulsion_guard and profile.lead_margin
   assert profile.hyundai_angle_damping and profile.hyundai_pass_recovery and profile.hyundai_wrapped_nav
+  assert profile.hyundai_steering_release_only
+  assert not profiles.drive_profile("KIA_EV6").hyundai_steering_release_only
   assert profile.hyundai_stop_motion and profile.hyundai_lead_restart and profile.closing_merge_coast
   assert profile.prefer_second_lane and profile.lane_clear_s == .8 and profile.route_notice
   assert (profile.lane_change_rise_mps3, profile.ignored_lead_cap_mps2) == (.9, .8)
@@ -26,7 +28,8 @@ def test_vehicle_table():
   assert gv80.closing_merge_coast and gv80.prefer_second_lane and gv80.lane_clear_s == .8 and gv80.jetlink_handback
   assert (gv80.lane_change_rise_mps3, gv80.ignored_lead_cap_mps2) == (.9, .8)
   assert not (gv80.route_notice or gv80.turn_apex or gv80.hyundai_city_signal or gv80.hyundai_angle_damping or
-              gv80.hyundai_pass_recovery or gv80.hyundai_stop_motion or gv80.hyundai_lead_restart or gv80.hyundai_wrapped_nav)
+              gv80.hyundai_pass_recovery or gv80.hyundai_steering_release_only or gv80.hyundai_stop_motion or
+              gv80.hyundai_lead_restart or gv80.hyundai_wrapped_nav)
 
 
 @pytest.mark.parametrize("name", ["", None, "KIA_EV4 ", "kia_ev4", "KIA_EV4_UNKNOWN", "OTHER"])

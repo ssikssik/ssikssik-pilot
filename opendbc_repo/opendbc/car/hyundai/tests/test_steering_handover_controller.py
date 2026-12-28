@@ -8,7 +8,7 @@ from opendbc.car.hyundai import carcontroller, hyundaicanfd
 from opendbc.car.hyundai.values import CAR, HyundaiFlags
 
 
-def setup_controller(monkeypatch, *, mode=None, angle=True, camera=True):
+def setup_controller(monkeypatch, *, mode=None, angle=True, camera=True, car=CAR.KIA_EV6):
   settings = {"MaxAngleFrames": 89}
   if mode is not None:
     settings["SteerHandoverMode"] = mode  # leftover value on an upgraded device
@@ -30,7 +30,7 @@ def setup_controller(monkeypatch, *, mode=None, angle=True, camera=True):
     flags |= HyundaiFlags.ANGLE_CONTROL
   if camera:
     flags |= HyundaiFlags.CAMERA_SCC
-  cp = structs.CarParams(carFingerprint=CAR.KIA_EV6, flags=int(flags), wheelbase=3.0, steerRatio=14.26)
+  cp = structs.CarParams(carFingerprint=car, flags=int(flags), wheelbase=3.0, steerRatio=14.26)
   controller = carcontroller.CarController({Bus.pt: "hyundai_canfd_generated"}, cp)
   controller.lkas_max_torque = 25
   cs = NS(out=structs.CarState(canValid=True, steeringPressed=True, steeringTorque=300, vEgoRaw=15),
@@ -45,6 +45,51 @@ def step(controller, cs, cc, *, fresh=True):
   if fresh:
     cs.modelV2.frameId = controller.frame // 5 + 1
   return controller.update(cc.as_reader(), cs, (controller.frame + 1) * 10_000_000)
+
+
+@pytest.mark.parametrize("driver", [-350, 350])
+@pytest.mark.parametrize("target", [-6., -0.5, 0.5, 6.])
+def test_ev4_keeps_minimum_authority_until_driver_releases(monkeypatch, driver, target):
+  controller, cs, cc, _ = setup_controller(monkeypatch, car=CAR.KIA_EV4)
+  cs.out.steeringPressed = False
+  cs.out.steeringTorque = 0
+  for _ in range(120):
+    output, _ = step(controller, cs, cc)
+  assert output.torqueOutputCan == 250
+
+  cc.actuators.steeringAngleDeg = target
+  cs.out.steeringTorque = driver
+  cs.out.steeringPressed = True
+  for frame in range(160):
+    if frame == 120:
+      cs.out.steeringTorque = -driver
+    output, messages = step(controller, cs, cc)
+    expected = max(25, 250 - 20 * (frame + 1))
+    assert output.torqueOutputCan == expected
+    assert next(data[6] for address, data, _ in messages if address == 0xCB) == expected
+
+  cs.out.steeringPressed = False
+  cs.out.steeringTorque = 0
+  cc.actuators.steeringAngleDeg = 0.5
+  for _ in range(35):
+    output, _ = step(controller, cs, cc)
+  assert 25 < output.torqueOutputCan < 250
+
+  # Reapplying force during recovery must yield again, even if the model goes stale.
+  cs.out.steeringPressed = True
+  cs.out.steeringTorque = driver
+  cc.actuators.steeringAngleDeg = target
+  for _ in range(40):
+    previous = output.torqueOutputCan
+    output, _ = step(controller, cs, cc, fresh=False)
+    assert output.torqueOutputCan <= previous
+  assert output.torqueOutputCan == 25
+
+  cs.out.steeringPressed = False
+  cs.out.steeringTorque = 0
+  for _ in range(200):
+    output, _ = step(controller, cs, cc)
+  assert output.torqueOutputCan == 250
 
 
 @pytest.mark.parametrize("camera", [False, True])

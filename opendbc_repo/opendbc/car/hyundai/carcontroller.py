@@ -1170,7 +1170,7 @@ class CarController(CarControllerBase):
 
     # The driver turns the wheel toward the command: both push the same way.
     request = 0.0
-    if angle_control and steer_healthy:
+    if angle_control and steer_healthy and not profile.hyundai_steering_release_only:
       request = request_error(actuators.steeringAngleDeg - CS.out.steeringAngleDeg,
                               apply_angle - CS.out.steeringAngleDeg)
     driver_torque = float(CS.out.steeringTorque)
@@ -1308,10 +1308,11 @@ class CarController(CarControllerBase):
     if angle_control:
       # Stay out while helping, but keep watching a press that may become an ordinary override.
       helping = self.driver_helping and self.steering_pressed_frames == 0
+      # Mode 2 waits for release. Mode 3 can also offer assistance during a sustained press.
+      handover_mode = 2 if profile.hyundai_steering_release_only else 3
       previous_handover_state = self.steer_handover.state
       steering_authority = self.steer_handover.update(
-        # Combined convergence/release recovery is standard for angle control.
-        mode=3, now=now_nanos * 1e-9, baseline=self.lkas_max_torque,
+        mode=handover_mode, now=now_nanos * 1e-9, baseline=self.lkas_max_torque,
         minimum=self.params.ANGLE_MIN_TORQUE, maximum=angle_torque_cap,
         driver=driver_torque, threshold=torque_threshold, pressed=CS.out.steeringPressed,
         assisting=helping,
@@ -1324,8 +1325,8 @@ class CarController(CarControllerBase):
         self.lkas_max_torque = steering_authority
       if previous_handover_state != self.steer_handover.state or (
           self.steer_handover.state != "waiting" and self.frame % 100 == 0):
-        carlog.info("SteeringHandover mode=3 state=%s effort=%.3f error=%.3f legacy=%.1f cap=%.1f",
-                    self.steer_handover.state, self.steer_handover.effort or 0.0,
+        carlog.info("SteeringHandover mode=%d state=%s effort=%.3f error=%.3f legacy=%.1f cap=%.1f",
+                    handover_mode, self.steer_handover.state, self.steer_handover.effort or 0.0,
                     self.steer_handover.error, self.lkas_max_torque, steering_authority)
 
     # EV4: keep full torque, but briefly lower the ceiling only while the column rings at 9-10 Hz.
