@@ -62,14 +62,20 @@ def test_c3_pause_replaces_red_and_green_icons(display):
   renderer._draw_texture_rect.assert_not_called()
 
 
-def test_c4_navigation_lamp_replaces_counter_with_pause(display):
-  _, rl, ui = display
-  ns = methods(ROOT/'mici/onroad/hud_renderer.py', {'_get_traffic_light_info', '_draw_traffic_light_info'}, dict(ui_state=ui))
-  renderer = NS()
+def test_wayon_hides_cached_countdown_and_pause_icon_until_resumed(display):
+  module, rl, ui = display
+  ns = methods(ROOT/'mici/onroad/hud_renderer.py', {'_get_traffic_light_info', '_draw_traffic_light_info'},
+               dict(ui_state=ui, signal_detection_paused=module.signal_detection_paused, time=NS(monotonic=lambda: 10.0)))
+  cached = dict(lamp='green', remain=9)
+  renderer = NS(_traffic_light_cached=cached, _traffic_light_cached_ts=9.9, _traffic_light_next_read=10.15)
   renderer._traffic_light_info = ns['_get_traffic_light_info'](renderer)
-  assert renderer._traffic_light_info == dict(lamp='paused', remain=0)
-  assert ns['_draw_traffic_light_info'](renderer, 100, 200)
-  assert rl.draw_circle.call_args.args[:3] == (124, 200, 24)
+  assert renderer._traffic_light_info is None
+  assert not ns['_draw_traffic_light_info'](renderer, 100, 200)
+  rl.draw_circle.assert_not_called()
+  rl.draw_line_ex.assert_not_called()
+
+  ui.sm['longitudinalPlan'].signalDetectionSuspended = False
+  assert ns['_get_traffic_light_info'](renderer) == cached
 
 
 @pytest.mark.parametrize('color,action,expected', [(1, 0, (255,75,75,255)), (2,0,(60,255,120,255)),

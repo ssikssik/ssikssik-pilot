@@ -7,7 +7,7 @@ from openpilot.selfdrive.ui.mici.onroad.blind_spot_indicators import COMPACT_TOP
 from openpilot.selfdrive.ui.mici.onroad.wayon_hud import WayonHud
 from openpilot.selfdrive.ui.onroad.jetlink_badge import (BADGE_GAP, BADGE_INSET, BADGE_OUTLINE, BADGE_SCALE, JETLINK_COLORS,
                                                          draw_badge_box, draw_jetlink_badge)
-from openpilot.selfdrive.ui.signal_status import draw_signal_pause, signal_detection_paused
+from openpilot.selfdrive.ui.signal_status import signal_detection_paused
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.hardware.usbgpu import usbgpu_badge_state
 from openpilot.system.ui.lib.application import gui_app, FontWeight
@@ -453,13 +453,8 @@ class HudRenderer(Widget):
                            font=font, border_width=1.0, shadow_offset=2.0, align="right_center", y_offset=0.0)
 
   def _get_traffic_light_info(self):
-    try:
-      paused = signal_detection_paused(ui_state.sm)
-    except NameError:
-      from openpilot.selfdrive.ui.signal_status import signal_detection_paused as _signal_detection_paused
-      paused = _signal_detection_paused(ui_state.sm)
-    if paused:
-      return {"lamp": "paused", "remain": 0}
+    if signal_detection_paused(ui_state.sm):
+      return None
     # debug demo
     if getattr(self, "_debug_traffic_light", False):
       now = time.monotonic()
@@ -535,14 +530,6 @@ class HudRenderer(Widget):
     info = self._traffic_light_info
     if not info:
       return False
-
-    if info["lamp"] == "paused":
-      try:
-        draw_signal_pause(pos_x + 24, pos_y, 24)
-      except NameError:
-        from openpilot.selfdrive.ui.signal_status import draw_signal_pause as _draw_signal_pause
-        _draw_signal_pause(pos_x + 24, pos_y, 24)
-      return True
 
     lamp = info["lamp"]
     remain = str(info["remain"])
