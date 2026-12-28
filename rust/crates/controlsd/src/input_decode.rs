@@ -55,6 +55,7 @@ pub fn decode_model(state: &State, centering: bool) -> Result<Model, Error> {
     let action = model.get_action()?;
     let mut value = Model {
         turn_guide: crate::turn_guide::decode(model),
+        hipass: crate::hipass_guide::decode(model),
         desired_curvature: f64::from(action.get_desired_curvature()),
         parallax: crate::carrot_cruise::ParallaxAction {
             mode: action.get_parallax_mode(),
@@ -241,6 +242,9 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         steering_pressed: car.get_steering_pressed(),
         paddle_pause: car.get_paddle_pause(),
         blinker: car.get_left_blinker() || car.get_right_blinker(),
+        hipass_clear: !car.get_left_blindspot()
+            && !car.get_right_blindspot()
+            && !car.get_navi_roundabout(),
         turn_guide_clear: car.get_left_blinker()
             && !car.get_right_blinker()
             && !car.get_left_blindspot()

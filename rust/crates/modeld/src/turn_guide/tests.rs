@@ -386,3 +386,110 @@ fn discontinuity_override_or_direction_change_disarms_until_new_stop() {
     t.select(1);
     assert_eq!(guide(&turn(&mut t, 61)).get_phase(), 0);
 }
+
+#[test]
+fn hipass_single_blue_stripe_requires_fresh_anchor_and_progress() {
+    let pixels = painted(0., 0., [143, 110]);
+    let rows = image(&pixels).scan_blue().unwrap();
+    for case in [
+        "assist",
+        "monitor",
+        "unanchored",
+        "ambiguous",
+        "lost",
+        "jump",
+        "override",
+        "skipped",
+        "frozen",
+        "inactive",
+        "direction",
+        "expire",
+        "switched",
+        "strong",
+        "reversed",
+    ] {
+        let mut h = hipass::HiPassGuide::new(0.);
+        let mode = if case == "monitor" { 1 } else { 2 };
+        h.select(mode);
+        let end = if case == "expire" { 23 } else { 10 };
+        for i in 0..=end {
+            let prob = if i < 5 && case != "unanchored" || i == end && case == "strong" {
+                0.85
+            } else {
+                0.2
+            };
+            let desire = if i == end && case == "direction" {
+                Desire::TurnLeft
+            } else {
+                Desire::None
+            };
+            let mut msg = scene(1, prob, desire, 0.);
+            let mut m = msg.get_root::<md::Builder>().unwrap();
+            let bend = if i == end && case == "reversed" {
+                0.003
+            } else {
+                -0.003
+            };
+            let path: [f32; 33] = std::array::from_fn(|k| bend * (k * k) as f32);
+            m.reborrow()
+                .get_position()
+                .unwrap()
+                .set_y(&path[..])
+                .unwrap();
+            let mut paint = rows.clone();
+            let mut allowed = Some(true);
+            let mut frame = i;
+            if i == end {
+                match case {
+                    "lost" => paint[2].clear(),
+                    "jump" => paint.iter_mut().for_each(|row| row[0].1 += 0.3),
+                    "ambiguous" => paint[6].push((1, 0.85)),
+                    "override" => allowed = None,
+                    "inactive" => allowed = Some(false),
+                    "skipped" => frame += 1,
+                    "switched" => h.select(1),
+                    _ => {}
+                }
+            }
+            let d = if case == "frozen" {
+                120
+            } else {
+                120 - i as u16
+            };
+            h.update(
+                m,
+                frame,
+                10_000_000_000 + u64::from(i) * 50_000_000,
+                d,
+                allowed,
+                || Some(paint),
+            );
+            let model = msg.get_root_as_reader::<Model>().unwrap();
+            let g = model.get_hi_pass_guide().unwrap();
+            if i == end {
+                let valid = matches!(case, "assist" | "monitor");
+                assert_eq!(g.get_diagnostic() == 5, valid, "{case}");
+                if valid {
+                    assert_eq!(g.get_mode(), mode as u8);
+                    assert_eq!(g.get_support(), 6);
+                    assert_eq!(g.get_matches(), 11);
+                    assert!((g.get_path_error() + 0.192).abs() < 0.04);
+                }
+            }
+            assert_eq!(model.get_action().unwrap().get_desired_curvature(), -0.06);
+        }
+    }
+}
+
+#[test]
+fn hipass_wrong_color_or_bad_buffer_cannot_produce_a_stripe() {
+    for uv in [[109, 110], [141, 158], [128, 128], [135, 125]] {
+        let pixels = painted(0., 0., uv);
+        assert!(image(&pixels)
+            .scan_blue()
+            .unwrap()
+            .iter()
+            .all(Vec::is_empty));
+    }
+    assert!(image(&[0; 8]).scan_blue().is_none());
+}

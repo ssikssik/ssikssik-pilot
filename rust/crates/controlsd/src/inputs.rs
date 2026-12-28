@@ -11,6 +11,7 @@ pub struct CarState {
     pub blinker: bool,
     /// Left lamp alone, both blind spots clear and no roundabout.
     pub turn_guide_clear: bool,
+    pub hipass_clear: bool,
     /// Valid driver stalk actuation (non-zero direction).
     pub driver_signal: bool,
     pub can_valid: bool,
@@ -70,9 +71,18 @@ pub struct TurnGuide {
     pub support: u8,
 }
 
+#[derive(Clone, Copy)]
+pub struct HiPassGuide {
+    pub center_y: f64,
+    pub error: f64,
+    pub distance: u16,
+    pub support: u8,
+}
+
 #[derive(Default)]
 pub struct Model {
     pub turn_guide: Option<TurnGuide>,
+    pub hipass: Option<HiPassGuide>,
     pub maneuver: bool,
     pub turn_sign: i8,
     pub eof: f64,

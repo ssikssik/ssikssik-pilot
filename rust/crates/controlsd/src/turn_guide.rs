@@ -43,7 +43,7 @@ pub(crate) fn decode(model: model_data_v2::Reader<'_>) -> Option<TurnGuide> {
 
 pub(crate) fn target(input: &Inputs, raw: f64, params: &mut impl Parameters) -> f64 {
     let Some(guide) = input.model.turn_guide else {
-        return raw;
+        return crate::hipass_guide::target(input, raw, params);
     };
     let car = &input.car;
     let now = (input.now * 1e9).round() as u64;

@@ -8,6 +8,7 @@ mod early_route_turn;
 mod ev4_path;
 mod feedback;
 pub mod fingerprints;
+mod hipass_guide;
 mod hud;
 pub mod input_decode;
 pub mod inputs;

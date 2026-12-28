@@ -1,5 +1,6 @@
 //! Stopped left-turn observer. Never edits a model action. Mirrors
 //! openpilot/selfdrive/modeld/turn_guide.py, including the camera/road signs.
+pub mod hipass;
 mod paint;
 pub use paint::{Image, Rows};
 

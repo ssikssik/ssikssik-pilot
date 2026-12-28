@@ -1294,6 +1294,112 @@ mod tests {
     }
 
     #[test]
+    fn hipass_only_reduces_the_selected_request_and_rechecks_driver_and_nav() {
+        for px in [false, true] {
+            for case in [
+                "assist",
+                "monitor",
+                "stale_car",
+                "no_nav",
+                "stale_nav",
+                "ahead",
+                "jump",
+                "driver",
+                "lane",
+                "gas",
+                "blind",
+                "brake",
+                "direction",
+                "bad_frame",
+                "inactive",
+                "fast",
+                "signal",
+                "reverse",
+                "can",
+                "opposite",
+            ] {
+                for sign in [-1., 1.] {
+                    let mut s = Inputs::default();
+                    s.now = 10.;
+                    s.model_checks = true;
+                    s.startup.services.boundary.checks = true;
+                    s.times.car = if case == "stale_car" {
+                        9_800_000_000
+                    } else {
+                        9_950_000_000
+                    };
+                    s.times.nav = if case == "stale_nav" {
+                        9_600_000_000
+                    } else {
+                        9_900_000_000
+                    };
+                    s.model.eof_ns = if case == "bad_frame" {
+                        9_700_000_000
+                    } else {
+                        9_940_000_000
+                    };
+                    s.carrot.turn_info = if case == "no_nav" { -1 } else { 6 };
+                    s.carrot.turn_distance = match case {
+                        "ahead" => 101.,
+                        "jump" => 75.,
+                        _ => 99.,
+                    };
+                    s.car.can_valid = case != "can";
+                    s.car.drive = case != "reverse";
+                    s.car.hipass_clear = case != "blind";
+                    s.car.steering_pressed = case == "driver";
+                    s.car.gas = case == "gas";
+                    s.car.brake = case == "brake";
+                    s.car.speed = if case == "fast" { 25. } else { 12. };
+                    s.car.blinker = case == "signal";
+                    s.model.maneuver = case == "direction";
+                    s.model.lane_change = case == "lane";
+                    s.model.desired_curvature = sign * 0.005;
+                    s.model.hipass = Some(crate::inputs::HiPassGuide {
+                        center_y: sign * 0.02,
+                        error: sign * if case == "opposite" { -0.2 } else { 0.2 },
+                        distance: 100,
+                        support: 9,
+                    });
+                    let mut params = TestParams::default();
+                    params.0.insert("ClampEnable", "0".into());
+                    params.0.insert(
+                        "HiPassGuide",
+                        if case == "monitor" { "1" } else { "2" }.into(),
+                    );
+                    let para = px.then_some(crate::carrot_cruise::ParallaxAction {
+                        mode: 2,
+                        section: 0,
+                        curvature: sign * 0.006,
+                        acceleration: 0.,
+                        should_stop: false,
+                    });
+                    for (brand, fingerprint, flags) in [
+                        ("hyundai", "KIA_EV4", 0),
+                        ("hyundai", "KIA_EV6", 0),
+                        ("volkswagen", "VOLKSWAGEN_ID4", 16),
+                        ("other", "UNLISTED", 0),
+                    ] {
+                        let mut h = Harness::new(fingerprint, brand, flags);
+                        h.step_with_parallax(&s, &mut params, case != "inactive", para);
+                        let raw = sign * if px { 0.006 } else { 0.005 };
+                        let expected = match case {
+                            "inactive" => 0.,
+                            "assist" => raw * 0.92,
+                            _ => raw,
+                        };
+                        assert!(
+                            (h.target - expected).abs() < 1e-10,
+                            "{case} {px} {fingerprint}: {} != {expected}",
+                            h.target
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn turn_guide_reduces_only_the_selected_request_across_brands() {
         for px in [false, true] {
             for case in [

@@ -22,12 +22,16 @@ struct Pixel {
     v: i16,
 }
 
-fn colour(row: &[Option<Pixel>; WIDTH], i: usize) -> u8 {
+fn colour(row: &[Option<Pixel>; WIDTH], i: usize, blue: bool) -> u8 {
     let (Some(p), Some(left), Some(right)) = (row[i], row[i - FLANK], row[i + FLANK]) else {
         return 0;
     };
     if !(28..224).contains(&p.y) {
         return 0;
+    }
+    if blue {
+        let flank = (left.u - left.v).max(right.u - right.v);
+        return u8::from(p.u >= 4 && p.v <= -5 && p.u - p.v - flank >= 9);
     }
     let (mid, l, r) = (p.u + p.v, left.u + left.v, right.u + right.v);
     if mid <= -8 && p.u <= -2 && p.v <= 1 && l.min(r) - mid >= 5 {
@@ -41,6 +45,15 @@ fn colour(row: &[Option<Pixel>; WIDTH], i: usize) -> u8 {
 
 impl Image<'_> {
     pub fn scan(&self) -> Option<Rows> {
+        self.scan_paint(false)
+    }
+
+    pub fn scan_blue(&self) -> Option<Rows> {
+        self.scan_paint(true)
+    }
+
+    fn scan_paint(&self, blue: bool) -> Option<Rows> {
+        let widths = if blue { 5..=14 } else { 3..=16 };
         let (w, h, stride, uv) = (self.width, self.height, self.stride, self.uv_offset);
         if !(1.0..=1.9).contains(&self.camera_height)
             || w == 0
@@ -86,10 +99,10 @@ impl Image<'_> {
                 let code = if i == WIDTH - FLANK {
                     0
                 } else {
-                    colour(&row, i)
+                    colour(&row, i, blue)
                 };
                 if code != current {
-                    if current != 0 && (3..=16).contains(&(i - start)) {
+                    if current != 0 && widths.contains(&(i - start)) {
                         out.push((current, ((start + i) as f64 - 301.) * 0.025));
                     }
                     (start, current) = (i, code);

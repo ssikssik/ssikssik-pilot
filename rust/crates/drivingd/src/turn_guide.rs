@@ -5,7 +5,7 @@ use openpilot_cereal::{car_capnp::car_state, log_capnp::model_data_v2};
 use openpilot_messaging::state::State;
 use openpilot_modeld::{
     camera::{Captured, FrameMeta},
-    turn_guide::{Image, Sample, TurnGuide},
+    turn_guide::{hipass::HiPassGuide, Image, Sample, TurnGuide},
 };
 
 fn recent(now: u64, stamp: u64, limit: u64) -> bool {
@@ -111,6 +111,86 @@ pub fn publish(
         }
         .scan()
     });
+}
+
+pub fn publish_hipass(
+    tracker: &mut HiPassGuide,
+    model: model_data_v2::Builder<'_>,
+    state: &State,
+    sources: &Inputs<'_>,
+    main: FrameMeta,
+    wide: &Captured<camera::Image>,
+    warp: [f64; 9],
+) {
+    let nav = sources.navigation;
+    let distance = nav.get_x_dist_to_turn();
+    if nav.get_x_turn_info() != 6 || !(1..=300).contains(&distance) {
+        tracker.reset();
+        return;
+    }
+    let car = sources.car;
+    let speed = f64::from(car.get_v_ego());
+    let height = sources
+        .calibration
+        .get_height()
+        .ok()
+        .filter(|h| h.len() == 1)
+        .map(|h| f64::from(h.get(0)))
+        .unwrap_or_default();
+    let ready = clock::timestamp().is_ok_and(|now| {
+        paired(main, wide.metadata, now)
+            && [
+                ("carState", 150_000_000),
+                ("carControl", 150_000_000),
+                ("carrotMan", 350_000_000),
+                ("liveCalibration", 2_000_000_000),
+            ]
+            .iter()
+            .all(|&(key, age)| {
+                state.topic(key).is_ok_and(|topic| {
+                    topic.alive && topic.valid && recent(now, topic.log_mono_time, age)
+                })
+            })
+    }) && (1.0..=1.9).contains(&height)
+        && car.get_can_valid()
+        && !car.get_can_timeout()
+        && car.get_gear_shifter() == Ok(car_state::GearShifter::Drive)
+        && !car.get_navi_roundabout()
+        && !car.get_standstill()
+        && speed > 0.
+        && speed <= 120. / 3.6
+        && !car.get_left_blinker()
+        && !car.get_right_blinker()
+        && !car.get_steering_pressed()
+        && !car.get_left_blindspot()
+        && !car.get_right_blindspot()
+        && !car.get_gas_pressed()
+        && !car.get_brake_pressed();
+    let eligible = ready.then_some(
+        sources.control.get_lat_active()
+            && speed > tracker.min_speed
+            && (15. / 3.6..=70. / 3.6).contains(&speed),
+    );
+    tracker.update(
+        model,
+        main.frame_id,
+        main.timestamp_eof,
+        distance as u16,
+        eligible,
+        || {
+            let layout = &wide.buffer.layout;
+            Image {
+                width: layout.width,
+                height: layout.height,
+                stride: layout.stride,
+                uv_offset: layout.uv_offset,
+                pixels: wide.buffer.bytes(),
+                warp,
+                camera_height: height,
+            }
+            .scan_blue()
+        },
+    );
 }
 
 #[cfg(test)]
