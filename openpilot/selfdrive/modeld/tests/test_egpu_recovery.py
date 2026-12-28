@@ -227,6 +227,7 @@ def test_reset_internal_history_preserves_captured_buffers():
   import ast
   from pathlib import Path
   import numpy as np
+  from openpilot.selfdrive.modeld.internal_model_warmup import prepare_queue_reset
   source = Path(__file__).parents[1] / 'modeld.py'
   tree = ast.parse(source.read_text(encoding='utf8'))
   cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'ModelState')
@@ -236,7 +237,9 @@ def test_reset_internal_history_preserves_captured_buffers():
   state = bytearray([1] * 16)
   tensor = NS(_buffer=lambda: NS(copyin=lambda value: state.__setitem__(slice(None), value)),
               numel=lambda: 4, dtype=NS(itemsize=4))
-  model = NS(prev_desire=np.ones(8), npy={'prev_feat': np.ones(3)}, input_queues={'feat_q': tensor})
+  input_queues = {'feat_q': tensor}
+  model = NS(prev_desire=np.ones(8), npy={'prev_feat': np.ones(3)}, input_queues=input_queues,
+             _reset_queues=prepare_queue_reset(input_queues))
   namespace['reset'](model)
   assert not model.prev_desire.any() and not model.npy['prev_feat'].any() and not any(state)
   assert model.input_queues['feat_q'] is tensor
