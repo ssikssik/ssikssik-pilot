@@ -434,12 +434,7 @@ function renderStatus(status) {
     ["Fan", "host_fan", host?.fan_rpm, 0, " rpm"],
   ]) {
     document.getElementById("jetlink" + id + "Label").textContent = t(key);
-    let text = fresh && Number.isFinite(value) ? value.toFixed(digits) + unit : "—";
-    if (id === "Gpu" && fresh && Number.isFinite(host?.gpu_clock_mhz) && host.gpu_clock_mhz > 0) {
-      const mhz = `${Math.round(host.gpu_clock_mhz)} MHz`;
-      text = text === "—" ? mhz : `${text} · ${mhz}`;
-    }
-    document.getElementById("jetlink" + id).textContent = text;
+    document.getElementById("jetlink" + id).textContent = fresh && Number.isFinite(value) ? value.toFixed(digits) + unit : "—";
   }
   if (host) {
     const severity = ["ok", "warning", "error", "unknown"].includes(host.severity) ? host.severity : "unknown";
