@@ -154,6 +154,7 @@ class SnapshotBuilder:
         event = log.Event.new_message(logMonoTime=self.sm.logMonoTime[name], valid=self.sm.valid[name])
         setattr(event, name, self.sm[name])
         self.cached[name] = base64.b64encode(event.to_bytes()).decode()
+    hud_enabled = external_hud_enabled(self.params)
     if now >= self.next_params:
       self.settings = {}
       for key in PARAMS:
@@ -165,7 +166,7 @@ class SnapshotBuilder:
             self.settings[key] = base64.b64encode(value if isinstance(value, bytes) else str(value).encode()).decode()
         except Exception:
           pass
-      if not external_hud_enabled(self.params):
+      if not hud_enabled:
         # The Jetson panel starts by itself and blanks when these are off.
         self.settings.update(dict.fromkeys(('IsOnroad', 'ClusterHudDebug'), base64.b64encode(b'0').decode()))
       self.next_params = now + 1
@@ -184,7 +185,8 @@ class SnapshotBuilder:
       preview = self.nav_map.packet(self.settings.get('ClusterHudScreenMode') == 'Nw==')
       if preview is not None:
         record['nav_map_preview'] = preview
-    if self.sm.alive['carState'] and self.sm.valid['carState'] and str(self.sm['carState'].gearShifter) == 'drive':
+    if (hud_enabled and self.sm.alive.get('carState') and self.sm.valid.get('carState')
+        and str(self.sm['carState'].gearShifter) == 'drive'):
       from openpilot.selfdrive.ssikssik.cluster.usb_dm import EyeSource
       if self.eyes is None:
         self.eyes = EyeSource()
