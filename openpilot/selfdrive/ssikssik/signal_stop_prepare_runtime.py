@@ -120,7 +120,7 @@ class SignalPrepareRuntime(SignalAssistRuntime):
     if not self.enabled and self.last_prepare_log is None:
       return
     value = asdict(decision)
-    value.update(mode=self.mode, control_active=decision.active and self.mode == 2)
+    value.update(mode=self.mode, control_active=(decision.active or decision.ease_only) and self.mode == 2)
     if value != self.last_prepare_log:
       from openpilot.common.swaglog import cloudlog
       cloudlog.event('signalStopPrepare', **value)

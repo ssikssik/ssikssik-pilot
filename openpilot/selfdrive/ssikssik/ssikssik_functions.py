@@ -984,10 +984,18 @@ class SsikssikPlanner:
       self.signal_observation_color = observation_color(
         start_observation, context['now'], enabled=context['enabled'] and not suspended,
         valid=context['valid'], drive=context['drive'])
+      can_use_green = (self.xState in (XState.e2eStop, XState.e2eStopped, XState.e2eCruise)
+                       and self.soft_hold_active == 0 and not self.ssikssik_stay_stop and self.user_stop_distance < 0
+                       and not (carstate.brakePressed or carstate.gasPressed or carstate.leftBlinker or carstate.rightBlinker)
+                       and self.trafficLightDetectMode == 2 and self.myDrivingMode != DrivingMode.High)
       self.start_decision = self.start_guard.update(
         context['now'], start_observation,
         enabled=context['enabled'] and not suspended, valid=context['valid'],
         drive=context['drive'], gas=carstate.gasPressed, speed=v_ego,
+        model_go=bool(can_use_green and self.trafficState == TrafficState.green
+                      and (getattr(carstate, 'standstill', False) or not self.start_guard.hold)
+                      and not lead_detected and not radarstate.leadTwo.status and 20 < x[-1] < np.inf and 5 < v[-1] < np.inf
+                      and abs(y[-1]) < 2),
         departure=self.trafficState == TrafficState.green or lead_detected or
                   self.xState not in (XState.e2eStop, XState.e2eStopped))
       if lead_in_stop_range and self.start_decision.hold:
@@ -1001,10 +1009,7 @@ class SsikssikPlanner:
       # A fresh transition from the same previously red signal supplies the
       # normal green input. It does not set acceleration or bypass driver holds.
       if (getattr(self.start_decision, 'green_confirmed', False) and v_ego < 5/3.6
-          and self.xState in (XState.e2eStop, XState.e2eStopped, XState.e2eCruise)
-          and self.soft_hold_active == 0 and not self.ssikssik_stay_stop and self.user_stop_distance < 0
-          and not (carstate.brakePressed or carstate.gasPressed or carstate.leftBlinker or carstate.rightBlinker)
-          and self.trafficLightDetectMode == 2 and self.myDrivingMode != DrivingMode.High):
+          and can_use_green):
         self.trafficState = TrafficState.green
         self.signal_green_active = True
         if (self.start_decision.released and self.xState == XState.e2eStopped
@@ -1228,8 +1233,8 @@ class SsikssikPlanner:
         entry_allowed=self.traffic_starting_count == 0 and self.user_stop_distance < 0 and mode == 'acc' and self.soft_hold_active == 0,
         geometry=context.get('geometry', lambda box: None), alignment=context.get('alignment'),
         night_geometry=context.get('night_geometry'))
-      self.prepare_control_active = self.prepare_decision.active and context.get('actuate', True)
-      if self.prepare_control_active:
+      self.prepare_control_active = (self.prepare_decision.active or self.prepare_decision.ease_only) and context.get('actuate', True)
+      if self.prepare_control_active and self.prepare_decision.active:
         self.xState = XState.e2eStopPrepare
       if self.prepare_decision.entered:
         self.add_signal_event(EventName.trafficSignChanged, immediate=True)

@@ -249,3 +249,81 @@ def test_actual_planner_night_handover_and_observation_only(actuate):
       'now': t+.12, 'enabled': True, 'valid': True, 'drive': True, 'turning': False,
       'geometry': lambda b: None, 'night_geometry': lambda b: (80., 190.), 'actuate': actuate})
   assert p.xState.name == 'e2eStop' and not p.prepare_decision.active
+
+
+def tracked_pair():
+  gate = SignalStopPrepare()
+  for i in range(8):
+    o = night_obs(i*.05)
+    if i == 2:  # 2 px beyond the row limit, then immediately back in line
+      o['tracks'][1]['box'] = [658.5, 305, 670.5, 311]
+    d = gate.update(i*.05+.08, o, **ctx())
+    assert d.ease_only == (i >= 6)
+    assert not d.entered and not d.active
+  assert gate.histories[1][1] == 7
+  return gate
+
+
+def test_pair_jitter_neither_votes_nor_extends_support():
+  gate = tracked_pair()
+  for i in range(8, 15):
+    o = night_obs(i*.05)
+    o['tracks'][1]['box'] = [658.5, 305, 670.5, 311]
+    d = gate.update(i*.05+.08, o, **ctx())
+    assert not d.active
+  assert not d.ease_only and not gate.histories
+
+
+@pytest.mark.parametrize('failure', ['green', 'template', 'replacement', 'age', 'geometry', 'brake', 'lead', 'gap', 'session', 'turning'])
+def test_positive_cap_cannot_be_established_or_renewed_by_ambiguous_input(failure):
+  gate = tracked_pair()
+  o, c = night_obs(.4), ctx()
+  if failure in ('brake', 'lead', 'turning'):
+    c[failure] = True
+  elif failure == 'template':
+    o = night_obs(.4, source='causal_template')
+  elif failure == 'replacement':
+    o = night_obs(.4, ids=(1, 3))
+  elif failure == 'age':
+    o['tracks'][0]['age'] = .1
+  elif failure == 'green':
+    o['tracks'][0]['evidence']['raw'] = 'green'
+  elif failure == 'gap':
+    o = night_obs(.8)
+  elif failure == 'session':
+    o['session'] = 'new'
+  elif failure == 'geometry':
+    c['night_geometry'] = lambda b: None
+    d = gate.update(.48, o, **c)
+    assert d.recovering and d.ease_only and not d.active
+    for i in range(5, 9):
+      d = gate.update(i*.1+.08, night_obs(i*.1), **c)
+    assert not d.ease_only and not d.active
+    return
+  d = gate.update(o['timestamp']+.08, o, **c)
+  assert not d.active and not d.ease_only and not d.recovering
+
+
+def test_positive_cap_keeps_braking_and_releases_gradually():
+  from openpilot.selfdrive.ssikssik.signal_stop_prepare import PrepareAccel
+  cap = PrepareAccel()
+  assert cap.apply(.6, .3, .1, True, ease_only=True) == pytest.approx(.15)
+  assert cap.apply(.6, .02, .1, True, ease_only=True) == 0.
+  assert cap.apply(-1., 0., .1, True, ease_only=True) == -1.
+  assert cap.apply(.6, 0., .1, True, ease_only=True, recovering=True) == pytest.approx(.1)
+  assert cap.apply(.6, 0., .1, False, ease_only=True) == .6
+
+
+@pytest.mark.parametrize('change', ['unknown', 'low_score', 'other_color'])
+def test_dropout_recovery_needs_both_valid_direct_colours(change):
+  gate = tracked_pair()
+  o = night_obs(.4)
+  lamp = o['tracks'][1]
+  if change == 'unknown':
+    lamp['state'] = 'unknown'
+  elif change == 'low_score':
+    lamp['evidence']['red_score'] = .1
+  else:
+    lamp['evidence']['green_score'] = .3
+  d = gate.update(.48, o, **dict(ctx(), night_geometry=lambda _: None))
+  assert not d.active and not d.ease_only

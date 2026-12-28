@@ -237,6 +237,8 @@ class PrepareDecision:
   side_green_ids: tuple = ()
   evidence_kind: str = 'housing'
   support_interval: tuple | None = None
+  ease_only: bool = False
+  recovering: bool = False
 
 
 PREPARE_LEAD_DISTANCE = 50.0  # metres; fixed near-lead exclusion, not a stop-line estimate
@@ -273,6 +275,7 @@ class SignalStopPrepare:
     self.last_now = None
     self.cooldown = -math.inf
     self.last_sound = -math.inf
+    self.easing = False
     self.last_night_support = -math.inf
     self.night_anchors = {}
 
@@ -284,6 +287,7 @@ class SignalStopPrepare:
     self.priority_since = None
     self.priority_count = 0
     self.active = False
+    self.easing = False
     self.last_night_support = -math.inf
     return PrepareDecision(reason=reason)
 
@@ -319,7 +323,7 @@ class SignalStopPrepare:
         # An unseen late frame/session, or a longer outage, still clears history.
         if (session == self.session and frame == self.last_frame and stamp == self.last_capture
             and now-stamp <= self.MAX_GAP+self.MAX_AGE):
-          self.active = False
+          self.active = self.easing = False
           return PrepareDecision(reason='awaiting_fresh')
         return self.reset('stale')
       if session != self.session:
@@ -352,6 +356,7 @@ class SignalStopPrepare:
             self.night_anchors[int(t['id'])] = (stamp, float(e['core_diameter']), list(t['box']))
       candidates = []
       greens = []
+      direct_reds = set()
       if night and any(t['age'] == 0 and t['evidence']['raw'] == 'green'
                        and .25*1344 <= (t['box'][0]+t['box'][2])/2 <= .8*1344
                        for t in observation['tracks']):
@@ -364,6 +369,10 @@ class SignalStopPrepare:
             or (not night and e.get('source') != 'detected') or t['observations'] < 3
             or not .5 <= float(e.get('quality', 0)) <= 1):
           continue
+        if (night and t['state'] == 'red' and e.get('source') == 'night_lamp_core'
+            and .4 <= float(e.get('red_score', 0)) <= 1 and 0 <= float(e.get('green_score', 1)) < .08
+            and self.night_anchors.get(int(t['id']), (None,))[0] == stamp):
+          direct_reds.add(int(t['id']))
         distance = (night_geometry if night else geometry)(t['box'])
         if distance is None:
           continue
@@ -399,6 +408,12 @@ class SignalStopPrepare:
       if not (2 if night else 1) <= len(candidates) <= 4:
         if night and len(candidates) < 2 and stamp-self.last_night_support <= self.NIGHT_MAX_AGE:
           self.active = False
+          # Release a positive cap smoothly only while both original cores
+          # are still directly visible. No new control on a geometry dropout.
+          self.easing = self.easing and self.histories.keys() <= direct_reds
+          if self.easing:
+            return PrepareDecision(reason='night_recover', evidence_kind='night_lamp_group',
+                                   track_ids=tuple(sorted(self.histories)), ease_only=True, recovering=True)
           return PrepareDecision(reason='night_waiting', evidence_kind='night_lamp_group')
         return self.reset('no_red' if len(candidates) < (2 if night else 1) else 'too_many_red')
       ids = tuple(sorted(tid for tid, _, _ in candidates))
@@ -408,12 +423,20 @@ class SignalStopPrepare:
       # A common plausible distance plus a similar row/scale supports a group
       # hypothesis, NOT proof of common lane/direction. Reject overlapping boxes
       # (duplicate detections), distinct rows and very different apparent scales.
+      row_jitter = False
       for (_, _, a), (_, _, b) in combinations(candidates, 2):
         aw, bw = a[2]-a[0], b[2]-b[0]
         overlaps = min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
-        if (overlaps or max(aw, bw) > 2*min(aw, bw)
-            or abs((a[1]+a[3]-b[1]-b[3])/2) > 2*max(a[3]-a[1], b[3]-b[1])):
+        if overlaps or max(aw, bw) > 2*min(aw, bw):
           return self.reset('incompatible_red_group')
+        excess = abs((a[1]+a[3]-b[1]-b[3])/2) - 2*max(a[3]-a[1], b[3]-b[1])
+        if excess > 0:
+          # One pixel per core can shift a measured row. Keep only this
+          # established pair, without a vote or extending its deadline.
+          if not (night and len(ids) == 2 and excess <= 2 and set(ids) == self.histories.keys()
+                  and stamp-self.last_night_support <= self.MAX_GAP):
+            return self.reset('incompatible_red_group')
+          row_jitter = True
       priority = ('night_red_group' if night else 'red_only', (), ())
       if greens:
         priority = central_red_priority(candidates, greens, alignment)
@@ -426,7 +449,7 @@ class SignalStopPrepare:
           self.histories.clear()
         self.priority_key = priority
         self.priority_since, self.priority_count = None, 0
-      if fresh:
+      if fresh and not row_jitter:
         if night:
           self.last_night_support = stamp
         if self.priority_since is None:
@@ -435,7 +458,7 @@ class SignalStopPrepare:
       # Confirm each identity independently. Extra lamps do not multiply frame
       # counts, and a newly appearing lamp cannot inherit a vanished lamp's age.
       self.histories = {tid: h for tid, h in self.histories.items() if tid in ids}
-      if fresh:
+      if fresh and not row_jitter:
         for tid in ids:
           since, count = self.histories.get(tid, (stamp, 0))
           self.histories[tid] = (since, count+1)
@@ -444,19 +467,26 @@ class SignalStopPrepare:
       tid = min(confirmed) if confirmed else ids[0]
       was_active = self.active
       self.active = bool(confirmed)
+      ease_only = False
       if night:
-        self.active = len(confirmed) >= 2
+        self.active = not row_jitter and len(confirmed) >= 2
+        # Positive acceleration only. Both lamps must be directly observed
+        # now, with current road support and five compatible observations.
+        ease_only = (not self.active and len(ids) == len(self.histories) == 2 and self.histories.keys() <= direct_reds
+                     and all(count >= 5 and self.last_night_support-since >= .3-1e-9 for since, count in self.histories.values()))
       if greens:
         self.active = (self.active and all(tid in confirmed for tid in priority[1])
                        and self.priority_count >= 4 and self.priority_since is not None
                        and stamp-self.priority_since >= self.CONFIRM-1e-9)
         tid = priority[1][0]
+      self.easing = ease_only
       entered = self.active and not was_active and now-self.last_sound >= 10.
       if entered:
         self.last_sound = now
-      return PrepareDecision(self.active, entered, 'red_prepare' if self.active else 'confirming', tid,
+      reason = 'red_prepare' if self.active else 'night_ease' if ease_only else 'confirming'
+      return PrepareDecision(self.active, entered, reason, tid,
                              None if night else distance, ids, *priority,
-                             'night_lamp_group' if night else 'housing', distance if night else None)
+                             'night_lamp_group' if night else 'housing', distance if night else None, ease_only)
     except (KeyError, TypeError, ValueError, OverflowError, IndexError):
       return self.reset('malformed')
 
@@ -466,10 +496,13 @@ class PrepareAccel:
   def __init__(self):
     self.cap = None
 
-  def apply(self, target, previous, dt, active):
+  def apply(self, target, previous, dt, active, *, ease_only=False, recovering=False):
     if not active or not all(math.isfinite(x) for x in (target, previous, dt)) or not 0 < dt <= .2:
       self.cap = None
       return target
+    if ease_only:
+      self.cap = None
+      return min(target, max(0., previous + (1. if recovering else -1.5)*dt))
     if self.cap is None:
       self.cap = max(SignalStopPrepare.TARGET_ACCEL, previous)
     self.cap = max(SignalStopPrepare.TARGET_ACCEL, self.cap-SignalStopPrepare.RAMP*dt)

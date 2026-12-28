@@ -700,7 +700,8 @@ class LongitudinalPlanner:
     elapsed = now-(now-self.dt) if self._signal_prepare_time is None else now-self._signal_prepare_time
     self._signal_prepare_time = now
     cs = sm['carState']
-    active = (ssikssik.prepare_decision is not None and ssikssik.prepare_decision.active
+    ease_only = getattr(ssikssik.prepare_decision, 'ease_only', False)
+    active = (ssikssik.prepare_decision is not None and (ssikssik.prepare_decision.active or ease_only)
               and ssikssik.prepare_control_active
               and not reset_state and not cs.gasPressed and not cs.brakePressed
               and 5/3.6 < cs.vEgo < 82/3.6 and cs.softHoldActive == 0
@@ -709,7 +710,9 @@ class LongitudinalPlanner:
               and not prepare_lead_blocked(sm['radarState']))
     previous = cs.aEgo if self._signal_prepare_previous is None else self._signal_prepare_previous
     uncapped = self.output_a_target
-    self.output_a_target = self._signal_prepare_accel.apply(self.output_a_target, previous, elapsed, active)
+    self.output_a_target = self._signal_prepare_accel.apply(
+      self.output_a_target, previous, elapsed, active, ease_only=ease_only,
+      recovering=getattr(ssikssik.prepare_decision, 'recovering', False))
     self._model_course_active = False
     course = getattr(self, '_model_course', None)
     if course is not None:

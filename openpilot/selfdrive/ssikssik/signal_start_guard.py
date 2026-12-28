@@ -33,6 +33,20 @@ def observation_color(observation, now, *, enabled, valid, drive):
     return 0
 
 
+def night_source(track, raw):
+  """Extra provenance for stationary night changes. Missing fields grant nothing."""
+  e = track.get('evidence', {})
+  if not all(isinstance(e.get(k, 0.), (int, float)) for k in ('quality', 'match_score', 'red_score', 'green_score')):
+    return None
+  if e.get('source') == 'causal_template' and raw == 'red' and .9 <= e.get('match_score', 0.) <= 1.:
+    return 'template'
+  if (raw in ('red', 'green') and e.get('source') == 'night_lamp_core'
+      and .7 <= e.get('quality', 0.) <= 1. and .7 <= e.get(raw+'_score', 0.) <= 1.
+      and 0. <= e.get('green_score' if raw == 'red' else 'red_score', 1.) < .08):
+    return 'core'
+  return None
+
+
 def publish_start_observation(record, directory=ENABLE_PATH.parent, path=OBSERVATION_PATH):
   if not requested(Path(directory) / ENABLE_PATH.name):
     return
@@ -51,6 +65,11 @@ def publish_start_observation(record, directory=ENABLE_PATH.parent, path=OBSERVA
       raw = 'unknown'
     tracks.append(dict(box=t['box'], raw=raw, id=t.get('id'),
                        seen_red=bool(t.get('seen_red', False)) and not record.get('neural', False)))
+    if not record.get('neural'):
+      if raw == 'unknown' and t.get('age') == 0 and t.get('evidence', {}).get('raw') == 'red':
+        tracks[-1]['night'] = 'conflict'
+      elif source := night_source(t, raw):
+        tracks[-1]['night'] = source
   obj = dict(version=1, stream='road', size=[1344, 760], session=record['session'],
              frame_id=record['frame_id'], timestamp=record['timestamp_eof']/1e9, tracks=tracks)
   data = json.dumps(obj, allow_nan=False)
@@ -69,6 +88,94 @@ class StartDecision:
   released: bool = False
   reason: str = 'disabled'
   green_confirmed: bool = False
+
+
+@dataclass
+class NightChange:
+  """A single fixed overhead housing can change identity when a different lens lights.
+
+  The only concurrent reds allowed here are unchanged, much lower template
+  matches present throughout the stop evidence. Never discard them globally.
+  """
+  red_id: int
+  box: tuple
+  lower: tuple
+  since: float
+  last_core: float
+  last_red: float
+  count: int = 1
+  mixed_at: float = -math.inf
+  green_id: int | None = None
+  green_box: tuple = ()
+  green_since: float = math.inf
+  green_count: int = 0
+
+  @staticmethod
+  def step(old, tracks, ts, model_go):
+    reds = [t for t in tracks if t['raw'] == 'red']
+    greens = [t for t in tracks if t['raw'] == 'green']
+    if (len(greens) > 1 or any(t.get('wide') or t.get('night') == 'conflict' for t in tracks)
+        or any(type(t.get('id')) is not int or t['id'] < 0 for t in tracks)
+        or len({t['id'] for t in tracks}) != len(tracks)):
+      return None
+    main = [t for t in reds if t.get('night') == 'core' or old and t['id'] == old.red_id]
+    if len(main) > 1:
+      return None
+    red = main[0] if main else None
+    direct = red and red.get('night') == 'core'
+    if not direct and not old:
+      return None
+    b = tuple(red['box']) if direct else old.box
+    w, h = b[2]-b[0], b[3]-b[1]
+    if not (36 <= w <= 88 and w == 2*h and .45 <= (b[0]+b[2])/2688 <= .55 and (b[1]+b[3])/1520 <= .45):
+      return None
+    lower = []
+    for t in reds:
+      if t is red:
+        continue
+      a = t['box']
+      if (t.get('night') != 'template' or a[2]-a[0] > .5*w or a[3]-a[1] > .5*h or a[1] < b[3]+3*h):
+        return None
+      lower.append((t['id'], tuple(a)))
+    key = tuple(sorted(lower))
+    if len(key) > 2:
+      return None
+    if direct and (not old or old.red_id != red['id'] or old.box != b or old.lower != key or old.green_count):
+      return NightChange(red['id'], b, key, ts, ts, ts, mixed_at=ts if greens else -math.inf)
+    if old.lower != key:
+      return None
+    if red:
+      if direct:
+        old.last_core = ts
+        old.count += 1
+      elif (red.get('night') != 'template' or tuple(red['box']) != b or ts-old.last_core > 3.5
+            or old.green_count):
+        return None
+      # An arrow can coexist with red. It never contributes a green vote.
+      if greens:
+        old.mixed_at = ts
+      old.last_red = ts
+      return old
+    if (old.count < 10 or old.last_core-old.since < 1.-1e-9 or old.last_red-old.mixed_at < .5
+        or (not old.green_count and ts-old.last_red > .35)):
+      return None
+    if not greens:
+      return None if old.green_count else old
+    green = greens[0]
+    a = tuple(green['box'])
+    gw, gh = a[2]-a[0], a[3]-a[1]
+    # Compare lit lens positions, not the IoU of two inferred housings.
+    if (green.get('night') != 'core' or green['id'] == old.red_id or not 20 <= gw <= w or gw != 2*gh
+        or not b[0] <= a[0] < a[2] <= b[2] or not b[1] <= a[1] < a[3] <= b[3]
+        or abs(a[2]-.125*gw-(b[2]-.125*w)) > .125*w or abs(a[1]+a[3]-b[1]-b[3]) > .35*h):
+      return None
+    if not old.green_count:
+      old.green_id, old.green_box = green['id'], a
+    if old.green_id != green['id'] or old.green_box != a:
+      return None
+    old.green_count += 1
+    old.green_since = min(old.green_since, ts) if model_go else math.inf
+    return old
 
 
 class SignalStartGuard:
@@ -93,11 +200,13 @@ class SignalStartGuard:
     self.since = 0.
     self.count = 0
     self.red_anchors = []
+    self.night_change = None
     self.track_id = None
     self.release_authorized = False
     self.green_evidence = False
 
   def reset_votes(self):
+    self.night_change = None
     self.green_evidence = False
     self.pending, self.count = None, 0
     for anchor in self.red_anchors:
@@ -192,8 +301,9 @@ class SignalStartGuard:
     area_a, area_b = (a[2]-a[0])*(a[3]-a[1]), (b[2]-b[0])*(b[3]-b[1])
     return intersection / (area_a+area_b-intersection) >= .6
 
-  def observe(self, now, observation):
+  def observe(self, now, observation, model_go=False):
     if not observation:
+      self.night_change = None
       return 'missing'
     try:
       ts, fid, session = observation['timestamp'], observation['frame_id'], observation['session']
@@ -209,11 +319,24 @@ class SignalStartGuard:
         self.timestamp, self.frame = -math.inf, -1
         self.pending, self.count = None, 0
         self.red_anchors = []
+        self.night_change = None
+      if ts < self.timestamp or fid < self.frame or (ts == self.timestamp) != (fid == self.frame):
+        self.night_change = None
+        self.green_evidence = False
+      if self.night_change and not model_go:
+        self.night_change.green_since = math.inf
       if ts <= self.timestamp or fid <= self.frame:
         return 'repeated_or_reordered'
       gap = ts-self.timestamp
       self.timestamp, self.frame = ts, fid
       tracks = [t for t in observation['tracks'] if self.front(t['box'])]
+      if gap > .2:
+        self.night_change = None
+      if (self.hold or self.release_authorized) and now-ts <= .35 and len(tracks) <= 8:
+        self.night_change = NightChange.step(self.night_change, tracks, ts, model_go)
+      else:
+        self.night_change = None
+      change = self.night_change
       group_green = self.observe_group(tracks, ts, gap)
       matches = [t for t in tracks if self.box is not None and self.anchor_matches(self.box, self.track_id, t)]
       red = [t for t in tracks if t['raw'] == 'red']
@@ -236,6 +359,8 @@ class SignalStartGuard:
         self.track_id = selected.get('id')
       if color == 'green' and red:
         color = 'unknown'
+      if change and model_go and change.green_count >= 10 and ts-change.green_since >= 1.-1e-9:
+        return 'night_transition'
       if group_green:
         return group_green
       if color not in ('red', 'green') or color != self.pending or gap > self.MAX_GAP:
@@ -251,7 +376,7 @@ class SignalStartGuard:
       self.reset_votes()
       return 'malformed'
 
-  def update(self, now, observation, *, enabled, valid, drive, gas, speed, departure):
+  def update(self, now, observation, *, enabled, valid, drive, gas, speed, departure, model_go=False):
     from openpilot.selfdrive.ssikssik.signal_assist import departed_signal_stop
     if not enabled or not drive:
       self.reset()
@@ -273,6 +398,7 @@ class SignalStartGuard:
       # Clock discontinuity cannot turn a held red into permission to go.
       self.pending, self.count, self.box, self.session = None, 0, None, None
       self.red_anchors = []
+      self.night_change = None
       self.release_authorized = self.green_evidence = False
       return StartDecision(self.hold, reason='clock_discontinuity')
     self.last_now = now
@@ -284,14 +410,17 @@ class SignalStartGuard:
     if not self.hold and abs(speed) > .3 and not (self.release_authorized and abs(speed) < 5/3.6):
       self.reset()
       return StartDecision(reason='moving_no_entry')
-    evidence = self.observe(now, observation)
+    # Require a stop to release. Once released, retain the same evidence
+    # through initial creep while a new red would still latch (<= 0.3 m/s).
+    stopped = abs(speed) < .1 or (self.release_authorized and abs(speed) <= .3)
+    evidence = self.observe(now, observation, model_go and departure and stopped)
     released = False
     if evidence != 'repeated_or_reordered':
-      self.green_evidence = evidence in ('green', 'green_group', 'green_transition')
+      self.green_evidence = evidence in ('green', 'green_group', 'green_transition', 'night_transition')
     if evidence == 'red':
       self.release_authorized = False
       self.hold = self.hold or abs(speed) <= .3
-    elif evidence in ('green', 'green_group', 'green_transition') and self.hold:
+    elif evidence in ('green', 'green_group', 'green_transition', 'night_transition') and self.hold:
       released = True
       # Keep the fixed red anchors while stopped so the same fresh paired
       # transition continues to exclude a separate lower red group. Missing
