@@ -181,6 +181,7 @@ class HyundaiFlags(IntFlag):
 
 class HyundaiExtFlags(IntFlag):
   CANFD_REAR_BSM = 2 ** 25  # BLINDSPOTS_REAR_CORNERS on ECAN or CAM
+  NAVI_LIMIT_DISPLAY = 2 ** 1  # Classic CAN, 4-byte LFAHDA_MFC + camera SCC11 + Navi_HU
   NAVI_CLUSTER = 2 ** 2
   HAS_LFAHDA = 2 ** 4
   CANFD_GEARS_NONE = 2 ** 6

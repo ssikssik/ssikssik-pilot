@@ -443,6 +443,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ModelWideFov", {PERSISTENT, INT, "0"}},
     {"HiPassGuide", {PERSISTENT, INT, "1"}},
     {"WideTurnGuide", {PERSISTENT, INT, "2"}},
+    {"NaviLimitDisplay", {PERSISTENT, INT, "0"}},
 
     {"LaneChangeNeedTorque", {PERSISTENT, INT, "0"}},
     {"LaneChangeDelay", {PERSISTENT, INT, "0"}},
