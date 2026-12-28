@@ -37,6 +37,7 @@ from openpilot.selfdrive.ssikssik.lead_entry import CRAWL_LIMIT, LeadEntryPrevie
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl, ev4_transition_inputs_fresh
 from openpilot.selfdrive.controls.lib.carrot_cruise import candidate as carrot_cruise_candidate, decel_only
 from openpilot.selfdrive.controls.lib.parallax_steering import ParallaxSteering
+from openpilot.selfdrive.controls.lib.hipass_guide import hipass_target
 from openpilot.selfdrive.controls.lib.turn_guide import guide_target
 from openpilot.selfdrive.controls.lib.steer_ratio import resolve_vehicle_model_steer_ratio
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate, lateral_vehicle_parameters
@@ -324,6 +325,7 @@ class Controls:
     if self.narrow_curve is not None and not CC.latActive:
       self.narrow_curve.reset()
     self.parallax_lat_active = parallax_lat
+    hipass = CC.latActive and model_v2.hiPassGuide.mode == 2 and model_v2.turnGuide.mode != 2
     guide = (CC.latActive and model_v2.turnGuide.mode == 2
              and self.sm.all_checks(['carState', 'modelV2'])
              and 0 <= boottime_ns() - self.sm.logMonoTime['carState'] < 150_000_000)
@@ -333,10 +335,14 @@ class Controls:
       new_desired_curvature = self.px_steering.target(CS, model_v2.meta, parallax.parallaxCurvature, self.desired_curvature, DT_CTRL)
       if guide:
         new_desired_curvature = guide_target(new_desired_curvature, model_v2, CS, boottime_ns(), self.params)
+      elif hipass:
+        new_desired_curvature = hipass_target(new_desired_curvature, model_v2, CS, self.sm, boottime_ns(), self.params)
     elif self.is_vw_meb:
       new_desired_curvature = float(model_v2.action.desiredCurvature)
       if guide:
         new_desired_curvature = guide_target(new_desired_curvature, model_v2, CS, boottime_ns(), self.params)
+      elif hipass:
+        new_desired_curvature = hipass_target(new_desired_curvature, model_v2, CS, self.sm, boottime_ns(), self.params)
     else:
       # 레인리스: 모델 곡률에 최소거리 클램프 보정을 더한다. lateral planner의
       # 경로 클램프는 레인리스 조향에 닿지 않으므로 여기서 직접 보정한다.
@@ -357,8 +363,11 @@ class Controls:
           self.path_clamp_ns = round(clamp_time * 1e9)
       offset_kappa = self.camera_offset_corrector.update(model_v2, CS.vEgo, lane_changing)
       target_curvature = model_curvature + clamp_kappa + offset_kappa
-      if guide and not (clamp_kappa or offset_kappa) and model_curvature == model_v2.action.desiredCurvature:
-        target_curvature = guide_target(target_curvature, model_v2, CS, boottime_ns(), self.params)
+      if not (clamp_kappa or offset_kappa) and model_curvature == model_v2.action.desiredCurvature:
+        if guide:
+          target_curvature = guide_target(target_curvature, model_v2, CS, boottime_ns(), self.params)
+        elif hipass:
+          target_curvature = hipass_target(target_curvature, model_v2, CS, self.sm, boottime_ns(), self.params)
       laneless_tau = laneless_curvature_smooth_tau(CS.vEgo, target_curvature, self.desired_curvature)
       if self.narrow_curve is not None:
         eligible = (fresh and self.sm.valid['lateralPlan'] and 0 <= now - self.sm.recv_time['lateralPlan'] < .25 and

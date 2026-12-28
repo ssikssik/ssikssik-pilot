@@ -456,6 +456,7 @@ def main(demo=False):
   px_sensors = None
   extra_services = ["controlsState"] if (link is not None or parallax_enabled) else []
   from openpilot.selfdrive.modeld.lane_assist import LaneAssist, Switch as LaneAssistSwitch
+  from openpilot.selfdrive.modeld.hipass_guide import HiPassGuide
   from openpilot.selfdrive.modeld.turn_guide import TurnGuide
   lane_assist = LaneAssist()
   reality_features = None
@@ -491,6 +492,7 @@ def main(demo=False):
   else:
     CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   cloudlog.info("modeld got CarParams: %s", CP.brand)
+  hipass = HiPassGuide(CP.minSteerSpeed) if use_extra_client else None
   turn_guide = TurnGuide(CP.minSteerSpeed) if use_extra_client else None
 
   # TODO this needs more thought, use .2s extra for now to estimate other delays
@@ -571,6 +573,8 @@ def main(demo=False):
       selection = params.get_int("ModelWideFov")
       if turn_guide is not None:
         turn_guide.select(params.get_int("WideTurnGuide"))
+      if hipass is not None:
+        hipass.select(params.get_int("HiPassGuide"))
       wide_fov_changed = selection != wide_fov_selection
       wide_fov_selection = selection
 
@@ -875,6 +879,9 @@ def main(demo=False):
       modelv2_send.modelV2.meta.distanceToRoadEdgeLeft = float(DH.left.dist_to_edge)
       modelv2_send.modelV2.meta.distanceToRoadEdgeRight = float(DH.right.dist_to_edge)
       modelv2_send.modelV2.meta.desire = DH.desire
+      if hipass is not None and hipass.mode:
+        hipass.observe(modelv2_send.modelV2, sm, meta_main, meta_extra, buf_extra, stock_transform_extra,
+                       indicator_valid and calib_done and not prepare_only and modelv2_send.valid, boottime_ns())
       if turn_guide is not None and turn_guide.mode:
         turn_guide.observe(modelv2_send.modelV2, sm, meta_main, meta_extra, buf_extra, stock_transform_extra, indicator_yaw_rate,
                            indicator_valid and calib_done and not prepare_only, boottime_ns())

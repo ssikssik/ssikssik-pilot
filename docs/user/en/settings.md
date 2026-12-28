@@ -591,6 +591,7 @@ System includes 33 settings covering recording, power, cameras, network, maps, s
 | Developer settings → Diagnostics and debug | `ShowLanePosition`, `ShowPlotMode`, `SoftwareMenu` | Lane position, debug graph and software menu visibility |
 | Developer settings → Experimental features | `ModelWideFov` | Model wide field of view |
 | Developer settings → Experimental features | `WideTurnGuide` | Wide-camera left-turn guide assist (experimental) |
+| Developer settings → Experimental features | `HiPassGuide` | Hi-Pass guide assist (experimental) |
 
 **Enable software menu** (`SoftwareMenu`) shows the Software menu in the Device tab. It is on by default.
 
@@ -601,6 +602,10 @@ In **Settings → System → Developer settings → Experimental features**, cho
 Below the vehicle’s minimum steering speed, the camera can keep tracking the stripe during the initial straight roll. If lateral control first activates after turn-in or disengages during the turn, guide assistance stays off for the rest of that turn.
 
 **Assist** tracks a green or pink stripe with the wide camera during a left turn after a stop in the second lane from the left or farther right. At about 9–30 km/h it can reduce the existing left turn request by up to 10% when lane confidence is low and the predicted path consistently cuts inside the stripe. It stops correcting on driver intervention, loss of the stripe or confirmation of the exit lane. It cannot guarantee the intended exit lane. This feature is unverified on the road. Steer manually through intersections.
+
+**Hi-Pass guide assist (experimental)** uses calibrated road and wide cameras when navigation reports a toll gate within 300 m. **Observe only** is the default and logs observations without changing steering. **Off** stops observation.
+
+**Limited assist** requires active steering, 20–180 m to the gate and 15–70 km/h above the vehicle’s minimum steering speed. When both lane lines weaken and the same blue stripe remains visible after confirmation in the centre of the current lane, assist can reduce an excessive steering request by up to 8%. Lost or ambiguous paint cancels correction. Driver steering, pedals and indicators take priority. It cannot select a lane or determine whether a gate is open. The speed setting (`UseHiPass`) is independent. This feature has no road validation. Steer manually at toll gates.
 
 Check storage use for recording and network use, heat, and privacy before enabling live streaming.
 

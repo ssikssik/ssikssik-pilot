@@ -22,6 +22,7 @@ from openpilot.selfdrive.controls.lib.carrot_cruise import candidate as carrot_c
 from openpilot.selfdrive.controls.lib.drive_helpers import CameraOffsetCorrector, ClampSteerCorrector, clip_curvature, laneless_curvature_smooth_tau, read_lat_accel_limits
 from openpilot.selfdrive.controls.lib.early_route_turn import EarlyRouteTurn
 from openpilot.selfdrive.controls.lib.parallax_steering import ParallaxSteering
+from openpilot.selfdrive.controls.lib.hipass_guide import hipass_target
 from openpilot.selfdrive.controls.lib.turn_guide import guide_target
 from openpilot.selfdrive.controls.lib.longcontrol import ev4_transition_inputs_fresh
 from openpilot.selfdrive.controls.lib.latcontrol import MIN_LATERAL_CONTROL_SPEED
@@ -46,7 +47,7 @@ def control_fixture(*, clock=None):
         'MIN_LATERAL_CONTROL_SPEED': MIN_LATERAL_CONTROL_SPEED, 'LaneChangeState': log.LaneChangeState,
         'LaneChangeDirection': log.LaneChangeDirection, 'ACTUATOR_FIELDS': tuple(car.CarControl.Actuators.schema.fields),
         'carrot_cruise_candidate': carrot_cruise_candidate,
-        'guide_target': guide_target,
+        'guide_target': guide_target, 'hipass_target': hipass_target,
         'ev4_transition_inputs_fresh': ev4_transition_inputs_fresh, 'drive_profile': drive_profile,
         'clip_curvature': clip_curvature, 'read_lat_accel_limits': read_lat_accel_limits,
         'decel_only': decel_only,

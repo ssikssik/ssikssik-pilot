@@ -414,7 +414,7 @@ def test_web_driving_and_developer_settings(settings):
     "ClusterLaneTest", "ClusterLaneTestValue", "ClusterLaneTestFrom", "ClusterLaneTestTo", "Ioniq9ClusterTest",
     "SteerAngleTest", "SpasSteerTest", "SpasSteerAssist", "CanfdBlinkerMenuTest", "CanfdHazardTest", "CanfdAprkDiag",
     "PalisadeBlinkerTest", "BlinkerStalkTest", "CanfdDebug", "VehicleNaviForkShadow", "ClusterHudDebug",
-    "ShowLanePosition", "ShowPlotMode", "SoftwareMenu", "ModelWideFov", "WideTurnGuide", "ShowUsb2canSettings",
+    "ShowLanePosition", "ShowPlotMode", "SoftwareMenu", "ModelWideFov", "WideTurnGuide", "HiPassGuide", "ShowUsb2canSettings",
   }
   assert "CanfdBlinkerSpas2Only" in groups["VEHICLE", "VEH_INDICATORS"]
   assert ("VEHICLE", "LAB_TEST") not in groups
@@ -433,6 +433,7 @@ def test_developer_diagnostics_and_experiments(settings):
     "ShowPlotMode": ("DEV_DEBUG", "디버그 그래프", 0),
     "SoftwareMenu": ("DEV_DEBUG", "소프트웨어 메뉴 사용", 1),
     "ModelWideFov": ("DEV_EXPERIMENTS", "모델 광각 시야 (실험)", 0),
+    "HiPassGuide": ("DEV_EXPERIMENTS", "하이패스 유도선 보조 (실험)", 1),
     "WideTurnGuide": ("DEV_EXPERIMENTS", "광각 좌회전 유도선 보조 (실험)", 2),
   }
   for name, (section_id, title, default) in expected.items():
@@ -442,6 +443,13 @@ def test_developer_diagnostics_and_experiments(settings):
     assert (by_name[name]["title"], by_name[name]["default"]) == (title, default)
   for item in ("STEER_MODEL_WIDE", "SYS_SW"):
     assert item not in json.dumps(settings["menu"])
+  hp = by_name["HiPassGuide"]
+  assert (hp["control"], hp["risk"], hp["min"], hp["max"], hp["related"]) == ("select", "high", 0, 2, ["UseHiPass"])
+  assert "UseHiPass" in by_name
+  for lang, key, default in (("ko", "descr", "관찰만"), ("en", "edescr", "Observe only"), ("zh", "cdescr", "仅观察")):
+    assert hp["options"][lang][hp["default"]] == default
+    assert all(f"{mode}:" in hp[key] for mode in range(3))
+  assert '{"HiPassGuide", {PERSISTENT, INT, "1"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
   guide = by_name["WideTurnGuide"]
   assert (guide["control"], guide["risk"], guide["min"], guide["max"], guide["unit"]) == ("select", "high", 0, 2, 1)
   assert guide["options"]["ko"] == ["꺼짐", "기록만", "보조"]

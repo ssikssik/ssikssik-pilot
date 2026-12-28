@@ -864,7 +864,8 @@
               "zh": "实验功能",
               "params": [
                 "ModelWideFov",
-                "WideTurnGuide"
+                "WideTurnGuide",
+                "HiPassGuide"
               ]
             }
           ]
@@ -1310,6 +1311,30 @@
       "unit": 1,
       "control": "toggle",
       "risk": "high"
+    },
+    {
+      "group": "개발자 설정",
+      "name": "HiPassGuide",
+      "title": "하이패스 유도선 보조 (실험)",
+      "descr": "내비 요금소 안내와 보정된 일반각·광각 카메라가 필요함. 차로 선택·감속은 하지 않음. 실차 미검증으로 직접 조향 필요.\n0: 꺼짐\n1: 관찰만 (조향 변화 없음)\n2: 15~70km/h에서 양쪽 차선이 약하고 같은 파란 선이 확실할 때만 기존 조향을 소폭 줄임",
+      "egroup": "Developer settings",
+      "etitle": "Hi-Pass guide assist (experimental)",
+      "edescr": "Requires toll guidance and calibrated road and wide cameras. No lane selection or speed changes. Unverified on road. Steer manually.\n0: Off\n1: Observe only (no steering changes)\n2: Slightly reduce steering at 15–70 km/h only with weak lane lines on both sides and the same confirmed blue stripe",
+      "cgroup": "开发者设置",
+      "ctitle": "Hi-Pass 引导线辅助（实验）",
+      "cdescr": "需要收费站导航提示及已校准的前视和广角摄像头。不选车道，不改变车速。未经实车验证，请手动转向。\n0: 关闭\n1: 仅观察（不影响转向）\n2: 仅在 15–70 km/h、两侧车道线均不清晰且持续确认同一条蓝色引导线时小幅减弱转向请求",
+      "control": "select",
+      "risk": "high",
+      "min": 0,
+      "max": 2,
+      "default": 1,
+      "unit": 1,
+      "options": {
+        "ko": ["꺼짐", "관찰만", "제한 보조"],
+        "en": ["Off", "Observe only", "Limited assist"],
+        "zh": ["关闭", "仅观察", "有限辅助"]
+      },
+      "related": ["UseHiPass"]
     },
     {
       "group": "개발자 설정",
