@@ -271,7 +271,9 @@ impl SteeringHandover {
         }
         if matches!(self.state, Offering | Withdrawing) {
             let reversed = i.driver * self.offer_sign < 0. && raw > 0.7;
-            let renewed = reversed
+            // A release-only capture may still be winding down on a new press.
+            let renewed = (mode == 2 && i.pressed)
+                || reversed
                 || raw > 3.2
                 || raw > self.offer_effort + 0.4
                 || effort > self.offer_effort + 0.15
@@ -391,6 +393,44 @@ impl ModelFreshness {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_only_yields_on_a_light_repress_during_withdrawal() {
+        for sign in [-1., 1.] {
+            let mut h = SteeringHandover::default();
+            for frame in 0..140 {
+                let driver = match frame {
+                    0..100 => 400.,
+                    100..134 => 210.,
+                    _ => 255.,
+                };
+                let cap = h.update(Input {
+                    mode: 2,
+                    now: f64::from(frame + 1) / 100.,
+                    baseline: 25.,
+                    minimum: 25.,
+                    maximum: 250.,
+                    driver: driver * sign,
+                    threshold: 250.,
+                    pressed: frame < 100 || frame == 139,
+                    assisting: false,
+                    target_error: 0.5,
+                    command_error: 0.5,
+                    speed: 15.,
+                    wheelbase: 3.,
+                    steer_ratio: 14.26,
+                    active: true,
+                    valid: true,
+                });
+                if frame == 138 {
+                    assert_eq!(h.state, State::Withdrawing);
+                    assert!(cap > 25. && cap < 45.);
+                } else if frame == 139 {
+                    assert_eq!(cap, 25.);
+                }
+            }
+        }
+    }
 
     #[test]
     fn assistance_takes_the_owned_cap_once_and_clears_evidence() {
