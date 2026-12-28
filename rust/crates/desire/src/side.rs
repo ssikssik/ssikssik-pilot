@@ -52,6 +52,8 @@ pub struct SideState {
     pub lane_appeared: bool,
     pub object_detected_count: i64,
     pub side_object_detected: bool,
+    #[serde(skip)]
+    pub corner_blocked: bool,
     pub rear: crate::ev4::rear::Rear,
     pub bsd_hold_counter: u32,
     pub bsd_detected_now: bool,
@@ -92,6 +94,7 @@ impl SideState {
             lane_appeared: false,
             object_detected_count: 0,
             side_object_detected: false,
+            corner_blocked: false,
             rear: Default::default(),
             bsd_hold_counter: 0,
             bsd_detected_now: false,
@@ -189,11 +192,12 @@ impl SideState {
         objects: &[Lead],
     ) {
         let primary_unsafe = Self::unsafe_lead(v_ego, primary);
-        let object_unsafe = primary_unsafe
+        let corner_unsafe = (primary_unsafe && primary.corner())
             || objects
                 .iter()
                 .filter(|object| object.corner())
                 .any(|object| Self::unsafe_lead(v_ego, object));
+        let object_unsafe = primary_unsafe || corner_unsafe;
         self.object_detected_count = if object_unsafe {
             self.object_detected_count.saturating_add(1).max(1)
         } else {
@@ -220,6 +224,13 @@ impl SideState {
             self.bsd_hold_counter = 0;
             self.reset_receding();
         }
+        // Reflect the existing side-object hold and its early release on the HUD.
+        self.corner_blocked = self.side_object_detected
+            && if object_unsafe {
+                corner_unsafe
+            } else {
+                self.corner_blocked
+            };
     }
 
     fn reset_receding(&mut self) {

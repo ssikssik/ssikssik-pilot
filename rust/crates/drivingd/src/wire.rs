@@ -227,6 +227,7 @@ pub fn apply_ev4_diagnostic(
 pub fn apply_desire(
     mut model: model_data_v2::Builder<'_>,
     helper: &DesireHelper,
+    radar_display_fresh: bool,
 ) -> Result<(), Error> {
     let mut meta = model.reborrow().get_meta()?;
     meta.set_lane_change_state(match helper.lane_change_state {
@@ -258,6 +259,8 @@ pub fn apply_desire(
     meta.set_model_turn_speed(200.0);
     meta.set_lane_change_available_left(helper.lane_change_available_left);
     meta.set_lane_change_available_right(helper.lane_change_available_right);
+    meta.set_corner_blocked_left(radar_display_fresh && helper.left.corner_blocked);
+    meta.set_corner_blocked_right(radar_display_fresh && helper.right.corner_blocked);
     let direction = |value: u8| log_capnp::LaneChangeDirection::try_from(u16::from(value));
     let nanos = |seconds: f64| (seconds * 1e9) as u64;
     meta.set_lane_change_alert_direction(direction(helper.lane_change_alert_direction)?);
@@ -312,6 +315,58 @@ pub fn apply_desire(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corner_display_follows_side_obstacle_hold_and_current_radar() -> Result<(), Error> {
+        let mut model = capnp::message::Builder::new_default();
+        model.init_root::<model_data_v2::Builder>().init_meta();
+        let mut helper = DesireHelper::default();
+        let clear = Lead::default();
+        let primary = Lead {
+            status: true,
+            d_rel: 3.0,
+            ..Lead::default()
+        };
+        let corner = Lead {
+            radar_track_id: 1661,
+            ..primary.clone()
+        };
+        helper.right.update_obstacles(
+            25.0,
+            &primary,
+            false,
+            false,
+            std::slice::from_ref(&corner),
+        );
+        helper
+            .right
+            .update_obstacles(25.0, &clear, false, false, &[]);
+        assert!(helper.right.side_object_detected);
+        for fresh in [true, false] {
+            apply_desire(model.get_root()?, &helper, fresh)?;
+            let meta = model
+                .get_root_as_reader::<model_data_v2::Reader>()?
+                .get_meta()?;
+            assert_eq!(meta.get_corner_blocked_right(), fresh);
+            assert!(!meta.get_corner_blocked_left());
+        }
+        helper
+            .right
+            .update_obstacles(25.0, &primary, false, false, &[]);
+        assert!(helper.right.side_object_detected);
+        assert!(!helper.right.corner_blocked);
+        helper
+            .right
+            .update_obstacles(25.0, &corner, false, false, &[]);
+        assert!(helper.right.corner_blocked);
+        for _ in 0..10 {
+            helper
+                .right
+                .update_obstacles(25.0, &clear, false, false, &[]);
+        }
+        assert!(!helper.right.side_object_detected && !helper.right.corner_blocked);
+        Ok(())
+    }
 
     #[test]
     fn desire_keeps_lane_axes_and_road_edges_in_model_order() -> Result<(), Error> {
@@ -437,7 +492,7 @@ mod tests {
                     assert_eq!(helper.ev4_lane_position(), control.ev4_lane_position());
                     assert_eq!(helper.desire, control.desire);
                 }
-                apply_desire(model.get_root()?, &helper)?;
+                apply_desire(model.get_root()?, &helper, false)?;
                 let wire = capnp::serialize::write_message_to_words(&model);
                 let read = capnp::serialize::read_message(&wire[..], Default::default())?;
                 let p = read
@@ -488,7 +543,7 @@ mod tests {
         helper.ev4_enabled = true;
         helper.config.ev4.cooldown = 13;
         apply_ev4_diagnostic(model.get_root()?, &helper, &input, 11, 22)?;
-        apply_desire(model.get_root()?, &helper)?;
+        apply_desire(model.get_root()?, &helper, false)?;
         let d = model
             .get_root_as_reader::<model_data_v2::Reader>()?
             .get_meta()?
@@ -522,7 +577,7 @@ mod tests {
             } else {
                 WaitReason::Rear
             };
-            apply_desire(model.get_root()?, &helper)?;
+            apply_desire(model.get_root()?, &helper, false)?;
             let wire = capnp::serialize::write_message_to_words(&model);
             let read = capnp::serialize::read_message(&wire[..], Default::default())?;
             let meta = read.get_root::<model_data_v2::Reader>()?.get_meta()?;
@@ -556,7 +611,7 @@ mod tests {
 
         let mut model = Builder::new_default();
         model.init_root::<model_data_v2::Builder>().init_meta();
-        apply_desire(model.get_root()?, &helper)?;
+        apply_desire(model.get_root()?, &helper, false)?;
 
         let wire = capnp::serialize::write_message_to_words(&model);
         let read = capnp::serialize::read_message(&wire[..], Default::default())?;
@@ -577,7 +632,7 @@ mod tests {
         helper.keep_right_lane_change = false;
         helper.lane_change_double = false;
         helper.city_lane_signal_request_ns = 0;
-        apply_desire(model.get_root()?, &helper)?;
+        apply_desire(model.get_root()?, &helper, false)?;
         let wire = capnp::serialize::write_message_to_words(&model);
         let read = capnp::serialize::read_message(&wire[..], Default::default())?;
         let meta = read.get_root::<model_data_v2::Reader>()?.get_meta()?;

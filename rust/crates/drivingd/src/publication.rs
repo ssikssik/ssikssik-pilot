@@ -46,6 +46,7 @@ pub struct Sources<'a> {
     pub radar: radar_state::Reader<'a>,
     pub car_state_ns: u64,
     pub radar_state_ns: u64,
+    pub radar_display_fresh: bool,
     /// NOO aux head: solid or yellow line on the left, right (NooLaneLineGuard).
     pub noo_line_block: [bool; 2],
     /// NOO aux head: left yellow centre line, right solid edge (turn desire hold),
@@ -220,7 +221,7 @@ impl Publication {
             sources.car_state_ns,
             sources.radar_state_ns,
         )?;
-        wire::apply_desire(data, &self.desire)?;
+        wire::apply_desire(data, &self.desire, model_valid && sources.radar_display_fresh)?;
         let driving = derived_wire::driving(
             model.get_root_as_reader::<event::Reader>()?,
             output.timing.log_mono_time,

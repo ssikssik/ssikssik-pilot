@@ -792,6 +792,10 @@ pub fn run(
                     radar: sources.radar,
                     car_state_ns: subscribers.state.topic("carState")?.log_mono_time,
                     radar_state_ns: subscribers.state.topic("radarState")?.log_mono_time,
+                    radar_display_fresh: subscribers
+                        .state
+                        .topic("radarState")?
+                        .fresh(desire_now, 0.35),
                     noo_line_block,
                     // Off since the 12-09 drive (see stop_line above); logged in nooAux.
                     noo_turn_lines: None,
