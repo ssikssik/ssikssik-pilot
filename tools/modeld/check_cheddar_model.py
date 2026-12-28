@@ -10,8 +10,9 @@ from openpilot.selfdrive.modeld.cheddar_model import CheddarModelState
 from openpilot.selfdrive.modeld.internal_model_warmup import warm_internal_model
 
 
-def check(path, width, height):
-  model = CheddarModelState(width, height, path)
+def check(path, width, height, kind=None):
+  kind = kind or ('springbock' if 'springbock' in path.name else 'cheddar')
+  model = CheddarModelState(width, height, path, kind)
   try:
     frames = {name: SimpleNamespace(data=np.full(model.frame_size, 128, np.uint8)) for name in model.vision_input_names}
     transforms = {name: np.diag([width / 512, height / 256, 1]).astype(np.float32) for name in frames}
@@ -28,7 +29,7 @@ def check(path, width, height):
     inputs['desire_pulse'][:] = 0
     frames['img'].data[:] = 128
     np.testing.assert_array_equal(model.run(frames, transforms, inputs, False)['raw_pred'], first)
-    print(f'Cheddar {width}x{height}: warmup, changed input, full catch-up and reset PASS', flush=True)
+    print(f'{kind.title()} {width}x{height}: warmup, changed input, full catch-up and reset PASS', flush=True)
   finally:
     model.close()
 
