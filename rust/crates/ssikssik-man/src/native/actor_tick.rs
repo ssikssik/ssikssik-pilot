@@ -215,6 +215,10 @@ pub(super) fn tick(context: Tick<'_>) -> Result<(), Error> {
     } else if refresh {
         owner.serv.nav.merge_ahead = merge_ahead(owner);
     }
+    owner
+        .serv
+        .gentle_turn
+        .observe(&inputs.model, inputs.model_usable, inputs.model_stamp);
     let mut decision = owner.serv.tick(TickInput {
         now: mono,
         car: inputs.car.clone(),

@@ -311,6 +311,10 @@ impl ReplayRuntime {
             self.owner.serv.nav.merge_ahead = None;
         }
 
+        self.owner
+        .serv
+        .gentle_turn
+        .observe(&inputs.model, inputs.model_usable, inputs.model_stamp);
         let mut decision = self.owner.serv.tick(TickInput {
             now: mono,
             car: inputs.car.clone(),

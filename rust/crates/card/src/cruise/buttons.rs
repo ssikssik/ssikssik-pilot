@@ -333,6 +333,7 @@ impl CruiseCarrot {
             speed = Number::float(target);
             self.s._pause_auto_speed_up = true;
             self.s._v_cruise_kph_at_brake = Number::int(0.);
+            self.s._road_limit_ease_button = true;
         }
         if [
             Button::AccelCruise,
@@ -342,6 +343,7 @@ impl CruiseCarrot {
         ]
         .contains(&button)
         {
+            self.s._road_limit_ease_button = true;
             self.s._paddle_decel_active = false;
             self.s._paddle_resume_kph = 0.;
             if self.s.auto_cruise_control_cancel_timer > 0 {

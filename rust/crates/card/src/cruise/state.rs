@@ -75,6 +75,16 @@ pub(super) struct CruiseState {
     pub _road_speed_drop_target: f64,
     #[serde(default)]
     pub _road_speed_drop_count: i64,
+    /// `AutoRoadSpeedAdjust=-1` is still lowering the set speed to this.
+    #[serde(default)]
+    pub _road_limit_ease_target: f64,
+    #[serde(default)]
+    pub _road_limit_ease_speed: f64,
+    #[serde(default)]
+    pub _road_limit_ease_frames: i64,
+    /// The driver used a speed button this frame.
+    #[serde(default)]
+    pub _road_limit_ease_button: bool,
     #[serde(default)]
     pub _ramp_curve_control: bool,
     #[serde(default)]
@@ -194,6 +204,10 @@ impl CruiseState {
             n_road_limit_speed_last: 30.,
             _road_speed_drop_target: 0.,
             _road_speed_drop_count: 0,
+            _road_limit_ease_target: 0.,
+            _road_limit_ease_speed: 0.,
+            _road_limit_ease_frames: 0,
+            _road_limit_ease_button: false,
             _ramp_curve_control: false,
             _on_curve_controlled_ramp: false,
             _ramp_limit_held: 0.,

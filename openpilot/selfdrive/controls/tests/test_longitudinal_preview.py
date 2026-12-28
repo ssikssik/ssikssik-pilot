@@ -18,6 +18,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_preview import (
   get_lead_preview_request,
   lead_accel_response_allowed,
   lead_accel_response_source_allowed,
+  lead_release_strength,
   rate_limit_preview,
 )
 
@@ -62,7 +63,7 @@ def planner_response_gate():
               force_slow_decel=False, accel_max=1.6, should_stop=False):
     return eval(code, {
       "sm": {"selfdriveState": SimpleNamespace(personality=personality),
-             "carState": SimpleNamespace(gasPressed=gas_pressed)},
+             "carState": SimpleNamespace(gasPressed=gas_pressed, brakePressed=False)},
       "log": SimpleNamespace(LongitudinalPersonality=SimpleNamespace(aggressive="aggressive")),
       "ssikssik": SimpleNamespace(leadAccelResponse=level, lane_change_active=False),
       "reset_state": reset_state,
@@ -139,9 +140,9 @@ def test_response_costs_progress_from_gentle_to_maximum():
 
 
 @pytest.mark.parametrize(("level", "a_change_factor", "jerk_factor"), [
-  (1, 0.95, 0.95),
-  (2, 0.85, 0.85),
-  (3, 0.65, 0.70),
+  (1, 0.70, 0.75),
+  (2, 0.50, 0.60),
+  (3, 0.35, 0.48),
   (4, 0.18, 0.35),
   (5, 0.05, 0.15),
 ])
@@ -153,16 +154,14 @@ def test_active_response_returns_mpc_cost_factors(level, a_change_factor, jerk_f
   assert result.jerk_cost_factor == pytest.approx(jerk_factor)
 
 
-def test_cruise_source_response_starts_at_balanced_level():
-  assert not lead_accel_response_source_allowed(2, 'cruise')
-  assert lead_accel_response_source_allowed(3, 'cruise')
-  assert lead_accel_response_source_allowed(4, 'cruise')
-  assert lead_accel_response_source_allowed(5, 'cruise')
+def test_every_enabled_level_responds_with_a_cruise_source():
+  assert not lead_accel_response_source_allowed(0, 'cruise')
+  assert all(lead_accel_response_source_allowed(level, 'cruise') for level in range(1, 6))
   assert lead_accel_response_source_allowed(1, 'lead0')
   assert not lead_accel_response_source_allowed(5, 'e2e')
 
 
-@pytest.mark.parametrize("level", [3, 4, 5])
+@pytest.mark.parametrize("level", range(1, 6))
 def test_cruise_source_uses_positive_raw_lead_acceleration(level):
   result = mpc_request(
     level,
@@ -175,11 +174,32 @@ def test_cruise_source_uses_positive_raw_lead_acceleration(level):
   assert result.active
 
 
-def test_gentle_levels_cannot_enable_cruise_source_response():
-  assert not mpc_request(2, source='cruise', v_rel=0.4).active
+def release(**changes):
+  return lead_release_strength(**{
+    'enabled': True, 'source': 'lead0', 'gap_margin': 0.0, 'lead_status': True, 'a_lead': 0.2, 'a_ego': -1.0, 'v_rel': 1.5, 'speed_error': 5.0, **changes,
+  })
 
 
-@pytest.mark.parametrize("level", [3, 4, 5])
+def test_brake_release_eases_only_while_braking_behind_a_faster_lead():
+  assert release() == 1.0
+  assert release(v_rel=0.65) == pytest.approx(0.5)
+  assert release(a_ego=-0.25) == pytest.approx(0.5)
+  assert release(a_lead=0.0) == 1.0
+  assert release(source='cruise', gap_margin=5.0) == 1.0
+  assert release(gap_margin=-1.0) == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize('changes', [
+  {'enabled': False}, {'lead_status': False}, {'v_rel': 0.3}, {'v_rel': -2.0}, {'a_ego': 0.0}, {'a_ego': 1.0},
+  {'a_lead': -0.2}, {'speed_error': 0.0}, {'v_rel': float('nan')}, {'a_ego': float('nan')},
+  {'a_lead': float('nan')}, {'speed_error': float('nan')},
+  {'source': 'e2e'}, {'gap_margin': -2.0}, {'gap_margin': -11.5}, {'gap_margin': float('inf')}, {'gap_margin': float('nan')},
+])
+def test_brake_release_keeps_the_normal_smoothing_otherwise(changes):
+  assert release(**changes) == 0.0
+
+
+@pytest.mark.parametrize("level", range(1, 6))
 def test_cruise_response_releases_when_lead_acceleration_ends_or_gap_will_close(level):
   assert not mpc_request(level, source='cruise', a_lead=0.1, v_rel=0.4).active
   assert not mpc_request(
@@ -190,6 +210,31 @@ def test_cruise_response_releases_when_lead_acceleration_ends_or_gap_will_close(
 @pytest.mark.parametrize("level", range(1, 6))
 def test_every_level_releases_when_raw_lead_acceleration_ends(level):
   assert not mpc_request(level, a_lead=0.1, a_ego=-0.5, v_rel=0.5).active
+
+
+def test_a_gentle_level_is_never_active_where_the_strongest_is_not():
+  for source in ('cruise', 'lead0'):
+    for v_rel in (0.0, 0.06, 0.2, 0.5, 1.0):
+      for a_ego in (-0.5, 0.0, 0.8, 1.7):
+        active = [mpc_request(level, source=source, a_lead=0.6, a_ego=a_ego, v_rel=v_rel).active for level in (1, 2, 5)]
+        assert active == sorted(active), (source, v_rel, a_ego)
+
+
+def test_a_repeated_radar_message_is_not_a_new_track_observation():
+  path = Path(__file__).resolve().parents[1] / 'lib/longitudinal_planner.py'
+  tree = ast.parse(path.read_text(encoding='utf-8'))
+  function = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == 'update_lead_tracks')
+  namespace = {'LEAD_TRACK_MAX_GAP_NS': 150_000_000}
+  exec(compile(ast.Module(body=[function], type_ignores=[]), str(path), 'exec'), namespace)
+  planner = SimpleNamespace(lead_track_ids=[-1, -1], lead_track_frames=[0, 0], lead_track_stamp=0)
+  lead = SimpleNamespace(status=True, radar=True, radarTrackId=7)
+  radar = SimpleNamespace(leadOne=lead, leadTwo=SimpleNamespace(status=False, radar=False, radarTrackId=-1))
+  assert [namespace['update_lead_tracks'](planner, radar, stamp * 1_000_000)[0] for stamp in (1000, 1000, 1050, 1250, 1300, 1290)] == [1, 1, 2, 1, 2, 0]
+  lead.radarTrackId = 8  # the same message cannot change its lead
+  assert namespace['update_lead_tracks'](planner, radar, 1_290_000_000) == (0, 0)
+  # a single future time is forgotten with the next normal message
+  assert [namespace['update_lead_tracks'](planner, radar, stamp * 1_000_000)[0] for stamp in (1340, 1390, 60000, 1490, 1540, 1590, 1640)] == \
+         [1, 2, 1, 0, 1, 2, 3]
 
 
 def test_cruise_response_requires_set_speed_headroom():
@@ -322,7 +367,7 @@ def test_mild_response_does_not_latch_strong_cost_near_a_deadband():
   state = LeadAccelResponseState()
   factors = [state.update(mpc_request(3, a_lead=a, a_ego=.1, v_rel=.2), .05, 10).a_change_cost_factor
              for a in [.19, .21] * 50]
-  assert min(factors) > .98
+  assert min(factors) > .97
   assert max(factors) == 1.
 
 

@@ -81,6 +81,7 @@ pub struct LongitudinalMpc {
     pub close_extra: f64,
     pub lane_change_boost: bool,
     pub navi_decel_boost: bool,
+    pub release_strength: f64,
     pub status: bool,
     pub crash_count: u64,
     pub solution_status: i32,
@@ -126,6 +127,7 @@ impl LongitudinalMpc {
             close_extra: 0.,
             lane_change_boost: false,
             navi_decel_boost: false,
+            release_strength: 0.,
             status: false,
             crash_count: 0,
             solution_status: 0,
@@ -177,6 +179,7 @@ impl LongitudinalMpc {
         self.gap_margins = [[0.; 2]; 13];
         self.lane_change_boost = false;
         self.navi_decel_boost = false;
+        self.release_strength = 0.;
         self.initial = [0.; 3];
         self.set_weights(Weights::default())
     }

@@ -31,6 +31,7 @@ IMPERIAL_INCREMENT = round(CV.MPH_TO_KPH, 1)  # round here to avoid rounding err
 ButtonEvent = car.CarState.ButtonEvent
 ButtonType = car.CarState.ButtonEvent.Type
 CRUISE_LONG_PRESS = 50
+ROAD_LIMIT_EASE_FRAMES = 40  # 1 km/h per 0.4 s, about 0.7 m/s^2
 GAS_TAP_MIN_KPH = 0
 EV4_SOFT_HOLD_STOP_SPEED = float(np.float32(0.05))  # m/s, same precision as CarState
 # Keep automatic re-engagement out of parking/full-lock turns. Hyundai EPS
@@ -257,6 +258,10 @@ class VCruiseSsikssik:
     self.nRoadLimitSpeed_last = 30
     self._road_speed_drop_target = 0.0
     self._road_speed_drop_count = 0
+    self._road_limit_ease_target = 0  # AutoRoadSpeedAdjust=-1 is still lowering the set speed to this
+    self._road_limit_ease_speed = 0
+    self._road_limit_ease_frames = 0
+    self._road_limit_ease_button = False  # the driver used a speed button this frame
 
     self.ssikssik_cmd_index_last = 0
     self.ssikssik_cmd_index = 0
@@ -718,8 +723,10 @@ class VCruiseSsikssik:
       v_cruise_kph = voice_speed['target']
       self._pause_auto_speed_up = True
       self._v_cruise_kph_at_brake = 0
+      self._road_limit_ease_button = True
 
     if button_type in [ButtonType.accelCruise, ButtonType.decelCruise, ButtonType.setCruise, ButtonType.resumeCruise]:
+      self._road_limit_ease_button = True
       self._paddle_decel_active = False
       self._paddle_resume_kph = 0
       if self.autoCruiseControl_cancel_timer > 0:
@@ -922,7 +929,52 @@ class VCruiseSsikssik:
       self._ramp_limit_held = self.nRoadLimitSpeed if target_kph < v_cruise_kph else 0
     return self._ramp_limit_held > 0, False
 
+  def _start_road_limit_ease(self, v_cruise_kph, target_kph):
+    # A lower limit used to drop the set speed at once and brake at up to 1.3 m/s^2. Start from the current speed instead.
+    start_kph = max(target_kph, min(v_cruise_kph, self.v_ego_kph_set))
+    self._road_limit_ease_target = target_kph if start_kph > target_kph else 0
+    self._road_limit_ease_speed = start_kph
+    self._road_limit_ease_frames = 0
+    return start_kph
+
+  def _limit_resume_speeds(self, target_kph):
+    # A later resume must not bring back a speed from halfway down.
+    self._v_cruise_kph_at_brake = min(self._v_cruise_kph_at_brake, target_kph)
+    self._last_engaged_kph = min(self._last_engaged_kph, target_kph)
+    self._paddle_resume_kph = min(self._paddle_resume_kph, target_kph)
+
+  def _ease_to_road_limit(self, v_cruise_kph):
+    button, self._road_limit_ease_button = self._road_limit_ease_button, False
+    target_kph = self._road_limit_ease_target
+    if target_kph <= 0:
+      return v_cruise_kph
+    if v_cruise_kph <= target_kph:
+      self._road_limit_ease_target = 0
+      if self._road_limit_ease_speed > target_kph:
+        self._limit_resume_speeds(target_kph)
+      return v_cruise_kph
+    change = v_cruise_kph - self._road_limit_ease_speed
+    if not self.enabled_last or change < -0.01:  # disengaged or lowered by the driver: straight to the limit
+      self._road_limit_ease_target = 0
+      self._limit_resume_speeds(target_kph)
+      return target_kph
+    if change > 0.01 or button or self.autoRoadSpeedAdjust >= 0 or self.autoSpeedUptoRoadSpeedLimit <= 0:
+      self._road_limit_ease_target = 0  # raised or confirmed by the driver, or the setting was turned off
+      return v_cruise_kph
+    if self._gas_pressed_count > 0 or self.button_cnt > 0:  # the pedal and a held button work on a steady set speed
+      return v_cruise_kph
+    self._road_limit_ease_frames += 1
+    if self._road_limit_ease_frames >= ROAD_LIMIT_EASE_FRAMES:
+      self._road_limit_ease_frames = 0
+      v_cruise_kph = max(target_kph, v_cruise_kph - 1)
+      self._road_limit_ease_speed = v_cruise_kph
+      if v_cruise_kph <= target_kph:
+        self._road_limit_ease_target = 0
+    return v_cruise_kph
+
   def _auto_speed_up(self, v_cruise_kph):
+    easing = self._road_limit_ease_target > 0  # a limit that changes as it ends must still apply
+    v_cruise_kph = self._ease_to_road_limit(v_cruise_kph)
     #if self._pause_auto_speed_up:
     #  return v_cruise_kph
     if not self._pause_auto_speed_up and self.applyModelSpeed != 0.0:
@@ -934,6 +986,7 @@ class VCruiseSsikssik:
         v_cruise_kph = min(model_kph, apply_speed)
       elif self._speed_up_limit and v_cruise_kph < apply_speed:  # raise only up to a live limit, never a stale one
         v_cruise_kph = apply_speed
+      self._road_limit_ease_speed = v_cruise_kph  # not a change by the driver
 
     road_limit_kph = self.nRoadLimitSpeed * self.autoSpeedUptoRoadSpeedLimit
     if self.nRoadLimitSpeed < 1.0:
@@ -957,7 +1010,7 @@ class VCruiseSsikssik:
     # Require engaged cruise before road-limit transitions overwrite v_cruise_kph,
     # apply offset/safety factor, and debounce downward drops for 1.5 s (150 frames).
     drop_pending = False
-    if not self._pause_auto_speed_up and self.v_lead_kph + 5 > v_cruise_kph and v_cruise_kph < road_limit_kph and self.d_rel < 60:
+    if not self._pause_auto_speed_up and self.v_lead_kph + 5 > v_cruise_kph and v_cruise_kph < road_limit_kph and self.d_rel < 60 and not easing:
       v_cruise_kph = min(v_cruise_kph + 5, road_limit_kph)
       self._road_speed_drop_target = 0.0
       self._road_speed_drop_count = 0
@@ -965,7 +1018,7 @@ class VCruiseSsikssik:
       self._road_speed_drop_target = 0.0
       self._road_speed_drop_count = 0
     elif engaged and road_limit_kph >= 1.0 and self.autoRoadSpeedAdjust < 0 and (left_ramp or self.nRoadLimitSpeed != self.nRoadLimitSpeed_last):
-      v_cruise_kph = _road_limit_target(self.nRoadLimitSpeed)
+      v_cruise_kph = self._start_road_limit_ease(v_cruise_kph, _road_limit_target(self.nRoadLimitSpeed))
       self._road_speed_drop_target = 0.0
       self._road_speed_drop_count = 0
     elif engaged and self.nRoadLimitSpeed < self.nRoadLimitSpeed_last and self.autoRoadSpeedAdjust > 0:
@@ -1233,8 +1286,8 @@ class VCruiseSsikssik:
       self._paddle_resume_kph = 0
       self._brake_pressed_count = max(1, self._brake_pressed_count + 1)
       if self._brake_pressed_count == 1 and self.enabled_last:
-        self._v_cruise_kph_at_brake = self.v_cruise_kph
-        self._add_log(f"{self.v_cruise_kph} Cruise speed at brake")
+        self._v_cruise_kph_at_brake = min(self.v_cruise_kph, self._road_limit_ease_target or self.v_cruise_kph)
+        self._add_log(f"{self._v_cruise_kph_at_brake} Cruise speed at brake")
       soft_hold_available = CS.cruiseState.available and self.autoCruiseControl != 0 and not self.CP.pcmCruise and \
                             self.autoCruiseControl_cancel_timer == 0 and \
                             (not self._cruise_cancel_state or self.soft_hold_on_cancel)

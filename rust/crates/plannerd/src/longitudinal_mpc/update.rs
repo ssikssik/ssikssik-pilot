@@ -162,7 +162,7 @@ impl LongitudinalMpc {
         let obstacles = self.obstacles(&mut input, mode, cruise, stop_x, &physical, following)?;
         let lead_index = usize::from(self.source == MpcSource::Lead1);
         let response_lead = [&input.radar.lead_one, &input.radar.lead_two][lead_index];
-        let request = lead_response::request(ResponseInput {
+        let response_input = ResponseInput {
             level: input.carrot.lead_response,
             enabled: mode == PlannerMode::Acc
                 && input.response_enabled
@@ -180,10 +180,26 @@ impl LongitudinalMpc {
                 -1.
             },
             speed_error: cruise - speed,
+        };
+        let request = self.response_state.update(
+            lead_response::request(response_input),
+            self.dt,
+            response_lead.radar_track_id,
+        )?;
+        // A stop anywhere ahead keeps its braking.
+        let stop_ahead = obstacles
+            .rows
+            .iter()
+            .any(|row| trajectory::argmin(row) == 3);
+        self.release_strength = lead_response::release_strength(ResponseInput {
+            enabled: response_input.enabled && !stop_ahead,
+            ..response_input
         });
-        let request = self
-            .response_state
-            .update(request, self.dt, response_lead.radar_track_id)?;
+        let (release_a_change_factor, release_jerk_factor) = lead_response::apply_release(
+            self.release_strength,
+            request.a_change_cost_factor,
+            request.jerk_cost_factor,
+        );
         let (lane_change_boost, response_a_change_factor, response_jerk_factor) =
             apply_lane_change_boost(
                 LaneChangeBoostInput {
@@ -196,8 +212,8 @@ impl LongitudinalMpc {
                     source: self.source,
                     lane_change_credit_active: obstacles.lane_change_credit_active,
                 },
-                request.a_change_cost_factor,
-                request.jerk_cost_factor,
+                release_a_change_factor,
+                release_jerk_factor,
             );
         let base_obstacle_cost_factor = if close_brake {
             lead_close_brake::obstacle_cost_factor(self.close_extra)

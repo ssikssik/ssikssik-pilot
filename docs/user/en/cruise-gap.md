@@ -298,16 +298,18 @@ The table below describes the **effective response level after the mode cap**, n
 
 | Level | `aChangeCost` at full boost | Multiplier on existing jerk cost |
 |---|---:|---:|
-| 0 Relaxed recovery | 200 | 100% |
-| 1 Most gradual | 190 | 95% |
-| 2 Gentle follow | 170 | 85% |
-| 3 Balanced follow | 130 | 70% |
-| 4 Urgent follow | 36 | 35% |
-| 5 Maximum follow (test) | 10 | 15% |
+| 0 Relaxed recovery | 300 | 100% |
+| 1 Most gradual | 210 | 75% |
+| 2 Gentle follow | 150 | 60% |
+| 3 Balanced follow | 105 | 48% |
+| 4 Urgent follow | 54 | 35% |
+| 5 Maximum follow (test) | 15 | 15% |
 
 With sufficient input, levels 1–4 ramp boost entry over 0.80/0.60/0.40/0.15 seconds. Boost scales down when distance margin is below 2.0/1.5/1.0/0.5 metres respectively, or the acceleration signal is small. The table gives full-boost costs; small changes stay closer to baseline costs. Level 5 has neither fade nor entry delay. Vehicles previously using DynamicTFollow may feel different because its additional TF reduction and jerk boost are removed.
 
-Acceleration boost at every level requires normal ACC, no accelerator override or stop request, and a stable radar lead. Levels 1–2 use lead0/lead1 sources; levels 3–5 also support cruise. Cruise requires more than 1 km/h of set-speed headroom. Lead acceleration must exceed 0.1 m/s²; levels 1–4 with a lead source also require relative acceleration above the 0.1 m/s² deadband. Existing relative-speed and level-specific prediction gates remain active.
+Acceleration boost at every level requires normal ACC, no accelerator override or stop request, and a stable radar lead. Levels 1–5 all work with lead0/lead1 and cruise sources. The source is usually cruise while the gap is wider than the target, so levels 1–2 respond there too. Cruise requires more than 1 km/h of set-speed headroom. Lead acceleration must exceed 0.1 m/s²; levels 1–4 with a lead source also require relative acceleration above the 0.1 m/s² deadband. Existing relative-speed and level-specific prediction gates remain active.
+
+At levels 1–5, remaining braking is also released sooner once the lead has become faster than your car. This starts at 0.3 m/s faster and is strongest from 1.0 m/s. It does not apply when your car is slowing by 0.1 m/s² or less, the lead brakes again by more than 0.1 m/s², or there is no set-speed headroom. It fades when the gap is shorter than the target and stops at 2 m short, and it never applies to braking for a signal or stop. It has been checked with recorded drives and simulation, not on the road.
 
 Boost ends immediately at the TF target distance, when lead acceleration ends, or when closing-speed conditions fail. A changed lead restarts gradual entry at levels 1–4. Level 5 retains the −0.2 m/s relative-speed floor and 0.5-second prediction condition. All levels disable boost during lane-change starting/finishing, blended mode, and vision-only lead tracking.
 

@@ -300,6 +300,7 @@ impl CarrotServ {
                 && car.is_some_and(|c| !c.car_state_invalid && c.vehicle_navi_curve_road_allowed));
         self.speed.tick_now = input.now;
         self.observe_city_cue(car, input.now);
+        self.observe_gentle_turn(input.now);
         let mut atc = self.auto_turn_with_context(
             (self.nav.turn_info, self.nav.x_turn_distance),
             car,
@@ -1342,6 +1343,58 @@ mod tick_tests {
             assert_eq!(step(102.2, 25., false, 102.2, 49., 30., 20.), 20.);
             assert_eq!(step(102.5, 25., false, 102.5, 49., 30., 0.), 20.);
         }
+    }
+
+    #[test]
+    fn camera_confirmed_gentle_turn_keeps_more_speed_within_the_limit_and_angle() {
+        use crate::serv::{gentle_turn::tests::path, vehicle_tbt::TurnStatus, CarState, TickInput};
+        // 000004d8--13: a 0x42 bend with a radius of about 120 m was driven at 45-53 km/h while ATC asked for 40.
+        let speed = |display_type, limit, angle, model: Option<f64>| {
+            let mut s = stock_vnavi_serv();
+            s.settings.auto_turn_speed = 25.;
+            s.turn_status_reader.status_override = Some(Some(TurnStatus {
+                nav_type: "turn".into(),
+                modifier: "slight right".into(),
+                mono: 99.9,
+                angle,
+                distance: 60.,
+                curve: None,
+            }));
+            (0..12).fold(0., |_, i| {
+                s.gentle_turn.model = model.map(|radius| path(13., radius, 40.));
+                s.tick(TickInput {
+                    now: 100. + f64::from(i) * 0.05,
+                    car: Some(CarState {
+                        can_valid: true,
+                        vehicle_navi_available: true,
+                        vehicle_navi_turn_source: 1,
+                        v_ego: 13.,
+                        v_ego_cluster: 13.,
+                        speed_limit: limit,
+                        vehicle_navi_turn_info: 2,
+                        vehicle_navi_turn_display_type: display_type,
+                        vehicle_navi_turn_distance: 70.,
+                        ..CarState::default()
+                    }),
+                    selfdrive_alive: true,
+                    distance_traveled: 0.,
+                    vision_speed: 250.,
+                    route_speed: 250.,
+                    gps: Default::default(),
+                    nav_instruction: None,
+                    lane_change_wait: 0,
+                    long_active_at: None,
+                    v2_motorway: None,
+                });
+                s.auto_turn((2, 70.), None, true).speed
+            })
+        };
+        assert_eq!(speed(0x42, 60., 45., None), 40.);
+        assert!((speed(0x42, 60., 45., Some(120.)) - 3.6 * (1.6 * 120_f64).sqrt()).abs() < 1e-6);
+        assert_eq!(speed(0x42, 60., 45., Some(60.)), 40.);
+        assert_eq!(speed(0x42, 60., 75., Some(120.)), 40.);
+        assert_eq!(speed(0x42, 45., 45., Some(120.)), 45.);
+        assert!(speed(0x43, 60., 75., Some(120.)) < 40.);
     }
 
     #[test]

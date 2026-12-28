@@ -2,6 +2,7 @@ mod detection;
 pub mod fork_cancel;
 mod gap;
 mod gas;
+pub mod gentle_turn;
 mod gps;
 pub mod merge;
 mod projection;
@@ -80,6 +81,11 @@ pub struct CarrotServ {
     #[serde(skip)]
     pub atc_turn_angle: Option<vehicle_tbt::AtcTurnAngle>,
     #[serde(skip)]
+    pub gentle_turn: gentle_turn::GentleTurn,
+    /// Speed the camera path confirmed for a guided slight turn, 0 when it did not.
+    #[serde(skip)]
+    pub gentle_turn_kph: f64,
+    #[serde(skip)]
     pub atc_ramp_fork: Option<vehicle_tbt::AtcRampFork>,
     #[serde(skip)]
     pub atc_keep_mainline: Option<vehicle_tbt::AtcKeepMainline>,
@@ -143,6 +149,8 @@ impl CarrotServ {
             vehicle_navi_tbt_hold: None,
             atc_approach: None,
             atc_turn_angle: None,
+            gentle_turn: Default::default(),
+            gentle_turn_kph: 0.,
             atc_ramp_fork: None,
             atc_keep_mainline: None,
             atc_post_exit_arm: None,

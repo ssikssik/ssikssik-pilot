@@ -26,6 +26,7 @@ from openpilot.common.atc_params import atc_activation_distance
 from openpilot.common.tbt_signal import StockTurnResumeGuard
 from openpilot.common.gps import get_gps_location_service
 from openpilot.selfdrive.ssikssik.deceleration_source import deceleration_candidates
+from openpilot.selfdrive.ssikssik.gentle_turn import GentleTurn
 from openpilot.selfdrive.ssikssik.gps_sources import GPSSources
 from openpilot.selfdrive.ssikssik.signal_road_policy import ROAD_TIMEOUT, navi_motorway
 from openpilot.selfdrive.ssikssik.ssikssik_navi_control import SsikssikNaviControl, atc_recommended_lanes, parse_ssikssik_navi_control
@@ -336,6 +337,9 @@ class SsikssikServ:
     self.atc_activate_count = 0
     self.atc_approach = None
     self.atc_turn_angle = None  # [x_turn_info, x_dist_to_turn, angle]
+    self.gentle_turn = GentleTurn()
+    self.gentle_turn_stamp = 0
+    self.gentle_turn_kph = 0.  # speed the camera path confirmed for a guided slight turn
     self.atc_ramp_fork = None  # [x_turn_info, x_dist_to_turn, fork speed from the ramp curve]
     self.atc_post_exit_arm = None
     self.atc_post_exit_hold = None
@@ -1613,6 +1617,19 @@ class SsikssikServ:
     self.atc_curve_cue = cue
     self.atc_curve_status, self.atc_city_radius = 0, 0.
 
+  def _observe_gentle_turn(self, sm, now):
+    cue = None
+    if self.vehicle_navi_tbt_active and self.xTurnInfo in (1, 2) and self.vehicle_navi_tbt_display_type in ATC_SLIGHT_TURN_DISPLAY_TYPES:
+      cue = (self.xTurnInfo, self.vehicle_navi_tbt_display_type)
+    model = None
+    if cue is not None and all(sm.alive.get(name) and sm.valid.get(name) for name in ('carState', 'modelV2')):
+      stamp = sm.logMonoTime['modelV2']
+      if stamp != self.gentle_turn_stamp:  # one camera path never counts twice
+        m = sm['modelV2']
+        model = (list(m.position.x), list(m.velocity.x), list(m.orientationRate.z))
+        self.gentle_turn_stamp = stamp
+    self.gentle_turn_kph = self.gentle_turn.update(now, cue, self.xDistToTurn, model)
+
   def _atc_city_curve(self, sm, maneuver, turn_info, distance, now):
     """Return the speed and braking lead for the live maneuver only. Never latch a radius."""
     configured = self.autoTurnControlSpeedTurn
@@ -1847,6 +1864,8 @@ class SsikssikServ:
         slight_floor = ATC_SLIGHT_TURN_MIN_KPH
         if road_speed >= ATC_SLIGHT_TURN_ARTERIAL_LIMIT_KPH and (angle is None or angle < ATC_TURN_MODERATE_DEG):
           slight_floor = max(ATC_SLIGHT_TURN_ARTERIAL_MIN_KPH, ATC_ADAPTIVE_KEEP_RATIO * approach)
+        if check_steer and (angle is None or angle < ATC_TURN_SHARP_DEG):
+          slight_floor = max(slight_floor, getattr(self, "gentle_turn_kph", 0.))
         turn_speed = max(turn_speed, min(road_speed, slight_floor))
       if angle is not None:
         turn_speed = max(turn_speed, atc_city_turn_speed(angle, configured, road_speed, approach))
@@ -2534,6 +2553,7 @@ class SsikssikServ:
     atc_controlled_access = bool(atc_highway or (self.vehicle_navi_tbt_active and sm.valid['carState'] and
                                                  getattr(CS, "vehicleNaviCurveRoadAllowed", False)))
     self._observe_city_cue(CS, sm.valid['carState'], now)
+    self._observe_gentle_turn(sm, now)
     atc_desired, self.atcType, self.atcSpeed, self.atcDist = self.update_auto_turn(
       v_ego * 3.6, sm, self.xTurnInfo, self.xDistToTurn, True, highway=atc_highway,
       controlled_access=atc_controlled_access)

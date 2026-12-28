@@ -67,6 +67,8 @@ def get_max_accel(v_ego):
 def get_coast_accel(pitch):
   return np.sin(pitch) * -5.65 - 0.3  # fitted from data using xx/projects/allow_throttle/compute_coast_accel.py
 
+LEAD_TRACK_MAX_GAP_NS = 150_000_000
+
 
 class LongitudinalPlanner:
   def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL):
@@ -104,6 +106,7 @@ class LongitudinalPlanner:
     self.queue_follow = QueueFollow()
     self.lead_track_ids = [-1, -1]
     self.lead_track_frames = [0, 0]
+    self.lead_track_stamp = 0
     self.since_standstill = 1e3
 
     self.v_desired_trajectory = np.zeros(CONTROL_N)
@@ -197,10 +200,23 @@ class LongitudinalPlanner:
         self.output_a_target = min(self.output_a_target, 0.0)
         self.a_desired = min(self.a_desired, 0.0)
 
-  def update_lead_tracks(self, radar_state):
-    for index, lead in enumerate((radar_state.leadOne, radar_state.leadTwo)):
-      track_id = int(lead.radarTrackId) if lead.status and lead.radar and lead.radarTrackId >= 0 else -1
-      if track_id >= 0 and track_id == self.lead_track_ids[index]:
+  def update_lead_tracks(self, radar_state, stamp=None):
+    track_ids = [int(lead.radarTrackId) if lead.status and lead.radar and lead.radarTrackId >= 0 else -1
+                 for lead in (radar_state.leadOne, radar_state.leadTwo)]
+    continuous = True
+    if stamp is not None:
+      last = self.lead_track_stamp
+      if stamp <= 0 or stamp < last or (stamp == last and track_ids != self.lead_track_ids) or \
+         (track_ids[0] >= 0 and track_ids[0] == track_ids[1]):
+        self.lead_track_ids, self.lead_track_frames = [-1, -1], [0, 0]
+        self.lead_track_stamp = max(stamp, 0)  # one bad future time must not reject every later message
+        return (0, 0)
+      if stamp == last:  # a message used again is not a new observation
+        return tuple(self.lead_track_frames)
+      continuous = last > 0 and stamp - last <= LEAD_TRACK_MAX_GAP_NS
+      self.lead_track_stamp = stamp
+    for index, track_id in enumerate(track_ids):
+      if track_id >= 0 and continuous and track_id == self.lead_track_ids[index]:
         self.lead_track_frames[index] += 1
       elif track_id >= 0:
         self.lead_track_ids[index] = track_id
@@ -411,13 +427,14 @@ class LongitudinalPlanner:
       self.lead2_predecel_decision.accel_limit,
     )
 
-    lead_track_frames = self.update_lead_tracks(sm['radarState'])
+    lead_track_frames = self.update_lead_tracks(sm['radarState'], sm.logMonoTime['radarState'])
     # Response strength is a driver preference at every following-distance level.
     lead_accel_response_enabled = (
       ssikssik.leadAccelResponse > 0
       and not ssikssik.lane_change_active
       and not reset_state
       and not sm['carState'].gasPressed
+      and not sm['carState'].brakePressed
       and not force_slow_decel
       and accel_limits_turns[1] > 0.0
       and not self.output_should_stop

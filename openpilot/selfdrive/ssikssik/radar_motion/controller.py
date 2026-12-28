@@ -65,6 +65,7 @@ from openpilot.selfdrive.ssikssik.radar_motion.trajectory_cutin import (
 from openpilot.selfdrive.ssikssik.radar_motion.trajectory_cutout import TrajectoryCutOutTracker
 from openpilot.selfdrive.ssikssik.radar_motion.stationary_lane import StoppingLaneCornerTracker
 from openpilot.selfdrive.ssikssik.radar_motion.in_lane import InLaneCornerTracker
+from openpilot.selfdrive.ssikssik.radar_motion.camera_entry import SCORE as CAMERA_ENTRY_SCORE, CameraEntryRisk
 
 
 # modelV2 is polled at 20 Hz while liveTracks may arrive just before or after
@@ -630,6 +631,7 @@ class DPathRadarController:
     self.stationary_shadow_tracker = DPathStationaryShadowTracker()
     self.stopping_lane_corner_tracker = StoppingLaneCornerTracker()
     self.in_lane_corner_tracker = InLaneCornerTracker()
+    self.camera_entry_risk = CameraEntryRisk()
     self.stationary_primary_handoff_tracker = (
       DPathStationaryPrimaryHandoffTracker()
     )
@@ -1118,6 +1120,7 @@ class DPathRadarController:
     if len(path) < 2:
       self.stopping_lane_corner_tracker.reset()
       self.in_lane_corner_tracker.reset()
+      self.camera_entry_risk.reset()
       self.forced_scc_rejected_s = None
       self._forced_scc_previous = None
       self.primary_matcher.reset()
@@ -1421,6 +1424,15 @@ class DPathRadarController:
         confirmed_cutin=confirmed_cutin,
         allow_low_speed=estimate.cross_sensor_supported,
       ))
+
+    if self.enable_radar_tracks > 0 and self.cut_in_sensitivity > 0:
+      entry = self.camera_entry_risk.update(
+        time_s, v_ego, yaw_rate_rad_s, points, vision_lead_from_model(model), path, lead_one,
+      )
+      if entry is not None and not risk_leads:  # never replaces a risk the trajectories already show
+        risk_leads.append(self._lead_from_radar_point(*entry, 0.03, CAMERA_ENTRY_SCORE))
+    else:
+      self.camera_entry_risk.reset()
 
     lead_cutin_risk = min(
       risk_leads,

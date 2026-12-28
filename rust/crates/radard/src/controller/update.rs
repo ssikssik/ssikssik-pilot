@@ -1,6 +1,6 @@
 use super::{constants::*, range::central_vision, scc, Controller, Input, Output};
 use crate::{
-    association,
+    association, camera_entry,
     lead::{self, Entry},
     load_shed,
     math::maximum,
@@ -419,6 +419,23 @@ impl<P: crate::predictor::CutOutPredictor> Controller<P> {
                 allow_low_speed: estimate.cross_sensor_supported,
                 confirmed_stationary_shadow: false,
             });
+        }
+        if self.enable_radar_tracks > 0 && self.cut_in_sensitivity > 0 {
+            let entry = self.camera_entry_risk.update(&camera_entry::Frame {
+                time_s: time,
+                v_ego,
+                yaw_rate: yaw,
+                points: &points,
+                vision: model.primary_vision(),
+                path: &path,
+                primary: lead_one.as_ref(),
+            });
+            // Never replaces a risk the trajectories already show.
+            if let Some((point, d_path)) = entry.filter(|_| risk_leads.is_empty()) {
+                risk_leads.push(self.radar_lead(point, d_path, 0.03, camera_entry::SCORE)?);
+            }
+        } else {
+            self.camera_entry_risk.reset();
         }
         let lead_cutin_risk = risk_leads.into_iter().min_by(|a, b| {
             (a.d_rel, -a.score)

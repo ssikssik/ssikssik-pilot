@@ -9,6 +9,9 @@ pub(super) enum CancelTimer {
     Traffic,
     Braking,
 }
+/// 1 km/h per 0.4 s, about 0.7 m/s².
+const ROAD_LIMIT_EASE_FRAMES: i64 = 40;
+
 impl CancelTimer {
     fn frames(self) -> i64 {
         match self {
@@ -144,7 +147,16 @@ impl CruiseCarrot {
             self.s._brake_pressed_count = (self.s._brake_pressed_count + 1).max(1);
             if self.s._brake_pressed_count == 1 && self.s.enabled_last {
                 self.s._v_cruise_kph_at_brake = self.s.v_cruise_kph;
-                self.add_log(&format!("{} Cruise speed at brake", self.s.v_cruise_kph));
+                if self.s._road_limit_ease_target > 0. {
+                    self.s._v_cruise_kph_at_brake = self
+                        .s
+                        .v_cruise_kph
+                        .min(Number::float(self.s._road_limit_ease_target));
+                }
+                self.add_log(&format!(
+                    "{} Cruise speed at brake",
+                    self.s._v_cruise_kph_at_brake
+                ));
             }
             let available = cs.get_cruise_state()?.get_available()
                 && self.s.auto_cruise_control != 0.
@@ -467,7 +479,80 @@ impl CruiseCarrot {
         }
         (s._ramp_limit_held > 0., false)
     }
-    pub(super) fn auto_speed_up(&mut self, mut speed: Number) -> Number {
+    /// A lower limit used to drop the set speed at once and brake at up to
+    /// 1.3 m/s². Start from the current speed instead.
+    fn start_road_limit_ease(&mut self, speed: Number, target: Number) -> Number {
+        let ego = Number::int(self.s.v_ego_kph_set);
+        let from = if ego.value < speed.value { ego } else { speed };
+        let easing = from.value > target.value;
+        let start = if easing { from } else { target };
+        self.s._road_limit_ease_target = if easing { target.value } else { 0. };
+        self.s._road_limit_ease_speed = start.value;
+        self.s._road_limit_ease_frames = 0;
+        start
+    }
+    /// A later resume must not bring back a speed from halfway down.
+    fn limit_resume_speeds(&mut self, limit: Number) {
+        self.s._v_cruise_kph_at_brake = self.s._v_cruise_kph_at_brake.min(limit);
+        self.s._last_engaged_kph = self.s._last_engaged_kph.min(limit.value);
+        self.s._paddle_resume_kph = self.s._paddle_resume_kph.min(limit.value);
+    }
+    fn ease_to_road_limit(&mut self, speed: Number) -> Number {
+        let button = std::mem::take(&mut self.s._road_limit_ease_button);
+        let target = self.s._road_limit_ease_target;
+        if target <= 0. {
+            return speed;
+        }
+        let limit = if target.fract() == 0. {
+            Number::int(target)
+        } else {
+            Number::float(target)
+        };
+        if speed.value <= target {
+            self.s._road_limit_ease_target = 0.;
+            if self.s._road_limit_ease_speed > target {
+                self.limit_resume_speeds(limit);
+            }
+            return speed;
+        }
+        let change = speed.value - self.s._road_limit_ease_speed;
+        if !self.s.enabled_last || change < -0.01 {
+            // Disengaged or lowered by the driver: straight to the limit.
+            self.s._road_limit_ease_target = 0.;
+            self.limit_resume_speeds(limit);
+            return limit;
+        }
+        if change > 0.01
+            || button
+            || self.s.auto_road_speed_adjust >= 0.
+            || self.s.auto_speed_upto_road_speed_limit <= 0.
+        {
+            // Raised or confirmed by the driver, or the setting was turned off.
+            self.s._road_limit_ease_target = 0.;
+            return speed;
+        }
+        if self.s._gas_pressed_count > 0 || self.s.button_cnt > 0 {
+            return speed; // The pedal and a held button work on a steady set speed.
+        }
+        self.s._road_limit_ease_frames += 1;
+        if self.s._road_limit_ease_frames < ROAD_LIMIT_EASE_FRAMES {
+            return speed;
+        }
+        self.s._road_limit_ease_frames = 0;
+        let next = speed.sub_int(1.);
+        let next = if next.value > target {
+            next
+        } else {
+            self.s._road_limit_ease_target = 0.;
+            limit
+        };
+        self.s._road_limit_ease_speed = next.value;
+        next
+    }
+    pub(super) fn auto_speed_up(&mut self, speed: Number) -> Number {
+        // A limit that changes as the easing ends must still apply.
+        let easing = self.s._road_limit_ease_target > 0.;
+        let mut speed = self.ease_to_road_limit(speed);
         if !self.s._pause_auto_speed_up && self.s.apply_model_speed != 0. {
             let model = self.s.model_v_kph * self.s.apply_model_speed.abs();
             if self.s.apply_model_speed < 0. {
@@ -483,6 +568,8 @@ impl CruiseCarrot {
                     speed = Number::float(apply);
                 }
             }
+            // Not a change by the driver.
+            self.s._road_limit_ease_speed = speed.value;
         }
         let limit = self.s.n_road_limit_speed * self.s.auto_speed_upto_road_speed_limit;
         if self.s.n_road_limit_speed < 1. {
@@ -516,6 +603,7 @@ impl CruiseCarrot {
             && self.s.v_lead_kph + 5. > speed.value
             && speed.value < limit
             && self.s.d_rel < 60.
+            && !easing
         {
             speed = Number::float((speed.value + 5.).min(limit));
             self.s._road_speed_drop_target = 0.;
@@ -528,7 +616,8 @@ impl CruiseCarrot {
             && self.s.auto_road_speed_adjust < 0.
             && (left_ramp || self.s.n_road_limit_speed != self.s.n_road_limit_speed_last)
         {
-            speed = target_for(self.s.n_road_limit_speed);
+            let target = target_for(self.s.n_road_limit_speed);
+            speed = self.start_road_limit_ease(speed, target);
             self.s._road_speed_drop_target = 0.;
             self.s._road_speed_drop_count = 0;
         } else if engaged
@@ -899,6 +988,128 @@ pub(super) mod tests {
             assert_eq!(c.auto_speed_up(Number::float(88.)).value, 88.);
         }
         assert!((c.auto_speed_up(Number::float(88.)).value - 65.).abs() < 1e-9);
+    }
+
+    fn easing_cruise(ego: f64) -> CruiseCarrot {
+        let mut c = on_ramp_cruise(-0.01);
+        c.s._on_curve_controlled_ramp = false;
+        c.s.n_road_limit_speed_last = 80.;
+        c.s.v_ego_kph_set = ego;
+        c
+    }
+
+    #[test]
+    fn a_lower_road_limit_eases_the_set_speed_down_from_the_current_speed() {
+        // Replays 000004d8--10: 80 -> 60 at 92 km/h dropped 93 to 70 at once and braked at -1.26 m/s².
+        let mut c = easing_cruise(92.);
+        let mut speed = Number::int(93.);
+        let seen: Vec<_> = (0..22 * 40 + 1)
+            .map(|_| {
+                speed = c.auto_speed_up(speed);
+                speed.value
+            })
+            .collect();
+        assert_eq!([seen[0], seen[39], seen[40], seen[80]], [92., 92., 91., 90.]);
+        assert_eq!(seen[seen.len() - 2..], [71., 70.]);
+        for _ in 0..200 {
+            assert_eq!(c.auto_speed_up(Number::int(70.)).value, 70.);
+        }
+        assert_eq!(c.auto_speed_up(Number::int(85.)).value, 85.);
+        for (ego, set, expected) in [(60., 93., 70.), (70., 93., 70.), (92., 65., 70.), (92., 72., 72.)] {
+            let mut c = easing_cruise(ego);
+            assert_eq!(c.auto_speed_up(Number::int(set)).value, expected);
+        }
+    }
+
+    #[test]
+    fn the_driver_a_disengagement_or_a_new_limit_ends_a_road_limit_ease() {
+        for (driver, expected) in [(95., 95.), (88., 70.), (65., 65.)] {
+            let mut c = easing_cruise(92.);
+            assert_eq!(c.auto_speed_up(Number::int(93.)).value, 92.);
+            assert_eq!(c.auto_speed_up(Number::int(driver)).value, expected);
+            for _ in 0..200 {
+                assert_eq!(c.auto_speed_up(Number::int(expected)).value, expected);
+            }
+        }
+        let mut c = easing_cruise(92.);
+        c.auto_speed_up(Number::int(93.));
+        // A lost limit does not leave the set speed halfway.
+        c.s.n_road_limit_speed = 0.;
+        let last = (0..40).map(|_| c.auto_speed_up(Number::int(92.)).value).last();
+        assert_eq!(last, Some(91.));
+        c.s.n_road_limit_speed = 80.;
+        assert_eq!(c.auto_speed_up(Number::int(91.)).value, 91.);
+        assert_eq!(c.s._road_limit_ease_target, 90.);
+        c.s.enabled_last = false;
+        assert_eq!(c.auto_speed_up(Number::int(91.)).value, 90.);
+    }
+
+    #[test]
+    fn a_road_limit_ease_yields_to_buttons_pedal_settings_and_resume() {
+        let ease = || {
+            let mut c = easing_cruise(92.);
+            assert_eq!(c.auto_speed_up(Number::int(93.)).value, 92.);
+            c
+        };
+        for lowered in [false, true] {
+            let mut c = ease();
+            c.s._v_cruise_kph_at_brake = Number::int(92.);
+            c.s._last_engaged_kph = 92.;
+            c.s._paddle_resume_kph = 92.;
+            c.s.enabled_last = lowered;
+            let set = if lowered { 80. } else { 92. };
+            assert_eq!(c.auto_speed_up(Number::int(set)).value, 70.);
+            assert_eq!(c.s._v_cruise_kph_at_brake.value, 70.);
+            assert_eq!([c.s._last_engaged_kph, c.s._paddle_resume_kph], [70.; 2]);
+        }
+        let stop: [fn(&mut CruiseState); 3] = [
+            |s| s._road_limit_ease_button = true,
+            |s| s.auto_road_speed_adjust = 0.,
+            |s| s.auto_speed_upto_road_speed_limit = 0.,
+        ];
+        for change in stop {
+            let mut c = ease();
+            change(&mut c.s);
+            assert!((0..100).all(|_| c.auto_speed_up(Number::int(92.)).value == 92.));
+            assert_eq!(c.s._road_limit_ease_target, 0.);
+        }
+        let mut c = ease();
+        c.s._gas_pressed_count = 1;
+        assert!((0..100).all(|_| c.auto_speed_up(Number::int(92.)).value == 92.));
+        c.s._gas_pressed_count = -1;
+        c.s.button_cnt = 5;
+        assert!((0..100).all(|_| c.auto_speed_up(Number::int(92.)).value == 92.));
+        c.s.button_cnt = 0;
+        // A car ahead would raise it by 5 only.
+        (c.s.v_lead_kph, c.s.d_rel) = (100., 35.);
+        c.s.auto_speed_upto_road_speed_limit = 1.6;
+        c.s.n_road_limit_speed = 100.;
+        assert_eq!(c.auto_speed_up(Number::int(92.)).value, 110.);
+    }
+
+    #[test]
+    fn the_end_of_an_ease_keeps_a_new_limit_and_model_raises_are_not_the_driver() {
+        let mut c = easing_cruise(61.);
+        c.s.auto_road_speed_limit_offset = 0;
+        c.s.auto_speed_upto_road_speed_limit = 1.;
+        assert!((0..40).all(|_| c.auto_speed_up(Number::int(61.)).value == 61.));
+        (c.s.n_road_limit_speed, c.s.v_lead_kph, c.s.d_rel) = (80., 60., 35.);
+        assert_eq!(c.auto_speed_up(Number::int(61.)).value, 80.);
+
+        let mut c = easing_cruise(68.);
+        c.s.auto_road_speed_limit_offset = 0;
+        (c.s.apply_model_speed, c.s.model_v_kph, c.s._speed_up_limit) = (1., 70., 60.);
+        let mut speed = Number::int(68.);
+        for _ in 0..400 {
+            speed = c.auto_speed_up(speed);
+        }
+        assert!((speed.value - 66.).abs() < 1e-6);
+        assert_eq!(c.s._road_limit_ease_target, 60.);
+        c.s.model_v_kph = 40.;
+        for _ in 0..400 {
+            speed = c.auto_speed_up(speed);
+        }
+        assert_eq!(speed.value, 60.);
     }
 
     fn on_ramp_cruise(adjust: f64) -> CruiseCarrot {

@@ -3,7 +3,7 @@ use super::{
         atc_city_turn_speed, is_off_ramp_display_type, is_slight_turn_display_type,
         vehicle_navi_tbt_maneuver, ATC_ADAPTIVE_KEEP_RATIO, ATC_ADAPTIVE_MAIN_LIMIT_RATIO,
         ATC_ADAPTIVE_MIN_KPH, ATC_SLIGHT_TURN_ARTERIAL_LIMIT_KPH, ATC_SLIGHT_TURN_ARTERIAL_MIN_KPH,
-        ATC_SLIGHT_TURN_MIN_KPH, ATC_TURN_MODERATE_DEG, RAMP_TAPER_LEAD_SEC,
+        ATC_SLIGHT_TURN_MIN_KPH, ATC_TURN_MODERATE_DEG, ATC_TURN_SHARP_DEG, RAMP_TAPER_LEAD_SEC,
     },
     CarState, CarrotServ, TurnResult,
 };
@@ -195,6 +195,9 @@ impl CarrotServ {
                 {
                     slight_floor = ATC_SLIGHT_TURN_ARTERIAL_MIN_KPH
                         .max(ATC_ADAPTIVE_KEEP_RATIO * approach);
+                }
+                if check && angle.is_none_or(|a| a < ATC_TURN_SHARP_DEG) {
+                    slight_floor = slight_floor.max(self.gentle_turn_kph);
                 }
                 turn_speed = turn_speed.max(road_speed.min(slight_floor));
             }

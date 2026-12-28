@@ -1022,7 +1022,115 @@ def make_auto_speed_helper(upto, adjust, last, limit, *, enabled=True, offset=-1
   helper.enabled_last = enabled
   helper._road_speed_drop_target = 0.0
   helper._road_speed_drop_count = 0
+  helper._road_limit_ease_target = helper._road_limit_ease_speed = helper._road_limit_ease_frames = 0
+  helper._road_limit_ease_button = False
+  helper._gas_pressed_count, helper.button_cnt = -1, 0
+  helper._v_cruise_kph_at_brake = helper._last_engaged_kph = helper._paddle_resume_kph = 0
+  helper.v_ego_kph_set = 0
   return helper
+
+
+def test_a_lower_road_limit_eases_the_set_speed_down_from_the_current_speed():
+  # Replays 000004d8--10: 80 -> 60 at 92 km/h dropped 93 to 70 at once and braked at -1.26 m/s^2.
+  helper = make_auto_speed_helper(1.1, -.01, 80, 60, offset=10)
+  helper.v_ego_kph_set = 92
+  speed, seen = 93, []
+  for _ in range(22 * 40 + 1):
+    speed = helper._auto_speed_up(speed)
+    seen.append(speed)
+  assert seen[0] == seen[39] == 92 and seen[40] == 91 and seen[80] == 90
+  assert seen[-2] == 71 and seen[-1] == 70
+  assert all(helper._auto_speed_up(70) == 70 for _ in range(200))
+  assert helper._auto_speed_up(85) == 85
+
+
+@pytest.mark.parametrize('ego, speed, expected', [(60, 93, 70), (70, 93, 70), (92, 65, 70), (92, 72, 72)])
+def test_road_limit_ease_never_starts_below_the_limit_or_above_the_set_speed(ego, speed, expected):
+  helper = make_auto_speed_helper(1.1, -.01, 80, 60, offset=10)
+  helper.v_ego_kph_set = ego
+  assert helper._auto_speed_up(speed) == expected
+
+
+@pytest.mark.parametrize('driver, expected', [(95, 95), (88, 70), (65, 65)])
+def test_the_driver_overrides_a_road_limit_ease(driver, expected):
+  helper = make_auto_speed_helper(1.1, -.01, 80, 60, offset=10)
+  helper.v_ego_kph_set = 92
+  assert helper._auto_speed_up(93) == 92
+  assert [helper._auto_speed_up(driver)] + [helper._auto_speed_up(expected) for _ in range(200)] == [expected] * 201
+
+
+def test_road_limit_ease_finishes_on_disengage_and_follows_a_new_limit():
+  helper = make_auto_speed_helper(1.1, -.01, 80, 60, offset=10)
+  helper.v_ego_kph_set = 92
+  helper._auto_speed_up(93)
+  helper.nRoadLimitSpeed = 0  # a lost limit does not leave the set speed halfway
+  assert [helper._auto_speed_up(92) for _ in range(40)][-1] == 91
+  helper.nRoadLimitSpeed = 80
+  assert helper._auto_speed_up(91) == 91  # 80 + 10, eased the same way
+  assert helper._road_limit_ease_target == 90
+  helper.enabled_last = False
+  assert helper._auto_speed_up(91) == 90
+
+
+def easing_helper():
+  helper = make_auto_speed_helper(1.1, -.01, 80, 60, offset=0)
+  helper.v_ego_kph_set = 92
+  assert helper._auto_speed_up(93) == 92
+  return helper
+
+
+@pytest.mark.parametrize('lowered', [False, True])
+def test_resuming_after_a_road_limit_ease_never_returns_to_a_halfway_speed(lowered):
+  helper = easing_helper()
+  helper._v_cruise_kph_at_brake = helper._last_engaged_kph = helper._paddle_resume_kph = 92
+  helper.enabled_last = lowered
+  assert helper._auto_speed_up(80 if lowered else 92) == 60
+  assert [helper._v_cruise_kph_at_brake, helper._last_engaged_kph, helper._paddle_resume_kph] == [60, 60, 60]
+
+
+@pytest.mark.parametrize('name, value', [('_road_limit_ease_button', True), ('autoRoadSpeedAdjust', 0.), ('autoSpeedUptoRoadSpeedLimit', 0.)])
+def test_a_confirming_button_or_a_setting_turned_off_ends_a_road_limit_ease(name, value):
+  helper = easing_helper()
+  setattr(helper, name, value)
+  assert all(helper._auto_speed_up(92) == 92 for _ in range(100))
+  assert helper._road_limit_ease_target == 0
+
+
+def test_the_end_of_a_road_limit_ease_keeps_a_new_limit_and_model_raises_are_not_the_driver():
+  helper = make_auto_speed_helper(1., -.01, 80, 60, offset=0)
+  helper.v_ego_kph_set = 61
+  assert helper._auto_speed_up(61) == 61
+  for _ in range(39):
+    assert helper._auto_speed_up(61) == 61
+  helper.nRoadLimitSpeed, helper.v_lead_kph, helper.d_rel = 80, 60, 35
+  assert helper._auto_speed_up(61) == 80
+
+  helper = make_auto_speed_helper(0.5, -.01, 80, 60, offset=0)
+  helper.v_ego_kph_set, helper.applyModelSpeed, helper.model_v_kph, helper._speed_up_limit = 68, 1., 70, 60
+  speed = 68
+  for _ in range(400):
+    speed = helper._auto_speed_up(speed)
+  assert speed == pytest.approx(66) and helper._road_limit_ease_target == 60
+  helper.model_v_kph = 40
+  for _ in range(400):
+    speed = helper._auto_speed_up(speed)
+  assert speed == 60
+
+
+def test_a_road_limit_ease_waits_for_the_gas_pedal_and_ignores_the_lead_raise():
+  helper = easing_helper()
+  helper._gas_pressed_count = 1
+  assert all(helper._auto_speed_up(92) == 92 for _ in range(100))
+  helper._gas_pressed_count, helper.button_cnt = -1, 5
+  assert all(helper._auto_speed_up(92) == 92 for _ in range(100))
+  helper.button_cnt = 0
+  assert [helper._auto_speed_up(92) for _ in range(40)][-1] == 91
+  helper = make_auto_speed_helper(1., -.01, 70, 60, offset=0)
+  helper.v_ego_kph_set = 65
+  assert helper._auto_speed_up(70) == 65
+  helper.v_lead_kph, helper.d_rel = 70, 35
+  helper.nRoadLimitSpeed = 80  # restored while a car ahead would raise it by 5 only
+  assert helper._auto_speed_up(65) == 80
 
 
 @pytest.mark.parametrize('upto', [0., 1.])

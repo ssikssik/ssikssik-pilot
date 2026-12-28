@@ -12,7 +12,10 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.modeld.constants import index_function
 from openpilot.selfdrive.controls.radar_constants import LEAD_ACCEL_TAU
 from openpilot.selfdrive.ssikssik.traffic_stop import get_traffic_stop_distance_adjust, get_traffic_stop_obstacle_distance
-from openpilot.selfdrive.controls.lib.longitudinal_preview import LEAD_ACCEL_MIN_TRACK_FRAMES, LeadAccelResponseState, get_lead_accel_mpc_request
+from openpilot.selfdrive.controls.lib.longitudinal_preview import (
+  LEAD_ACCEL_MIN_TRACK_FRAMES, LEAD_RELEASE_A_CHANGE_FACTOR, LEAD_RELEASE_JERK_FACTOR, LeadAccelResponseState,
+  get_lead_accel_mpc_request, lead_release_strength,
+)
 from openpilot.selfdrive.controls.lib.longitudinal_cutout import cutout_obstacle_relief
 from openpilot.selfdrive.controls.lib.longitudinal_gap_recovery import LeadGapState, displayed_follow_distance
 from openpilot.selfdrive.controls.lib.longitudinal_braking_gap import LeadComfortState, braking_gap_reference, comfort_path_has_reserve
@@ -317,6 +320,7 @@ class LongitudinalMpc:
     self.close_extra = 0.0
     self.lane_change_boost = False
     self.navi_decel_boost = False
+    self.lead_release_strength = 0.0
     self.solve_time = 0.0
     self.time_qp_solution = 0.0
     self.time_linearization = 0.0
@@ -611,6 +615,16 @@ class LongitudinalMpc:
     )
     response_a_change_factor = response_request.a_change_cost_factor
     response_jerk_factor = response_request.jerk_cost_factor
+    self.lead_release_strength = lead_release_strength(
+      enabled=(mode == 'acc' and lead_accel_response_enabled and response_track_stable and
+               not np.any(np.argmin(x_obstacles, axis=1) >= 3)),  # a stop anywhere ahead keeps its braking
+      source=self.source, gap_margin=response_gap_margin,
+      lead_status=response_lead.status and response_lead.radar and response_lead.radarTrackId >= 0,
+      a_lead=response_lead.aLeadK, a_ego=measured_a_ego, v_rel=response_lead.vRel, speed_error=v_cruise - v_ego,
+    )
+    if self.lead_release_strength > 0.0:
+      response_a_change_factor = min(response_a_change_factor, 1.0 - self.lead_release_strength * (1.0 - LEAD_RELEASE_A_CHANGE_FACTOR))
+      response_jerk_factor = min(response_jerk_factor, 1.0 - self.lead_release_strength * (1.0 - LEAD_RELEASE_JERK_FACTOR))
     obstacle_cost_factor = lead_close_brake.obstacle_cost_factor(self.close_extra) if close_brake else 1.0
     if self.lane_change_boost:
       response_a_change_factor = min(response_a_change_factor, LC_BOOST_A_CHANGE_FACTOR)

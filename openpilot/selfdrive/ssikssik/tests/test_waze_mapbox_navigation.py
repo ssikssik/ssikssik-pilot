@@ -38,6 +38,11 @@ def navigation(monkeypatch):
   monkeypatch.setattr(serv, '_update_gps', lambda *_: 0.)
 
   class SM(dict):
+    @property
+    def logMonoTime(self):  # every read is a new message
+      self.stamp = getattr(self, 'stamp', 0) + 1
+      return {'modelV2': self.stamp}
+
     def __init__(self):
       super().__init__(carState=car.CarState.new_message(vEgo=20.),
                        carControl=car.CarControl.new_message(longActive=True, latActive=True),
@@ -830,6 +835,38 @@ def test_early_city_lane_window_only_applies_to_current_unpositioned_surface_tur
   turn = 4 if block == "fork" else 2
   result = serv.update_auto_turn(50., sm, turn, 235., block != "next", highway=block == "highway", controlled_access=block == "ramp")
   assert result[1] == ("fork right prepare" if block == "fork" else "turn right prepare")
+
+
+def test_camera_confirmed_gentle_turn_keeps_more_speed_within_the_limit_and_angle(navigation, monkeypatch):
+  # 000004d8--13: a 0x42 bend with a radius of about 120 m was driven at 45-53 km/h while ATC asked for 40.
+  serv, sm, values, _ = navigation
+  values.update(AutoTurnControlSpeedTurn=25, AutoTurnControlHighwaySpeed=0)
+  serv.update_params()
+  serv.nRoadLimitSpeed = 60
+  serv.vehicle_navi_tbt_active, serv.vehicle_navi_tbt_display_type = True, 0x42
+  serv.xTurnInfo, serv.xDistToTurn = 2, 70.
+  times = [10. * (i / 32.) ** 2 for i in range(33)]
+  sm.alive.update(carState=True, modelV2=True)
+  sm.valid.update(carState=True, modelV2=True)
+  model = NS(position=NS(x=[t * 13. for t in times]), velocity=NS(x=[13.] * 33),
+                          orientationRate=NS(z=[13. / 120. if t < 6. else 0. for t in times]))
+  monkeypatch.setitem(sm, 'modelV2', model)
+
+  def speed(turn=2, check=True):
+    return serv.update_auto_turn(50., sm, turn, 70., check)[2]
+  assert speed() == 40
+  for i in range(12):
+    serv._observe_gentle_turn(sm, 100. + i * 0.05)
+  assert speed() == pytest.approx(3.6 * (1.6 * 120.) ** 0.5)
+  assert speed(check=False) == 40                                        # the following turn is not confirmed yet
+  serv.nRoadLimitSpeed = 45
+  assert speed() == 45
+  serv.nRoadLimitSpeed = 60
+  monkeypatch.setattr(serv, "_atc_city_turn_angle", lambda *_args: 75.)  # the map says it is sharp
+  assert speed() == 40
+  serv.vehicle_navi_tbt_display_type = 0x43                              # plain right turn
+  serv._observe_gentle_turn(sm, 100.6)
+  assert speed() == 25
 
 
 def test_city_turns_keep_configured_speed_and_slight_turns_are_eased(navigation):

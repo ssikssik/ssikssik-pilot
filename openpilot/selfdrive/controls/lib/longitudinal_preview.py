@@ -17,9 +17,15 @@ PREVIEW_DECEL_ATTACK_STEP_S = 0.08
 PREVIEW_RELEASE_STEP_S = 0.03
 LEAD_ACCEL_RESPONSE_MIN = 0
 LEAD_ACCEL_RESPONSE_MAX = 5
-LEAD_ACCEL_CRUISE_RESPONSE_MIN = 3
 LEAD_ACCEL_MIN_TRACK_FRAMES = 3
 CRUISE_SPEED_ERROR_DEADBAND = 1.0 / 3.6
+# Release a brake sooner once the lead is clearly faster. Only smoothing costs
+# change: the MPC still decides whether the gap itself needs more braking.
+LEAD_RELEASE_A_CHANGE_FACTOR = 0.15
+LEAD_RELEASE_JERK_FACTOR = 0.35
+LEAD_RELEASE_GAP_FADE = 2.0  # m below the target gap
+LEAD_RELEASE_VREL_BP = (0.3, 1.0)  # m/s the lead is faster by
+LEAD_RELEASE_EGO_DECEL_BP = (0.1, 0.4)  # m/s^2 the car is still braking by
 
 # Preview is an offset from the calibrated actuator action time. These bounds
 # affect only the existing early-deceleration preview. Positive lead response
@@ -93,15 +99,15 @@ MODE_TUNING = {
 }
 
 
-# Active ACC normally uses aChangeCost=200. Positive lead response reduces the
+# Active ACC normally uses aChangeCost=300. Positive lead response reduces the
 # acceleration-change and jerk costs inside MPC so that both vTargetNow and
 # aTarget come from the same progressively stronger trajectory. The physical
 # acceleration, lead-distance, danger-zone, turn and cut-in limits are not
 # changed by these factors.
 LEAD_ACCEL_RESPONSE_TUNING = {
-  1: LeadAccelResponseTuning(0.00, 0.00, 0.95, 0.95, 0.80, 2.00, 0.50),
-  2: LeadAccelResponseTuning(0.10, -0.05, 0.85, 0.85, 0.60, 1.50, 0.40),
-  3: LeadAccelResponseTuning(0.25, -0.10, 0.65, 0.70, 0.40, 1.00, 0.30),
+  1: LeadAccelResponseTuning(0.00, 0.00, 0.70, 0.75, 0.80, 2.00, 0.50),
+  2: LeadAccelResponseTuning(0.10, -0.05, 0.50, 0.60, 0.60, 1.50, 0.40),
+  3: LeadAccelResponseTuning(0.25, -0.10, 0.35, 0.48, 0.40, 1.00, 0.30),
   4: LeadAccelResponseTuning(0.40, -0.15, 0.18, 0.35, 0.15, 0.50, 0.15),
   5: LeadAccelResponseTuning(0.50, -0.20, 0.05, 0.15),
 }
@@ -154,10 +160,8 @@ def clip_lead_accel_response_level(level: int) -> int:
 
 
 def lead_accel_response_source_allowed(level: int, source: str) -> bool:
-  response_level = clip_lead_accel_response_level(level)
-  return source in ('lead0', 'lead1') or (
-    source == 'cruise' and response_level >= LEAD_ACCEL_CRUISE_RESPONSE_MIN
-  )
+  # Between the target gap and the set speed the source is usually 'cruise'.
+  return source in ('lead0', 'lead1') or (source == 'cruise' and clip_lead_accel_response_level(level) > 0)
 
 
 def lead_accel_response_allowed(level: int, *, v_rel: float, gap_margin: float,
@@ -169,10 +173,8 @@ def lead_accel_response_allowed(level: int, *, v_rel: float, gap_margin: float,
   values = (v_rel, gap_margin, lead_accel_signal, a_lead)
   if tuning is None or not all(math.isfinite(value) for value in values):
     return False
-  if cruise_source_active and response_level < LEAD_ACCEL_CRUISE_RESPONSE_MIN:
-    return False
 
-  # Level 5 is the explicit maximum-response test mode. Levels 3-5 use raw
+  # Level 5 is the explicit maximum-response test mode. Every level uses raw
   # positive lead acceleration with a cruise source because relative
   # acceleration may be near zero while an existing gap is opening.
   positive_lead_accel = a_lead > LEAD_ACCEL_DEADBAND
@@ -184,7 +186,11 @@ def lead_accel_response_allowed(level: int, *, v_rel: float, gap_margin: float,
       (response_level < LEAD_ACCEL_RESPONSE_MAX and not cruise_source_active and lead_accel_signal <= 0.0)):
     return False
 
-  predicted_v_rel = float(v_rel) + float(lead_accel_signal) * tuning.prediction_horizon
+  horizon = tuning.prediction_horizon
+  if response_level <= 2 and lead_accel_signal < 0.0:
+    # A gentle level must not stay active where a stronger one already stops.
+    horizon = LEAD_ACCEL_RESPONSE_TUNING[LEAD_ACCEL_RESPONSE_MAX].prediction_horizon
+  predicted_v_rel = float(v_rel) + float(lead_accel_signal) * horizon
   return predicted_v_rel >= 0.0
 
 
@@ -240,6 +246,20 @@ def get_lead_accel_mpc_request(
     jerk_cost_factor=tuning.jerk_cost_factor if strength == 1.0 else 1.0 - strength * (1.0 - tuning.jerk_cost_factor),
     strength=strength,
   )
+
+
+def lead_release_strength(*, enabled: bool, source: str, gap_margin: float, lead_status: bool, a_lead: float, a_ego: float, v_rel: float,
+                          speed_error: float) -> float:
+  """How strongly (0..1) to ease the smoothing that keeps braking after the lead has become faster."""
+  values = (a_lead, a_ego, v_rel, speed_error, gap_margin)
+  # A lead that is braking again, a set speed below the current one or braking for a stop keeps the normal release.
+  if not enabled or source not in ('lead0', 'lead1', 'cruise') or not lead_status or not all(math.isfinite(value) for value in values) or \
+     a_lead < -LEAD_ACCEL_DEADBAND or speed_error <= CRUISE_SPEED_ERROR_DEADBAND:
+    return 0.0
+  opening = (v_rel - LEAD_RELEASE_VREL_BP[0]) / (LEAD_RELEASE_VREL_BP[1] - LEAD_RELEASE_VREL_BP[0])
+  braking = (-a_ego - LEAD_RELEASE_EGO_DECEL_BP[0]) / (LEAD_RELEASE_EGO_DECEL_BP[1] - LEAD_RELEASE_EGO_DECEL_BP[0])
+  reserve = 1.0 + gap_margin / LEAD_RELEASE_GAP_FADE  # a clearly short gap still needs its braking
+  return max(0.0, min(1.0, opening, braking, reserve))
 
 
 def get_lead_preview_request(

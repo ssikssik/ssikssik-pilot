@@ -246,18 +246,20 @@ All of these must be true: automatic increase is not paused; a lead is within ab
 ### `AutoRoadSpeedAdjust`
 
 > [!IMPORTANT]
-> The current code returns before this setting is evaluated when the ceiling calculated by `AutoSpeedUptoRoadSpeedLimit` is below 1 km/h. Therefore `AutoSpeedUptoRoadSpeedLimit=0` effectively disables `AutoRoadSpeedAdjust` too.
+> `AutoSpeedUptoRoadSpeedLimit=0` disables `-1`. Values `1–100`, which act only when the limit falls, still apply.
 
 | Value | Behavior when the road limit changes |
 |---:|---|
-| `-1` | Immediately synchronize to the new road target on either increase or decrease |
+| `-1` | Raise to the new road target at once; lower gradually from the current speed |
 | `0` | Keep the existing set speed |
 | `1–99` | On a decrease only, move to a weighted value between current set speed and new limit |
 | `100` | On a decrease, move directly to the new limit |
 
 At 50%, a current set speed of 100 and new limit of 60 produces 80 km/h. This 1–100 branch uses the raw road limit, not the offset or safety factor.
 
-For `-1`, a non-negative offset selects limit + offset; a negative offset selects limit × camera safety factor. Immediate synchronization is especially sensitive to incorrect road-limit input.
+For `-1`, a non-negative offset selects limit + offset; a negative offset selects limit × camera safety factor. It also follows incorrect road-limit input.
+
+When the limit falls at `-1`, the set speed first drops to the current speed, then by 1 km/h every 0.4 seconds (about 0.7 m/s²) until it reaches the new target. If the car is already slower than the target, the target applies at once. If you raise the set speed during this time, your value stays; if you lower it, the lower of your value and the target applies. Confirming the current value with a speed button such as SET, or turning the setting off, stops it there. It pauses while the accelerator is pressed. Disengaging cruise stores the target at once, and resuming does not return to a halfway speed above it. Lead, camera and curve slowing work separately.
 
 Where the stock navigation reports an IC or JC ramp, a lower limit does not reduce the set speed; curve control slows the car instead. For example, a set speed of 110 stays when the limit changes from 100 to 60 on a junction ramp. One second after the ramp, the current limit applies as usual. On a ramp without curves the car may accelerate up to the set speed. This requires `VehicleNaviCurveControl`, `VehicleNaviRampCurveControl` and `VehicleNaviCurveMppControl` all on, and no external navigation app providing the limit; otherwise the ramp's limit applies as well.
 

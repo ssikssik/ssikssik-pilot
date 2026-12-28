@@ -12,7 +12,9 @@ from openpilot.selfdrive.controls.lib.longitudinal_cutout import cutout_obstacle
 from openpilot.selfdrive.controls.lib.longitudinal_gap_recovery import LeadGapState, gap_reference, displayed_follow_distance
 from openpilot.selfdrive.controls.lib.longitudinal_braking_gap import LeadComfortState, braking_gap_reference, comfort_path_has_reserve
 from openpilot.selfdrive.ssikssik.radar_motion.lane_change_gap import GapLead, LaneChangeGapPlan
-from openpilot.selfdrive.controls.lib.longitudinal_preview import LeadAccelResponseState, get_lead_accel_mpc_request
+from openpilot.selfdrive.controls.lib.longitudinal_preview import (
+  LEAD_RELEASE_A_CHANGE_FACTOR, LEAD_RELEASE_JERK_FACTOR, LeadAccelResponseState, get_lead_accel_mpc_request, lead_release_strength,
+)
 from openpilot.selfdrive.ssikssik.traffic_stop import get_traffic_stop_distance_adjust, get_traffic_stop_obstacle_distance
 
 
@@ -41,6 +43,9 @@ def run_update(*, confidence=0., mode="acc", reset=False, enabled=True, second_d
                    "braking_gap_reference": braking_gap_reference,
                    "comfort_path_has_reserve": comfort_path_has_reserve,
                    "get_lead_accel_mpc_request": get_lead_accel_mpc_request,
+                   "lead_release_strength": lead_release_strength,
+                   "LEAD_RELEASE_A_CHANGE_FACTOR": LEAD_RELEASE_A_CHANGE_FACTOR,
+                   "LEAD_RELEASE_JERK_FACTOR": LEAD_RELEASE_JERK_FACTOR,
                    "get_traffic_stop_distance_adjust": get_traffic_stop_distance_adjust,
                    "get_traffic_stop_obstacle_distance": get_traffic_stop_obstacle_distance,
                    "cutout_obstacle_relief": cutout_obstacle_relief, "LaneChangeGapPlan": LaneChangeGapPlan}

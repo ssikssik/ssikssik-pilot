@@ -730,6 +730,17 @@ impl CarrotServ {
         }
     }
 
+    pub(super) fn observe_gentle_turn(&mut self, now: f64) {
+        let display_type = self.vehicle_navi_tbt_display_type;
+        let cue = (self.vehicle_navi_tbt_active
+            && matches!(self.nav.turn_info, 1 | 2)
+            && is_slight_turn_display_type(display_type))
+        .then_some((self.nav.turn_info, display_type));
+        self.gentle_turn_kph = self
+            .gentle_turn
+            .update(now, cue, self.nav.x_turn_distance);
+    }
+
     pub(super) fn observe_city_cue(&mut self, car: Option<&CarState>, now: f64) {
         // A same-side replacement must not inherit the previous file or its read cache.
         let cue = car
