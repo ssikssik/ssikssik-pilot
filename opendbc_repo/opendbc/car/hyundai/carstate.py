@@ -4511,14 +4511,18 @@ class CarState(CarStateBase):
       if self.CP.carFingerprint == CAR.KIA_EV4:
         ev4_rear_targets(cp_cam, now, self.adrv_0x1ea, self.ccnc_0x162, ret)
         ret.ev4RearDisplayActive = ev4_rear_display_active(cp_cam, now, self.lfahda_cluster, self.adrv_0x1ea)
-        ret.rearGapCheckRequired = bool(self.enable_corner_radar > 0 and self.CP.extFlags & _HEF.CORNER_RADAR_OBJECTS_235 and
+        corner_objects_enabled = bool(self.enable_corner_radar > 0 and self.CP.extFlags & _HEF.CORNER_RADAR_OBJECTS_235)
+        ret.rearGapCheckRequired = bool(corner_objects_enabled and
                                         self.lfahda_cluster is not None and self.lfahda_cluster.get("HDA_CntrlModSta") == 0)
-        if (ret.rearGapCheckRequired and
+        if (corner_objects_enabled and (ret.rearGapCheckRequired or ret.ev4RearDisplayActive) and
             self.adrv_0x1ea is not None and rear_input_fresh(cp_cam, "LFAHDA_CLUSTER", 0x1E0, 16, now) and
             rear_input_fresh(cp_cam, "ADRV_0x1ea", 0x1EA, 32, now) and
             rear_input_fresh(cp_cam, "BLINDSPOTS_REAR_CORNERS", 0x1BA, 24, now)):
-          ret.ev4RearObjectClear = self.ev4_rear_objects.mask(now)
-          ret.ev4RearDiagnostic = self.ev4_rear_objects.left_diagnostic(now)
+          if ret.rearGapCheckRequired:
+            ret.ev4RearObjectClear = self.ev4_rear_objects.mask(now)
+            ret.ev4RearDiagnostic = self.ev4_rear_objects.left_diagnostic(now)
+          else:
+            ret.ev4RearObjectClear = self.ev4_rear_objects.far_safe_mask(now)
           ret.ev4RearObservationMonoTime = self.ev4_rear_objects.observation_time(now)
         self.lr_distance, self.rr_distance = ret.leftRearLongDist, ret.rightRearLongDist
       else:

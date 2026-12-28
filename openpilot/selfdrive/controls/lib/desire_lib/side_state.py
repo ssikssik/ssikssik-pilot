@@ -184,7 +184,8 @@ class SideState:
                        radar_objects=(),
                        rear_dist: float = 0.0,  # masked rear dist for BSD receding release, 0 = nothing reported
                        raw_rear_dist: float | None = None,  # unmasked carstate.left/rightRearLongDist
-                       raw_rear_lat: float = 0.0):  # unmasked carstate.left/rightRearLatDist (m)
+                       raw_rear_lat: float = 0.0,  # unmasked carstate.left/rightRearLatDist (m)
+                       far_clear: bool = False):  # HDA-on ECAN far-rear clearance for 25 m saturation
     radar_objects = tuple(radar_objects)
     corner_objects = tuple(obj for obj in radar_objects if self._is_corner_radar_object(obj))
     primary_object_detected = self._side_lead_is_unsafe(v_ego, radar_obj)
@@ -203,7 +204,7 @@ class SideState:
     self.bsd_rear_receding = self._bsd_rear_receding(rear_dist)
     eff_raw_rear = rear_dist if raw_rear_dist is None else raw_rear_dist
     was_rear_far_approaching = self.rear_far_approaching
-    self._update_rear_far(eff_raw_rear, ignore_bsd)
+    self._update_rear_far(eff_raw_rear, ignore_bsd, far_clear)
     self._update_rear_ttc(v_ego, eff_raw_rear, raw_rear_lat, ignore_bsd, was_rear_far_approaching)
     if self.bsd_rear_receding and not ignore_bsd:
       # The indicator is showing the car we just passed: no hold while it keeps falling back.
@@ -297,7 +298,7 @@ class SideState:
       else:
         self.rear_ttc_hold_counter = max(0, self.rear_ttc_hold_counter - 1)
 
-  def _update_rear_far(self, raw_rear_dist: float, ignore_bsd: bool):
+  def _update_rear_far(self, raw_rear_dist: float, ignore_bsd: bool, far_clear: bool = False):
     d = float(raw_rear_dist) if isinstance(raw_rear_dist, (int, float)) and math.isfinite(raw_rear_dist) else 0.0
     if ignore_bsd:
       self.rear_far_last_dist = d
@@ -336,7 +337,7 @@ class SideState:
         grace_receded = (self.rear_far_last_dist <= 0.0 and self.rear_far_recede_grace_counter > 0)
         self.rear_far_receded_out = smoothly_receded or grace_receded
       self.rear_far_recede_grace_counter = 0
-      if self.rear_far_receded_out:
+      if self.rear_far_receded_out or far_clear:
         self.rear_far_approaching = False
         self.rear_far_hold_counter = 0
       else:

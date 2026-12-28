@@ -208,9 +208,18 @@ def test_atc_pre_lane_move_emits_auto_turn_signal(drive):
 
 
 @pytest.mark.parametrize("mask", [0, 1, 2, 3, 4])
-def test_navigation_requires_the_observed_side_before_start(drive, mask):
+def test_navigation_atc_not_blocked_by_voluntary_object_gap(drive, mask):
   drive.h.ev4_lane_checks = True
   drive.cs.rightLaneLine = 10
   drive.cs.rearGapCheckRequired = True
   drive.cs.ev4RearObjectClear = mask
-  assert (drive.step(28) == State.laneChangeStarting) == (mask in (2, 3))
+  assert drive.step(28) == State.laneChangeStarting
+
+
+def test_navigation_atc_still_blocked_by_signed_rear_gap(drive):
+  drive.h.ev4_lane_checks = True
+  drive.cs.rightLaneLine = 10
+  drive.cs.rearGapCheckRequired = True
+  drive.cs.ev4RearObjectClear = 3
+  drive.radar.rearGapBlocked = 2
+  assert drive.step(28) == State.preLaneChange

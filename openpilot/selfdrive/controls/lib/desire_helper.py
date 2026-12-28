@@ -227,7 +227,15 @@ def _object_gap_ready(cs, left: bool) -> bool:
   return getattr(cs, "tbtRearInputsAvailable", False) and mask in ((1, 3) if left else (2, 3))
 
 
-def _ev4_rear_gap_clear(distance: float, display_active: bool, receded_out: bool, object_clear: bool = False) -> bool:
+def _ev4_far_clear(cs, left: bool) -> bool:
+  if not getattr(cs, "ev4RearDisplayActive", False):
+    return False
+  mask = getattr(cs, "ev4RearObjectClear", 0)
+  return getattr(cs, "tbtRearInputsAvailable", False) and mask in ((1, 3) if left else (2, 3))
+
+
+def _ev4_rear_gap_clear(distance: float, display_active: bool, receded_out: bool,
+                        object_clear: bool = False, far_clear: bool = False) -> bool:
   if not math.isfinite(distance) or distance < 0.0:
     return False
   if distance == 0.0:
@@ -236,7 +244,7 @@ def _ev4_rear_gap_clear(distance: float, display_active: bool, receded_out: bool
     return False
   if distance < SIDE_REAR_FAR_MIN_DIST:
     return True
-  return bool(display_active and receded_out)
+  return bool(display_active and (receded_out or far_clear))
 
 
 WaitReason = log.LaneChangeWaitReason
@@ -871,20 +879,22 @@ class DesireHelper:
     if 0.0 < right_front_dist < AUTO_OVERTAKE_RETURN_CORNER_FRONT_M:
       return False
     right_rear_dist = float(getattr(carstate, "rightRearLongDist", 0.0) or 0.0)
+    right_far_clear = _ev4_far_clear(carstate, left=False)
     # Require positive evidence also for timed keep-right and its queued
     # recheck. A zero rear slot with the display off is not a measured gap.
     if self.ev4_lane_checks and (
       not getattr(carstate, "tbtRearInputsAvailable", False)
       or not _object_gap_ready(carstate, left=False)
       or not _ev4_rear_gap_clear(right_rear_dist, getattr(carstate, "ev4RearDisplayActive", False),
-                                 self.right.rear_far_receded_out, getattr(carstate, "ev4RearObjectClear", 0) in (2, 3))
+                                 self.right.rear_far_receded_out, getattr(carstate, "ev4RearObjectClear", 0) in (2, 3),
+                                 right_far_clear)
     ):
       return False
     if 0.0 < right_rear_dist < AUTO_OVERTAKE_RETURN_CORNER_REAR_M:
       return False
     if ((check_rear_approach or self.ev4_lane_checks) and time.monotonic() < self.auto_overtake_rear_block_until["right"] or
         self.right.rear_far_blocked or self.right.rear_ttc_blocked or
-        (right_rear_dist >= SIDE_REAR_FAR_MIN_DIST and not self.right.rear_far_receded_out)):
+        (right_rear_dist >= SIDE_REAR_FAR_MIN_DIST and not (self.right.rear_far_receded_out or right_far_clear))):
       return False
 
     v_ego = max(0.0, float(getattr(carstate, "vEgo", 0.0) or 0.0))
@@ -1001,14 +1011,15 @@ class DesireHelper:
     if self.rear_gap_blocked & 1:
       return False
     left_rear_dist = float(getattr(carstate, "leftRearLongDist", 0.0) or 0.0)
+    left_far_clear = _ev4_far_clear(carstate, left=True)
     # HDA-off object evidence applies only to zero slots on the observed side.
-    # saturated (>=24.85 m) slots clear only on a confirmed receding track while active.
+    # saturated (>=24.85 m) slots clear only on a confirmed receding track or ECAN far clearance while active.
     if self.ev4_lane_checks and (
       not getattr(carstate, "tbtRearInputsAvailable", False)
       or not _object_gap_ready(carstate, left=True)
       or not _ev4_rear_gap_clear(left_rear_dist, getattr(carstate, "ev4RearDisplayActive", False),
                                  self.left.rear_far_receded_out, (passing or getattr(carstate, "rearGapCheckRequired", False)) and
-                                 getattr(carstate, "ev4RearObjectClear", 0) in (1, 3))
+                                 getattr(carstate, "ev4RearObjectClear", 0) in (1, 3), left_far_clear)
     ):
       return False
     return self._left_traffic_clear(carstate, modeldata, radarState)
@@ -1034,11 +1045,12 @@ class DesireHelper:
     if 0.0 < left_front_dist < AUTO_OVERTAKE_RETURN_CORNER_FRONT_M:
       return False
     left_rear_dist = float(getattr(carstate, "leftRearLongDist", 0.0) or 0.0)
+    left_far_clear = _ev4_far_clear(carstate, left=True)
     if 0.0 < left_rear_dist < AUTO_OVERTAKE_RETURN_CORNER_REAR_M:
       return False
     if (time.monotonic() < self.auto_overtake_rear_block_until["left"] or self.left.rear_far_blocked or
         self.left.rear_ttc_blocked or
-        (left_rear_dist >= SIDE_REAR_FAR_MIN_DIST and not self.left.rear_far_receded_out)):
+        (left_rear_dist >= SIDE_REAR_FAR_MIN_DIST and not (self.left.rear_far_receded_out or left_far_clear))):
       return False
 
     v_ego = max(0.0, float(getattr(carstate, "vEgo", 0.0) or 0.0))
@@ -2394,14 +2406,18 @@ class DesireHelper:
     v_ego = carstate.vEgo
     left_rear = SideState.rear_release_distance(carstate.leftLongDist, carstate.leftRearLongDist, carstate.leftBlindspotOnnx)
     right_rear = SideState.rear_release_distance(carstate.rightLongDist, carstate.rightRearLongDist, carstate.rightBlindspotOnnx)
+    left_far_clear = self.ev4_lane_checks and _ev4_far_clear(carstate, left=True)
+    right_far_clear = self.ev4_lane_checks and _ev4_far_clear(carstate, left=False)
     self.left.update_obstacles(v_ego, radarState.leadLeft, carstate.leftBlindspot, ignore_bsd,
                                bsd_hold_sec=2.0, radar_objects=radarState.leadsLeft, rear_dist=left_rear,
                                raw_rear_dist=carstate.leftRearLongDist,
-                               raw_rear_lat=getattr(carstate, "leftRearLatDist", 0.0))
+                               raw_rear_lat=getattr(carstate, "leftRearLatDist", 0.0),
+                               far_clear=left_far_clear)
     self.right.update_obstacles(v_ego, radarState.leadRight, carstate.rightBlindspot, ignore_bsd,
                                 bsd_hold_sec=2.0, radar_objects=radarState.leadsRight, rear_dist=right_rear,
                                 raw_rear_dist=carstate.rightRearLongDist,
-                                raw_rear_lat=getattr(carstate, "rightRearLatDist", 0.0))
+                                raw_rear_lat=getattr(carstate, "rightRearLatDist", 0.0),
+                                far_clear=right_far_clear)
 
     # compute available (include BSD+object)
     if self.crossing.since >= 0.0:  # crossed: left/right now name other lines, a held yellow belonged to the old one
@@ -3394,9 +3410,15 @@ class DesireHelper:
                 can_start = False
               if can_start and new_automatic_move and not driver_enabled and not torque_applied:
                 can_start = atc_dashed_ready and self.lane_change_delay == 0
-              # Recheck every assisted entry, including lever and navigation requests.
+              # Keep strict 21-scan HDA-off object clearance on voluntary autonomous passes/returns;
+              # driver blinkers and navigation ATC still use signed rear radar, OEM BSD and lane-risk checks.
+              voluntary_rear_check = not driver_enabled and (
+                self.auto_overtake_in_progress or self.auto_overtake_return_in_progress or
+                self.keep_right_in_progress or self.second_lane_queued
+              )
               if can_start and not torque_applied:
-                can_start = not (self.rear_gap_blocked & (1 if target_left else 2)) and _object_gap_ready(carstate, target_left)
+                can_start = (not (self.rear_gap_blocked & (1 if target_left else 2)) and
+                             (not voluntary_rear_check or _object_gap_ready(carstate, target_left)))
               if can_start and (atc_lane_change_only or self.atc_pre_lane_move) and not driver_enabled and not torque_applied:
                 oem_bsd = getattr(carstate, "leftBlindspotOem" if target_left else "rightBlindspotOem", False)
                 solid_hold_clear = (not self.ev4_lane_checks or exit_ready or prepared_ready or
@@ -3510,7 +3532,8 @@ class DesireHelper:
                 elif not carstate.canValid or (auto_atc and (not atc_valid or front is None or
                                                             not getattr(carstate, "tbtRearInputsAvailable", False))):
                   wait_reason = WaitReason.inputs
-                elif rear_far_active or self.rear_gap_blocked & blinker_state or not _object_gap_ready(carstate, target_left) or (
+                elif rear_far_active or self.rear_gap_blocked & blinker_state or (
+                    voluntary_rear_check and not _object_gap_ready(carstate, target_left)) or (
                     auto_atc and getattr(carstate, "tbtLeftRearBlocked" if target_left else "tbtRightRearBlocked", False)):
                   wait_reason = WaitReason.rear
                 elif not front:

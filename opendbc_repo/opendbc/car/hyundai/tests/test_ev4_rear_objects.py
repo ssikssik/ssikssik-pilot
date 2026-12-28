@@ -276,3 +276,122 @@ def test_short_history_and_floor():
     p = scan(i, witness=False, other=(-260-2*i, 34))
     o.update(p)
     assert not o.mask(p[-1][0]) & 1
+
+
+def _scan_with_objs(i, objs, *, bsd_mode=3, drop_first=False):
+  t = (100 + i) * 100_000_000
+  bsd = bytearray.fromhex("aaef3903800000880300000000000000000100000000000f")
+  bsd[3] = (bsd[3] & ~63) | bsd_mode
+  packets = []
+  for k in (0, 1):
+    bsd[2] = (250 + 2 * i + k) % 256
+    c = bytes([0, 0, bsd[2], 2]) + bytes(12)
+    packets.append((t - (1 - k) * 50_000_000, [frame(442, bytes(bsd), 2), frame(0x36A, c, 0)]))
+  rem = list(objs)
+  frames = []
+  for addr in range(475, 479):
+    z = ((250 + i) % 256) << 16
+    for bit in (31, 92, 145, 199):
+      if rem:
+        x, y = rem.pop(0)
+        z |= (42 << (bit - 7)) | ((x & 4095) << bit) | ((y & 2047) << (bit + 12))
+      else:
+        z |= 2047 << bit
+    frames.append(frame(addr, z.to_bytes(32, "little"), 0))
+  if drop_first:
+    frames = frames[1:]
+  packets.append((t, frames))
+  return packets
+
+
+def test_incomplete_scan_recovers_without_livelock():
+  o = Ev4RearObjects()
+  for i in range(21):
+    p = _scan_with_objs(i, [])
+    o.update(p)
+  assert o.mask(p[-1][0]) == 3
+  # Dropping 0x1DB leaves pending={0x1DC, 0x1DD, 0x1DE}, revoking clearance immediately.
+  p = _scan_with_objs(21, [], drop_first=True)
+  o.update(p)
+  assert o.mask(p[-1][0]) == 0
+  assert o.left_diagnostic(p[-1][0]) == 1
+  # Subsequent complete scans must accept 0x1DB instead of livelocking forever.
+  for i in range(22, 43):
+    p = _scan_with_objs(i, [])
+    o.update(p)
+  assert o.mask(p[-1][0]) == 3
+  assert o.left_diagnostic(p[-1][0]) == 6
+
+
+def test_low_speed_bsd_standby_fails_closed_and_recovers_cleanly():
+  o = Ev4RearObjects()
+  for i in range(21):
+    p = _scan_with_objs(i, [])
+    o.update(p)
+  assert o.mask(p[-1][0]) == 3
+  # 0x1BA byte3 lower 6 bits == 2 occurs at EV4 low speeds: stay fail-closed without livelock.
+  for i in range(21, 25):
+    p = _scan_with_objs(i, [], bsd_mode=2)
+    o.update(p)
+    assert o.mask(p[-1][0]) == 0
+    assert o.far_safe_mask(p[-1][0]) == 0
+    assert o.left_diagnostic(p[-1][0]) == 4
+  for i in range(25, 46):
+    p = _scan_with_objs(i, [], bsd_mode=3)
+    o.update(p)
+  assert o.mask(p[-1][0]) == 3
+
+
+def test_far_range_16_slot_saturation_preserves_clearance():
+  o = Ev4RearObjects()
+  for i in range(21):
+    p = _scan_with_objs(i, [])
+    o.update(p)
+  assert o.mask(p[-1][0]) == 3
+  # 16 distant objects extending to 85 m do not hide a closer car inside the 50 m monitored zone.
+  far_objs = [(250 + k * 40, 80 if k % 2 else -80) for k in range(16)]
+  p = _scan_with_objs(21, far_objs)
+  o.update(p)
+  assert o.mask(p[-1][0]) == 3
+
+
+@pytest.mark.parametrize("side,bit", [(1, 1), (-1, 2)])
+def test_opening_ignores_distant_second_vehicle_and_carries_clean_exit(side, bit):
+  o = Ev4RearObjects()
+  # Receding target -28..-48 m while a second car stays outside -50 m (-60..-70 m).
+  for i in range(21):
+    p = _scan_with_objs(i, [(-280 - i * 10, side * 34), (-600 - i * 5, side * 25)])
+    o.update(p)
+    assert bool(o.mask(p[-1][0]) & bit) == (i == 20)
+  # Cleanly exiting past -50 m carries clearance instead of imposing a 2.1 s blackout.
+  p = _scan_with_objs(21, [(-520, side * 34)])
+  o.update(p)
+  assert bool(o.mask(p[-1][0]) & bit)
+
+
+@pytest.mark.parametrize("side,bit", [(1, 1), (-1, 2)])
+def test_far_safe_mask_for_hda_saturation(side, bit):
+  # Slow closing at -32 m (+0.5 m/s, TTC ~60 s): clears after 5-scan window + 5 safe checks (9 scans).
+  o = Ev4RearObjects()
+  for i in range(9):
+    p = _scan_with_objs(i, [(-325 + i // 2, side * 33)])
+    o.update(p)
+    assert bool(o.far_safe_mask(p[-1][0]) & bit) == (i == 8)
+  # Approaching closer than 28 m (-26..-24 m) immediately revokes far clearance.
+  p = _scan_with_objs(9, [(-260, side * 33)])
+  o.update(p)
+  assert not (o.far_safe_mask(p[-1][0]) & bit)
+
+  # Fast approach at -50 m (+12 m/s, TTC ~4 s): stays blocked.
+  o2 = Ev4RearObjects()
+  for i in range(12):
+    p = _scan_with_objs(i, [(-640 + i * 12, side * 33)])
+    o2.update(p)
+  assert not (o2.far_safe_mask(p[-1][0]) & bit)
+
+  # Distant moderate approach at -55 m (+3 m/s, TTC > 15 s): clears safely.
+  o3 = Ev4RearObjects()
+  for i in range(9):
+    p = _scan_with_objs(i, [(-570 + i * 3, side * 33)])
+    o3.update(p)
+  assert bool(o3.far_safe_mask(p[-1][0]) & bit)
