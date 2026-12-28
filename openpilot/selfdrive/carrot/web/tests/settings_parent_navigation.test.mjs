@@ -115,13 +115,16 @@ test("split layout keeps the items flow for a search detail header", async () =>
 });
 
 
-test("ssikssik ATC add-on opens directly from its own group", async () => {
+test("ssikssik right-lane setting opens inside AutoTurnControl in the shared ATC group", async () => {
   const { createSettingsDerivedModel } = await import("../src/features/settings/derived_model.js");
   const catalog = JSON.parse(readFileSync(new URL("../../carrot_settings.json", root), "utf8"));
   const parent = catalog.params.find((item) => item.name === "AutoTurnControl");
   const child = catalog.params.find((item) => item.name === "AutoTurnControlRightLaneChange");
+  const driving = catalog.menu.find((category) => category.id === "DRIVING");
+  const shared = driving.groups.find((group) => group.id === "ATC_GENERAL").groups.find((section) => section.id === "ATC_SHARED");
+  assert.ok(shared.params.includes(parent.name) && shared.params.includes(child.name));
   const model = createSettingsDerivedModel({
-    catalog: { groups: [], categories: [], items_by_group: { STEER: [parent], ATC_GENERAL: [child] } },
+    catalog: { groups: [], categories: [], items_by_group: { ATC_GENERAL: [parent, child] } },
     language: "ko", favorites: [], profiles: [],
   });
   assert.equal(parent.max, 3);
@@ -130,8 +133,8 @@ test("ssikssik ATC add-on opens directly from its own group", async () => {
   assert.equal(child.min, 0);
   assert.equal(child.max, 2000);
   assert.equal(child.unit, 50);
-  assert.deepEqual(model.getItemEntriesForGroup("ATC_GENERAL").map((e) => e.item.name), [child.name]);
-  assert.deepEqual(model.getDetailEntries("STEER", parent.name).map((e) => e.item.name), [parent.name]);
+  assert.deepEqual(model.getItemEntriesForGroup("ATC_GENERAL").map((e) => e.item.name), [parent.name]);
+  assert.deepEqual(model.getDetailEntries("ATC_GENERAL", parent.name).map((e) => e.item.name), [parent.name, child.name]);
 });
 
 
