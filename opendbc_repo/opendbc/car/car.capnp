@@ -476,6 +476,7 @@ struct CarState {
     side @1 :UInt8; # 1 left, 2 right, 3 stay on mainline. Unconfirmed previews retain the physical 0x49 side.
     guidanceMatches @2 :Bool; # explicit TBT agrees in both distance and direction
   }
+  teslaWheelLaneEvent @194 :Int64; # signed boot ns: negative left, positive right; 0 absent
 
   struct VehicleNaviExitPoint {
     source @0 :UInt8; # 1 stub (0x09A/0x4B5 branch point), 2 taper (0x094 ptype 16 lane zone start)

@@ -152,9 +152,14 @@ def test_tesla_switches_have_a_dedicated_browser_group(settings):
   categories = build_menu_categories(settings, by_name)
   vehicle = next(category for category in categories if category["id"] == "VEHICLE")
   tesla = next(group for group in vehicle["groups"] if group["id"] == "TESLA")
-  expected = ["TeslaAutoTurnSignals", "TeslaCanTrafficStop", "TeslaManualLaneSignals",
-              "TeslaModelDesireSignals", "TeslaModelPathSignals", "TeslaAutoSpeedLimit"]
-  assert tesla["count"] == 6
+  expected = [
+    "TeslaAutoTurnSignals", "TeslaCanTrafficStop", "TeslaManualLaneSignals",
+    "TeslaModelDesireSignals", "TeslaModelPathSignals", "TeslaAutoSpeedLimit",
+    "TeslaSpeedSync", "TeslaDashSpeed", "TeslaWheelHoldAction", "TeslaStalkHoldAction",
+    "TeslaWheelLeftTap", "TeslaWheelRightTap", "TeslaWheelLeftHold", "TeslaWheelRightHold",
+    "TeslaStalkHalfTap", "TeslaStalkFullTap", "TeslaBlindspotAlert", "TeslaBlindspotMuteStopped",
+  ]
+  assert tesla["count"] == len(expected)
   assert tesla["sections"][0]["items"] == expected
   for category in categories:
     for group in category["groups"]:
@@ -162,7 +167,24 @@ def test_tesla_switches_have_a_dedicated_browser_group(settings):
         assert not set(expected).intersection(name for section in group["sections"] for name in section["items"])
   wheel = by_name["TeslaAutoSpeedLimit"]
   assert (wheel["control"], wheel["default"], wheel["min"], wheel["max"]) == ("toggle", 0, 0, 1)
-  assert '{"TeslaAutoSpeedLimit", {PERSISTENT, BOOL, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+  params_keys = PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+  assert '{"TeslaAutoSpeedLimit", {PERSISTENT, BOOL, "0"}}' in params_keys
+  assert by_name["TeslaSpeedSync"]["related"] == ["TeslaAutoSpeedLimit", "TeslaDashSpeed"]
+  assert by_name["TeslaBlindspotAlert"]["related"] == ["TeslaBlindspotMuteStopped"]
+  assert by_name["TeslaWheelHoldAction"]["related"] == ["TeslaWheelLeftHold", "TeslaWheelRightHold"]
+  for key in expected[6:]:
+    entry = by_name[key]
+    for locale, description in (("ko", "descr"), ("en", "edescr"), ("zh", "cdescr")):
+      if entry["control"] == "select":
+        assert entry[description].splitlines()[1:] == [f"{i}: {choice}" for i, choice in enumerate(entry["options"][locale])]
+  for key in expected[6:]:
+    kind = "BOOL" if by_name[key]["control"] == "toggle" else "INT"
+    assert by_name[key]["default"] == 0
+    assert f'{{"{key}", {{PERSISTENT, {kind}, "0"}}}}' in params_keys
+  assert '{"TeslaSpeedSync", {PERSISTENT, BOOL, "0"}}' in params_keys
+  assert '{"TeslaDashSpeed", {PERSISTENT, BOOL, "0"}}' in params_keys
+  assert '{"TeslaWheelHoldAction", {PERSISTENT, INT, "0"}}' in params_keys
+  assert '{"TeslaStalkHoldAction", {PERSISTENT, INT, "0"}}' in params_keys
 
 
 def _load_server_features(monkeypatch, *names):
@@ -639,13 +661,13 @@ def test_pending_pedal_toggle_alone_keeps_fixed_brand_catalog(car_params):
 @pytest.mark.parametrize("brand,model,steering,tuning,counts", [
   ("hyundai", "KIA_EV4", "angle", "torque", (0, 1, 0)),  # angle takes priority over the tuning union
   ("hyundai", "GENESIS_GV80", "torque", "torque", (0, 0, 7)),
-  ("tesla", "TESLA_MODEL_Y", "angle", "pid", (6, 0, 0)),
+  ("tesla", "TESLA_MODEL_Y", "angle", "pid", (18, 0, 0)),
   ("gm", "CHEVROLET_VOLT", "torque", "pid", (0, 0, 7)),
   ("gm", "CADILLAC_CT6_ACC", "torque", "pid", (0, 0, 7)),
   ("toyota", "TOYOTA_PRIUS", "torque", "pid", (0, 0, 0)),
-  ("mock", "MOCK", "torque", "pid", (6, 1, 7)),
-  ("hyundai", "", "torque", "pid", (6, 1, 7)),
-  ("", "", "torque", "pid", (6, 1, 7)),
+  ("mock", "MOCK", "torque", "pid", (18, 1, 7)),
+  ("hyundai", "", "torque", "pid", (18, 1, 7)),
+  ("", "", "torque", "pid", (18, 1, 7)),
 ])
 def test_vehicle_settings_visibility(settings, brand, model, steering, tuning, counts):
   from openpilot.cereal import car

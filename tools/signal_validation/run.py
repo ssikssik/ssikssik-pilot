@@ -17,7 +17,8 @@ class IsolatedParams:
 
   def get_bool(self, key):
     assert key in {'TeslaAutoTurnSignals', 'TeslaManualLaneSignals', 'TeslaModelDesireSignals', 'TeslaModelPathSignals',
-                   'TeslaCanTrafficStop', 'NNFF', 'NNFFLite', 'DisableMinSteerSpeed'}, key
+                   'TeslaCanTrafficStop', 'TeslaAutoSpeedLimit', 'TeslaSpeedSync', 'TeslaDashSpeed',
+                   'NNFF', 'NNFFLite', 'DisableMinSteerSpeed'}, key
     return False
 
   def put_int(self, key, value):
