@@ -285,9 +285,11 @@ class LongitudinalPlanner:
     # Independent ego endpoint in the same MPC column as the OEM line. Keep
     # the ordinary model and both physical lead constraints intact.
     paint = getattr(ssikssik, 'paint_stop', None)
-    if paint is not None and (reset_state or not self.CP.openpilotLongitudinalControl or self.mpc.mode != 'acc'
-                              or force_slow_decel or getattr(self, 'tesla_traffic_stop', None) is not None):
-      paint.clear()
+    if paint is not None and (paint.target is not None or paint.count):
+      if (reset_state or not self.CP.openpilotLongitudinalControl or self.mpc.mode != 'acc' or force_slow_decel
+          or getattr(self, 'tesla_traffic_stop', None) is not None or not sm['carControl'].longActive
+          or not sm.all_checks(service_list=['carState', 'carControl', 'selfdriveState', 'controlsState', 'modelV2'])):
+        paint.clear()
     paint_target = paint.target if paint is not None else None
 
     # Keep the MPC warm across brief engaged gas taps (gas-tok speed steps).
