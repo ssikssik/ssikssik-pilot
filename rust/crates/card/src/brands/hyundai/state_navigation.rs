@@ -773,6 +773,19 @@ pub fn update(
             ret.set_vehicle_navi_curve_route_state(output.curve.route_state);
             ret.set_vehicle_navi_curve_target_speed(float32(output.curve.target_speed)?);
             ret.set_vehicle_navi_curve_is_ramp(output.curve.is_ramp);
+            if let Some(shadow) = &mut state.navigation.fork_shadow {
+                if let Some(message) = shadow.observe(
+                    ret.reborrow_as_reader(),
+                    odometer,
+                    &state.navigation.curve.curves,
+                    &state.navigation.curve.ramp_curves,
+                ) {
+                    state.inputs.diagnostics.logs.push(crate::core::VehicleLog {
+                        level: crate::query::DiagnosticLevel::Info,
+                        message,
+                    });
+                }
+            }
         } else {
             if state.navigation.params_counter == 0 {
                 state.navigation.non_ev4.roundabout_hold =

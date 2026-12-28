@@ -6,13 +6,15 @@ use super::{
 use crate::{
     h264::Control,
     runtime_args::{InputSource, OutputRate, RuntimeArgs},
-    runtime_preferences::Reader,
+    runtime_preferences::{Reader, Snapshot},
 };
+use chrono::Timelike;
 use num_traits::ToPrimitive;
 
 pub(super) struct Poll {
     preferences: f64,
     brightness: f64,
+    last_brightness: Option<i32>,
     mirror: f64,
     fps: f64,
 }
@@ -21,6 +23,7 @@ impl Poll {
         Self {
             preferences: now,
             brightness: now,
+            last_brightness: None,
             mirror: now + 1.0,
             fps: now + 1.0,
         }
@@ -30,6 +33,43 @@ impl Poll {
             resources.active.mirror = reader.mirror();
             self.mirror = now + 1.0;
         }
+    }
+    fn update_brightness(
+        &mut self,
+        now: f64,
+        args: &RuntimeArgs,
+        reader: &Reader,
+        resources: &mut Resources,
+        output: &mut Output,
+    ) -> Result<()> {
+        let setting = args.usb_brightness.unwrap_or_else(|| reader.brightness());
+        let target = if setting > 0 || args.rate_presence.usb_brightness_from_cli {
+            setting
+        } else {
+            let fallback = self
+                .last_brightness
+                .unwrap_or_else(|| args.brightness_fallback());
+            resources
+                .input
+                .automatic_brightness(reader.auto_brightness(), fallback, now)?
+        };
+        let brightness = i32::try_from(target.clamp(0, 100))
+            .map_err(|error| Error::Invalid(error.to_string()))?;
+        output.control(Control::Brightness(brightness))?;
+        self.last_brightness = Some(brightness);
+        Ok(())
+    }
+    fn update_theme(now: f64, next: &Snapshot, resources: &mut Resources) -> Result<()> {
+        let ambient = if next.theme == "vehicle" {
+            resources.input.ambient_light(now)?
+        } else {
+            None
+        };
+        let minute = i64::from(chrono::Local::now().num_seconds_from_midnight() / 60);
+        resources
+            .renderer
+            .set_theme_mode(next.theme_at(minute, ambient));
+        Ok(())
     }
     pub fn update(
         &mut self,
@@ -56,8 +96,8 @@ impl Poll {
                 return Ok(false);
             }
             let options = resources::renderer_options(args, &next, output.geometry, *rate)?;
-            if args.theme.is_none() && resources.active.theme != next.theme {
-                resources.renderer.set_theme_mode(next.theme);
+            if args.theme.is_none() {
+                Self::update_theme(now, &next, resources)?;
             }
             if resources.renderer.language != options.language
                 || resources.renderer.is_metric != options.is_metric
@@ -88,16 +128,7 @@ impl Poll {
         }
         if args.usb_output() && now >= self.brightness {
             let orientation = reader.orientation();
-            let setting = args.usb_brightness.unwrap_or_else(|| reader.brightness());
-            let brightness = if setting == 0 && !args.rate_presence.usb_brightness_from_cli {
-                i64::from(resources.input.brightness()?.unwrap_or(80))
-            } else {
-                setting
-            };
-            output.control(Control::Brightness(
-                i32::try_from(brightness.clamp(0, 100))
-                    .map_err(|error| Error::Invalid(error.to_string()))?,
-            ))?;
+            self.update_brightness(now, args, reader, resources, output)?;
             if matches!(orientation, 0 | 2) && resources.active.orientation != orientation {
                 if output.fps().is_some() && args.cluster_hud_mode.is_some() {
                     return Ok(false);

@@ -2,6 +2,7 @@ pub mod curve;
 pub(super) mod ev4;
 mod events;
 pub(super) mod fork;
+mod fork_shadow;
 mod gv80;
 mod limits;
 pub mod policy;
@@ -232,6 +233,7 @@ pub struct Navigation {
     pub pv5_section_previous: bool,
     pub pv5_completed_speed: f64,
     pub curve: curve::CurveState,
+    pub(super) fork_shadow: Option<fork_shadow::ForkShadow>,
     pub(super) ev4_guidance: ev4::Guidance,
     pub(in crate::brands::hyundai) non_ev4: NonEv4Navi,
     next_event: u64,
@@ -248,6 +250,9 @@ impl Navigation {
             setting_int(settings, "VehicleNaviCanControl")?.clamp(0, 3),
             settings.get_bool("VehicleNaviSchoolZoneControl")?,
         );
+        if nav.ev4 && settings.get_bool("VehicleNaviForkShadow")? {
+            nav.fork_shadow = Some(Default::default());
+        }
         nav.gv80_navi = candidate == "GENESIS_GV80";
         nav.gv80_steer_ratio = config.steer_ratio.max(8.);
         nav.gv80_wheelbase = config.wheelbase.max(2.);
@@ -346,6 +351,7 @@ impl Navigation {
             pv5_section_previous: false,
             pv5_completed_speed: 0.,
             curve: curve::CurveState::default(),
+            fork_shadow: None,
             ev4_guidance: Default::default(),
             non_ev4: Default::default(),
             next_event: 0,

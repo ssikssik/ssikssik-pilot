@@ -11,7 +11,6 @@
 {"ShowPathColorCruiseOff", {PERSISTENT, INT, "19"}},
 {"ShowPathModeLane", {PERSISTENT, INT, "14"}},
 {"ShowPathColorLane", {PERSISTENT, INT, "13"}},
-{"ShowNavMap", {PERSISTENT, INT, "0"}},
 {"InternalDrivingModel", {PERSISTENT, INT, "0"}},
 {"InternalDrivingModelStatus", {CLEAR_ON_MANAGER_START, JSON}},
 {"CcncClusterDisplay", {PERSISTENT, INT, "0"}},

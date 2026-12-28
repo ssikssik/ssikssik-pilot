@@ -326,6 +326,17 @@ def test_a_new_press_yields_at_once_during_the_faster_return(sign):
 
 
 @pytest.mark.parametrize("sign", [-1, 1])
+@pytest.mark.parametrize("force, pressed", [(220, False), (300, True)])
+def test_full_low_speed_authority_still_yields_until_the_plain_return_ends(sign, force, pressed):
+  trace = released_trace(2, 15, 1)
+  assert trace.run(100)[-1] == 250
+  assert trace.controller.slow_return < 250
+  caps = trace.run(12, driver=sign * force, pressed=pressed)
+  assert caps[0] == pytest.approx(230)
+  assert caps[-1] == 25
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
 def test_low_speed_return_keeps_watching_while_the_baseline_still_rises(sign):
   def rising():
     trace = released_trace(2, 15, 1)
@@ -369,5 +380,5 @@ def test_low_speed_return_ends_with_the_plain_return(error):
   plain, slow_caps = ended(lambda tick: 12.0)
   for speed in (lambda tick: 4.0, lambda tick: 11.1 + 0.03 * (-1) ** (tick // 5)):
     end, caps = ended(speed)
-    assert end <= plain
-    assert all(c >= s - 1e-9 for c, s in zip(caps, slow_caps, strict=False))
+    assert end == plain
+    assert all(c >= s - 1e-9 for c, s in zip(caps, slow_caps, strict=True))

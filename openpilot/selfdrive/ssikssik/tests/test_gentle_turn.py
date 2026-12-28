@@ -88,6 +88,7 @@ def test_a_plain_left_turn_is_eased_when_the_camera_sees_it_turn_wide():
   assert run_left(model) == wide
   assert run_left(model, ticks=18) == 0.  # not confirmed yet
   assert run_left(path(speed=6., radius=-100., heading=60.)) == 40.
+  assert run_left(path(speed=10., radius=-45., heading=56.), 50.) > 30.
   x, velocity, yaw_rate = model
   assert run_left((x, [0.5] * 6 + velocity[6:], yaw_rate)) == wide  # crawling start of a launch
 
@@ -100,6 +101,22 @@ def test_a_plain_left_turn_is_eased_when_the_camera_sees_it_turn_wide():
 ])
 def test_other_plain_left_turns_keep_the_configured_speed(model, distance):
   assert run_left(model, distance) == 0.
+
+
+@pytest.mark.parametrize("model, distance", [
+  (path(speed=3., radius=-50., heading=30.), 57.),  # only 30 m in sight
+  (path(speed=4., radius=-50., heading=60.), 42.),  # still bending at the end, 2 m short
+  (path(speed=10., radius=-45., heading=26.), 50.),  # straight for 30 m before the junction
+  (path(speed=10., radius=-45., heading=52.), 50.),  # less than 10 degrees after the window boundary
+])
+def test_a_plain_left_needs_the_path_to_reach_and_bend_near_the_guided_point(model, distance):
+  assert run_left(model, distance) == 0.
+  turn, cue = GentleTurn(), (1, PLAIN_LEFT_DISPLAY_TYPE)
+  wide = path(speed=8., radius=-50., heading=90.)
+  for i in range(21):
+    speed = turn.update(i * 0.05, cue, distance, wide)
+  assert speed > 30.
+  assert turn.update(1.05, cue, distance, model) == 0.
 
 
 def test_a_tight_crawl_or_a_bend_behind_the_guided_turn_is_not_a_wide_turn():

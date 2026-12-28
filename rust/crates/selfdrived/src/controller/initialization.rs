@@ -47,6 +47,17 @@ impl Controller {
         effects.setup_subscribers(&names, options)?;
         let is_metric = effects.boolean("IsMetric")?;
         let is_ldw_enabled = effects.boolean("IsLdwEnabled")?;
+        let tesla_blindspot = if matches!(config.car.brand, crate::car_specific::Brand::Tesla) {
+            match effects.integer("TeslaBlindspotAlert").unwrap_or_default() {
+                mode @ (1 | 2) => Some(super::tesla_blindspot::Advisory {
+                    mode,
+                    mute_stopped: effects.boolean("TeslaBlindspotMuteStopped")?,
+                }),
+                _ => None,
+            }
+        } else {
+            None
+        };
         if !config.alpha_longitudinal_available {
             effects.remove("AlphaLongitudinalEnabled")?;
         }
@@ -129,6 +140,8 @@ impl Controller {
             model_startup_complete: false,
             model_starting_current: false,
             car_state_time_s: 0.,
+            car_state_valid: false,
+            tesla_blindspot,
             big_model_loading: false,
             big_model_active: false,
             big_model_ready_time: 0.0,

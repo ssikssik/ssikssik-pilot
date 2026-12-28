@@ -554,7 +554,7 @@
           "zh": "网络与地图",
           "params": [
             "HotspotOnBoot",
-            "MapboxStyle"
+            "ShowNavMap"
           ]
         },
         {
@@ -1642,15 +1642,22 @@
     },
     {
       "group": "시작",
-      "name": "MapboxStyle",
-      "title": "맵박스 스타일",
-      "descr": "0: 기본 배경\n 1: 어두운 배경\n 2: 위성 지도",
+      "name": "ShowNavMap",
+      "hidden_devices": ["mici"],
+      "title": "주행 화면 오른쪽 지도",
+      "descr": "콤마 3·3X 주행 화면용. Mapbox 공개 토큰 필요. 웹 내비 지도와 별개.\n0: 끔\n1: 일반 지도(야간색)\n2: 위성 지도",
       "egroup": "START",
-      "etitle": "MapboxStyle",
-      "edescr": "0: Default Background, 1: Dark Background, 2: Satellite Map",
+      "etitle": "Onroad map on the right",
+      "edescr": "For comma 3 and 3X. Requires a public Mapbox token. Independent of the web map.\n0: Off\n1: Standard map (night colors)\n2: Satellite map",
       "cgroup": "启动设置",
-      "ctitle": "Mapbox 样式",
-      "cdescr": "0: 默认背景, 1: 深色背景, 2: 卫星地图",
+      "ctitle": "行驶画面右侧地图",
+      "cdescr": "适用于 comma 3 和 3X。需要 Mapbox 公共令牌。与网页地图相互独立。\n0: 关闭\n1: 普通地图（夜间配色）\n2: 卫星地图",
+      "control": "select",
+      "options": {
+        "ko": ["끔", "일반 지도(야간색)", "위성 지도"],
+        "en": ["Off", "Standard map (night colors)", "Satellite map"],
+        "zh": ["关闭", "普通地图（夜间配色）", "卫星地图"]
+      },
       "min": 0,
       "max": 2,
       "default": 0,

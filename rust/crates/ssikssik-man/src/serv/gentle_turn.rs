@@ -37,6 +37,8 @@ const WIDE_MAX_DISTANCE_M: f64 = 60.;
 /// Curvature of the crawling part of a launch is noise.
 const WIDE_MIN_PATH_SPEED: f64 = 2.;
 const WIDE_CONFIRM_S: f64 = 1.;
+/// Allow a short lead into the junction without counting a separate approach bend.
+const WIDE_BEFORE_M: f64 = 15.;
 /// A large junction bends well past its guided point, a farther bend is another one.
 const WIDE_BEYOND_M: f64 = 40.;
 /// A farther guided point is the next turn.
@@ -107,23 +109,36 @@ fn wide_turn_speed(model: &ModelPath, side: f64, distance: f64) -> Option<f64> {
     let mut times = (0_u32..).map(|i| f64::from(i).powi(2) / 1024. * 10.);
     let mut last = times.next()?;
     let (mut heading, mut turned, mut low) = (0_f64, 0_f64, 0_f64);
-    let (mut curvature, mut travelled) = (0_f64, 0_f64);
+    let (mut curvature, mut travelled, mut approach) = (0_f64, 0_f64, 0_f64);
+    let start = distance - WIDE_BEFORE_M;
     for ((yaw, speed), time) in yaw_rate.windows(2).zip(velocity.windows(2)).zip(times) {
         let dt = time - last;
         last = time;
-        travelled += (speed[0] + speed[1]) * 0.5 * dt;
+        let previous = travelled;
+        let step = (speed[0] + speed[1]) * 0.5 * dt;
+        travelled += step;
         if speed[0].min(speed[1]) <= WIDE_MIN_PATH_SPEED {
             continue;
         }
-        heading += side * (yaw[0] + yaw[1]) * 0.5 * dt;
+        let delta = side * (yaw[0] + yaw[1]) * 0.5 * dt;
+        heading += delta;
         low = low.min(heading);
+        // Interpolate the heading where the path enters the junction window.
+        if travelled <= start {
+            approach = heading;
+        } else if previous < start {
+            approach = heading - delta * ((travelled - start) / step);
+        }
         if travelled <= distance + WIDE_BEYOND_M {
             // Net: an S-bend back is not a turn.
             turned = heading;
         }
         curvature = curvature.max(yaw[1].abs() / speed[1]);
     }
-    if low < -MAX_OPPOSITE_DEG.to_radians() {
+    if low < -MAX_OPPOSITE_DEG.to_radians()
+        || travelled < distance
+        || turned - approach < MIN_GUIDED_DEG.to_radians()
+    {
         return Some(0.);
     }
     let speed = if curvature > 0. {
@@ -296,6 +311,7 @@ pub(super) mod tests {
         assert!((run(&path(6., -50., 60.), 40., 25) - wide).abs() < 1e-6);
         assert_eq!(run(&path(6., -50., 60.), 40., 18), 0.);
         assert_eq!(run(&path(6., -100., 60.), 40., 25), 40.);
+        assert!(run(&path(10., -45., 56.), 50., 25) > 30.);
         // The crawling start of a launch does not make the path look tight.
         let mut launch = path(6., -50., 60.);
         for i in 0..6 {
@@ -366,6 +382,32 @@ pub(super) mod tests {
                 })
                 .collect();
             assert!(speeds[24] > 30. && speeds[25..].iter().all(|v| *v == 0.));
+        }
+    }
+
+    #[test]
+    fn a_plain_left_needs_the_path_to_reach_and_bend_near_the_guided_point() {
+        let cue = Some((1, PLAIN_LEFT_DISPLAY_TYPE));
+        for (model, distance) in [
+            (path(3., -50., 30.), 57.),  // only 30 m in sight
+            (path(4., -50., 60.), 42.),  // still bending at the end, 2 m short
+            (path(10., -45., 26.), 50.), // straight for 30 m before the junction
+            (path(10., -45., 52.), 50.), // less than 10 degrees after the window boundary
+        ] {
+            let mut turn = GentleTurn::default();
+            let mut step = |tick: i32, path: &ModelPath| {
+                turn.model = Some(path.clone());
+                turn.update(f64::from(tick) * 0.05, cue, distance)
+            };
+            for tick in 0..25 {
+                assert_eq!(step(tick, &model), 0.);
+            }
+            let wide = path(8., -50., 90.);
+            for tick in 25..=45 {
+                step(tick, &wide);
+            }
+            assert!(step(46, &wide) > 30.);
+            assert_eq!(step(47, &model), 0.);
         }
     }
 

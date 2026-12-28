@@ -1,3 +1,4 @@
+mod input_health;
 mod platform;
 use crate::{
     daemon::{Radar, SERVICES},
@@ -7,7 +8,7 @@ use crate::{
 use num_traits::ToPrimitive;
 use openpilot_logging::{
     log_site,
-    producer::Factory,
+    producer::{Factory, Logger},
     record::{Level, Record},
     runtime::RuntimeDiagnostics,
     Fields, Number,
@@ -44,6 +45,23 @@ fn stamp() -> Result<u64, Error> {
     (monotonic() * 1e9)
         .to_u64()
         .ok_or(Error::Contract("event timestamp range"))
+}
+
+fn log_inputs(
+    health: &mut input_health::InputHealth,
+    subscriber: &SubMaster,
+    logger: &mut Logger,
+    now: f64,
+) {
+    if let Some(message) = health.observe(&subscriber.state, now) {
+        let level = if health.service_fault() {
+            Level::Error
+        } else {
+            Level::Info
+        };
+        // Never turn a diagnostic transport failure into a radar failure.
+        let _ = logger.emit_ipc(log_site!(), Record::text(level, message));
+    }
 }
 
 pub fn run(frames: Option<u64>) -> Result<(), Error> {
@@ -92,10 +110,15 @@ pub fn run(frames: Option<u64>) -> Result<(), Error> {
         "radard",
         openpilot_logging::runtime::DEFAULT_DAEMON_INTERVAL_S,
     );
+    let mut health = input_health::InputHealth::default();
     let mut count = 0u64;
     while !stop.load(Ordering::SeqCst) {
         subscriber.update(Duration::from_millis(100))?;
-        if !subscriber.state.topic("modelV2")?.updated {
+        let model = subscriber.state.topic("modelV2")?;
+        if !model.updated {
+            if model.seen {
+                log_inputs(&mut health, &subscriber, &mut logger, monotonic());
+            }
             continue;
         }
         let started = monotonic();
@@ -116,6 +139,7 @@ pub fn run(frames: Option<u64>) -> Result<(), Error> {
                 )?;
             }
         }
+        log_inputs(&mut health, &subscriber, &mut logger, started);
         diagnostics.record(
             &mut logger,
             log_site!(),

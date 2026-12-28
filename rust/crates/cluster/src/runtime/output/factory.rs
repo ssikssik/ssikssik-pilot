@@ -15,15 +15,7 @@ pub(super) struct Spec {
 }
 impl Spec {
     pub fn new(args: &RuntimeArgs, preferences: &Snapshot, rate: OutputRate) -> Result<Self> {
-        let brightness = args
-            .usb_brightness
-            .unwrap_or(preferences.brightness)
-            .clamp(0, 100);
-        let brightness = if brightness == 0 && !args.rate_presence.usb_brightness_from_cli {
-            80
-        } else {
-            brightness
-        };
+        let brightness = preferences.initial_brightness(args);
         let convert =
             |value: i64| i32::try_from(value).map_err(|error| Error::Invalid(error.to_string()));
         Ok(Self {
@@ -109,7 +101,7 @@ mod tests {
                 let rate = args.output_rate(true, 10.0).unwrap();
                 let spec = Spec::new(&args, &preferences, rate).unwrap();
                 assert_eq!(spec.options.expected_product_id, Some(0x0092));
-                assert_eq!(spec.options.brightness, 80);
+                assert_eq!(spec.options.brightness, 30);
                 assert_eq!(spec.options.display_fps, 10);
             });
         }

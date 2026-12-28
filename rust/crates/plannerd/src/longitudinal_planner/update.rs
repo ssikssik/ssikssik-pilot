@@ -377,6 +377,15 @@ impl LongitudinalPlanner {
             self.cluster_ratio = car.v_clu_ratio;
             cruise *= car.v_clu_ratio;
         }
+        if let Some(dash) = &mut self.tesla_dash {
+            cruise = dash.update(
+                car,
+                input.car_updated_valid && input.tesla.can_valid && !input.tesla.sensors_invalid,
+                mono_clock(),
+                self.cruise_kph == cruise_kph,
+                cruise,
+            );
+        }
         let reset = (if self.vehicle.longitudinal_control {
             input.control_state == LongControlState::Off
         } else {

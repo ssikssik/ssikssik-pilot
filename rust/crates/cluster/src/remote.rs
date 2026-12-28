@@ -12,6 +12,7 @@ use crate::{
     runtime_preferences::{Reader, Snapshot},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
+use chrono::Timelike;
 use num_traits::ToPrimitive;
 use openpilot_messaging::state::Mirror;
 use openpilot_params::Params;
@@ -268,7 +269,7 @@ impl RemoteHud {
         }
         let mut state = self.input.project_at(now)?;
         self.renderer.set_utc_offset(Some(utc_offset_seconds));
-        self.adorn(&mut state, now, utc_offset_seconds);
+        self.adorn(&mut state, now, utc_offset_seconds)?;
         Ok(state)
     }
 
@@ -459,7 +460,6 @@ impl RemoteHud {
     fn refresh_preferences(&mut self) -> Result<()> {
         let preferences =
             Reader::new(Some(Params::for_runtime_at(&self.params_dir)?)).snapshot();
-        self.renderer.set_theme_mode(preferences.theme);
         self.renderer.set_screen_mode(preferences.screen_mode);
         self.renderer.set_panel_layout(preferences.panel_layout);
         self.renderer
@@ -480,20 +480,31 @@ impl RemoteHud {
         Ok(())
     }
 
-    fn adorn(&mut self, state: &mut ClusterUiState, now: f64, utc_offset_seconds: i32) {
+    fn adorn(
+        &mut self,
+        state: &mut ClusterUiState,
+        now: f64,
+        utc_offset_seconds: i32,
+    ) -> Result<()> {
         let active = &self.preferences;
+        let offset = chrono::FixedOffset::east_opt(utc_offset_seconds)
+            .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).expect("zero offset"));
+        let local = chrono::Utc::now().with_timezone(&offset);
+        let ambient = if active.theme == "vehicle" {
+            self.input.ambient_light(now)?
+        } else {
+            None
+        };
+        self.renderer.set_theme_mode(
+            active.theme_at(i64::from(local.num_seconds_from_midnight() / 60), ambient),
+        );
         state.radar_info_mode = active.radar.info;
         state.radar_display_mode = active.radar.display;
         state.radar_source_color_mode = active.radar.color;
         state.camera_view_mode = active.camera_view_mode;
-        state.center_clock_text = active.clock_visible.then(|| {
-            let offset = chrono::FixedOffset::east_opt(utc_offset_seconds)
-                .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).expect("zero offset"));
-            chrono::Utc::now()
-                .with_timezone(&offset)
-                .format("%H:%M:%S")
-                .to_string()
-        });
+        state.center_clock_text = active
+            .clock_visible
+            .then(|| local.format("%H:%M:%S").to_string());
         state.network_address.clone_from(&self.network);
         state.network_connected = self.network.is_some();
         state.external_compute_label.clone_from(&self.label);
@@ -504,6 +515,7 @@ impl RemoteHud {
             .then(|| (self.frames.len() - 1).to_f64())
             .flatten()
             .map(|count| count / span);
+        Ok(())
     }
 
     /// # Errors

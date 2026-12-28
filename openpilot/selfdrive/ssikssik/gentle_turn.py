@@ -31,6 +31,7 @@ WIDE_MIN_HEADING_RAD = math.radians(20.)  # a path that hardly turns yet says no
 WIDE_MAX_DISTANCE_M = 60.
 WIDE_MIN_PATH_SPEED = 2.  # curvature of the crawling part of a launch is noise
 WIDE_CONFIRM_S = 1.0
+WIDE_BEFORE_M = 15.  # a short lead into the junction, excluding a separate approach bend
 WIDE_BEYOND_M = 40.  # a large junction bends well past its guided point, a farther bend is another one
 WIDE_NEXT_TURN_M = 15.  # a farther guided point is the next turn
 T_IDXS = [10. * (i / 32.) ** 2 for i in range(33)]
@@ -73,18 +74,27 @@ def wide_turn_speed(velocity, yaw_rate, side, distance):
   """Comfortable speed (km/h) through a plain turn, also from a standstill. None: not in sight. 0: unusable, tight or the other way."""
   if any(len(values) != len(T_IDXS) or not all(math.isfinite(value) for value in values) for values in (velocity, yaw_rate)):
     return 0.
-  heading = turned = low = curvature = travelled = 0.
+  heading = turned = low = curvature = travelled = approach = 0.
+  start = distance - WIDE_BEFORE_M
   for i in range(1, len(T_IDXS)):
     dt = T_IDXS[i] - T_IDXS[i - 1]
-    travelled += (velocity[i] + velocity[i - 1]) * 0.5 * dt
+    previous = travelled
+    step = (velocity[i] + velocity[i - 1]) * 0.5 * dt
+    travelled += step
     if min(velocity[i - 1], velocity[i]) <= WIDE_MIN_PATH_SPEED:
       continue
-    heading += side * (yaw_rate[i] + yaw_rate[i - 1]) * 0.5 * dt
+    delta = side * (yaw_rate[i] + yaw_rate[i - 1]) * 0.5 * dt
+    heading += delta
     low = min(low, heading)
+    # Interpolate the heading where the path enters the junction window.
+    if travelled <= start:
+      approach = heading
+    elif previous < start:
+      approach = heading - delta * ((travelled - start) / step)
     if travelled <= distance + WIDE_BEYOND_M:
       turned = heading  # net, an S-bend back is not a turn
     curvature = max(curvature, abs(yaw_rate[i]) / velocity[i])
-  if low < -MAX_OPPOSITE_RAD:
+  if low < -MAX_OPPOSITE_RAD or travelled < distance or turned - approach < MIN_GUIDED_RAD:
     return 0.
   speed = 3.6 * math.sqrt(WIDE_LATERAL_ACCEL / curvature) if curvature > 0. else WIDE_MAX_KPH
   if speed <= WIDE_MIN_KPH:

@@ -376,9 +376,8 @@ impl SteeringHandover {
                         110. * dt,
                     );
                     self.cap = self.slow_return.max(i.baseline.min(self.cap + rate * dt));
-                    if self.slow_return == i.baseline
-                        || (self.cap == i.baseline && i.baseline == i.maximum)
-                    {
+                    // Even at full authority, a renewed lean must still yield.
+                    if self.slow_return == i.baseline {
                         self.state = Waiting;
                     }
                 }
@@ -417,8 +416,7 @@ impl ModelFreshness {
 mod tests {
     use super::*;
 
-    /// Seconds from release until full authority through the returning state.
-    fn return_time(mode: i32, kph: f64, error: f64) -> f64 {
+    fn released(mode: i32, kph: f64, error: f64) -> (SteeringHandover, Input) {
         let mut h = SteeringHandover::default();
         let mut input = Input {
             mode,
@@ -441,19 +439,51 @@ mod tests {
         h.update(input);
         h.state = State::Blocked;
         h.cap = 25.;
+        input.baseline = 250.;
+        (h, input)
+    }
+
+    /// Seconds from release until full authority through the returning state.
+    fn return_time(mode: i32, kph: f64, error: f64) -> f64 {
+        let (mut h, mut input) = released(mode, kph, error);
         let mut previous = 25.;
+        let mut full = None;
         for frame in 1..400 {
             input.now = f64::from(frame) / 100.;
-            input.baseline = 250.;
             let cap = h.update(input);
             assert!(frame >= 20 || cap == 25.);
             assert!(cap >= previous && cap - previous <= 4.5 + 1e-9);
             if cap == 250. {
-                return input.now;
+                full.get_or_insert(input.now);
+            }
+            if h.state == State::Waiting {
+                assert!((2.1..2.35).contains(&input.now));
+                return full.expect("full authority before handback");
             }
             previous = cap;
         }
         panic!("never recovered");
+    }
+
+    #[test]
+    fn full_low_speed_authority_still_yields_until_the_plain_return_ends() {
+        for sign in [-1., 1.] {
+            for (force, pressed) in [(220., false), (300., true)] {
+                let (mut h, mut input) = released(2, 15., 1.);
+                for frame in 1..=100 {
+                    input.now = f64::from(frame) / 100.;
+                    h.update(input);
+                }
+                assert_eq!(h.cap, 250.);
+                assert!(h.slow_return < 250.);
+                (input.driver, input.pressed) = (sign * force, pressed);
+                for frame in 101..=112 {
+                    input.now = f64::from(frame) / 100.;
+                    let expected = (250. - 20. * f64::from(frame - 100)).max(25.);
+                    assert!((h.update(input) - expected).abs() < 1e-9);
+                }
+            }
+        }
     }
 
     #[test]
@@ -494,7 +524,7 @@ mod tests {
                 h.update(input);
                 h.state = State::Returning;
                 (h.cap, h.slow_return) = (25., 25.);
-                let mut step = |h: &mut SteeringHandover, i: &mut Input| {
+                let step = |h: &mut SteeringHandover, i: &mut Input| {
                     i.now += 0.01;
                     h.update(*i)
                 };

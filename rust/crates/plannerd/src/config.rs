@@ -23,6 +23,21 @@ impl Config {
             && !cp.get_dashcam_only()
             && cp.get_flags() & crate::tesla_traffic_stop::CAN_TRAFFIC_STOP != 0;
         let car_fingerprint = cp.get_car_fingerprint()?.to_str()?.to_owned();
+        let tesla_dash = if brand == "tesla"
+            && cp.get_openpilot_longitudinal_control()
+            && !cp.get_dashcam_only()
+            && !cp.get_passive()
+            && !cp.get_not_car()
+            && cp.get_flags() & crate::tesla_dash_speed::DASH_SPEED != 0
+        {
+            match car_fingerprint.as_str() {
+                "TESLA_MODEL_3" => Some(crate::tesla_dash_speed::Model::Three),
+                "TESLA_MODEL_Y" => Some(crate::tesla_dash_speed::Model::Y),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let profile = openpilot_drive_profiles::drive_profile(&car_fingerprint);
         let smooth_lead_stop_car = matches!(
             car_fingerprint.as_str(),
@@ -35,6 +50,7 @@ impl Config {
                 longitudinal_control: cp.get_openpilot_longitudinal_control(),
                 volkswagen_meb: meb,
                 tesla_traffic_stop,
+                tesla_dash,
                 profile,
                 smooth_lead_stop_car,
                 passive: cp.get_passive(),
@@ -71,6 +87,44 @@ mod tests {
         cp.set_car_fingerprint(fingerprint);
         cp.set_openpilot_longitudinal_control(true);
         serialize::write_message_to_words(&message)
+    }
+
+    #[test]
+    fn dash_speed_requires_supported_tesla_with_active_longitudinal_control() -> Result<(), Error> {
+        use crate::tesla_dash_speed::{Model, DASH_SPEED};
+        let decode = |brand: &str, name: &str, long, flags, dashcam, passive| -> Result<_, Error> {
+            let mut message = capnp::message::Builder::new_default();
+            let mut cp = message.init_root::<car_params::Builder<'_>>();
+            cp.set_brand(brand);
+            cp.set_car_fingerprint(name);
+            cp.set_openpilot_longitudinal_control(long);
+            cp.set_flags(flags);
+            cp.set_dashcam_only(dashcam);
+            cp.set_passive(passive);
+            let cfg = Config::decode(&serialize::write_message_to_words(&message))?;
+            Ok(cfg.longitudinal.tesla_dash)
+        };
+        let model = "TESLA_MODEL_Y";
+        let y =
+            |long, flags, dashcam, passive| decode("tesla", model, long, flags, dashcam, passive);
+        assert_eq!(y(true, DASH_SPEED, false, false)?, Some(Model::Y));
+        assert_eq!(
+            decode("tesla", "TESLA_MODEL_3", true, DASH_SPEED, false, false)?,
+            Some(Model::Three)
+        );
+        assert_eq!(
+            decode("tesla", "TESLA_MODEL_X", true, DASH_SPEED, false, false)?,
+            None
+        );
+        assert_eq!(
+            decode("hyundai", model, true, DASH_SPEED, false, false)?,
+            None
+        );
+        assert_eq!(y(false, DASH_SPEED, false, false)?, None);
+        assert_eq!(y(true, 0, false, false)?, None);
+        assert_eq!(y(true, DASH_SPEED, true, false)?, None);
+        assert_eq!(y(true, DASH_SPEED, false, true)?, None);
+        Ok(())
     }
 
     #[test]

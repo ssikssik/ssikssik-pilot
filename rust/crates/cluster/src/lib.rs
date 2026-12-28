@@ -7,6 +7,9 @@ pub mod config;
 pub mod h264;
 #[cfg(feature = "device")]
 pub mod jpeg_async;
+// Share the Python HUD's pure Rust policy, without its C ABI or USB code.
+#[path = "../../../../openpilot/selfdrive/ssikssik/cluster/native/lighting.rs"]
+mod lighting;
 pub mod live;
 pub mod media;
 pub mod models;

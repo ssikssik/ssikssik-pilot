@@ -60,21 +60,23 @@ def test_c4_screen_modes_keep_their_saved_values(settings, params):
   assert '"ShowDebugUI"' not in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("device_type", ["mici", "tici", ""])
-def test_c4_only_hides_unused_display_and_lite_settings(settings, device_type):
+@pytest.mark.parametrize("device_type", ["mici", "tici", "tizi", ""])
+def test_device_hides_unavailable_display_and_lite_settings(settings, device_type):
   groups, by_name, counts = group_index(settings)
   assert "ShowRouteInfo" not in by_name and "ShowRouteInfo" not in str(settings["menu"])
   categories = build_menu_categories(settings, by_name)
   filtered, _, menu, hidden = filter_settings_catalog_for_brand(
     groups, counts, categories, "", hda1_ccnc=True, device_type=device_type,
   )
-  expected = {"ShowTpms", "ShowDeviceState", "SsikssikTireTrajectory", "HardwareC3xLite"}
+  expected = {"ShowTpms", "ShowDeviceState", "SsikssikTireTrajectory", "HardwareC3xLite", "ShowNavMap"}
   # tici/tizi have no stop timer to switch and no Reality View.
-  assert hidden == {"mici": expected, "tici": {"ShowStopTimer", "RealityView"}}.get(device_type, set())
+  large = {"ShowStopTimer", "RealityView"}
+  assert hidden == {"mici": expected, "tici": large, "tizi": large}.get(device_type, set())
   names = {p["name"] for items in filtered.values() for p in items}
   menu_names = {k for cat in menu for g in cat["groups"] for section in g["sections"] for k in section["items"]}
   assert names == menu_names == set(by_name) - hidden
-  assert {"ObdBleDongle", "MapboxStyle", "HotspotOnBoot"} <= names
+  assert {"ObdBleDongle", "HotspotOnBoot"} <= names
+  assert ("ShowNavMap" in names) == (device_type != "mici")
   assert categories == build_menu_categories(settings, by_name)
 
 
@@ -169,6 +171,21 @@ def test_navi_limit_display_is_opt_in(settings):
     assert [line.split(": ")[0] for line in item[key].splitlines()[-2:]] == ["0", "1"]
 
 
+def test_rust_map_modes_and_unsupported_settings(settings):
+  _, by_name, _ = group_index(settings)
+  modes = by_name["ShowNavMap"]
+  assert (modes["default"], modes["min"], modes["max"]) == (0, 0, 2)
+  assert modes["options"]["ko"] == ["끔", "일반 지도(야간색)", "위성 지도"]
+  menu = build_menu_categories(settings, by_name)
+  network = next(g for cat in menu for g in cat["groups"] if g["id"] == "SYS_NET")
+  assert network["sections"][0]["items"].count("ShowNavMap") == 1
+  unsupported = {"MapboxStyle", "CanfdAprkDiag", "TeslaSpeedSync", "TeslaWheelHoldAction", "TeslaStalkHoldAction",
+                 "TeslaWheelLeftTap", "TeslaWheelRightTap", "TeslaWheelLeftHold", "TeslaWheelRightHold",
+                 "TeslaStalkHalfTap", "TeslaStalkFullTap"}
+  assert unsupported.isdisjoint(by_name)
+  assert all(unsupported.isdisjoint(item.get("related", ())) for item in by_name.values())
+
+
 def test_tesla_switches_have_a_dedicated_browser_group(settings):
   _, by_name, _ = group_index(settings)
   categories = build_menu_categories(settings, by_name)
@@ -177,9 +194,7 @@ def test_tesla_switches_have_a_dedicated_browser_group(settings):
   expected = [
     "TeslaAutoTurnSignals", "TeslaCanTrafficStop", "TeslaManualLaneSignals",
     "TeslaModelDesireSignals", "TeslaModelPathSignals", "TeslaAutoSpeedLimit",
-    "TeslaSpeedSync", "TeslaDashSpeed", "TeslaWheelHoldAction", "TeslaStalkHoldAction",
-    "TeslaWheelLeftTap", "TeslaWheelRightTap", "TeslaWheelLeftHold", "TeslaWheelRightHold",
-    "TeslaStalkHalfTap", "TeslaStalkFullTap", "TeslaBlindspotAlert", "TeslaBlindspotMuteStopped",
+    "TeslaDashSpeed", "TeslaBlindspotAlert", "TeslaBlindspotMuteStopped",
   ]
   assert tesla["count"] == len(expected)
   assert tesla["sections"][0]["items"] == expected
@@ -191,9 +206,7 @@ def test_tesla_switches_have_a_dedicated_browser_group(settings):
   assert (wheel["control"], wheel["default"], wheel["min"], wheel["max"]) == ("toggle", 0, 0, 1)
   params_keys = PARAMS_KEYS_PATH.read_text(encoding="utf-8")
   assert '{"TeslaAutoSpeedLimit", {PERSISTENT, BOOL, "0"}}' in params_keys
-  assert by_name["TeslaSpeedSync"]["related"] == ["TeslaAutoSpeedLimit", "TeslaDashSpeed"]
   assert by_name["TeslaBlindspotAlert"]["related"] == ["TeslaBlindspotMuteStopped"]
-  assert by_name["TeslaWheelHoldAction"]["related"] == ["TeslaWheelLeftHold", "TeslaWheelRightHold"]
   for key in expected[6:]:
     entry = by_name[key]
     for locale, description in (("ko", "descr"), ("en", "edescr"), ("zh", "cdescr")):
@@ -276,8 +289,6 @@ def test_web_reset_matches_registered_defaults(params):
       continue  # Legacy button timing defaults fall outside the web limits.
     if isinstance(item["default"], int):
       assert item["min"] <= item["default"] <= item["max"], name
-    if name == "MapboxStyle" and name not in registered:
-      continue  # This setting has no device default.
     assert registered.get(name) == str(item["default"]), name
 
 
@@ -426,7 +437,7 @@ def test_web_driving_and_developer_settings(settings):
     assert name not in by_name and f'"{name}"' not in keys
   assert groups["SYSTEM", "SYS_DEVELOPER"] == {
     "ClusterLaneTest", "ClusterLaneTestValue", "ClusterLaneTestFrom", "ClusterLaneTestTo", "Ioniq9ClusterTest",
-    "SteerAngleTest", "SpasSteerTest", "SpasSteerAssist", "CanfdBlinkerMenuTest", "CanfdHazardTest", "CanfdAprkDiag",
+    "SteerAngleTest", "SpasSteerTest", "SpasSteerAssist", "CanfdBlinkerMenuTest", "CanfdHazardTest",
     "PalisadeBlinkerTest", "BlinkerStalkTest", "CanfdDebug", "VehicleNaviForkShadow", "ClusterHudDebug",
     "ShowLanePosition", "ShowPlotMode", "SoftwareMenu", "ModelWideFov", "WideTurnGuide", "HiPassGuide", "ShowUsb2canSettings",
   }
@@ -710,13 +721,13 @@ def test_pending_pedal_toggle_alone_keeps_fixed_brand_catalog(car_params):
 @pytest.mark.parametrize("brand,model,steering,tuning,counts", [
   ("hyundai", "KIA_EV4", "angle", "torque", (0, 1, 0)),  # angle takes priority over the tuning union
   ("hyundai", "GENESIS_GV80", "torque", "torque", (0, 0, 7)),
-  ("tesla", "TESLA_MODEL_Y", "angle", "pid", (18, 0, 0)),
+  ("tesla", "TESLA_MODEL_Y", "angle", "pid", (9, 0, 0)),
   ("gm", "CHEVROLET_VOLT", "torque", "pid", (0, 0, 7)),
   ("gm", "CADILLAC_CT6_ACC", "torque", "pid", (0, 0, 7)),
   ("toyota", "TOYOTA_PRIUS", "torque", "pid", (0, 0, 0)),
-  ("mock", "MOCK", "torque", "pid", (18, 1, 7)),
-  ("hyundai", "", "torque", "pid", (18, 1, 7)),
-  ("", "", "torque", "pid", (18, 1, 7)),
+  ("mock", "MOCK", "torque", "pid", (9, 1, 7)),
+  ("hyundai", "", "torque", "pid", (9, 1, 7)),
+  ("", "", "torque", "pid", (9, 1, 7)),
 ])
 def test_vehicle_settings_visibility(settings, brand, model, steering, tuning, counts):
   from openpilot.cereal import car
@@ -842,7 +853,7 @@ def test_vehicle_specific_settings_follow_current_car(monkeypatch, settings_feat
     assert visible == menu == set(snapshot["values"])
     assert visible & keys == set(snapshot["favorites"]) == expected
     assert "LaneChangeNeedTorque" in visible
-    assert {"CanfdAprkDiag", "HyundaiCanfdClusterDirectTx", "ClusterHud", "BlinkerStalkTest"} <= visible
+    assert {"HyundaiCanfdClusterDirectTx", "ClusterHud", "BlinkerStalkTest"} <= visible
 
   check(keys)  # CarName alone is not enough.
   classic = {"IsLdwsCar", "MaxAngleFrames"}

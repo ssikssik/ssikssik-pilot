@@ -51,6 +51,7 @@ pub mod runtime;
 pub mod signal;
 pub mod stop_go_assist;
 pub mod stopping_lead;
+pub mod tesla_dash_speed;
 pub mod tesla_traffic_stop;
 pub mod traffic_stop;
 pub mod turn_accel;

@@ -129,7 +129,7 @@ Ignoring `x0.01`, `x0.001`, `cm`, `km/h`, or `%` can make a value appear one hun
 
 ## Settings map
 
-The ssikssik Web catalog contains 299 settings. All settings are organized in the four existing categories. The visible settings depend on the vehicle and device.
+The ssikssik Web catalog contains 292 settings. All settings are organized in the four existing categories. The visible settings depend on the vehicle and device.
 
 After identification, Tesla settings and EV4 shudder damping appear only on the corresponding vehicles. Vehicles with angle control hide the entire **Advanced Torque** menu and its entries in search results and favorites. Custom torque coefficients appear on vehicles that use or can switch to torque control. These settings stay visible while identification is pending. Hiding them preserves saved values.
 
@@ -139,9 +139,9 @@ On an angle-controlled EV4, the web settings hide the minimum steering speed ove
 
 | Category | Settings | Contents |
 |---|---:|---|
-| Driving | 171 | Startup, buttons, steering, speed and deceleration, cruise and following gap |
-| Vehicle & Hardware | 51 | Vehicle, CAN FD, indicators, radar, driver monitoring and device hardware |
-| Display | 40 | Information, brightness, driving view and external HUD |
+| Driving | 173 | Startup, buttons, steering, speed and deceleration, cruise and following gap |
+| Vehicle & Hardware | 44 | Vehicle, CAN FD, indicators, radar, driver monitoring and device hardware |
+| Display | 41 | Information, brightness, driving view and external HUD |
 | System | 34 | Recording, power, camera, navigation, sound, software and developer settings |
 
 Open **Settings → Device → Device Info** to manage Jetlink USB and the selected Jetson model. Open **Settings → Device → Network** for [Jetson Wi-Fi sharing](ssikssik-web.md#jetson-wi-fi-sharing). USB and model selection are available while parked. On C4, open **Settings → Device → Jetlink**. The Jetson picker shows whether each model supports NOO.
@@ -162,19 +162,19 @@ ssikssik and stock navigation share the existing general ATC values. Previous vN
 
 ## Driving control
 
-The Driving category contains 157 settings. Change one item at a time.
+The Driving category contains 173 settings. Change one item at a time.
 
 ### Vehicle drive mode
 
 `VehicleDriveModeProfile` is off by default and has no separate switch in web settings. On the EV4, enabling it lets Eco, Snow, Sport and GT adjust acceleration, braking, following time, steering smoothing and route curve speed relative to your current settings. Normal, My Drive and an unknown mode leave the existing values unchanged.
 
 <a id="start-auto"></a>
-### Startup and auto (10 settings) and Tesla (6 settings)
+### Startup and auto (10 settings) and Tesla (9 settings)
 
 | Section | Parameters | Purpose |
 |---|---|---|
 | Startup | `AlwaysLateral`, `AutoEngage`, `DisableMinSteerSpeed` | Always-on lateral control, automatic engagement, and low-speed steering limits |
-| Vehicle and Hardware > Tesla > Tesla Features | `TeslaAutoTurnSignals`, `TeslaCanTrafficStop`, `TeslaManualLaneSignals`, `TeslaModelDesireSignals`, `TeslaModelPathSignals`, `TeslaAutoSpeedLimit`, `TeslaSpeedSync`, `TeslaDashSpeed`, `TeslaWheelHoldAction`, `TeslaStalkHoldAction`, `TeslaWheelLeftTap`, `TeslaWheelRightTap`, `TeslaWheelLeftHold`, `TeslaWheelRightHold`, `TeslaStalkHalfTap`, `TeslaStalkFullTap`, `TeslaBlindspotAlert`, `TeslaBlindspotMuteStopped` | [Tesla options](tesla.md), default off; restart required |
+| Vehicle and Hardware > Tesla > Tesla Features | `TeslaAutoTurnSignals`, `TeslaCanTrafficStop`, `TeslaManualLaneSignals`, `TeslaModelDesireSignals`, `TeslaModelPathSignals`, `TeslaAutoSpeedLimit`, `TeslaDashSpeed`, `TeslaBlindspotAlert`, `TeslaBlindspotMuteStopped` | [Tesla options](tesla.md), default off; restart required |
 | Auto cruise | `AutoCruiseControl`, `AutoRoadSpeedOnEngage`, `SoftHoldOnCancel`, `CruiseSpeedUnit`, `AutoGasCancelSpeed`, `AutoGasSyncSpeed`, `CruiseOnDist` | Automatic cruise activation and accelerator-pedal behavior |
 
 - `AlwaysLateral` permits lateral control even when cruise is not engaged. Tesla's three-finger screen contact toggles it live instead of Experimental Mode; OFF does not disengage steering under active driving control. On supported Tesla vehicles it can also steer at true standstill in a forward-driving gear; moving below the minimum steering speed remains restricted. See [Tesla engagement](tesla.md#engagement-and-standstill).
@@ -586,13 +586,13 @@ The Replay event timeline also identifies ssikssik Navi connection and route-ses
 <a id="system"></a>
 ## System
 
-System includes 33 settings covering recording, power, cameras, network, maps, sound, software and developer settings.
+System includes 34 settings covering recording, power, cameras, network, maps, sound, software and developer settings.
 
 | Group | Parameters | Purpose |
 |---|---|---|
 | Recording and power | `RecordRoadCam`, `MaxTimeOffroadMin` | Road-camera storage and delayed shutdown |
-| Network and map | `HotspotOnBoot`, `MapboxStyle` | Boot hotspot and map background style |
-| Developer settings | Cluster, steering, lamp and parking ECU connection tests | CAN diagnostics, stock navigation fork logging and external HUD debug |
+| Network and map | `HotspotOnBoot`, `ShowNavMap` | Boot hotspot and onroad map on the right |
+| Developer settings | Cluster, steering and lamp tests | CAN diagnostics, stock navigation fork logging and external HUD debug |
 | Sound | `SoundLanguageSetting`, `SoundTtsPack`, `SoundChimePack`, `SoundVolumeAdjust`, `SoundVolumeAdjustEngage` | Prompt language, voice, chimes and volume |
 | Developer settings → Menu visibility | `ShowUsb2canSettings` | Show USB2CAN turn signal settings |
 | Developer settings → Steering tests | `SpasSteerAssist` | [Experimental] RSPA low-speed steering angle extension speed limit (default 0, off) |
@@ -600,6 +600,10 @@ System includes 33 settings covering recording, power, cameras, network, maps, s
 | Developer settings → Experimental features | `ModelWideFov` | Model wide field of view |
 | Developer settings → Experimental features | `WideTurnGuide` | Wide-camera left-turn guide assist (experimental) |
 | Developer settings → Experimental features | `HiPassGuide` | Hi-Pass guide assist (experimental) |
+
+The comma 3 and 3X side map (`ShowNavMap`) is available with the camera view and defaults to off. The compact comma 4 layout has no side map, so it hides this setting and retains web navigation and token entry. Choose 1 for a standard map with night colors or 2 for satellite imagery. Both require a public Mapbox token. The saved `MapboxStyle` value is preserved separately and does not select an onroad mode.
+
+Enable `VehicleNaviForkShadow` and restart the driving software to log EV4 stock navigation fork direction, distance, turn guidance, nearby route and ramp curvature, and when the candidate clears. Logging defaults to off and has no effect on control. The Rust runtime does not support the one-time parking ECU connection test (`CanfdAprkDiag`).
 
 **Enable software menu** (`SoftwareMenu`) shows the Software menu in the Device tab. It is on by default.
 

@@ -18,6 +18,7 @@ mod sampling;
 pub mod snapshot;
 mod startup_events;
 mod subscriptions;
+mod tesla_blindspot;
 mod user_events;
 pub mod views;
 
@@ -115,6 +116,10 @@ pub struct Controller {
     #[serde(skip)]
     pub(crate) model_starting_current: bool,
     pub(crate) car_state_time_s: f64,
+    #[serde(skip)]
+    car_state_valid: bool,
+    #[serde(skip)]
+    tesla_blindspot: Option<tesla_blindspot::Advisory>,
     pub(crate) big_model_loading: bool,
     pub(crate) big_model_active: bool,
     pub(crate) big_model_ready_time: f64,
@@ -188,6 +193,7 @@ impl Controller {
         let (car, state, lagging) = input;
         if let Some(timestamp) = car.timestamp {
             self.observe_car_state_timestamp(timestamp);
+            self.car_state_valid = car.valid;
         }
         let cs = car.state()?;
         self.data_sample(cs, state, effects)?;

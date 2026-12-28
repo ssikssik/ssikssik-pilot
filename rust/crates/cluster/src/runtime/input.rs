@@ -202,12 +202,21 @@ impl Input {
             _ => Ok(None),
         }
     }
-    /// # Errors
-    /// Returns malformed camera or device brightness errors.
-    pub fn brightness(&self) -> Result<Option<i32>> {
-        match &self.source {
-            Source::Live(live) => Ok(live.brightness()?),
+    pub(super) fn ambient_light(&mut self, now: f64) -> Result<Option<(i64, bool)>> {
+        match &mut self.source {
+            Source::Live(live) => Ok(live.ambient_light(now)?),
             _ => Ok(None),
+        }
+    }
+    pub(super) fn automatic_brightness(
+        &mut self,
+        policy: crate::lighting::Lighting,
+        fallback: i32,
+        now: f64,
+    ) -> Result<i64> {
+        match &mut self.source {
+            Source::Live(live) => Ok(live.automatic_brightness(policy, fallback, now)?),
+            _ => Ok(policy.brightness(None, Some(fallback))),
         }
     }
     /// # Errors

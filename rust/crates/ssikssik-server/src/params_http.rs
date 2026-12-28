@@ -74,6 +74,12 @@ fn bulk(app: &Application, names: &str) -> Result<Value, Error> {
 }
 
 fn reject_edit(name: &str, value: &Value) -> Option<(StatusCode, &'static str)> {
+    if crate::params::unsupported_setting(name) {
+        return Some((StatusCode::FORBIDDEN, "unsupported on this runtime"));
+    }
+    if name == "ShowNavMap" && !matches!(value.string().as_deref(), Ok("0" | "1" | "2")) {
+        return Some((StatusCode::BAD_REQUEST, "invalid onroad map mode"));
+    }
     // Like Python's str(value) check, reject fractional and boolean choices
     // before generic numeric clamping can silently select a different preset.
     if name == "TFollowPreset" && !matches!(value.string().as_deref(), Ok("-2" | "-1" | "0" | "1"))
@@ -264,6 +270,45 @@ pub(crate) async fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn onroad_map_is_independent_of_legacy_and_python_only_settings() {
+        for name in [
+            "MapboxStyle",
+            "CanfdAprkDiag",
+            "TeslaSpeedSync",
+            "TeslaWheelHoldAction",
+            "TeslaWheelLeftTap",
+            "TeslaWheelRightTap",
+            "TeslaWheelLeftHold",
+            "TeslaWheelRightHold",
+            "TeslaStalkHoldAction",
+            "TeslaStalkHalfTap",
+            "TeslaStalkFullTap",
+        ] {
+            assert!(crate::params::backup_excluded(name));
+            assert_eq!(
+                reject_edit(name, &Value::integer(1)),
+                Some((StatusCode::FORBIDDEN, "unsupported on this runtime"))
+            );
+        }
+        for name in [
+            "ShowNavMap",
+            "VehicleNaviForkShadow",
+            "TeslaDashSpeed",
+            "TeslaBlindspotAlert",
+            "TeslaBlindspotMuteStopped",
+        ] {
+            assert!(!crate::params::backup_excluded(name));
+            assert_eq!(reject_edit(name, &Value::integer(1)), None);
+        }
+        for mode in ["0", "1", "2"] {
+            assert_eq!(reject_edit("ShowNavMap", &Value::text(mode)), None);
+        }
+        for raw in ["-1", "3", "0.5", "true", "null"] {
+            assert!(reject_edit("ShowNavMap", &Value::parse(raw).unwrap()).is_some());
+        }
+    }
 
     #[test]
     fn checks_exact_preset_before_clamping_or_rounding() {

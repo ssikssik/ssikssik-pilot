@@ -147,11 +147,21 @@ impl Logger {
         self.local.snapshot()
     }
     pub fn emit(&mut self, site: Site, record: Record) -> Result<Delivery, Error> {
+        self.deliver(site, record, true)
+    }
+
+    /// Use the same IPC queue and filtering without synchronous console I/O
+    /// on a real-time caller's thread.
+    pub fn emit_ipc(&mut self, site: Site, record: Record) -> Result<Delivery, Error> {
+        self.deliver(site, record, false)
+    }
+
+    fn deliver(&mut self, site: Site, record: Record, console: bool) -> Result<Delivery, Error> {
         if record.level < Level::Debug {
             return Ok(Delivery::Filtered);
         }
         let metadata = site.metadata(&self.factory.host)?;
-        if record.level >= self.factory.console {
+        if console && record.level >= self.factory.console {
             // StreamHandler suppresses console I/O errors before the IPC handler runs.
             let _ = write_console(&record);
         }

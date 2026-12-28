@@ -239,6 +239,9 @@ impl ClusterUiRenderer {
         }
     }
     pub fn set_theme_mode(&mut self, mode: &str) {
+        if !mode.is_empty() && self.theme_mode == mode {
+            return;
+        }
         let text = mode
             .trim_matches(openpilot_startup_ui::text::whitespace)
             .to_lowercase();
@@ -272,8 +275,12 @@ impl ClusterUiRenderer {
     }
     #[must_use]
     pub fn current_theme(&self) -> ClusterTheme {
-        let hour = chrono::Local::now().hour();
-        if self.theme_mode == "dark" || self.theme_mode == "auto" && !(6..18).contains(&hour) {
+        if self.theme_mode == "dark"
+            || self.theme_mode == "auto"
+                && !crate::lighting::Lighting::default().scheduled_light(i64::from(
+                    chrono::Local::now().num_seconds_from_midnight() / 60,
+                ))
+        {
             config::dark_theme()
         } else {
             config::light_theme()

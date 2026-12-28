@@ -198,6 +198,49 @@ impl Controller {
             alerts.retain(|alert| alert.alert_type != "wrongGear/noEntry");
             self.alerts.remove("wrongGear/noEntry");
         }
+        if let Some(advisory) = &self.tesla_blindspot {
+            use super::tesla_blindspot::ALERT_TYPE;
+            use crate::alerts::{Alert, Priority};
+            use openpilot_cereal::{
+                car_capnp::car_control::h_u_d_control::AudibleAlert,
+                log_capnp::selfdrive_state::{AlertSize, AlertStatus},
+            };
+            let views = Views { state };
+            if self.initialized
+                && self.car_state_valid
+                && advisory.indicated(cs)
+                && !alerts
+                    .iter()
+                    .any(|a| a.alert_type == "laneChangeBlocked/warning")
+                && state.all_checks(&["deviceState", "carControl"])?
+                && advisory.ready(
+                    if self.mode.replay {
+                        self.car_state_time_s
+                    } else {
+                        effects.monotonic()
+                    },
+                    self.car_state_time_s,
+                    state.topic("deviceState")?.log_mono_time,
+                    state.topic("carControl")?.log_mono_time,
+                    views.device()?.get_started(),
+                    views.control()?.get_lat_active(),
+                )
+            {
+                // This is also allowed while lateral control is off in mode 2.
+                alerts.push(Alert {
+                    alert_type: ALERT_TYPE.into(),
+                    alert_text_1: self.language.tr("Car Detected in Blindspot").to_owned(),
+                    alert_status: AlertStatus::UserPrompt,
+                    alert_size: AlertSize::Small,
+                    priority: Priority::Lower,
+                    audible_alert: AudibleAlert::Prompt,
+                    duration: 10,
+                    ..Alert::default()
+                });
+            } else {
+                self.alerts.remove(ALERT_TYPE);
+            }
+        }
         self.alerts.add_many(state.frame(), alerts);
         self.alerts.process_alerts(state.frame(), &clear);
         Ok(())
@@ -427,6 +470,65 @@ mod tests {
         }
         state.update(1.0, &batch).unwrap();
         state
+    }
+
+    #[test]
+    fn tesla_advisory_is_presentation_only_and_clears_when_blocked_or_invalid() {
+        use super::super::tesla_blindspot::{Advisory, ALERT_TYPE};
+        let (mut c, mut effects) = controller("tici", true);
+        c.tesla_blindspot = Some(Advisory {
+            mode: 2,
+            mute_stopped: true,
+        });
+        c.initialized = true;
+        c.car_state_valid = true;
+        c.car_state_time_s = 1.;
+        let mut car = capnp::message::Builder::new_default();
+        let mut cs = car.init_root::<car_state::Builder<'_>>();
+        cs.set_gear_shifter(car_state::GearShifter::Drive);
+        cs.set_can_valid(true);
+        cs.set_left_blinker(true);
+        cs.set_left_blindspot(true);
+        cs.set_v_ego(10.);
+        let mut state = build_state(true, true, &[]);
+        let mut device = capnp::message::Builder::new_default();
+        let mut dev = device.init_root::<log_capnp::event::Builder<'_>>();
+        dev.set_valid(true);
+        dev.set_log_mono_time(1_000_000_000);
+        dev.init_device_state().set_started(true);
+        let mut control = capnp::message::Builder::new_default();
+        let mut cc = control.init_root::<log_capnp::event::Builder<'_>>();
+        cc.set_valid(true);
+        cc.set_log_mono_time(1_000_000_000);
+        cc.init_car_control().set_lat_active(false);
+        state
+            .update(
+                1.01,
+                &[
+                    capnp::serialize::write_message_to_words(&device),
+                    capnp::serialize::write_message_to_words(&control),
+                ],
+            )
+            .unwrap();
+        c.update_alerts(cs.reborrow_as_reader(), &state, &mut effects)
+            .unwrap();
+        assert_eq!(c.alerts.current().alert_type, ALERT_TYPE);
+        assert!(c.events.names().is_empty());
+        c.car_state_valid = false;
+        c.update_alerts(cs.reborrow_as_reader(), &state, &mut effects)
+            .unwrap();
+        assert!(c.alerts.current().alert_type.is_empty());
+        c.car_state_valid = true;
+        c.state_machine.current_alert_types = vec![EventType::Warning];
+        c.events.add(E::LaneChangeBlocked, false);
+        c.update_alerts(cs.reborrow_as_reader(), &state, &mut effects)
+            .unwrap();
+        assert_eq!(c.alerts.current().alert_type, "laneChangeBlocked/warning");
+        assert!(!c
+            .alerts
+            .entries()
+            .iter()
+            .any(|e| e.alert.alert_type == ALERT_TYPE));
     }
 
     #[test]

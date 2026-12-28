@@ -38,8 +38,28 @@ pub fn secret_param(name: &str) -> bool {
     )
 }
 
+// Keep previously stored values intact for Python installations. Never translate
+// MapboxStyle into a ShowNavMap value: even their zero modes are different.
+pub(crate) fn unsupported_setting(name: &str) -> bool {
+    matches!(
+        name,
+        "MapboxStyle"
+            | "CanfdAprkDiag"
+            | "TeslaSpeedSync"
+            | "TeslaWheelHoldAction"
+            | "TeslaStalkHoldAction"
+            | "TeslaWheelLeftTap"
+            | "TeslaWheelRightTap"
+            | "TeslaWheelLeftHold"
+            | "TeslaWheelRightHold"
+            | "TeslaStalkHalfTap"
+            | "TeslaStalkFullTap"
+    )
+}
+
 pub fn backup_excluded(name: &str) -> bool {
     internal_session(name)
+        || unsupported_setting(name)
         || secret_param(name)
         || matches!(
             name,
@@ -283,6 +303,11 @@ impl Backend {
     }
 
     pub fn put(&mut self, name: &str, value: &Value, setting: Option<&Value>) -> Result<(), Error> {
+        if unsupported_setting(name) {
+            return Err(Error::Source(format!(
+                "{name} is unsupported on this runtime"
+            )));
+        }
         if internal_session(name) {
             return Err(Error::Source(format!("{name} is controlled internally")));
         }

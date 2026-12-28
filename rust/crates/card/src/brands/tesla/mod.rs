@@ -21,6 +21,8 @@ pub const CAN_TRAFFIC_STOP: u32 = 64;
 pub const HW4_GEN2: u32 = 128;
 /// Gen2 with the vehicle-bus lighting (0x3F5) and seatbelt (0x40A) frames wired.
 pub const HW4_GEN2_VEHICLE_BUS: u32 = 256;
+/// TeslaFlags.DASH_SPEED. Planner-only, no additional safety permissions.
+pub const DASH_SPEED: u32 = 1024;
 /// TeslaSafetyFlags.HW4_GEN2
 pub const SAFETY_HW4_GEN2: u16 = 16;
 

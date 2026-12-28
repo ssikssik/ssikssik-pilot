@@ -109,6 +109,7 @@ impl Decoded {
                 }
             }
         }
+        let car_topic = views.0.topic("carState")?;
         Ok(longitudinal_planner::Input {
             carrot: carrot::Input {
                 car: &self.car,
@@ -127,7 +128,7 @@ impl Decoded {
                     && views.available(&["carState", "modelV2"])?,
                 model_ns: views.0.topic("modelV2")?.log_mono_time,
                 radar_ns: views.0.topic("radarState")?.log_mono_time,
-                car_ns: views.0.topic("carState")?.log_mono_time,
+                car_ns: car_topic.log_mono_time,
                 live_tracks_ns: views.0.topic("liveTracks")?.log_mono_time,
                 sensors_valid: views.available(&["carState", "modelV2", "radarState"])?,
                 pose_ns: views.0.topic("livePose")?.log_mono_time,
@@ -155,6 +156,7 @@ impl Decoded {
             navigation_seen: views.0.topic("carrotMan")?.seen,
             noo: noo_car(views, &tesla)?,
             tesla,
+            car_updated_valid: car_topic.updated && car_topic.valid,
             long_active,
             long_active_checks: long_active
                 && views.0.all_checks(&[

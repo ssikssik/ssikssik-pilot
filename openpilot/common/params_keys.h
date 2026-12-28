@@ -175,6 +175,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"NavSettingLeftSide", {PERSISTENT, BOOL}},
     {"NavSettingTime24h", {PERSISTENT, BOOL}},
     {"MapboxStyle", {PERSISTENT, INT}},
+    {"ShowNavMap", {PERSISTENT, INT, "0"}},
     {"MapboxPublicKey", {PERSISTENT, STRING}},
     {"MapboxSecretKey", {PERSISTENT, STRING}},
     {"GMapKey", {PERSISTENT, STRING}},

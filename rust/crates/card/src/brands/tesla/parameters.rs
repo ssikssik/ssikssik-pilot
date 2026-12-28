@@ -72,6 +72,11 @@ pub fn parameters(input: ParamsInput<'_>) -> Result<Message, Error> {
         {
             flags |= super::CAN_TRAFFIC_STOP;
         }
+        if matches!(input.candidate, "TESLA_MODEL_3" | "TESLA_MODEL_Y")
+            && input.settings.get_bool("TeslaDashSpeed")?
+        {
+            flags |= super::DASH_SPEED;
+        }
         if vehicle && input.settings.get_bool("TeslaAutoSpeedLimit")? {
             flags |= AUTO_SPEED_LIMIT;
             safety |= 4;
@@ -117,7 +122,7 @@ pub fn parameters(input: ParamsInput<'_>) -> Result<Message, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::brands::tesla::{AUTO_TURN_SIGNALS, CAN_TRAFFIC_STOP};
+    use crate::brands::tesla::{AUTO_TURN_SIGNALS, CAN_TRAFFIC_STOP, DASH_SPEED};
 
     fn build(
         candidate: &str,
@@ -126,6 +131,7 @@ mod tests {
         auto_speed_limit: bool,
         auto_turn_signals: bool,
         can_traffic_stop: bool,
+        dash_speed: bool,
     ) -> (u32, u16) {
         let dir = tempfile::tempdir().unwrap();
         let settings = Params::open(dir.path(), "d").unwrap();
@@ -138,6 +144,7 @@ mod tests {
         settings
             .put_bool("TeslaCanTrafficStop", can_traffic_stop)
             .unwrap();
+        settings.put_bool("TeslaDashSpeed", dash_speed).unwrap();
         let fp = if has_vehicle_bus {
             vec![(1, vec![(0x3df, 8)])]
         } else {
@@ -159,23 +166,34 @@ mod tests {
     }
 
     #[test]
+    fn dash_speed_requires_alpha_long_and_does_not_grant_tx() {
+        for model in ["TESLA_MODEL_3", "TESLA_MODEL_Y"] {
+            for (alpha_long, enabled) in [(true, true), (true, false), (false, true)] {
+                let (flags, safety) = build(model, false, alpha_long, false, false, false, enabled);
+                assert_eq!(flags & DASH_SPEED != 0, alpha_long && enabled);
+                assert_eq!(safety, u16::from(alpha_long));
+            }
+        }
+    }
+
+    #[test]
     fn tesla_tx_flags_require_vehicle_bus_alpha_long_and_settings() {
         // Default off: vehicle bus + alpha_long alone must NOT unlock AUTO_SPEED_LIMIT or AUTO_TURN_SIGNALS.
-        let (flags, safety) = build("TESLA_MODEL_Y", true, true, false, false, false);
+        let (flags, safety) = build("TESLA_MODEL_Y", true, true, false, false, false, false);
         assert_eq!(flags & AUTO_SPEED_LIMIT, 0);
         assert_eq!(flags & AUTO_TURN_SIGNALS, 0);
         assert_eq!(flags & CAN_TRAFFIC_STOP, 0);
         assert_eq!(safety & (4 | 8), 0);
 
         // Missing vehicle bus (0x3DF): neither AUTO_TURN_SIGNALS nor AUTO_SPEED_LIMIT may be unlocked.
-        let (flags, safety) = build("TESLA_MODEL_Y", false, true, true, true, true);
+        let (flags, safety) = build("TESLA_MODEL_Y", false, true, true, true, true, false);
         assert_eq!(flags & AUTO_SPEED_LIMIT, 0);
         assert_eq!(flags & AUTO_TURN_SIGNALS, 0);
         assert_eq!(safety & (4 | 8), 0);
         assert_ne!(flags & CAN_TRAFFIC_STOP, 0);
 
         // Without alpha_long: CAN_TRAFFIC_STOP and AUTO_SPEED_LIMIT stay off; AUTO_TURN_SIGNALS still allowed with vehicle bus.
-        let (flags, safety) = build("TESLA_MODEL_3", true, false, true, true, true);
+        let (flags, safety) = build("TESLA_MODEL_3", true, false, true, true, true, false);
         assert_eq!(flags & AUTO_SPEED_LIMIT, 0);
         assert_eq!(flags & CAN_TRAFFIC_STOP, 0);
         assert_eq!(safety & 4, 0);
@@ -183,7 +201,7 @@ mod tests {
         assert_ne!(safety & 8, 0);
 
         // All guards satisfied on Model Y: all three flags + safety bits 1|4|8 set.
-        let (flags, safety) = build("TESLA_MODEL_Y", true, true, true, true, true);
+        let (flags, safety) = build("TESLA_MODEL_Y", true, true, true, true, true, false);
         assert_ne!(flags & AUTO_SPEED_LIMIT, 0);
         assert_ne!(flags & AUTO_TURN_SIGNALS, 0);
         assert_ne!(flags & CAN_TRAFFIC_STOP, 0);

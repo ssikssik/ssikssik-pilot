@@ -212,7 +212,8 @@ class SteeringHandover:
         rate = 110.0 + low_speed * ((maximum - minimum) / 0.5 * quality - 110.0)
         self.slow_return = approach(self.slow_return, max(self.slow_return, baseline), 110.0 * dt)
         self.cap = max(self.slow_return, min(baseline, self.cap + rate * dt))
-        if self.slow_return == baseline or self.cap == baseline == maximum:
+        # Even at full authority, a renewed lean must still yield.
+        if self.slow_return == baseline:
           self.state = "waiting"
 
     if self.state == "waiting":

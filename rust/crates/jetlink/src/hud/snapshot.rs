@@ -43,13 +43,15 @@ pub const SERVICES: [&str; 26] = [
     "carrotNavi",
     "wideRoadCameraState",
 ];
-pub const PARAMS: [&str; 23] = [
+pub const PARAMS: [&str; 25] = [
     "ClusterHud",
     "ClusterHudDebug",
     "ClusterHudBrightness",
     "ClusterHudOrientation",
     "ClusterHudMirror",
     "ClusterHudTheme",
+    "ClusterHudDayStart",
+    "ClusterHudNightStart",
     "ClusterHudRadarInfo",
     "ClusterHudRadarDisplay",
     "ClusterHudRadarSourceColor",
@@ -393,6 +395,21 @@ pub(super) fn run(shared: &Arc<Shared>, nav_map: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mirror_carries_the_schedule_alongside_vehicle_theme_input() {
+        assert!(SERVICES.contains(&"carState"));
+        for key in [
+            "ClusterHudTheme",
+            "ClusterHudDayStart",
+            "ClusterHudNightStart",
+        ] {
+            assert!(
+                PARAMS.contains(&key),
+                "missing {key} in mirrored HUD settings"
+            );
+        }
+    }
 
     #[test]
     fn external_hud_switch_blanks_the_panel_only_when_explicitly_off() {

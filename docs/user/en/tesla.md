@@ -18,7 +18,7 @@ The former behavior could repeatedly report `0x39D IBST_status not valid` and ma
 <a id="automatic-cruise-speed"></a>
 ## Ring speed and factory controls
 
-The ring sync, wheel assignments and blind-spot advisory described here apply to the Python driving runtime.
+The Rust runtime supports Model 3/Y dash speed correction and the turn signal blind spot advisory. Dash correction can lower the cruising target after 600 valid steady-speed samples in a speed bin when no other slowdown applies. Ring sync and custom wheel and stalk assignments are available only in Python and omitted from Rust settings.
 
 On Model 3/Y, these options default off and require a full restart. `TeslaSpeedSync` requires alpha longitudinal, Vehicle CAN (both 0x3DF and 0x3C2), matching display units and updated Panda firmware. Map the ring to RES/+ and SET/−. While moving with longitudinal control engaged, a short action requests one display unit; a long action requests the next five-unit mark. It cannot engage cruise. Carrot follows native feedback, including manual changes, rather than a predicted speed. This replaces DAS wheel adjustment and local/voice speed selection. A missing UI response permits one wheel fallback after one second; manual input or invalid data cancels pending work. Verify actual speed yourself.
 

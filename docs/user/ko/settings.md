@@ -129,7 +129,7 @@ ssikssik Web 설정 화면에서는 다음 기능을 사용할 수 있습니다.
 
 ## 전체 설정 지도
 
-ssikssik Web 설정 목록에는 299개 항목이 등록되어 있습니다. 모든 항목은 기존 네 분류에 기능별로 나뉩니다. 차종과 장치 상태에 따라 보이는 항목은 달라집니다.
+ssikssik Web 설정 목록에는 292개 항목이 등록되어 있습니다. 모든 항목은 기존 네 분류에 기능별로 나뉩니다. 차종과 장치 상태에 따라 보이는 항목은 달라집니다.
 
 차량 인식 후 테슬라 전용 설정과 EV4 떨림 완화는 해당 차종에서만 보입니다. 조향각 제어 차량에서는 **고급 토크** 메뉴 전체를 숨기고 검색 결과와 즐겨찾기에서도 해당 항목을 제외합니다. 커스텀 토크 계수는 토크 제어를 사용하거나 전환할 수 있는 차에 표시합니다. 차량을 아직 확인하지 못했다면 이 항목들을 모두 표시하며 숨겨도 저장값은 유지합니다.
 
@@ -139,9 +139,9 @@ ssikssik Web 설정 목록에는 299개 항목이 등록되어 있습니다. 모
 
 | 대분류 | 항목 수 | 주요 내용 |
 |---|---:|---|
-| 주행 제어 | 171 | 시작·오토, 버튼 설정, 차량 조향, 속도·감속, 크루즈·차간 |
-| 차량·하드웨어 | 51 | 차종, CAN FD, 방향지시등, 레이더, 운전자 감시, 기기 하드웨어 |
-| 화면 표시 | 40 | 정보 표시, 밝기·주행화면, 외부 HUD |
+| 주행 제어 | 173 | 시작·오토, 버튼 설정, 차량 조향, 속도·감속, 크루즈·차간 |
+| 차량·하드웨어 | 44 | 차종, CAN FD, 방향지시등, 레이더, 운전자 감시, 기기 하드웨어 |
+| 화면 표시 | 41 | 정보 표시, 밝기·주행화면, 외부 HUD |
 | 시스템 | 34 | 녹화·전원, 카메라, 네트워크·지도, 사운드, 소프트웨어, 개발자 설정 |
 
 웹의 **설정 → 디바이스 → 기기 정보**에서 Jetlink USB와 젯슨 모델을 선택합니다. **설정 → 디바이스 → 네트워크**에서 [젯슨 Wi-Fi 공유](ssikssik-web.md#젯슨-wi-fi-공유)를 관리할 수 있습니다. USB와 모델 변경은 주차 중에 적용할 수 있습니다. C4 본체에서는 **설정 → device → Jetlink**으로 엽니다. 젯슨 모델 목록에서 각 모델의 NOO 지원 여부를 확인할 수 있습니다.
@@ -162,19 +162,19 @@ ssikssik Web 설정 목록에는 299개 항목이 등록되어 있습니다. 모
 
 ## 주행 제어
 
-주행 제어 분류에는 169개 항목이 있습니다. 한 번에 여러 값을 변경하지 마세요.
+주행 제어 분류에는 173개 항목이 있습니다. 한 번에 여러 값을 변경하지 마세요.
 
 ### 차량 주행 모드 연동
 
 `VehicleDriveModeProfile`은 기본으로 꺼져 있으며 웹 설정에는 별도 스위치가 없습니다. 켜면 지원 차량에서 에코·스노우·스포츠·GT 모드에 따라 현재 설정을 기준으로 가속, 감속, 차간 시간, 조향 부드러움과 경로 커브 속도를 조정합니다. 현재는 EV4가 지원됩니다. 노말·마이 드라이브 모드이거나 모드를 알 수 없을 때는 기존 값을 그대로 사용합니다.
 
 <a id="start-auto"></a>
-### 시작·오토 10개와 Tesla 6개
+### 시작·오토 10개와 Tesla 9개
 
 | 세부 구역 | 파라미터 | 용도 |
 |---|---|---|
 | 시작 동작 | `AlwaysLateral`, `AutoEngage`, `DisableMinSteerSpeed` | 상시 조향, 주행 시작 시 자동 활성화, 저속 조향 제한 |
-| 차량·하드웨어 > Tesla 전용 > Tesla 기능 | `TeslaAutoTurnSignals`, `TeslaCanTrafficStop`, `TeslaManualLaneSignals`, `TeslaModelDesireSignals`, `TeslaModelPathSignals`, `TeslaAutoSpeedLimit`, `TeslaSpeedSync`, `TeslaDashSpeed`, `TeslaWheelHoldAction`, `TeslaStalkHoldAction`, `TeslaWheelLeftTap`, `TeslaWheelRightTap`, `TeslaWheelLeftHold`, `TeslaWheelRightHold`, `TeslaStalkHalfTap`, `TeslaStalkFullTap`, `TeslaBlindspotAlert`, `TeslaBlindspotMuteStopped` | [Tesla 설정](tesla.md), 기본 꺼짐, 전체 재시작 필요 |
+| 차량·하드웨어 > Tesla 전용 > Tesla 기능 | `TeslaAutoTurnSignals`, `TeslaCanTrafficStop`, `TeslaManualLaneSignals`, `TeslaModelDesireSignals`, `TeslaModelPathSignals`, `TeslaAutoSpeedLimit`, `TeslaDashSpeed`, `TeslaBlindspotAlert`, `TeslaBlindspotMuteStopped` | [Tesla 설정](tesla.md), 기본 꺼짐, 전체 재시작 필요 |
 | 오토크루즈 | `AutoCruiseControl`, `AutoRoadSpeedOnEngage`, `SoftHoldOnCancel`, `CruiseSpeedUnit`, `AutoGasCancelSpeed`, `AutoGasSyncSpeed`, `CruiseOnDist` | 크루즈 자동 활성화와 가속 페달 입력 시 동작 |
 
 - `AlwaysLateral`: 크루즈가 켜져 있지 않아도 조향 제어를 허용합니다. Tesla 화면의 세 손가락 접촉으로 실험 모드 대신 이 설정을 즉시 전환합니다. 끄더라도 활성 주행 제어의 조향까지 해제하지는 않습니다. 지원 Tesla 차량에서는 전진 기어의 실제 정차 상태에서도 조향할 수 있으며, 최소 조향 속도 이하로 이동할 때의 제한은 유지됩니다. [Tesla 제어 진입](tesla.md#engagement-and-standstill)을 참고하세요.
@@ -367,7 +367,7 @@ V4.3.1의 고속 차로 중앙 보정은 Parallax 조향이 허용될 때만 작
 <a id="vehicle-hardware"></a>
 ## 차량·하드웨어
 
-차량·하드웨어에는 39개 항목이 있습니다. 차종, 하네스와 기기 하드웨어 구성을 결정하므로 화면 표시 설정처럼 시험 삼아 켜면 안 됩니다.
+차량·하드웨어에는 44개 항목이 있습니다. 차종, 하네스와 기기 하드웨어 구성을 결정하므로 화면 표시 설정처럼 시험 삼아 켜면 안 됩니다.
 
 | 중분류 | 파라미터 | 용도 |
 |---|---|---|
@@ -451,7 +451,7 @@ Bosch MRRevo14F 수신을 지원하는 버전에서 Bosch MRRevo14F 후보 차�
 <a id="display"></a>
 ## 화면 표시
 
-화면 표시에는 30개 항목이 있습니다. 외부 HUD 항목은 별도 하드웨어의 화면 구성과 출력 방식을 조정합니다.
+화면 표시에는 41개 항목이 있습니다. 외부 HUD 항목은 별도 하드웨어의 화면 구성과 출력 방식을 조정합니다.
 
 웹 설정의 **디바이스 → 토글 → 외부 HUD 사용**(`ExternalHudEnabled`, 기본 켜짐)은 외부 HUD 전체를 켜고 끕니다. 끄면 본체 USB와 Jetson USB HUD를 모두 실행하지 않고, 외부 HUD 메뉴를 설정 목록·검색·즐겨찾기에서 숨깁니다. 저장된 값은 유지되며 다시 켜면 그대로 적용됩니다.
 
@@ -576,13 +576,13 @@ ssikssik Vision에는 `ssikssik_settings.json` 카탈로그와 별도로 **AR �
 <a id="system"></a>
 ## 시스템
 
-시스템에는 녹화, 전원, 카메라, 네트워크, 지도, 소리, 소프트웨어와 개발자 설정을 포함한 33개 항목이 있습니다.
+시스템에는 녹화, 전원, 카메라, 네트워크, 지도, 소리, 소프트웨어와 개발자 설정을 포함한 34개 항목이 있습니다.
 
 | 중분류 | 파라미터 | 용도 |
 |---|---|---|
 | 녹화·전원 | `RecordRoadCam`, `MaxTimeOffroadMin` | 도로 카메라 저장과 시동 OFF 후 자동 전원 종료 시간 |
-| 네트워크·지도 | `HotspotOnBoot`, `MapboxStyle` | 부팅 시 핫스팟과 지도 배경 스타일 |
-| 개발자 설정 | 계기판·조향·램프 시험, 주차 ECU 연결 시험 | CAN 디버그, 순정 내비 분기 판단 기록, 외부 HUD 디버그 |
+| 네트워크·지도 | `HotspotOnBoot`, `ShowNavMap` | 부팅 시 핫스팟과 주행 화면 오른쪽 지도 |
+| 개발자 설정 | 계기판·조향·램프 시험 | CAN 디버그, 순정 내비 분기 판단 기록, 외부 HUD 디버그 |
 | 사운드 | `SoundLanguageSetting`, `SoundTtsPack`, `SoundChimePack`, `SoundVolumeAdjust`, `SoundVolumeAdjustEngage` | 안내 언어, 음성·알림음 선택과 음량 |
 | 개발자 설정 → 메뉴 표시 | `ShowUsb2canSettings` | USB2CAN 방향지시등 설정 표시 |
 | 개발자 설정 → 조향 시험 | `SpasSteerAssist` | [실험] RSPA 저속 조향각 확장 최대속도 (기본값 0, 꺼짐) |
@@ -590,6 +590,10 @@ ssikssik Vision에는 `ssikssik_settings.json` 카탈로그와 별도로 **AR �
 | 개발자 설정 → 실험 기능 | `ModelWideFov` | 모델 광각 시야 (실험) |
 | 개발자 설정 → 실험 기능 | `WideTurnGuide` | 광각 좌회전 유도선 보조 (실험) |
 | 개발자 설정 → 실험 기능 | `HiPassGuide` | 하이패스 유도선 보조 (실험) |
+
+콤마 3·3X에서 카메라를 표시할 때 오른쪽 지도(`ShowNavMap`)를 켤 수 있습니다. 기본은 꺼짐이고 1은 야간색 일반 지도, 2는 위성 지도입니다. 콤마 4의 소형 화면에는 이 패널이 없어 설정을 숨깁니다. 웹 내비 지도와 토큰 등록은 계속 사용할 수 있습니다. 지도를 표시하려면 Mapbox 공개 토큰이 필요합니다. 기존 지도 스타일(`MapboxStyle`)은 저장된 값을 그대로 두고 주행 화면에 적용하지 않습니다.
+
+`VehicleNaviForkShadow`를 켜고 주행 프로그램을 다시 시작하면 EV4 순정 내비의 분기 방향, 거리, 회전 안내, 본선과 램프의 가까운 곡률 및 해제 시점을 기록합니다. 기본값은 꺼짐이며 제어에는 사용하지 않습니다. Rust에서는 주차 ECU 1회 연결 시험(`CanfdAprkDiag`)을 지원하지 않습니다.
 
 - `RecordRoadCam`: `0` 녹화 안 함, `1` 일반 카메라, `2` 일반+광각 카메라입니다. 저장 공간 사용량을 확인하세요.
 - `MaxTimeOffroadMin`: 시동이 꺼진 뒤 장치가 자동으로 꺼질 때까지의 시간입니다.

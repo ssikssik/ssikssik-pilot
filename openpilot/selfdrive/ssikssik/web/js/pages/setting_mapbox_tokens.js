@@ -154,9 +154,11 @@
       renderCardContents(card);
     }
 
-    const mapboxStyleRow = settingsBody.querySelector('[data-setting-name="MapboxStyle"]');
-    const nextNode = mapboxStyleRow?.nextSibling || null;
-    if (card.parentElement !== settingsBody || card.previousSibling !== mapboxStyleRow) {
+    // The compact driving view has no side map. Keep web navigation tokens accessible.
+    const mapRow = settingsBody.querySelector('[data-setting-name="ShowNavMap"]')
+      || settingsBody.querySelector('[data-setting-name="HotspotOnBoot"]');
+    const nextNode = mapRow?.nextSibling || null;
+    if (card.parentElement !== settingsBody || card.previousSibling !== mapRow) {
       settingsBody.insertBefore(card, nextNode);
     }
     return card;

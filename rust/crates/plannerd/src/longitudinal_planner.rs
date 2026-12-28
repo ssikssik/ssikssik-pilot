@@ -24,6 +24,8 @@ pub struct Vehicle {
     /// carrot `create_tesla_traffic_stop`: Tesla, openpilot longitudinal,
     /// not dashcam-only, CAN_TRAFFIC_STOP.
     pub tesla_traffic_stop: bool,
+    #[serde(skip)]
+    pub tesla_dash: Option<crate::tesla_dash_speed::Model>,
     #[serde(default, rename = "is_ev4", deserialize_with = "legacy_profile")]
     pub profile: openpilot_drive_profiles::Profile,
     #[serde(default)]
@@ -58,6 +60,7 @@ pub struct Input<'a> {
     pub navigation_seen: bool,
     /// carState fields and `teslaTrafficControl` for the stop-line constraint.
     pub tesla: crate::tesla_traffic_stop::Car,
+    pub car_updated_valid: bool,
     /// The same stop-line sample from the NOO model (`nooAux`, drivingd
     /// `noo_aux.rs`) with this carState, when drivingd publishes one.
     pub noo: Option<crate::tesla_traffic_stop::Car>,
@@ -214,6 +217,7 @@ pub struct LongitudinalPlanner {
     pub model_course_active: bool,
     model_course: Option<crate::signal::course::CourseSession>,
     tesla_stop: Option<crate::tesla_traffic_stop::TeslaTrafficStop>,
+    tesla_dash: Option<crate::tesla_dash_speed::DashSpeed>,
     /// The stop-line decision the MPC and the stop hold follow: Tesla CAN, or
     /// the NOO model on other cars with NooSignalStop 1.
     pub stop_line_decision: Option<crate::tesla_traffic_stop::Decision>,
@@ -244,6 +248,9 @@ impl LongitudinalPlanner {
         );
         Ok(Self {
             tesla_stop,
+            tesla_dash: vehicle
+                .tesla_dash
+                .map(crate::tesla_dash_speed::DashSpeed::new),
             stop_line_decision: None,
             noo_stop: Default::default(),
             noo: None,
