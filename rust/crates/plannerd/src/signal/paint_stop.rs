@@ -3,7 +3,7 @@ use super::red_stop::direct_red;
 use serde_json::Value;
 
 const FOCAL: f64 = 1141.5;
-const RESERVE: f64 = 4.; // From the camera, including room ahead of the bumper.
+const RESERVE: f64 = 5.5; // Camera to line, including tracking error and bumper overhang.
 type Pair = [(i64, f64, f64); 2];
 
 fn valid_camera([roll, pitch, yaw, height]: [f64; 4]) -> bool {
@@ -283,9 +283,24 @@ mod tests {
                 assert!(stop.target.is_none());
             }
         }
-        assert!((stop.target.unwrap() - 14.).abs() < 1e-8);
+        assert!((stop.target.unwrap() - 12.5).abs() < 1e-8);
         stop
     }
+    #[test]
+    fn clearance_and_response_time_must_both_fit() {
+        for (initial, expected) in [(17., None), (18., Some(10.5))] {
+            let mut stop = PaintStop::default();
+            for k in 0..9 {
+                stop.update(input(&frame(k, initial - k as f64 * 0.25)));
+            }
+            if let Some(distance) = expected {
+                assert!((stop.target.unwrap() - distance).abs() < 1e-8);
+            } else {
+                assert_eq!(stop.target, None);
+            }
+        }
+    }
+
     #[test]
     fn calibrated_road_and_odometry_finish_without_a_model_stop() {
         assert!(

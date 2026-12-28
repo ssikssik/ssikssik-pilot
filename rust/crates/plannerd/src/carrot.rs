@@ -635,7 +635,7 @@ mod stop_release_tests {
             }
             assert_eq!(planner.stop_distance, 1000.);
             if veto == "none" {
-                assert!((planner.paint_stop.target.unwrap() - 13.75).abs() < 1e-8);
+                assert!((planner.paint_stop.target.unwrap() - 12.25).abs() < 1e-8);
             } else {
                 assert_eq!(planner.paint_stop.target, None, "{veto}");
             }
