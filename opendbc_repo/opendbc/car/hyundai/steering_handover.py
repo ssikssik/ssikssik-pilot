@@ -142,7 +142,8 @@ class SteeringHandover:
 
     if self.state in ("offering", "withdrawing"):
       reversed_force = driver * self.offer_sign < 0 and raw > 0.7
-      renewed = (reversed_force or raw > 3.2 or raw > self.offer_effort + 0.4 or
+      # A release-only capture may still be winding down on a new press.
+      renewed = ((mode == 2 and pressed) or reversed_force or raw > 3.2 or raw > self.offer_effort + 0.4 or
                  self.effort > self.offer_effort + 0.15 or effort_change > 0.2)
       elapsed = now - self.offer_since
       if renewed:
