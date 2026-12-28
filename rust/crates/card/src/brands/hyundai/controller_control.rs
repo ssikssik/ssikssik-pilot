@@ -1,5 +1,5 @@
 use super::{
-    authority::{request_error, AngleAuthority, AuthorityInput},
+    authority::{handover_policy, AngleAuthority, AuthorityInput},
     controller_settings::Settings,
     flags as f,
     limits::{self, AngleInput},
@@ -128,6 +128,14 @@ impl Steering {
             && cs.get_can_valid()
             && !cs.get_steer_fault_temporary()
             && !cs.get_steer_fault_permanent();
+        let measured = f64::from(cs.get_steering_angle_deg());
+        let target_error = f64::from(actuators.get_steering_angle_deg()) - measured;
+        let command_error = angle - measured;
+        let (mode, assist_request) = handover_policy(
+            profile.hyundai_steering_release_only,
+            target_error,
+            command_error,
+        );
         let mut authority = self.authority.update(AuthorityInput {
             active: lat,
             pressed: cs.get_steering_pressed(),
@@ -135,11 +143,7 @@ impl Steering {
             threshold: settings.limits.threshold,
             y_std,
             request: if healthy && state.config.flags & f::ANGLE_CONTROL != 0 {
-                let measured = f64::from(cs.get_steering_angle_deg());
-                request_error(
-                    f64::from(actuators.get_steering_angle_deg()) - measured,
-                    angle - measured,
-                )
+                assist_request
             } else {
                 0.
             },
@@ -147,7 +151,7 @@ impl Steering {
         if state.config.flags & f::ANGLE_CONTROL != 0 {
             let previous = self.handover.state;
             authority = self.handover.update(super::steering_handover::Input {
-                mode: 3,
+                mode,
                 now: now_ns.to_f64().ok_or(Error::Numeric)? * 1e-9,
                 baseline: authority,
                 minimum: 25.,
@@ -156,9 +160,8 @@ impl Steering {
                 threshold: settings.limits.threshold,
                 pressed: cs.get_steering_pressed(),
                 assisting: self.authority.bypasses_handover(),
-                target_error: f64::from(actuators.get_steering_angle_deg())
-                    - f64::from(cs.get_steering_angle_deg()),
-                command_error: angle - f64::from(cs.get_steering_angle_deg()),
+                target_error,
+                command_error,
                 speed: f64::from(cs.get_v_ego_raw()),
                 wheelbase: state.config.wheelbase,
                 steer_ratio: state.config.steer_ratio,
@@ -171,7 +174,7 @@ impl Steering {
             if should_log_handover(previous, self.handover.state, frame) {
                 self.logs.push(crate::core::VehicleLog {
                     level: crate::query::DiagnosticLevel::Info,
-                    message: format!("SteeringHandover mode=3 state={} effort={:.3} error={:.3} legacy={:.1} cap={:.1}",
+                    message: format!("SteeringHandover mode={mode} state={} effort={:.3} error={:.3} legacy={:.1} cap={:.1}",
                         self.handover.state.as_str(), self.handover.effort.unwrap_or(0.),
                         self.handover.error, self.authority.max_torque, authority),
                 });

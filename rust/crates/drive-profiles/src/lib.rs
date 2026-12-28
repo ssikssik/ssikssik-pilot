@@ -22,6 +22,7 @@ pub struct Profile {
     pub hyundai_city_signal: bool,
     pub hyundai_angle_damping: bool,
     pub hyundai_pass_recovery: bool,
+    pub hyundai_steering_release_only: bool,
     pub hyundai_stop_motion: bool,
     pub hyundai_lead_restart: bool,
     pub hyundai_wrapped_nav: bool,
@@ -72,6 +73,9 @@ mod tests {
         let p = drive_profile("KIA_EV4");
         assert!(p.early_route_turn && p.narrow_curve && p.lead_margin && p.propulsion_guard);
         assert!(p.prefer_second_lane && p.hyundai_wrapped_nav && p.hyundai_angle_damping);
+        assert!(p.hyundai_steering_release_only);
+        assert!(!drive_profile("KIA_EV6").hyundai_steering_release_only);
+        assert!(!drive_profile("GENESIS_GV80").hyundai_steering_release_only);
         assert_eq!(
             (
                 p.lane_clear_s,
@@ -97,6 +101,7 @@ mod tests {
         for row in [
             json!({"lane_clear_s": -1}),
             json!({"narrow_curve": 1}),
+            json!({"hyundai_steering_release_only": 1}),
             json!({"prefer_second_lane": true}),
             json!({"lane_change_rise_mps3": 0.9}),
             json!({"lane_clear_s": true}),

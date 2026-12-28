@@ -81,7 +81,7 @@ impl Trace {
         );
         let steering = &vehicle.controller.steering;
         let input = Input {
-            mode: 3,
+            mode: steering.handover.mode,
             now: now as f64 * 1e-9,
             baseline: steering.authority.max_torque,
             minimum: 25.,
@@ -293,6 +293,7 @@ mod tests {
             driver: 0.,
             threshold: 250.,
             pressed: false,
+            assisting: false,
             target_error: 0.,
             command_error: 0.,
             speed: 10.,

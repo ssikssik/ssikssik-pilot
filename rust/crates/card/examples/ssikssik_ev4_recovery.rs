@@ -1,7 +1,7 @@
 //! Offline numerical diagnostic for a recording starting in an EV4 recovery ramp.
 //! Feed only the stamped rows from rust/tools/ssikssik_ev4_recovery.py.
 use openpilot_card::brands::hyundai::{
-    authority::{request_error, AngleAuthority, AuthorityInput},
+    authority::{handover_policy, AngleAuthority, AuthorityInput},
     flags,
     limits::{angle_limit, AngleInput, TorqueLimits},
     steering_handover::{Input, ModelFreshness, SteeringHandover},
@@ -167,6 +167,8 @@ fn replay(c: &Clip, threshold: f64, e: &Estimate, seed: f64) -> Result<Report> {
     let mut handover = SteeringHandover::default();
     let mut clock = ModelFreshness::default();
     let mut out = Report::default();
+    let release_only =
+        openpilot_drive_profiles::drive_profile("KIA_EV4").hyundai_steering_release_only;
     for (i, r) in c.rows.iter().enumerate() {
         let y_std = Some(r.std);
         angle = angle_limit(AngleInput {
@@ -182,20 +184,19 @@ fn replay(c: &Clip, threshold: f64, e: &Estimate, seed: f64) -> Result<Report> {
             y_std,
         })?;
         let healthy = clock.update(Some(r.frame), y_std, r.now) && r.valid;
+        let target_error = r.target - r.measured;
+        let command_error = angle - r.measured;
+        let (mode, request) = handover_policy(release_only, target_error, command_error);
         let baseline = a.update(AuthorityInput {
             active: true,
             pressed: r.pressed,
             torque: r.driver,
             threshold,
             y_std,
-            request: if healthy {
-                request_error(r.target - r.measured, angle - r.measured)
-            } else {
-                0.
-            },
+            request: if healthy { request } else { 0. },
         })?;
         let value = handover.update(Input {
-            mode: 3,
+            mode,
             now: r.now as f64 * 1e-9,
             baseline,
             minimum: 25.,
@@ -204,8 +205,8 @@ fn replay(c: &Clip, threshold: f64, e: &Estimate, seed: f64) -> Result<Report> {
             threshold,
             pressed: r.pressed,
             assisting: a.bypasses_handover(),
-            target_error: r.target - r.measured,
-            command_error: angle - r.measured,
+            target_error,
+            command_error,
             speed: r.speed,
             wheelbase: c.wheelbase,
             steer_ratio: c.ratio,

@@ -13,6 +13,16 @@ const HELPED_WATCH_FRAMES: u32 = 70;
 /// Longer than the 0.15 s press that arms the handover's release recovery.
 const ORDINARY_OVERRIDE_FRAMES: u32 = 20;
 
+/// Select the handover mode and same-direction request together. A zero
+/// request disables partial assistance, and mode 2 waits for driver release.
+pub fn handover_policy(release_only: bool, target: f64, command: f64) -> (i32, f64) {
+    if release_only {
+        (2, 0.)
+    } else {
+        (3, request_error(target, command))
+    }
+}
+
 /// Signed angle still missing toward the request, or zero when the model target
 /// and the rate-limited command disagree on the direction.
 pub fn request_error(target: f64, command: f64) -> f64 {
@@ -233,6 +243,59 @@ mod tests {
             a.update(i).unwrap();
         }
         a.max_torque
+    }
+
+    #[test]
+    fn ev4_yields_in_both_directions_until_release() {
+        use super::super::steering_handover::{Input, SteeringHandover};
+        let release_only =
+            openpilot_drive_profiles::drive_profile("KIA_EV4").hyundai_steering_release_only;
+        assert_eq!(handover_policy(false, 8., 3.), (3, 3.));
+        for driver in [350., -350.] {
+            for error in [6., -6., 0.5, -0.5] {
+                let mut a = full();
+                let mut handover = SteeringHandover::default();
+                let mut previous = 250.;
+                for frame in 0..440 {
+                    let torque = match frame {
+                        0..120 | 195..235 => driver,
+                        120..160 => -driver,
+                        _ => 0.,
+                    };
+                    let (mode, request) = handover_policy(release_only, error, error);
+                    let i = input(torque, request);
+                    let baseline = a.update(i).unwrap();
+                    let cap = handover.update(Input {
+                        mode,
+                        now: f64::from(frame) / 100.,
+                        baseline,
+                        minimum: 25.,
+                        maximum: 250.,
+                        driver: torque,
+                        threshold: i.threshold,
+                        pressed: i.pressed,
+                        assisting: a.bypasses_handover(),
+                        target_error: error,
+                        command_error: error,
+                        speed: 15.,
+                        wheelbase: 3.,
+                        steer_ratio: 14.26,
+                        active: true,
+                        valid: true,
+                    });
+                    assert!(!a.bypasses_handover());
+                    match frame {
+                        0..160 => assert_eq!(cap, (250. - 20. * f64::from(frame + 1)).max(25.)),
+                        194 => assert!(cap > 25. && cap < 250.),
+                        195..206 => assert!(cap <= previous),
+                        206..235 => assert_eq!(cap, 25.),
+                        439 => assert_eq!(cap, 250.),
+                        _ => {}
+                    }
+                    previous = cap;
+                }
+            }
+        }
     }
 
     #[test]
