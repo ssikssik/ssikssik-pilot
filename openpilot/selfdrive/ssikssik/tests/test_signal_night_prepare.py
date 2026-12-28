@@ -393,3 +393,25 @@ def test_night_follow_projection_is_narrower_and_still_needs_both_lanes():
   side = [756, 297, 768, 303]
   assert night_lamp_support(side, **g) is not None
   assert night_lamp_support(side, **g, continuation=True) is None
+
+
+def test_slow_camera_fifth_vote_still_eases_before_braking():
+  from openpilot.selfdrive.ssikssik.signal_stop_prepare import PrepareAccel
+  gate = SignalStopPrepare()
+  cap = PrepareAccel()
+  previous = .4
+  for i in range(19):
+    o = night_obs((i//3)*.15)
+    d = gate.update(i*.05+.08, o, **ctx())
+    assert d.active == (i >= 12)
+    assert d.ease_entry == (i == 12)
+    assert not d.ease_only
+    previous = cap.apply(.4, previous, .05, d.active, ease_entry=d.ease_entry)
+    if i < 12:
+      assert previous == .4
+    elif i == 12:
+      assert previous == pytest.approx(.325)
+    elif i == 17:
+      assert previous == 0.
+  assert previous == pytest.approx(-.0125)
+  assert PrepareAccel().apply(-1., .2, .05, True, ease_entry=True) == -1.

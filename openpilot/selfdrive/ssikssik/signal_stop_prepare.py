@@ -243,6 +243,7 @@ class PrepareDecision:
   support_interval: tuple | None = None
   ease_only: bool = False
   recovering: bool = False
+  ease_entry: bool = False
 
 
 PREPARE_LEAD_DISTANCE = 50.0  # metres; fixed near-lead exclusion, not a stop-line estimate
@@ -500,6 +501,10 @@ class SignalStopPrepare:
                        and self.priority_count >= 4 and self.priority_since is not None
                        and stamp-self.priority_since >= self.CONFIRM-1e-9)
         tid = priority[1][0]
+      # At low camera rates the fifth vote can arrive on the confirmation
+      # frame. Keep the positive ramp even if there was no earlier easing tick.
+      ease_entry = (self.active and not was_active and night and not greens and self.last_night_support == stamp
+                    and len(ids) == 2 and set(ids) == direct_reds and all(count >= 5 for _, count in self.histories.values()))
       self.easing = ease_only
       entered = self.active and not was_active and now-self.last_sound >= 10.
       if entered:
@@ -507,7 +512,7 @@ class SignalStopPrepare:
       reason = 'red_prepare' if self.active else 'night_ease' if ease_only else 'confirming'
       return PrepareDecision(self.active, entered, reason, tid,
                              None if night else distance, ids, *priority,
-                             'night_lamp_group' if night else 'housing', distance if night else None, ease_only)
+                             'night_lamp_group' if night else 'housing', distance if night else None, ease_only, ease_entry=ease_entry)
     except (KeyError, TypeError, ValueError, OverflowError, IndexError):
       return self.reset('malformed')
 
@@ -518,13 +523,13 @@ class PrepareAccel:
     self.cap = None
     self.easing = False
 
-  def apply(self, target, previous, dt, active, *, ease_only=False, recovering=False):
+  def apply(self, target, previous, dt, active, *, ease_only=False, recovering=False, ease_entry=False):
     if not active or not all(math.isfinite(x) for x in (target, previous, dt)) or not 0 < dt <= .2:
       self.cap = None
       self.easing = False
       return target
     # Finish easing positive propulsion before the gentler negative ramp.
-    if ease_only or (self.easing and previous > 0):
+    if ease_only or ((self.easing or ease_entry) and previous > 0):
       self.easing = not recovering
       self.cap = None
       return min(target, max(0., previous + (1. if recovering else -1.5)*dt))
