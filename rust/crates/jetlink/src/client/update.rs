@@ -27,8 +27,8 @@ const LETTER_BRIDGE_SHA256: &str =
     "4fdd7f0e44fcc4a669f74bfd8c52d3b34ae7442107533ef87a04d4099ad14e0c";
 const PREFIX_BRIDGE_SHA256: &str =
     "544b879555f88d969b09a0dcce3c7e2980bc0edd0b4f30825fea1948c827f45c";
-const TARGET_SHA256: &str = "89d7ee7ad553ddd9f3117a4e6671843dfea0eaabf594ca0cfce6a87a9d90583e";
-const TRT11_SHA256: &str = "3b0449cbdaae0a9eb8ee6fa8838af41cdb49fbe8d8641d5863e62b9037869bc6";
+const TARGET_SHA256: &str = "6c8cc4ba9ab6e377828f1027d421979367c82a1921bc352eb25f0c204ae15f85";
+const TRT11_SHA256: &str = "77a00b65246c7f79ca53995e05aca5ee0a1bed9c0a0eb8ee70ade3fdf932cdb4";
 const ATTEMPT: &str = "/dev/shm/ssikssik-jetlink-upgrade";
 const BLOCK: usize = 64 * 1024;
 const LIMIT: usize = 64 << 20;
@@ -749,8 +749,9 @@ mod tests {
         assert_eq!(prefix.version, "0.10.4-ssikssik-0.9.4");
         assert_eq!(prefix.digest, PREFIX_BRIDGE_SHA256);
         let letter = release(prefix.version, false).unwrap();
-        assert_eq!(letter.version, "0.11.2-ssikssik-0.9.8");
+        assert_eq!(letter.version, "0.11.2-ssikssik-0.9.8a");
         assert_eq!(letter.digest, TARGET_SHA256);
+        assert_eq!(release("0.11.2-ssikssik-0.9.8", false), Some(letter));
         assert_ne!(prefix.digest, letter.digest);
         assert_eq!(release("0.10.4-ssikssik-0.9.1", false), Some(prefix));
         assert_eq!(release("0.10.4-ssikssik-0.9.2a", false), Some(prefix));
@@ -772,7 +773,7 @@ mod tests {
         for current in [
             TARGET,
             "0.11.2-ssikssik-0.9.8b",
-            "0.10.4-ssikssik-0.9.8",
+            "0.10.4-ssikssik-0.9.8a",
             "0.10.4-ssikssik-0.10",
             "0.10.4-ssikssik-0.06",
             "0.10.4-ssikssik-n16.3",
@@ -786,7 +787,7 @@ mod tests {
     #[test]
     fn orin_trt11_selects_its_own_artifact() {
         let hello = json!({"device": "Orin-sm87", "trt_version": "11.4.1.31"});
-        let update = release("0.11.2-ssikssik-0.9.7a", trt11_peer(&hello)).unwrap();
+        let update = release("0.11.2-ssikssik-0.9.8", trt11_peer(&hello)).unwrap();
         assert!(update.trt11);
         assert_eq!(update.digest, TRT11_SHA256);
         assert_eq!(update.version, jetson_version::target(true));
@@ -891,7 +892,7 @@ mod tests {
                 assert!(line.len() <= 100_000);
                 sent += 1;
                 Ok(match line.as_str() {
-                    "start 0.11.2-ssikssik-0.9.8" => "tls dGxz",
+                    "start 0.11.2-ssikssik-0.9.8a" => "tls dGxz",
                     "tls YWNr" => "next",
                     "data " => {
                         if accepted {
@@ -900,7 +901,7 @@ mod tests {
                             "failed"
                         }
                     }
-                    "apply 0.11.2-ssikssik-0.9.8" => {
+                    "apply 0.11.2-ssikssik-0.9.8a" => {
                         apply = true;
                         "queued"
                     }

@@ -4,7 +4,7 @@
 pub const PATCH_BRIDGE: &str = "0.10.4-ssikssik-0.9";
 pub const LETTER_BRIDGE: &str = "0.10.4-ssikssik-0.9.2";
 pub const PREFIX_BRIDGE: &str = "0.10.4-ssikssik-0.9.4";
-pub const TARGET: &str = "0.11.2-ssikssik-0.9.8";
+pub const TARGET: &str = "0.11.2-ssikssik-0.9.8a";
 /// JetPack 7.2.2 gets the same version, built for TensorRT 11.
 const TRT11_TARGET: &str = TARGET;
 
@@ -161,6 +161,7 @@ mod tests {
         assert_eq!(next_for(TARGET, TARGET), None);
         assert_eq!(next_for("0.11.2-ssikssik-0.9.4a", TARGET), Some(TARGET));
         assert_eq!(next_for("0.11.2-ssikssik-0.9.4b", TARGET), Some(TARGET));
+        assert_eq!(next_for("0.11.2-ssikssik-0.9.8", TARGET), Some(TARGET));
         assert_eq!(next_for("0.11.2-ssikssik-0.9.8b", TARGET), None);
         assert!(known(TARGET) && integrated_noo(TARGET));
         assert!(!newer(TARGET) && newer("0.11.2-ssikssik-0.9.8b") && next(TARGET).is_none());
@@ -173,6 +174,7 @@ mod tests {
             "0.11.2-ssikssik-0.9.4c",
             "0.11.2-ssikssik-0.9.4f",
             "0.11.2-ssikssik-0.9.7a",
+            "0.11.2-ssikssik-0.9.8",
         ] {
             assert_eq!(next_for_runtime(old, true), Some(TRT11_TARGET));
         }
