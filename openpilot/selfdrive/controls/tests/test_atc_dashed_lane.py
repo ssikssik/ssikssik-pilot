@@ -9,6 +9,7 @@ from openpilot.selfdrive.controls.lib.desire_lib.fork_cancel import ForkCancel
 from openpilot.selfdrive.controls.lib.desire_lib.lane_estimator import atc_lane_change_unneeded, atc_prep_plan
 
 LCS = log.LaneChangeState
+Wait = log.LaneChangeWaitReason
 
 
 @pytest.fixture
@@ -69,6 +70,28 @@ def test_yellow_dashed_to_permitted_dashed_starts_without_torque(drive, line, co
   starts = True
   assert drive.step(8) == (LCS.laneChangeStarting if starts else LCS.preLaneChange)
   assert not drive.cs.steeringPressed
+  assert drive.h.lane_change_wait_reason == Wait.none
+
+
+def test_wait_reason_follows_live_gate_and_resets_without_affecting_atc(drive):
+  drive.cs.rightLaneLine = 11
+  assert drive.step(10) == LCS.preLaneChange
+  assert drive.h.lane_change_wait_reason == Wait.dashed
+  drive.cs.rightLaneLine = 10
+  drive.h.lane_change_delay = 0.5
+  assert drive.step(2) == LCS.preLaneChange
+  assert drive.h.lane_change_wait_reason == Wait.delay
+  drive.h.laneChangeNeedTorque = 1
+  assert drive.step(20) == LCS.preLaneChange
+  assert drive.h.lane_change_wait_reason == Wait.steering
+  drive.cs.tbtRightRearBlocked = True
+  assert drive.step() == LCS.preLaneChange
+  assert drive.h.lane_change_wait_reason == Wait.rear
+  drive.cs.tbtRightRearBlocked = False
+  drive.h.laneChangeNeedTorque = 0
+  assert drive.step(10) == LCS.laneChangeStarting
+  assert drive.h.lane_change_wait_reason == Wait.none
+  assert drive.h.atc_lane_change and not drive.cs.steeringPressed
 
 
 @pytest.mark.parametrize('previous_line', [21, 25])
@@ -95,6 +118,10 @@ def test_dashed_waits_for_safety_then_rechecks_without_another_line_edge(drive, 
   drive.step(40)
   drive.cs.rightLaneLine = line
   assert drive.step(40) == LCS.preLaneChange
+  assert drive.h.lane_change_wait_reason == {
+    'object': Wait.front, 'bsd': Wait.blindspot, 'rear': Wait.rear, 'narrow': Wait.lane,
+    'stale_line': Wait.line, 'inputs': Wait.inputs, 'radar_fault': Wait.inputs,
+  }[block]
   drive.radar.leadsRight = []
   drive.radar.radarErrors.radarFault = False
   drive.cs.rightBlindspot = drive.cs.tbtRightRearBlocked = False
@@ -165,6 +192,9 @@ def test_second_atc_lane_rechecks_conditions_without_torque(drive, crossed, next
   assert drive.h.next_lane_change
   assert drive.h.atc_dashed_count == 0
   assert drive.step(2) == LCS.preLaneChange
+  assert drive.h.lane_change_wait_reason != Wait.steering
+  if not crossed:
+    assert drive.h.lane_change_wait_reason == Wait.crossing
   assert drive.step(8) == (LCS.laneChangeStarting if crossed and next_line in CITY_AUTO_LINES else LCS.preLaneChange)
 
 
@@ -535,6 +565,7 @@ def test_city_waits_for_its_actual_lamp_time_and_distance(city_drive, speed, wai
   d.nav.atcType, d.nav.xTurnInfo = atc_type, side
   request = city_request(d, side)
   assert d.step(10) == LCS.preLaneChange
+  assert d.h.lane_change_wait_reason == Wait.signal
   city_light(d, side, request)
   assert d.step() == LCS.preLaneChange
   for frame in range(wait_ticks):
@@ -551,6 +582,7 @@ def test_city_can_indicate_while_waiting_for_front_gap(city_drive):
   request = city_request(d, 2)
   city_light(d, 2, request)
   assert d.step(48) == LCS.preLaneChange
+  assert d.h.lane_change_wait_reason == Wait.front
   d.radar.leadsRight = []
   assert d.step(7) == LCS.laneChangeStarting
 

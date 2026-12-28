@@ -3,6 +3,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from openpilot.cereal import car, log
+from openpilot.selfdrive.selfdrived.alert_presentation import lane_change_wait_text
 from openpilot.selfdrive.selfdrived.lane_change_events import outermost_navi_lane_wait, pre_lane_change_event
 
 LCD = log.LaneChangeDirection
@@ -66,6 +67,23 @@ def test_alert_direction_respects_outermost_suppression_after_blindspot_check():
   assert pre_lane_change_event(cs, meta) == E.laneChangeBlocked
   cs.leftBlindspot, cs.leftBlinker = False, True
   assert pre_lane_change_event(cs, meta) == E.preLaneChangeLeft
+
+
+@pytest.mark.parametrize(("value", "valid", "text"), [
+  (log.LaneChangeWaitReason.steering, True, "운전자 조향 입력 대기"),
+  (log.LaneChangeWaitReason.steering, False, "변경 조건 확인 중"),
+  (log.LaneChangeWaitReason.none, True, "변경 조건 확인 중"),
+  (65535, True, "변경 조건 확인 중"),
+])
+def test_serialized_reason_requires_current_known_model_data(value, valid, text):
+  class Messages(dict):
+    def all_checks(self, services):
+      return valid and services == ["modelV2"]
+
+  model = log.ModelDataV2.new_message()
+  model.meta.laneChangeWaitReason = value
+  with log.ModelDataV2.from_bytes(model.to_bytes()) as reader:
+    assert lane_change_wait_text(Messages(modelV2=reader)) == text
 
 
 def test_legacy_wait_uses_only_a_known_control_direction():

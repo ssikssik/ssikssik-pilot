@@ -451,6 +451,28 @@ enum LaneChangeDirection {
   right @2;
 }
 
+# Display-only diagnostics. Old producers and the first pending frame default to none.
+enum LaneChangeWaitReason {
+  none @0;
+  steering @1;
+  blindspot @2;
+  rear @3;
+  front @4;
+  side @5;
+  lane @6;
+  line @7;
+  dashed @8;
+  delay @9;
+  crossing @10;
+  route @11;
+  lever @12;
+  signal @13;
+  driverSignal @14;
+  inputs @15;
+  restricted @16;
+  clearance @17;
+}
+
 struct CanData {
   address @0 :UInt32;
   dat     @2 :Data;
@@ -1280,6 +1302,7 @@ struct ModelDataV2 {
     keepRightLaneChange @45 :Bool; # Display only: timed lane 1 to lane 2 return, latched at steering start.
     ev4LaneDecision @47 :Ev4LaneDecision; # Optional diagnostic snapshot. Never used for admission.
     laneChangeAlertDirection @48 :LaneChangeDirection; # Wait and blind-spot alerts only. Never a steering or lamp request.
+    laneChangeWaitReason @49 :LaneChangeWaitReason;
 
     struct Ev4LaneDecision {
       carStateMonoTime @0 :UInt64;
