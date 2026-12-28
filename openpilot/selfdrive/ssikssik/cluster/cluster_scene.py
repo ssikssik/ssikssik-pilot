@@ -3922,15 +3922,19 @@ def lane_highlight_color(route_mode: bool) -> Color:
 
 
 def bsd_lane_marking_offsets(state: ClusterUiState) -> tuple[float, ...]:
+    return _blocked_offsets(state, state.left_blindspot, state.right_blindspot)
+
+
+def _blocked_offsets(state: ClusterUiState, left: bool, right: bool) -> tuple[float, ...]:
     offsets: list[float] = []
-    if state.left_blindspot:
+    if left:
         lane_center_offset = (
             state.highlight_lane_offset
             if state.highlight_lane == "left" and state.highlight_lane_offset is not None
             else -1.0
         )
         offsets.append(lane_center_offset + 0.5)
-    if state.right_blindspot:
+    if right:
         lane_center_offset = (
             state.highlight_lane_offset
             if state.highlight_lane == "right" and state.highlight_lane_offset is not None
@@ -3943,9 +3947,12 @@ def bsd_lane_marking_offsets(state: ClusterUiState) -> tuple[float, ...]:
 def lane_marking_color_for_state(
     marking: LaneMarking,
     bsd_marking_offsets: tuple[float, ...],
+    corner_offsets: tuple[float, ...] = (),
 ) -> tuple[int, int, int]:
     if any(abs(marking.offset - offset) <= BSD_LANE_MARKING_MATCH_TOLERANCE for offset in bsd_marking_offsets):
         return RED
+    if any(abs(marking.offset - offset) <= BSD_LANE_MARKING_MATCH_TOLERANCE for offset in corner_offsets):
+        return (255, 134, 28)
     return marking.color
 
 
@@ -3986,6 +3993,7 @@ SCENE_STATE_FIELDS = (
     "extra_right_lane_visible",
     "left_blindspot",
     "right_blindspot",
+    "corner_blocked",
     "model_path",
     "route_overlay",
     "detected_vehicles",
@@ -4143,13 +4151,14 @@ def build_cluster_scene(
     lane_offset_ms = 0.0
     lane_collect_ms = 0.0
     bsd_marking_offsets = () if surround else bsd_lane_marking_offsets(state)
+    corner_offsets = () if surround else _blocked_offsets(state, *state.corner_blocked)
     frozen = road_frame.reusable if surround and road_frame is not None else None
     if frozen is not None and not _can_reuse_stopped_lines(state, frozen, road_start_m, road_end_m, longitudinal_scale):
         frozen = None
     for marking in (() if frozen is not None else state.lanes):
         if not marking.visible:
             continue
-        marking_color = lane_marking_color_for_state(marking, bsd_marking_offsets)
+        marking_color = lane_marking_color_for_state(marking, bsd_marking_offsets, corner_offsets)
         marking_alpha = 255
         if surround and (marking_color in (BLUE, BLUE_SOFT) or max(marking_color) - min(marking_color) <= 18):
             marking_color = (171, 173, 177) if theme.is_dark else (236, 232, 225)

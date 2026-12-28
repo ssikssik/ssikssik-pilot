@@ -1289,6 +1289,9 @@ struct ModelDataV2 {
     laneChangeDouble @37 :Bool; # joongyu01: a double one-touch queued a second lane change (until it starts); cluster message
     atcLaneChange @38 :Bool; # Latched at maneuver start for ATC audio only; never steering/lamp admission.
     cityLaneSignalRequestMonoTime @39 :UInt64; # Current stock-navigation pre-signal attempt, zero outside its preparation phase.
+    # Display only. A corner track contributed to the current side-object veto.
+    cornerBlockedLeft @50 :Bool;
+    cornerBlockedRight @51 :Bool;
     autoOvertakeDirection @40 :LaneChangeDirection; # Notification only: left for pass, right for its return.
     lanePosition :group { # Diagnostic snapshot of the existing lane estimator. Zero means unknown.
       currentLane @41 :UInt8; # One-based from the left
