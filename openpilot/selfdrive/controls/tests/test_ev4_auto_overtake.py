@@ -851,13 +851,12 @@ def test_shared_object_gap_rechecked_before_entry(mode, bit, clear):
 
 
 @pytest.mark.parametrize("bit", [1, 2])
-@pytest.mark.parametrize("clear", [True, False])
-def test_lever_assisted_entry_uses_same_object_gap(bit, clear):
+def test_lever_assisted_entry_not_blocked_by_voluntary_object_gap_but_respects_signed_rear_gap(bit):
   h, car, radar = _helper(), _car(), _radar()
   h.ev4_auto_lane_hold = 60.
   car.rearGapCheckRequired = True
   car.ev4RearDisplayActive = False
-  car.ev4RearObjectClear = bit if clear else 3 - bit
+  car.ev4RearObjectClear = 3 - bit
   _step(h, car, radar)
   if bit == 1:
     car.leftBlinker = True
@@ -867,4 +866,76 @@ def test_lever_assisted_entry_uses_same_object_gap(bit, clear):
     car.rightBlinkerStalkCount += 1
   for _ in range(4):
     _step(h, car, radar)
-  assert (h.lane_change_state == State.laneChangeStarting) == clear
+  assert h.lane_change_state == State.laneChangeStarting
+
+  # Signed rear radar veto still blocks lever-assisted entry without steering torque.
+  h2, car2, radar2 = _helper(), _car(), _radar()
+  h2.ev4_auto_lane_hold = 60.
+  car2.rearGapCheckRequired = True
+  car2.ev4RearDisplayActive = False
+  car2.ev4RearObjectClear = bit
+  radar2.rearGapBlocked = bit
+  _step(h2, car2, radar2)
+  if bit == 1:
+    car2.leftBlinker = True
+    car2.leftBlinkerStalkCount += 1
+  else:
+    car2.rightBlinker = True
+    car2.rightBlinkerStalkCount += 1
+  for _ in range(4):
+    _step(h2, car2, radar2)
+  assert h2.lane_change_state == State.preLaneChange
+
+
+@pytest.mark.parametrize("bit", [1, 2])
+def test_hda_saturated_far_clear_unblocks_driver_entry_and_reblocks_on_loss(bit):
+  from types import SimpleNamespace
+  from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+  h = DesireHelper(has_rear_bsm=True, fingerprint="KIA_EV4")
+  h.laneChangeDelay = 0.0
+  h.laneChangeNeedTorque = 0
+  h.laneChangeBsd = 0
+  h._update_params_periodic = lambda: None
+  h.ev4_auto_lane_hold = 60.
+  car, radar = _car(), _radar()
+  model, cm = _model(), _cm()
+  xs = [float(i) for i in range(33)]
+  model.laneLines = [SimpleNamespace(x=xs, y=[y] * 33) for y in (-5.2, -1.75, 1.75, 5.2)]
+  model.laneLineProbs = [0.9, 0.9, 0.9, 0.9]
+  model.roadEdges = [SimpleNamespace(x=xs, y=[-8.5] * 33), SimpleNamespace(x=xs, y=[8.5] * 33)]
+  car.leftLaneLine = 10
+  car.rightLaneLine = 10
+  car.ev4RearDisplayActive = True
+  car.rearGapCheckRequired = False
+  if bit == 1:
+    car.leftRearLongDist = 25.0
+    car.leftRearLatDist = 3.2
+  else:
+    car.rightRearLongDist = 25.0
+    car.rightRearLatDist = 3.2
+  car.ev4RearObjectClear = 0
+  for _ in range(10):
+    h.update(car, model, True, True, cm, radar, assistant_valid=True)
+  if bit == 1:
+    car.leftBlinker = True
+    car.leftBlinkerStalkCount += 1
+  else:
+    car.rightBlinker = True
+    car.rightBlinkerStalkCount += 1
+  for _ in range(4):
+    h.update(car, model, True, True, cm, radar, assistant_valid=True)
+  side = h.left if bit == 1 else h.right
+  assert side.rear_far_blocked
+  assert h.lane_change_state == State.preLaneChange
+
+  # Once ECAN confirms the saturated rear vehicle is far and safe, driver blinker proceeds.
+  car.ev4RearObjectClear = bit
+  for _ in range(4):
+    h.update(car, model, True, True, cm, radar, assistant_valid=True)
+  assert not side.rear_far_blocked
+  assert h.lane_change_state == State.laneChangeStarting
+
+  # Dropping ECAN far clearance while still saturated immediately re-blocks.
+  car.ev4RearObjectClear = 0
+  h.update(car, model, True, True, cm, radar, assistant_valid=True)
+  assert side.rear_far_blocked
