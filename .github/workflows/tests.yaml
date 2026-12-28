@@ -102,7 +102,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m pip install pytest aiohttp
+      - run: python -m pip install pytest aiohttp requests
       - name: Check startup, locking, recovery and subprocess cleanup
         run: |
           bash -n launch_chffrplus.sh
