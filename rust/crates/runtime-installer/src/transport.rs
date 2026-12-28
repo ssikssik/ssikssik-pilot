@@ -14,6 +14,8 @@ use std::{
 
 use crate::web_transfer::Transfer;
 
+mod split;
+
 const MAX_TRANSIENT_RETRIES: usize = 12;
 const MAX_RANGE_RESETS: usize = 2;
 
@@ -54,6 +56,9 @@ impl Download for CurlDownload {
             return Err(invalid(
                 "download origin is outside runtime release repository",
             ));
+        }
+        if split::download(url, destination, max_bytes, cancel)? {
+            return Ok(());
         }
         curl_download_with_limits(
             url,
@@ -262,32 +267,54 @@ fn curl_attempt(
     } else {
         File::options().append(true).open(destination)?
     };
-    let headers = tempfile::NamedTempFile::new()?;
     let mut command = Command::new("curl");
     command.arg("--disable");
     if offset > 0 {
         command.arg("--continue-at").arg(offset.to_string());
     }
+    command.args([
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--proto",
+        protocol,
+        "--proto-redir",
+        protocol,
+        "--connect-timeout",
+        "20",
+        "--speed-limit",
+        "1",
+        "--speed-time",
+        "90",
+        "--max-filesize",
+        &max_bytes.to_string(),
+        url,
+    ]);
+    let response = run_curl(
+        command,
+        bound,
+        cancel,
+        || true,
+        |mut output| copy_progress(&mut output, &mut file, offset, max_bytes, cancel, transfer),
+    )?;
+    if response.0.success() {
+        file.sync_all()?;
+    }
+    Ok(response)
+}
+
+// Shared byte bound, response parsing, cancellation and child cleanup for
+// both ordinary downloads and interface-bound range requests.
+fn run_curl(
+    mut command: Command,
+    bound: u64,
+    cancel: &AtomicBool,
+    permitted: impl Fn() -> bool + Sync,
+    copy: impl FnOnce(std::io::Take<std::process::ChildStdout>) -> std::io::Result<u64>,
+) -> Result<(ExitStatus, Option<u16>, Option<String>)> {
+    let headers = tempfile::NamedTempFile::new()?;
     let mut child = command
-        .args([
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--proto",
-            protocol,
-            "--proto-redir",
-            protocol,
-            "--connect-timeout",
-            "20",
-            "--speed-limit",
-            "1",
-            "--speed-time",
-            "90",
-            "--max-filesize",
-            &max_bytes.to_string(),
-            url,
-        ])
         .arg("--dump-header")
         .arg(headers.path())
         .stdout(Stdio::piped())
@@ -301,8 +328,13 @@ fn curl_attempt(
     let done = AtomicBool::new(false);
     let copied = thread::scope(|scope| {
         scope.spawn(|| {
+            let mut checked = Instant::now();
             while !done.load(Ordering::Relaxed) {
-                if cancel.load(Ordering::Relaxed) {
+                let recheck = checked.elapsed() >= Duration::from_millis(250);
+                if recheck {
+                    checked = Instant::now();
+                }
+                if cancel.load(Ordering::Relaxed) || (recheck && !permitted()) {
                     if let Some(ref mut c) = *child.lock().unwrap_or_else(|e| e.into_inner()) {
                         let _ = c.kill();
                     }
@@ -311,9 +343,7 @@ fn curl_attempt(
                 thread::sleep(Duration::from_millis(20));
             }
         });
-        let mut output = output.take(bound);
-        let result = copy_progress(&mut output, &mut file, offset, max_bytes, cancel, transfer);
-        drop(output);
+        let result = copy(output.take(bound));
         done.store(true, Ordering::Relaxed);
         result
     });
@@ -335,9 +365,6 @@ fn curl_attempt(
     match copied {
         Ok(n) if n < bound => {
             let status = child.wait()?;
-            if status.success() {
-                file.sync_all()?;
-            }
             let mut header_bytes = Vec::new();
             let bytes = File::open(headers.path())?
                 .take(65_537)

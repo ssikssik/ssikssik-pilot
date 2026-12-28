@@ -35,6 +35,7 @@ impl AdvancedNetworkSettings {
             "Cellular Metered",
             "Wi-Fi Network Metered",
             "Hidden Network",
+            "Wi-Fi + LTE updates",
         ]
         .into_iter()
         .enumerate()
@@ -78,9 +79,13 @@ impl AdvancedNetworkSettings {
                         .get_bool("GsmRoaming")
                         .map_err(|error| Error::Io(std::io::Error::other(error)))?,
                 )),
-                7 => Box::new(ToggleAction::new(
+                7 | 10 => Box::new(ToggleAction::new(
                     params
-                        .get_bool("GsmMetered")
+                        .get_bool(if index == 7 {
+                            "GsmMetered"
+                        } else {
+                            "SsikssikSplitDownload"
+                        })
                         .map_err(|error| Error::Io(std::io::Error::other(error)))?,
                 )),
                 8 => {
@@ -102,11 +107,12 @@ impl AdvancedNetworkSettings {
                 }
                 _ => return Err(Error::Contract("invalid advanced network item")),
             });
-            if matches!(index, 4 | 7 | 8) {
+            if matches!(index, 4 | 7 | 8 | 10) {
                 let tr = context.translate.clone();
                 item.description = Property::Dynamic(Box::new(move || {
                     tr(match index {
                         4 => "SIM data stops at this amount and returns next month",
+                        10 => "Use mobile data alongside Wi-Fi for large Rust release downloads",
                         7 => "Prevent large data uploads when on a metered cellular connection",
                         _ => "Prevent large data uploads when on a metered Wi-Fi connection",
                     })
@@ -121,6 +127,7 @@ impl AdvancedNetworkSettings {
                 6 => Some(Action::Apn),
                 7 => Some(Action::CellMetered),
                 9 => Some(Action::Hidden),
+                10 => Some(Action::SplitDownload),
                 _ => None,
             };
             if let Some(action) = action {

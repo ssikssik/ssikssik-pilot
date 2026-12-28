@@ -22,10 +22,11 @@ impl AdvancedNetworkSettings {
                     .session
                     .send(Command::SetTetheringActive(checked))?;
             }
-            Action::Cellular | Action::Roaming | Action::CellMetered => {
+            Action::Cellular | Action::Roaming | Action::CellMetered | Action::SplitDownload => {
                 let (key, index) = match action {
                     Action::Cellular => ("GsmEnabled", 3),
                     Action::Roaming => ("GsmRoaming", 5),
+                    Action::SplitDownload => ("SsikssikSplitDownload", 10),
                     _ => ("GsmMetered", 7),
                 };
                 let value = self.toggle_value(index)?;
@@ -81,6 +82,7 @@ impl AdvancedNetworkSettings {
             | Action::DataLimitChanged
             | Action::Roaming
             | Action::CellMetered
+            | Action::SplitDownload
             | Action::WifiMetered(_)
             | Action::Hidden => return Err(Error::Contract("action has no text editor")),
         };

@@ -24,6 +24,7 @@ pub(super) enum Action {
     DataLimitChanged,
     Roaming,
     CellMetered,
+    SplitDownload,
     Apn,
     WifiMetered(usize),
     Hidden,
@@ -78,7 +79,12 @@ impl AdvancedNetworkSettings {
     }
     /// The cellular settings can also be changed from the web.
     pub(super) fn refresh_cellular(&mut self) -> Result<(), Error> {
-        for (index, key) in [(3, "GsmEnabled"), (5, "GsmRoaming"), (7, "GsmMetered")] {
+        for (index, key) in [
+            (3, "GsmEnabled"),
+            (5, "GsmRoaming"),
+            (7, "GsmMetered"),
+            (10, "SsikssikSplitDownload"),
+        ] {
             let value = self
                 .params
                 .get_bool(key)
@@ -208,6 +214,7 @@ mod tests {
             (3, "Enable Cellular", "GsmEnabled"),
             (5, "Enable Roaming", "GsmRoaming"),
             (7, "Cellular Metered", "GsmMetered"),
+            (10, "Wi-Fi + LTE updates", "SsikssikSplitDownload"),
         ] {
             assert_eq!(settings.item(index).unwrap().title.get(), title);
             let changed = !settings.toggle_value(index).unwrap();

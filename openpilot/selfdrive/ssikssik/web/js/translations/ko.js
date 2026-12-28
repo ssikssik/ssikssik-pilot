@@ -787,6 +787,8 @@ window.SsikssikTranslations.register("ko", {
     sound_language_setting_desc: "자동 선택 시 기기 언어를 따름.",
     sound_sample_play: "샘플 재생",
     edit_upper: "수정",
+    rust_split_download: "Wi-Fi + LTE 분할 다운로드",
+    rust_split_download_desc: "Rust 업데이트의 큰 파일을 Wi-Fi와 LTE로 나눠 받습니다. Wi-Fi 연결 중에도 모바일 데이터가 사용됩니다.",
     cellular_metered: "셀룰러 데이터 제한",
     cellular_metered_desc: "데이터 제한 연결에서 대용량 업로드를 차단함.",
     hidden_network: "숨겨진 네트워크",

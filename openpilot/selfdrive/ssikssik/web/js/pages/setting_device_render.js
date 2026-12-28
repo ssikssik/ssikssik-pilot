@@ -145,6 +145,11 @@ function renderNetworkPanel(network) {
   html += renderDeviceToggleRow("GsmMetered", getUIText("cellular_metered", "Cellular Metered"), Boolean(network.gsm_metered), {
     descr: getUIText("cellular_metered_desc", "Prevent large data uploads when on a metered connection"),
   });
+  if (typeof network.rust_split_download === "boolean") {
+    html += renderDeviceToggleRow("SsikssikSplitDownload", getUIText("rust_split_download", "Wi-Fi + LTE updates"), network.rust_split_download, {
+      descr: getUIText("rust_split_download_desc", "Use cellular data alongside Wi-Fi for large Rust update files."),
+    });
+  }
   html += renderDeviceActionRow(getUIText("hidden_network", "Hidden Network"), progress("hidden"), getUIText("connect_upper", "CONNECT"), "btnDeviceHiddenNetwork");
   return html;
 }

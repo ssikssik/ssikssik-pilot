@@ -52,6 +52,29 @@ test("every network row can be changed from the web", () => {
   assert.match(context.renderNetworkPanel({ job: { action: "hidden", state: "running" } }), /network_changing/);
 });
 
+test("only Rust installers advertising split downloads have the shared opt-in toggle", async () => {
+  const { context } = page();
+  assert.doesNotMatch(context.renderNetworkPanel({}), /SsikssikSplitDownload/);
+  const row = enabled => context.renderNetworkPanel({ rust_split_download: enabled })
+    .split('data-param="SsikssikSplitDownload"')[1].split("</label>")[0];
+  assert.match(row(false), /rust_split_download_desc/);
+  assert.doesNotMatch(row(false), /checked/);
+  assert.match(row(true), /checked/);
+
+  vm.runInContext(read("pages/setting_device_actions.js"), context);
+  const saved = [];
+  context.setParam = async (...args) => { saved.push(args); };
+  let change;
+  const input = { closest: () => ({ dataset: { param: "SsikssikSplitDownload" } }),
+    addEventListener: (_, handler) => { change = handler; } };
+  context.bindDeviceToggleRows({ querySelectorAll: () => [input] });
+  for (const checked of [true, false]) {
+    input.checked = checked;
+    await change({ target: input, currentTarget: input });
+  }
+  assert.deepEqual(saved, [["SsikssikSplitDownload", 1], ["SsikssikSplitDownload", 0]]);
+});
+
 test("cellular can be turned off only where the device supports it, after a confirmation", async () => {
   const { context } = page();
   assert.match(context.renderNetworkPanel({ cellular_enabled: false }), /data-param="GsmEnabled"[^>]*data-confirm-off-key="cellular_off_confirm"/);

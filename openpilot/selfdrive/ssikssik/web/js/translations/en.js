@@ -773,6 +773,8 @@ window.SsikssikTranslations.register("en", {
     sound_language_setting_desc: "Auto uses the device language.",
     sound_sample_play: "Sample",
     edit_upper: "EDIT",
+    rust_split_download: "Wi-Fi + LTE updates",
+    rust_split_download_desc: "Download large Rust update files over both connections. This uses mobile data even when Wi-Fi is connected.",
     cellular_metered: "Cellular Metered",
     cellular_metered_desc: "Block large uploads on metered networks.",
     hidden_network: "Hidden Network",

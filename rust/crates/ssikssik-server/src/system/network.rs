@@ -182,6 +182,10 @@ impl Network {
                 params.get("GsmRoaming", &Value::Bool(false)),
             ),
             ("gsm_metered", params.get("GsmMetered", &Value::Bool(false))),
+            (
+                "rust_split_download",
+                params.get("SsikssikSplitDownload", &Value::Bool(false)),
+            ),
             ("apn", params.get("GsmApn", &Value::text(""))),
             ("job", job),
         ] {
@@ -286,9 +290,12 @@ mod tests {
                 ],
                 "ip_address":"192.0.2.33",
                 "tethering_enabled":true, "tethering_ssid":"weedle-ba67",
+                "rust_split_download":false,
                 "cellular_enabled":true, "data_limit_mb":1500, "data_used":1234, "roaming_enabled":true, "gsm_metered":true, "apn":"test", "job":null,
             })
         );
+        native.put_bool("SsikssikSplitDownload", true).unwrap();
+        assert_eq!(snapshot()["rust_split_download"], true);
         native.put_bool("GsmEnabled", false).unwrap();
         assert_eq!(snapshot()["cellular_enabled"], false);
         assert!(matches!(cellular_enabled(&params, "tici"), Value::Null));

@@ -604,6 +604,8 @@ window.SsikssikTranslations.register("zh", {
     sound_language_setting_desc: "自动模式跟随设备语言。",
     sound_sample_play: "试听",
     edit_upper: "EDIT",
+    rust_split_download: "Wi-Fi + LTE 分段下载",
+    rust_split_download_desc: "通过 Wi-Fi 和 LTE 同时下载较大的 Rust 更新文件。即使已连接 Wi-Fi，也会使用移动数据。",
     cellular_metered: "Cellular Metered",
     cellular_metered_desc: "按流量计费时禁止上传大文件。",
     hidden_network: "Hidden Network",

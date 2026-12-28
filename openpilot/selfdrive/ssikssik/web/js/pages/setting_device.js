@@ -704,6 +704,7 @@ window.addEventListener("carrot:paramchange", (event) => {
   mergeDeviceParamValues({ [name]: value });
   if (deviceNetworkInfo && name === "GsmEnabled") deviceNetworkInfo.cellular_enabled = isTruthyDeviceFlag(value);
   if (deviceNetworkInfo && name === "GsmRoaming") deviceNetworkInfo.roaming_enabled = isTruthyDeviceFlag(value);
+  if (deviceNetworkInfo && name === "SsikssikSplitDownload") deviceNetworkInfo.rust_split_download = isTruthyDeviceFlag(value);
   if (deviceNetworkInfo && name === "GsmMetered") deviceNetworkInfo.gsm_metered = isTruthyDeviceFlag(value);
   DEVICE_GROUPS.forEach((group) => {
     if (getDeviceGroupParamNames(group.id).includes(name)) {

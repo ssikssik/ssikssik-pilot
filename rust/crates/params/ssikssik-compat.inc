@@ -62,3 +62,5 @@
 {"OnnxComputeMode", {PERSISTENT, INT, "0"}},
 {"JetsonLegacyUpdatePending", {CLEAR_ON_MANAGER_START, BOOL}},
 {"Offroad_JetsonLegacyUpdate", {CLEAR_ON_MANAGER_START, JSON}},
+// Rust release installer only. Cellular download assistance requires explicit opt-in.
+{"SsikssikSplitDownload", {PERSISTENT, BOOL, "0"}},

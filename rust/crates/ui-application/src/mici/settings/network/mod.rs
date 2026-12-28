@@ -116,10 +116,11 @@ impl Network {
             ("enable roaming", Some("GsmRoaming")),
             ("apn settings", None),
             ("cellular metered", Some("GsmMetered")),
+            ("Wi-Fi + LTE updates", Some("SsikssikSplitDownload")),
         ] {
             let mut button = assets.button(title)?;
             let gate = model.clone();
-            if key != Some("GsmEnabled") {
+            if !matches!(key, Some("GsmEnabled" | "SsikssikSplitDownload")) {
                 button.state.visible = Property::Dynamic(Box::new(move || gate.cellular_visible()));
             }
             if let Some(key) = key {
