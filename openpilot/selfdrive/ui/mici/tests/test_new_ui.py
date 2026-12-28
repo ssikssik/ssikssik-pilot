@@ -29,7 +29,8 @@ def scene(monkeypatch):
       calls.append(('torque', rect))
   rl = NS(Rectangle=namedtuple('Rectangle', 'x y width height'), Vector2=namedtuple('Vector2', 'x y'),
           Color=namedtuple('Color', 'r g b a'), WHITE='white', BLANK='blank', get_time=lambda: now[0])
-  for name in ('draw_texture_pro', 'draw_texture_ex', 'draw_text_ex', 'draw_circle_gradient', 'draw_rectangle_rounded'):
+  for name in ('draw_texture_pro', 'draw_texture_ex', 'draw_text_ex', 'draw_circle_gradient', 'draw_rectangle_rounded',
+               'draw_rectangle_rounded_lines_ex'):
     setattr(rl, name, lambda *args, name=name: calls.append((name, *args)))
   class SM(dict):
     valid = dict.fromkeys(('carState', 'selfdriveState', 'carControl', 'carrotMan', 'longitudinalPlan'), True)
@@ -599,3 +600,42 @@ def test_bsm_uses_original_fade_in_and_out(scene, monkeypatch):
   for _ in range(19):
     bsm.update()
   assert not bsm.detected
+
+
+@pytest.mark.parametrize('mode,label,rgb,size', [
+  ('eco', 'ECO', (64, 229, 193), 18), ('normal', 'NORM', (255, 225, 0), 15),
+  ('sport', 'SPORT', (255, 53, 53), 14), ('snow', 'SNOW', (255, 255, 255), 15),
+  ('gt', 'GT', (182, 255, 0), 20), ('myDrive', 'MY', (186, 123, 255), 20),
+])
+def test_wayon_vehicle_drive_mode(scene, mode, label, rgb, size):
+  from openpilot.cereal import car
+  s = scene
+  cs = car.CarState.new_message(canValid=True, vehicleDriveMode=mode, vehicleDriveModeFresh=True)
+  s.sm['carState'] = cs.as_reader()
+  s.renderer.draw(s.rect._replace(x=3, y=4, width=536), s.hud)
+  outline, = [c for c in s.calls if c[0] == 'draw_rectangle_rounded_lines_ex']
+  assert outline[1] == (82, 207, 56, 26)
+  assert outline[-1] == (*rgb, 255)
+  text, = [c for c in s.calls if c[0] == 'draw_text_ex' and c[2] == label]
+  assert text[-1] == outline[-1] and text[4] == size
+  assert text[3].x + len(label) * size * .3 == pytest.approx(110)
+  assert text[3].y + size / 2 == 220
+
+
+@pytest.mark.parametrize('blocked', ['unknown', 'bad_can', 'expired', 'stale', 'previous', 'left', 'warning', 'critical', 'timer'])
+def test_wayon_vehicle_drive_mode_yields_to_warnings_and_invalid_data(scene, blocked):
+  s = scene
+  s.cs.vehicleDriveMode = 'unknown' if blocked == 'unknown' else 'gt'
+  s.cs.vehicleDriveModeFresh = blocked != 'expired'
+  s.cs.canValid = blocked != 'bad_can'
+  s.cs.leftBlindspot = blocked == 'left'
+  s.hud._status_timer_visible = blocked == 'timer'
+  s.hud._show_wheel_critical = blocked == 'critical'
+  s.hud._can_draw_top_icons = blocked != 'warning'
+  if blocked == 'stale':
+    s.sm.alive['carState'] = False
+  if blocked == 'previous':
+    s.ui.started_frame = 102
+  s.renderer.draw(s.rect, s.hud)
+  assert not any(c[0] == 'draw_rectangle_rounded_lines_ex' for c in s.calls)
+  assert 'GT' not in texts(s)

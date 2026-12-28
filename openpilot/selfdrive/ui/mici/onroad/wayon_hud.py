@@ -2,6 +2,7 @@
 import pyray as rl
 
 from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.selfdrive.ssikssik.drive_mode_profile import VehicleDriveMode, normalize_drive_mode
 from openpilot.selfdrive.ui.mici.onroad.blind_spot_indicators import BlindSpotIndicators
 from openpilot.selfdrive.ui.mici.onroad.deceleration_badge import DecelerationBadge, selected_deceleration
 from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
@@ -13,6 +14,17 @@ except ImportError:
   _multilang = None
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
+
+
+_MODE_BADGES = {
+  VehicleDriveMode.eco: ("ECO", 18, rl.Color(64, 229, 193, 255)),
+  VehicleDriveMode.normal: ("NORM", 15, rl.Color(255, 225, 0, 255)),
+  VehicleDriveMode.sport: ("SPORT", 14, rl.Color(255, 53, 53, 255)),
+  VehicleDriveMode.snow: ("SNOW", 15, rl.Color(255, 255, 255, 255)),
+  VehicleDriveMode.gt: ("GT", 20, rl.Color(182, 255, 0, 255)),
+  VehicleDriveMode.myDrive: ("MY", 20, rl.Color(186, 123, 255, 255)),
+}
+_MODE_BACKGROUND = rl.Color(4, 7, 11, 222)
 
 
 def _font_id(font):
@@ -122,6 +134,9 @@ class WayonHud:
     self._deceleration_badge.draw(rect, hud._font_semi_bold, deceleration, now)
 
     car_state = sm["carState"]
+    if (bottom_clear and clear and not self._blind_spots.left_visible and
+        getattr(car_state, "vehicleDriveModeFresh", False) and car_state.canValid):
+      self._draw_drive_mode(rect, hud._font_semi_bold, car_state.vehicleDriveMode)
     critical = hud._show_wheel_critical
     if not critical and not hud._status_timer_visible:
       self._blind_spots.render(rect, compact=hud.lane_position_visible)
@@ -162,6 +177,23 @@ class WayonHud:
                         self._wheel_color)
     if critical:
       rl.draw_texture_ex(self._exclamation, rl.Vector2(cx + 30.5, cy - 22), 0, 1, rl.WHITE)
+
+  @staticmethod
+  def _draw_drive_mode(rect, font, mode):
+    badge = _MODE_BADGES.get(normalize_drive_mode(mode))
+    if badge is None:
+      return
+    text, size, color = badge
+    # Centre 107 px from the left, bottom edge 5 px above the vNAVI row.
+    box = rl.Rectangle(rect.x + 79, rect.y + rect.height - 37, 56, 26)
+    rl.draw_rectangle_rounded(box, 0.7, 8, _MODE_BACKGROUND)
+    rl.draw_rectangle_rounded_lines_ex(box, 0.7, 8, 1.9, color)
+    measured = measure_text_cached(font, text, size)
+    if measured.x > 52:
+      size *= 52 / measured.x
+      measured = measure_text_cached(font, text, size)
+    pos = rl.Vector2(box.x + (box.width - measured.x) / 2, box.y + (box.height - measured.y) / 2)
+    rl.draw_text_ex(font, text, pos, size, 0, color)
 
   def _draw_set_speed(self, rect: rl.Rectangle, hud):
     alpha = self._speed_alpha.x
