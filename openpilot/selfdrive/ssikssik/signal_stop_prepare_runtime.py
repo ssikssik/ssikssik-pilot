@@ -109,6 +109,9 @@ class SignalPrepareRuntime(SignalAssistRuntime):
       context['night_geometry'] = lambda box: night_lamp_support(
         box, config.fcam.focal_length, rpy, model.roadEdges, model.roadEdgeStds,
         model.laneLines, model.laneLineProbs, model.laneLineStds)
+      context['night_follow'] = lambda box: night_lamp_support(
+        box, config.fcam.focal_length, rpy, model.roadEdges, model.roadEdgeStds,
+        model.laneLines, model.laneLineProbs, model.laneLineStds, continuation=True)
       if (mode == 2 and context['enabled'] and context['valid'] and context['drive']
           and self.yaw_deg_s is not None and not rate_uncertain):
         self.course_observation = obs

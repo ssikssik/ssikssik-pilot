@@ -631,6 +631,10 @@ On comma 4 at 30km/h or below, a red light that leaves the top of the road camer
 
 Mode `2` gradually requests acceleration toward approximately −0.5m/s² after qualifying red evidence, with no lead, pedal input or turn and a speed above 5km/h and below 82km/h. At night, at least two persistent red lamps must have compatible placement and road-direction support; inferred housing size is not used as a stopping distance.
 
+In mode `2`, eight qualifying observations of the same two red lamps over at least 0.5 seconds can move the system from limiting acceleration to gentle braking at night. Both lamps must be directly visible at that point. If lane confidence dips, braking can continue for up to 0.25 seconds while both lamps remain within a narrower road corridor.
+
+If the driving model has already set a stopping target and the same red light remains visible ahead, the planner can track the remaining distance for up to four seconds as the model predicts a turn. The car must still be moving straight, even with the indicator on. An actual turn, pedal input or a detected lead ends this extra assistance. The target speed drops to zero on entering the stopped state.
+
 Preparation releases when red evidence disappears or conflicts with green. The existing driving model still controls stopping toward the stop line; this trial does not guarantee deceleration or stopping at every red signal.
 
 ## Safe adjustment order

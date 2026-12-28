@@ -15,7 +15,7 @@ LANE_SIGNAL_MARGIN = 3.5  # metres outside EACH ego-lane boundary; experimental
 
 
 def road_corridor(distances, edges, edge_stds, lane_lines=(), lane_probs=(), lane_stds=(), *, lane_margin=LANE_SIGNAL_MARGIN,
-                  uncertainty_inset=False):
+                  uncertainty_inset=False, continuation=False):
   """Interpolate trustworthy road/ego-lane boundaries, never the time-based plan.
 
   Expand the two ego-lane lines to include offset/adjacent overhead signals.
@@ -27,7 +27,7 @@ def road_corridor(distances, edges, edge_stds, lane_lines=(), lane_probs=(), lan
     return None
   def pair(curves, confidences, lanes=False):
     try:
-      max_std = 1. if uncertainty_inset and not lanes else .5
+      max_std = 1. if uncertainty_inset and not lanes else .7 if continuation and lanes else .5
       if len(curves) != 2 or len(confidences) != 2 or not all(math.isfinite(s) and 0 <= s <= max_std for s in confidences):
         return None
       values = []
@@ -54,7 +54,7 @@ def road_corridor(distances, edges, edge_stds, lane_lines=(), lane_probs=(), lan
   lane = None
   try:
     if (len(lane_lines) == len(lane_probs) == len(lane_stds) == 4
-        and all(math.isfinite(lane_probs[i]) and .8 <= lane_probs[i] <= 1. for i in (1, 2))):
+        and all(math.isfinite(lane_probs[i]) and (.55 if continuation else .8) <= lane_probs[i] <= 1. for i in (1, 2))):
       lane = pair(list(lane_lines)[1:3], list(lane_stds)[1:3], lanes=True)
   except (TypeError, ValueError, IndexError):
     pass
@@ -105,7 +105,7 @@ def housing_range(box, focal, rpy, edges, edge_stds, lane_lines=(), lane_probs=(
     return None
 
 
-def night_lamp_support(box, focal, rpy, edges, edge_stds, lane_lines=(), lane_probs=(), lane_stds=()):
+def night_lamp_support(box, focal, rpy, edges, edge_stds, lane_lines=(), lane_probs=(), lane_stds=(), *, continuation=False):
   """Road-direction support for a red lamp; NOT a distance estimate.
 
   A saturated core's inferred housing width has no metric meaning. Instead
@@ -125,7 +125,11 @@ def night_lamp_support(box, focal, rpy, edges, edge_stds, lane_lines=(), lane_pr
       return None
     ray /= ray[0]
     ds = np.arange(25., 191.)
-    corridor = road_corridor(ds, edges, edge_stds, lane_lines, lane_probs, lane_stds, uncertainty_inset=True)
+    # Only for an already braking pair. Narrow the search by 1 m on both
+    # sides when lane estimates are noisier. Require both current rays.
+    corridor = road_corridor(ds, edges, edge_stds, lane_lines, lane_probs, lane_stds,
+                             uncertainty_inset=True, continuation=continuation,
+                             lane_margin=2.5 if continuation else LANE_SIGNAL_MARGIN)
     if corridor is None:
       return None
     left, right, road_z, valid, _ = corridor
@@ -292,7 +296,7 @@ class SignalStopPrepare:
     return PrepareDecision(reason=reason)
 
   def update(self, now, observation, *, enabled, valid, drive, speed, gas, brake,
-             lead, turning, model_stopping, entry_allowed, geometry, alignment=None, night_geometry=None):
+             lead, turning, model_stopping, entry_allowed, geometry, alignment=None, night_geometry=None, night_follow=None):
     if not math.isfinite(now) or (self.last_now is not None and now <= self.last_now):
       return self.reset('clock')
     self.last_now = now
@@ -361,6 +365,9 @@ class SignalStopPrepare:
                        and .25*1344 <= (t['box'][0]+t['box'][2])/2 <= .8*1344
                        for t in observation['tracks']):
         return self.reset('night_green_conflict')
+      following = (night and self.active and night_follow is not None and len(self.histories) == 2
+                   and stamp-self.last_night_support <= self.MAX_GAP)
+      reduced = False
       for t in observation['tracks']:
         e = t['evidence']
         # Night cores use a separate direction-support callback. Templates may
@@ -374,6 +381,9 @@ class SignalStopPrepare:
             and self.night_anchors.get(int(t['id']), (None,))[0] == stamp):
           direct_reds.add(int(t['id']))
         distance = (night_geometry if night else geometry)(t['box'])
+        if distance is None and following and t['id'] in self.histories and t['id'] in direct_reds:
+          distance = night_follow(t['box'])
+          reduced |= distance is not None
         if distance is None:
           continue
         if t['state'] == 'green':
@@ -407,10 +417,9 @@ class SignalStopPrepare:
           candidates.append((int(t['id']), distance, box))
       if not (2 if night else 1) <= len(candidates) <= 4:
         if night and len(candidates) < 2 and stamp-self.last_night_support <= self.NIGHT_MAX_AGE:
+          # Release an existing cap only while the same two cores remain visible.
+          self.easing = (self.easing or self.active) and len(self.histories) == 2 and self.histories.keys() == direct_reds
           self.active = False
-          # Release a positive cap smoothly only while both original cores
-          # are still directly visible. No new control on a geometry dropout.
-          self.easing = self.easing and self.histories.keys() <= direct_reds
           if self.easing:
             return PrepareDecision(reason='night_recover', evidence_kind='night_lamp_group',
                                    track_ids=tuple(sorted(self.histories)), ease_only=True, recovering=True)
@@ -437,6 +446,14 @@ class SignalStopPrepare:
                   and stamp-self.last_night_support <= self.MAX_GAP):
             return self.reset('incompatible_red_group')
           row_jitter = True
+      # Only continue a brake request on the same two direct lamps. No
+      # history, new entry or extension from lower-confidence lanes or jitter.
+      same_pair = night and len(ids) == 2 and set(ids) == self.histories.keys() == direct_reds
+      if reduced or (row_jitter and self.active):
+        if not same_pair or greens:
+          return self.reset('incompatible_red_group')
+        return PrepareDecision(active=True, reason='night_follow', track_id=ids[0], track_ids=ids,
+                               priority='night_red_group', evidence_kind='night_lamp_group', support_interval=distance)
       priority = ('night_red_group' if night else 'red_only', (), ())
       if greens:
         priority = central_red_priority(candidates, greens, alignment)
@@ -469,7 +486,11 @@ class SignalStopPrepare:
       self.active = bool(confirmed)
       ease_only = False
       if night:
-        self.active = not row_jitter and len(confirmed) >= 2
+        # A dense pair can transition from easing to gentle braking at
+        # half a second, only with strict road support on this frame.
+        dense = (self.last_night_support == stamp and not greens and len(ids) == 2 and set(ids) == direct_reds and (self.easing or was_active)
+                 and all(count >= 8 and stamp-since >= .5-1e-9 for since, count in self.histories.values()))
+        self.active = not row_jitter and (len(confirmed) >= 2 or dense)
         # Positive acceleration only. Both lamps must be directly observed
         # now, with current road support and five compatible observations.
         ease_only = (not self.active and len(ids) == len(self.histories) == 2 and self.histories.keys() <= direct_reds
@@ -495,14 +516,19 @@ class PrepareAccel:
   """Final upper acceleration cap; stronger existing braking always wins."""
   def __init__(self):
     self.cap = None
+    self.easing = False
 
   def apply(self, target, previous, dt, active, *, ease_only=False, recovering=False):
     if not active or not all(math.isfinite(x) for x in (target, previous, dt)) or not 0 < dt <= .2:
       self.cap = None
+      self.easing = False
       return target
-    if ease_only:
+    # Finish easing positive propulsion before the gentler negative ramp.
+    if ease_only or (self.easing and previous > 0):
+      self.easing = not recovering
       self.cap = None
       return min(target, max(0., previous + (1. if recovering else -1.5)*dt))
+    self.easing = False
     if self.cap is None:
       self.cap = max(SignalStopPrepare.TARGET_ACCEL, previous)
     self.cap = max(SignalStopPrepare.TARGET_ACCEL, self.cap-SignalStopPrepare.RAMP*dt)
