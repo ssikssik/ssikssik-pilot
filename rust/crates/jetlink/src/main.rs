@@ -661,12 +661,24 @@ fn run() -> Result<(), EntryError> {
         .unwrap_or_else(|| PathBuf::from("/data/jetlink"));
     // ssikssik-pilot exposes USB Jetlink (`SsikssikJetlinkUSB`, matching
     // `openpilot/jetlink_adapter.py:83` and `jetlink/comma/gadget.py`). Default
-    // to plain FunctionFS USB unless `JETLINK_TRANSPORT` or `/data/jetlink-transport`
-    // explicitly selects composite `auto`/`ios` or `android`.
+    // to plain FunctionFS USB. The optional external display needs an NCM
+    // side channel alongside bulk. Never rebind a running model session
+    // on a HUD toggle, and honor explicit phone/transport settings.
     let transport_mode = if legacy_native {
         TransportMode::Usb
     } else {
-        TransportMode::device_with_default(TransportMode::Usb)?
+        // Failure to read an optional HUD key must never block JetLink.
+        let enabled = |key| params.get(key).is_ok_and(|v| v.as_deref() == Some(b"1"));
+        let display = enabled("ClusterHudOutput")
+            && enabled("ClusterHud")
+            && params
+                .get("ExternalHudEnabled")
+                .is_ok_and(|v| v.as_deref() != Some(b"0"));
+        TransportMode::device_with_default(if display {
+            TransportMode::Auto
+        } else {
+            TransportMode::Usb
+        })?
     };
     if matches!(transport_mode, TransportMode::Ios | TransportMode::Android) {
         if protocol_setting == "2" {

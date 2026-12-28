@@ -206,7 +206,10 @@ pub fn run(root: &Path, args: &RuntimeArgs, helpers: &HelperConfig) -> Result<Ru
     let reader = Reader::for_runtime();
     let profile_started = crate::live::monotonic()?;
     let preferences = reader.snapshot();
-    let mut rate = args.output_rate(board, preferences.usb_fps.to_bits() == 5.0_f64.to_bits())?;
+    let mut rate = args.output_rate(
+        board,
+        reader.usb_fps(args.screen_mode.as_deref(), args.camera_view_mode),
+    )?;
     let opened = Output::open_with(args, &preferences, rate, |geometry| {
         Resources::new(root, args, preferences.clone(), geometry, rate, helpers)
     });

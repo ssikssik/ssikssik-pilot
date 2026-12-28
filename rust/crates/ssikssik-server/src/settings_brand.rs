@@ -40,9 +40,7 @@ fn hidden(item: &Value, vehicle: &Vehicle, device: &str) -> Result<bool, Error> 
             }
         }
     }
-    // Only the Python HUD's Surround screens (8 and 9) use this rate.
-    if name == "ClusterHudSurroundFps"
-        || vehicle.hidden.contains(&name.as_str())
+    if vehicle.hidden.contains(&name.as_str())
         || (!vehicle.oem_rear_bsm && name.starts_with("AutoOvertake"))
         || (!vehicle.hda1_ccnc && item.get("visible_hda1").truth())
         || (!vehicle.usb2can && item.get("usb2can_only").truth())

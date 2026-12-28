@@ -32,7 +32,9 @@ pub(super) fn output_allowed(
         }
         let now = Instant::now();
         if now >= next_dim {
-            platform.dim(expected, "output disabled");
+            if !params.jetson() {
+                platform.dim(expected, "output disabled");
+            }
             next_dim = now + OFF_DIM;
         }
         std::thread::sleep(
@@ -67,6 +69,9 @@ pub(super) fn supported_device(
         }
         let now = Instant::now();
         if now >= next_check {
+            if params.jetson() {
+                return None;
+            }
             let mode = params.hud_mode();
             let Some(product) = product_id(mode) else {
                 println!("[cluster_autorun] ClusterHud={mode}; stopping cluster HUD");

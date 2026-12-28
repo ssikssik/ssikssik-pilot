@@ -1,5 +1,7 @@
 use super::{projection::Data, Error, Input};
-use crate::models::{ClusterUiState, CruiseDisplayState, EnergyGaugeLabel, SteeringOutputKind};
+use crate::models::{
+    ClusterUiState, CruiseDisplayState, EnergyGaugeLabel, LeadStartSample, SteeringOutputKind,
+};
 use num_traits::ToPrimitive;
 use openpilot_ui_core::presentation;
 
@@ -66,6 +68,10 @@ fn maneuver(source: &str, turn: Option<i64>, atc_type: &str) -> Option<(&'static
 }
 
 impl Input {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep the ordered HUD state projection together"
+    )]
     pub(super) fn hud(&self, state: &mut ClusterUiState, now: f64) -> Result<(), Error> {
         state.onroad = self.onroad_state()?.unwrap_or(false);
         let car = self.data("carState")?;
@@ -99,6 +105,7 @@ impl Input {
             &man.field("remote").text().unwrap_or_default(),
             connected || media_connected,
         );
+        self.surround_state(state, now)?;
         state.navi_owner = man.field("naviOwner").text().unwrap_or_default();
         state.navi_lifecycle = man.field("naviLifecycle").text().unwrap_or_default();
         state.vehicle_navi_available = man.flag("vehicleNaviAvailable", false);
@@ -172,6 +179,85 @@ impl Input {
             }
         }
         Ok(())
+    }
+    /// The Surround screens show nothing from a service that stopped updating.
+    fn surround_state(&self, state: &mut ClusterUiState, now: f64) -> Result<(), Error> {
+        let car = self.data("carState")?;
+        let car_fresh = self.fresh_sensor_time("carState", now)?.is_some();
+        state.blindspot_data_valid =
+            car_fresh && car.flag("canValid", true) && !car.flag("canTimeout", false);
+        if !state.onroad || self.fresh_sensor_time("carControl", now)?.is_none() {
+            state.assist_activity = None;
+        }
+        if !car_fresh
+            || !state
+                .assist_activity
+                .is_some_and(|assist| assist.longitudinal)
+            || self.fresh_sensor_time("selfdriveState", now)?.is_none()
+            || self.fresh_sensor_time("carOutput", now)?.is_none()
+        {
+            state.sent_accel_mps2 = None;
+        }
+        // The lane position describes this road, not the selected navigation route.
+        if !state.onroad || !car_fresh {
+            state.stock_lanes = None;
+            state.stock_turn = None;
+        }
+        if state.external_nav_active {
+            state.stock_turn = None;
+        }
+        state.lead_start_sample = if state.onroad && car_fresh {
+            self.lead_start_sample(car, now)?
+        } else {
+            None
+        };
+        Ok(())
+    }
+    fn lead_start_sample(&self, car: Data<'_>, now: f64) -> Result<Option<LeadStartSample>, Error> {
+        let stopped = car.field("gearShifter").text().as_deref() == Some("drive")
+            && car.flag("standstill", false)
+            && car
+                .field("vEgoRaw")
+                .float()
+                .is_some_and(|speed| speed.abs() * 3.6 <= 0.6);
+        if !stopped || self.fresh_sensor_time("radarState", now)?.is_none() {
+            return Ok(None);
+        }
+        let Some(time_s) = self.fresh_sensor_time("liveTracks", now)? else {
+            return Ok(None);
+        };
+        let lead = self.data("radarState")?.field("leadOne");
+        let Some(track_id) = lead
+            .field("radarTrackId")
+            .int()
+            .filter(|id| *id >= 0 && lead.flag("status", false) && lead.flag("radar", false))
+        else {
+            return Ok(None);
+        };
+        Ok(self
+            .data("liveTracks")?
+            .field("points")
+            .items()
+            .into_iter()
+            .filter(|point| {
+                point.field("trackId").int() == Some(track_id) && point.flag("measured", false)
+            })
+            .find_map(|point| {
+                Some(LeadStartSample {
+                    track_id,
+                    time_s,
+                    distance_m: point.field("dRel").float().filter(|value| *value > 0.0)?,
+                    relative_speed_mps: point.field("vRel").float()?,
+                })
+            }))
+    }
+    fn fresh_sensor_time(&self, service: &str, now: f64) -> Result<Option<f64>, Error> {
+        let topic = self.subscriber.state.topic(service)?;
+        if !topic.valid || topic.log_mono_time == 0 {
+            return Ok(None);
+        }
+        let stamp = topic.log_mono_time.to_f64().ok_or(Error::Clock)? / 1e9;
+        Ok((0.0..=0.30).contains(&(now - stamp)).then_some(stamp))
     }
     fn steering(
         &self,
@@ -259,7 +345,7 @@ impl Input {
 }
 
 fn format_vehicle_navi_fork_preview(side: u64, distance: f64, guidance_matches: bool) -> String {
-    if !matches!(side, 1 | 2 | 3) || !distance.is_finite() || distance <= 0.0 || distance > 2000.0 {
+    if !matches!(side, 1..=3) || !distance.is_finite() || distance <= 0.0 || distance > 2000.0 {
         return String::new();
     }
     let dist = if distance >= 1000.0 {

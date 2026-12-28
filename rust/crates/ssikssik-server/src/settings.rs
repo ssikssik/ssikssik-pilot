@@ -14,39 +14,6 @@ pub struct Catalog {
     pub categories: Value,
 }
 
-/// The last external HUD screen the Rust renderer draws. Surround (8 and 9) exists only
-/// in the Python HUD; a stored 8 or 9 shows screen 0 here, so do not offer them.
-const LAST_HUD_SCREEN: i64 = 7;
-
-fn limit_hud_screens(item: &mut Value) -> Result<(), Error> {
-    set(item, "max", Value::integer(LAST_HUD_SCREEN))?;
-    if item.has("options") {
-        let mut options = fields(item.get("options"))?.clone();
-        for (_, choices) in &mut options {
-            // The first choice is screen -1.
-            let kept = array(choices)?.iter().take(9).cloned().collect();
-            *choices = Value::Array(kept);
-        }
-        set(item, "options", Value::Object(options))?;
-    }
-    for name in ["descr", "edescr", "cdescr"] {
-        if !item.has(name) {
-            continue;
-        }
-        let text = item.get(name).string()?;
-        let kept: Vec<_> = text
-            .lines()
-            .filter(|line| {
-                !["8:", "9:", "The Surround view", "环绕视图"]
-                    .iter()
-                    .any(|start| line.starts_with(start))
-            })
-            .collect();
-        set(item, name, Value::text(&kept.join("\n")))?;
-    }
-    Ok(())
-}
-
 // The shared catalog describes the external observer. Rust card also reads
 // this same flag for steering-triggered SPAS signals. Keep its stored value.
 fn manual_lane_signal(item: &mut Value) -> Result<(), Error> {
@@ -82,6 +49,49 @@ fn manual_lane_signal(item: &mut Value) -> Result<(), Error> {
     Ok(())
 }
 
+// Older shared catalogs say Jetson is automatic. Keep the master switch
+// independent of the USB endpoint and add the selector once on all brands.
+fn hud_output(definitions: &mut Vec<Value>) -> Result<(), Error> {
+    let Some(index) = definitions
+        .iter()
+        .position(|v| v.get("name").text_eq("ClusterHud"))
+    else {
+        return Ok(());
+    };
+    let master = &mut definitions[index];
+    for (key, text) in [
+        (
+            "descr",
+            "0: 끔\n1: TURZX 9.2인치 켜기\n아래에서 모니터를 꽂은 기기를 선택하세요.",
+        ),
+        (
+            "edescr",
+            "0: Off\n1: Enable TURZX 9.2-inch\nChoose where the panel is plugged in below.",
+        ),
+        (
+            "cdescr",
+            "0: 关闭\n1: 开启 TURZX 9.2 英寸\n请在下方选择显示屏所连接的设备。",
+        ),
+    ] {
+        set(master, key, Value::text(text))?;
+    }
+    if !definitions
+        .iter()
+        .any(|v| v.get("name").text_eq("ClusterHudOutput"))
+    {
+        definitions.insert(index + 1, Value::parse(r#"{
+          "group":"외부 HUD","egroup":"CLUSTER HUD","cgroup":"外部 HUD",
+          "name":"ClusterHudOutput","min":0,"max":1,"default":0,"unit":1,"control":"segmented",
+          "title":"모니터 USB 연결 위치","etitle":"Monitor USB connection","ctitle":"显示屏 USB 连接位置",
+          "options":{"ko":["콤마 USB","젯슨 USB"],"en":["comma USB","Jetson USB"],"zh":["comma USB","Jetson USB"]},
+          "descr":"모니터를 꽂은 쪽을 고르세요. 화면 번호는 그대로 유지됩니다. 젯슨은 JetLink와 화면 수신 프로그램이 필요합니다. 처음 선택한 뒤 정차 중에 콤마를 재시작하세요.",
+          "edescr":"Choose the device connected to the panel. Screen selection is preserved. Jetson requires JetLink and the HUD receiver. Restart the comma while parked after first selecting Jetson.",
+          "cdescr":"请选择显示屏连接的设备。保留当前画面。Jetson 需要 JetLink 和显示接收程序。首次选择后请停车重启 comma。"
+        }"#)?);
+    }
+    Ok(())
+}
+
 impl Catalog {
     pub fn from_data(mut data: Value) -> Result<Self, Error> {
         fields(&data)?;
@@ -90,6 +100,7 @@ impl Catalog {
         let mut names = Vec::new();
         if data.has("params") {
             let mut definitions = array(data.get("params"))?.clone();
+            hud_output(&mut definitions)?;
             for item in &mut definitions {
                 fields(item)?;
                 // Match services.settings.read_settings_file on older catalogs too.
@@ -101,8 +112,6 @@ impl Catalog {
                     && item.get("min").number_eq(5)
                 {
                     set(item, "min", Value::integer(0))?;
-                } else if name.text_eq("ClusterHudScreenMode") {
-                    limit_hud_screens(item)?;
                 } else if name.text_eq("ManualLaneChangeIndicator") {
                     manual_lane_signal(item)?;
                 }
@@ -252,7 +261,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hud_screens_the_rust_renderer_cannot_draw_are_not_offered() {
+    fn hud_surround_screens_and_refresh_rate_are_offered() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../openpilot/selfdrive/ssikssik_settings.json"
@@ -263,21 +272,35 @@ mod tests {
             .for_brand("hyundai", false)
             .unwrap();
         let screen = catalog.by_name.get("ClusterHudScreenMode");
-        assert!(screen.get("max").number_eq(7));
+        assert!(screen.get("max").number_eq(9));
         for language in ["ko", "en", "zh"] {
             let choices = array(screen.get("options").get(language)).unwrap();
-            assert_eq!(choices.len(), 9, "{language}");
+            assert_eq!(choices.len(), 11, "{language}");
             assert!(choices[8].string().unwrap().contains("Nav"));
         }
         for name in ["descr", "edescr", "cdescr"] {
             let text = screen.get(name).string().unwrap();
-            assert!(text.contains("7: ") && !text.contains("8: ") && !text.contains("9: "));
+            assert!(text.contains("8: ") && text.contains("9: "));
         }
         let listed = array(catalog.groups.get("외부 HUD")).unwrap();
+        let output = catalog.by_name.get("ClusterHudOutput");
+        assert!(output.get("control").text_eq("segmented"));
+        assert!(output.get("default").number_eq(0));
+        assert!(output.get("max").number_eq(1));
+        assert_eq!(
+            listed
+                .iter()
+                .filter(|v| v.get("name").text_eq("ClusterHudOutput"))
+                .count(),
+            1
+        );
+        for language in ["ko", "en", "zh"] {
+            assert_eq!(array(output.get("options").get(language)).unwrap().len(), 2);
+        }
         assert!(listed
             .iter()
             .any(|item| item.get("name").text_eq("ClusterHudScreenMode")));
-        assert!(!listed
+        assert!(listed
             .iter()
             .any(|item| item.get("name").text_eq("ClusterHudSurroundFps")));
     }

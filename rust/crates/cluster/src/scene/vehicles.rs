@@ -1,6 +1,6 @@
 use super::{
     geometry::{road_world_x, vehicle_heading},
-    lines::{render_scene_forward_m, scene_data_relative_forward_m},
+    lines::{object_length_m, render_scene_forward_m, scene_data_relative_forward_m},
     math::{clamp, darken, lighten, rgba},
     radar_candidates::radar_point_display_lateral_m,
     radar_matching::radar_point_hidden_by_vehicle_box,
@@ -13,11 +13,11 @@ use super::{
     vehicle_style::{
         radar_point_color, radar_point_radius, radar_vehicle_confidence, vehicle_color_for_source,
     },
-    RadarPointMarker, Vec3, VehicleBox,
+    EgoModel, RadarPointMarker, Vec3, VehicleBox,
 };
 use crate::{
     config::{ClusterTheme, AMBER, RED, VEHICLE_HEIGHT_M, VEHICLE_LENGTH_M, VEHICLE_WIDTH_M},
-    models::{ClusterUiState, RadarPoint},
+    models::{ClusterUiState, ObjectKind, RadarPoint},
 };
 use num_traits::ToPrimitive;
 
@@ -46,6 +46,8 @@ pub struct VehicleMetadata {
     pub cut_in: bool,
     pub primary: bool,
     pub annotate: bool,
+    pub model_key: Option<i64>,
+    pub object_kind: Option<ObjectKind>,
 }
 
 impl Default for VehicleMetadata {
@@ -63,6 +65,8 @@ impl Default for VehicleMetadata {
             cut_in: false,
             primary: false,
             annotate: false,
+            model_key: None,
+            object_kind: None,
         }
     }
 }
@@ -130,6 +134,10 @@ pub fn vehicle_box(
         cut_in: metadata.cut_in,
         primary: metadata.primary,
         annotate: metadata.annotate,
+        model_key: metadata.model_key,
+        ego_model: EgoModel::Standard,
+        road_aligned: false,
+        object_kind: metadata.object_kind,
     }
 }
 
@@ -140,6 +148,7 @@ pub fn radar_vehicle_box(
     width: f64,
     theme: &ClusterTheme,
     lateral_offset: f64,
+    surround: bool,
 ) -> VehicleBox {
     let color = if radar_point_is_oncoming(point, state) {
         RED
@@ -153,8 +162,9 @@ pub fn radar_vehicle_box(
     let (right_x, right_y, forward_x, forward_y) =
         radar_point_vehicle_heading(point, state, lateral_offset);
     if point.source == "cornerRadar" && state.surround_view_active {
-        x += forward_x * VEHICLE_LENGTH_M * 0.5;
-        forward += forward_y * VEHICLE_LENGTH_M * 0.5;
+        let length = object_length_m(point.object_kind, surround);
+        x += forward_x * length * 0.5;
+        forward += forward_y * length * 0.5;
     }
     let geometry = VehicleGeometry {
         forward,
@@ -170,6 +180,8 @@ pub fn radar_vehicle_box(
         relative_speed: point.relative_speed_mps,
         absolute_speed: radar_point_absolute_speed_kph(point, state),
         acceleration: point.relative_accel_mps2,
+        model_key: point.identity.track_id,
+        object_kind: point.object_kind,
         ..VehicleMetadata::default()
     };
     let mut vehicle = vehicle_box(&geometry, color, &metadata);

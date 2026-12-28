@@ -56,6 +56,16 @@ impl<R: Runtime> Display<R> {
         self.send_frame(FrameKind::Png, bytes)
     }
 
+    // Local output tolerates a dropped frame during recovery. A remote
+    // receiver must not acknowledge that frame to the sender.
+    pub(crate) fn send_checked_jpeg(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.send_jpeg(bytes)?;
+        if self.frame_errors != 0 {
+            return Err(Error::Contract("TURZX frame dropped during recovery"));
+        }
+        Ok(())
+    }
+
     fn send_frame(&mut self, kind: FrameKind, bytes: &[u8]) -> Result<(), Error> {
         if self.connection.is_none() {
             return Err(Error::Contract("USB display is not open"));

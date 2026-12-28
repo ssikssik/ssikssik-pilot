@@ -239,7 +239,7 @@ impl Builder {
             .map_or_else(|| json!({}), Camera::latest)
     }
 
-    fn packet(&mut self, shared: &Arc<Shared>) -> Result<Vec<u8>, String> {
+    fn packet(&mut self, shared: Option<&Arc<Shared>>) -> Result<Vec<u8>, String> {
         let now = super::monotonic();
         let messages = self
             .subscriber
@@ -256,9 +256,16 @@ impl Builder {
         self.state
             .update_with_clock(&raw, || now)
             .map_err(|e| e.to_string())?;
+        if shared.is_none() && self.param("IsOnroad").as_deref() == Some(b"1") {
+            let car = self.state.topic("carState").map_err(|e| e.to_string())?;
+            if !car.seen || !car.valid || now - car.receive_time > 0.5 {
+                return Err("no fresh carState for USB display".into());
+            }
+        }
         if now >= self.next_params {
             self.settings = PARAMS
                 .iter()
+                .chain(PANEL_SETTINGS.iter().filter(|_| shared.is_none()))
                 .filter_map(|key| {
                     Some(((*key).to_owned(), json!(STANDARD.encode(self.param(key)?))))
                 })
@@ -308,7 +315,11 @@ impl Builder {
         record.insert("mono".into(), Value::Object(mono));
         record.insert("valid".into(), Value::Object(valid));
         record.insert("alive".into(), Value::Object(alive));
-        record.insert("cameras".into(), self.camera_previews(shared));
+        // The dedicated 9.2" path never opens camera encoders or shares a
+        // request slot with model inference.
+        if let Some(shared) = shared {
+            record.insert("cameras".into(), self.camera_previews(shared));
+        }
         record.insert(
             "signal_display".into(),
             super::signal::signal_packet(now, self.params.as_ref()),
@@ -328,6 +339,38 @@ impl Builder {
             record.insert("nav_map_preview".into(), preview);
         }
         encode(record).map_err(str::to_owned)
+    }
+}
+
+const PANEL_SETTINGS: &[&str] = &[
+    "ClusterHudSurroundFps",
+    "ClusterHudDayStart",
+    "ClusterHudNightStart",
+    "ClusterHudBrightnessSource",
+    "ClusterHudAutoBrightnessMin",
+    "ClusterHudAutoBrightnessMax",
+    "ClusterHudVehicleBrightnessScale",
+];
+
+/// Read-only, demand-driven source for the external USB panel. No JetLink
+/// model or phone session is created by this client.
+pub struct PanelSource(Builder);
+
+impl PanelSource {
+    /// # Errors
+    /// Subscription setup may fail if the messaging runtime is unavailable.
+    pub fn open() -> Result<Self, String> {
+        let builder = Builder::new(false)?;
+        // Subscriptions begin at the queue tail. A poll wakes on *any*
+        // topic, so allow the first 20 Hz update before checking carState.
+        std::thread::sleep(Duration::from_millis(50));
+        Ok(Self(builder))
+    }
+
+    /// # Errors
+    /// Reject stale vehicle state or a snapshot that will not fit.
+    pub fn snapshot(&mut self) -> Result<Vec<u8>, String> {
+        self.0.packet(None)
     }
 }
 
@@ -364,7 +407,7 @@ pub(super) fn run(shared: &Arc<Shared>, nav_map: bool) {
             }
         }
         if let Some(builder) = &mut builder {
-            match builder.packet(shared) {
+            match builder.packet(Some(shared)) {
                 Ok(packet) => {
                     if let Ok(mut slot) = shared.packet.lock() {
                         *slot = Some((crate::now_ns(), Arc::new(packet)));

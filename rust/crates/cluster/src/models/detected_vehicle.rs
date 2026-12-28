@@ -15,6 +15,8 @@ pub struct DetectedVehicle {
     pub x_std_m: Option<f64>,
     pub y_std_m: Option<f64>,
     pub radar_track_id: Option<i64>,
+    #[serde(default)]
+    pub object_kind: Option<super::ObjectKind>,
 }
 impl Default for DetectedVehicle {
     fn default() -> Self {
@@ -34,6 +36,7 @@ impl Default for DetectedVehicle {
             x_std_m: None,
             y_std_m: None,
             radar_track_id: None,
+            object_kind: None,
         }
     }
 }

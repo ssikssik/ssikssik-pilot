@@ -1,3 +1,5 @@
+// TURZX output selected by the Rust HUD and the web catalog.
+{"ClusterHudOutput", {PERSISTENT, INT, "0"}},
 // ajouatom/openpilot dc2179ef31, openpilot/common/params_keys.h (MIT)
 {"JetlinkMode", {CLEAR_ON_MANAGER_START, INT, "0"}},
 {"JetlinkActive", {CLEAR_ON_MANAGER_START, BOOL}},

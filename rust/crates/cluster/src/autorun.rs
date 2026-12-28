@@ -5,6 +5,8 @@ pub mod controller;
 pub mod entry;
 pub mod events;
 pub mod gpu;
+mod jetson;
+pub use jetson::jetson_usb;
 pub mod native;
 pub mod params;
 pub mod usb;

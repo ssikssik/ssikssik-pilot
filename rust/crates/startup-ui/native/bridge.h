@@ -94,6 +94,8 @@ public:
   bool strip_available() const;
   Point world_to_screen(Vector3 point,Camera3D camera,int32_t width,int32_t height) const;
   void culling(bool enabled);
+  void depth_mask(bool enabled);
+  bool desktop_gl() const;
   void vertices_begin(int32_t mode);
   void vertex3(Vector3 point);
   void color4(uint32_t color);
@@ -120,6 +122,7 @@ public:
   uint32_t model_from_mesh(uint32_t index);
   void model_release(uint32_t index);
   void model_draw(uint32_t index,ModelPaint paint);
+  void model_shader(uint32_t index,uint32_t shader);
   void shader_begin(uint32_t index);
   void shader_end();
   void blend_custom(int32_t source,int32_t destination,int32_t equation);
@@ -168,6 +171,7 @@ public:
   rust::Vec<uint8_t> capture_frame_pixels() const;
   uint32_t shader_load(rust::Str vertex, rust::Str fragment);
   void shader_unload(uint32_t shader);
+  int32_t shader_location(uint32_t shader, rust::Str name) const;
   void uniform_floats(uint32_t shader, rust::Str name, rust::Slice<const float> values, int32_t kind, int32_t count);
   void uniform_int(uint32_t shader, rust::Str name, int32_t value);
   void uniform_matrix(uint32_t shader, rust::Str name, rust::Slice<const float> values);

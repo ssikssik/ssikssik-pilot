@@ -11,32 +11,34 @@ use openpilot_startup_ui::{
 };
 use std::path::{Path, PathBuf};
 
-const MODELS: &str = "openpilot/selfdrive/ssikssik/cluster/assets/models";
+pub(in crate::renderer) const MODELS: &str = "openpilot/selfdrive/ssikssik/cluster/assets/models";
 const REVERSE_CAR_IMAGE: &str = "/data/ev6_reverse_car.png";
 const REVERSE_SPRITE_SUPERSAMPLE: i32 = 2;
 
 /// `EV6_EGO_*`: the EV6 OBJ is a unit box whose width includes the mirrors.
-const EV6_SCALE: [f64; 3] = [1.88 / 0.878, 4.68, 1.55 / 1.065];
-const OTHER_SCALE: [f64; 3] = [1.82, 4.35, 1.35];
+pub(in crate::renderer) const EV6_SCALE: [f64; 3] = [1.88 / 0.878, 4.68, 1.55 / 1.065];
+pub(in crate::renderer) const OTHER_SCALE: [f64; 3] = [1.82, 4.35, 1.35];
 
 /// `VEHICLE_LIGHT_DIR`, towards the light (x right, y forward, z up).
+const K8_SCALE: [f64; 3] = [1.88, 5.05, 1.48];
 const LIGHT_DIR: [f64; 3] = [-0.35, -0.45, 0.82];
 
 /// `EGO_MODEL_FINGERPRINTS`: explicit families, EV6 for everything else.
-pub(super) fn ego_model_name(fingerprint: &str) -> &'static str {
+pub(in crate::renderer) fn ego_model_name(fingerprint: &str) -> &'static str {
     match fingerprint {
         "HYUNDAI_IONIQ_5" | "HYUNDAI_IONIQ_5_PE" | "HYUNDAI_IONIQ_5_N" => "ioniq5",
         "HYUNDAI_STARIA_4TH_GEN" | "HYUNDAI_STARIA_EV" => "staria",
         "HYUNDAI_TUCSON_4TH_GEN" => "tucson",
         "KIA_CARNIVAL_4TH_GEN" => "carnival",
         "KIA_EV9" => "ev9",
+        "KIA_K8_HEV_PE" => "k8",
         "KIA_SPORTAGE_5TH_GEN" => "sportage",
         _ => "ev6",
     }
 }
 
 /// `vehicle_material_color` (P/R materials: Snow White Pearl body).
-fn park_material(name: &str) -> [u8; 4] {
+pub(in crate::renderer) fn park_material(name: &str) -> [u8; 4] {
     match name {
         "body" => [238, 239, 235, 255],
         "wheel" | "Material.003" | "Material.004" | "Material.005" | "Material.006" => {
@@ -273,7 +275,12 @@ impl ClusterUiRenderer {
     /// `_ego_model`: the family's OBJ when shipped, else the EV6.
     fn ego_model_path(&self, name: &str) -> (PathBuf, &'static str) {
         let models = self.root.join(MODELS);
-        if name != "ev6" {
+        if name == "k8" {
+            let path = models.join("k8/k8_cluster.obj");
+            if path.is_file() {
+                return (path, "k8");
+            }
+        } else if name != "ev6" {
             let path = models.join("others").join(format!("{name}_cluster.obj"));
             if path.exists() {
                 return (path, "other");
@@ -301,7 +308,11 @@ impl ClusterUiRenderer {
         key: &str,
         view: View,
     ) -> Result<(Vec<u8>, i32)> {
-        let scale = if key == "ev6" { EV6_SCALE } else { OTHER_SCALE };
+        let scale = match key {
+            "ev6" => EV6_SCALE,
+            "k8" => K8_SCALE,
+            _ => OTHER_SCALE,
+        };
         let (camera, origin, size, clear) = match view {
             View::Park => (park_camera(), [0.0, 0.0, 0.0], (800, 480), [0, 0, 0, 0]),
             View::Reverse => (
@@ -353,7 +364,50 @@ impl ClusterUiRenderer {
         Ok((pixels, size.0))
     }
 
+    fn k8_gear_art(&mut self, view: View) -> Result<Option<Sprite>> {
+        let (name, placement) = match view {
+            View::Park => ("k8_park_preview.png", (0., 0., 0., 0.)),
+            View::Reverse => {
+                let scale = self.height / 480.;
+                (
+                    "k8_reverse.png",
+                    (
+                        self.width * 0.5 + (436.5 - 960.) * scale,
+                        141.5 * scale,
+                        465.8 * scale,
+                        183.4 * scale,
+                    ),
+                )
+            }
+        };
+        let path = self.root.join(MODELS).join("k8").join(name);
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let image = DecodedImage::load(&path)?;
+        let texture = self.gfx.backend()?.dynamic_filtered_image(
+            PixelBuffer {
+                dimensions: (image.width, image.height),
+                rgba: &image.rgba,
+            },
+            TextureFilter::Bilinear,
+        )?;
+        Ok(Some(Sprite {
+            texture,
+            width: f64::from(image.width),
+            height: f64::from(image.height),
+            placement,
+        }))
+    }
+
     fn try_render_vehicle_sprite(&mut self, name: &str, view: View) -> Result<Option<Sprite>> {
+        if name == "k8" {
+            match self.k8_gear_art(view) {
+                Ok(Some(art)) => return Ok(Some(art)),
+                Ok(None) => {}
+                Err(error) => eprintln!("K8 P/R artwork unavailable: {error}"),
+            }
+        }
         let (path, key) = self.ego_model_path(name);
         if !path.exists() {
             return Ok(None);
@@ -483,6 +537,7 @@ mod tests {
         assert_eq!(ego_model_name("HYUNDAI_IONIQ_5_PE"), "ioniq5");
         assert_eq!(ego_model_name("HYUNDAI_IONIQ_6"), "ev6");
         assert_eq!(ego_model_name(""), "ev6");
+        assert_eq!(ego_model_name("KIA_K8_HEV_PE"), "k8");
         assert_eq!(park_material("rgb_cf2e2f"), [0xcf, 0x2e, 0x2f, 255]);
         assert_eq!(park_material("rgb_zz2e2f"), [142, 150, 156, 255]);
         assert_eq!(park_material("body"), [238, 239, 235, 255]);

@@ -87,28 +87,9 @@ fn fatal_numeric(key: &str) -> ! {
 }
 impl Input {
     pub fn attach_params(&mut self, params: Params, memory: Option<Params>) {
-        if let Some(bytes) = params.get("CarParams").ok().flatten() {
-            if let Ok(message) = serialize::read_message(&mut &bytes[..], ReaderOptions::new()) {
-                if let Ok(cp) = message.get_root::<car_params::Reader<'_>>() {
-                    let data = Data(cp.into());
-                    self.projection.apply_data("carParams", data.0, 0.0, true);
-                    self.energy_label = if data.field("brand").text().as_deref() == Some("hyundai")
-                        && data
-                            .field("flags")
-                            .uint()
-                            .is_some_and(|flags| flags & (1 << 11) != 0)
-                    {
-                        EnergyGaugeLabel::Battery
-                    } else {
-                        EnergyGaugeLabel::Fuel
-                    };
-                    self.max_lateral_accel = data
-                        .field("maxLateralAccel")
-                        .float()
-                        .filter(|value| *value > 0.0)
-                        .unwrap_or(3.0);
-                }
-            }
+        if !self.load_car_params(&params) {
+            // Only the display identity is usable from the previous drive.
+            self.load_car_identity(&params);
         }
         if let Some(bytes) = params.get("CalibrationParams").ok().flatten() {
             if let Ok(message) = serialize::read_message(&mut &bytes[..], ReaderOptions::new()) {
@@ -125,6 +106,56 @@ impl Input {
             }
         }
         self.params = Some(Settings::new(params, memory));
+    }
+    pub(super) fn reload_car_params(&mut self) {
+        if let Some(params) = self.params.as_ref().map(|params| params.persistent.clone()) {
+            self.load_car_params(&params);
+        }
+    }
+    fn load_car_params(&mut self, params: &Params) -> bool {
+        let Some(bytes) = params.get("CarParams").ok().flatten() else {
+            return false;
+        };
+        let Ok(message) = serialize::read_message(&mut &bytes[..], ReaderOptions::new()) else {
+            return false;
+        };
+        let Ok(cp) = message.get_root::<car_params::Reader<'_>>() else {
+            return false;
+        };
+        let data = Data(cp.into());
+        self.projection.apply_data("carParams", data.0, 0.0, true);
+        self.energy_label = if data.field("brand").text().as_deref() == Some("hyundai")
+            && data
+                .field("flags")
+                .uint()
+                .is_some_and(|flags| flags & (1 << 11) != 0)
+        {
+            EnergyGaugeLabel::Battery
+        } else {
+            EnergyGaugeLabel::Fuel
+        };
+        self.max_lateral_accel = data
+            .field("maxLateralAccel")
+            .float()
+            .filter(|value| *value > 0.0)
+            .unwrap_or(3.0);
+        data.field("carFingerprint")
+            .text()
+            .is_some_and(|name| !name.is_empty())
+    }
+    fn load_car_identity(&mut self, params: &Params) {
+        let Some(bytes) = params.get("CarParamsPersistent").ok().flatten() else {
+            return;
+        };
+        let Ok(message) = serialize::read_message(&mut &bytes[..], ReaderOptions::new()) else {
+            return;
+        };
+        if let Ok(cp) = message.get_root::<car_params::Reader<'_>>() {
+            self.projection.state.car_fingerprint = Data(cp.into())
+                .field("carFingerprint")
+                .text()
+                .unwrap_or_default();
+        }
     }
 }
 

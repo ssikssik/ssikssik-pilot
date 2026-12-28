@@ -83,6 +83,14 @@ impl Renderer {
     pub fn culling(&mut self, enabled: bool) {
         self.surface.pin_mut().culling(enabled);
     }
+    /// Submits the primitives batched so far, so a following GL state change
+    /// (depth mask, culling) applies only to what is drawn after it.
+    pub fn flush_batch(&mut self) {
+        self.surface.pin_mut().render_flush();
+    }
+    pub fn depth_mask(&mut self, enabled: bool) {
+        self.surface.pin_mut().depth_mask(enabled);
+    }
     pub fn begin_vertices(&mut self, mode: i32) {
         self.surface.pin_mut().vertices_begin(mode);
     }

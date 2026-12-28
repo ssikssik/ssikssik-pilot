@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     config::CLUSTER_RADAR_DISPLAY_DETAIL,
-    models::{ClusterUiState, DetectedVehicle, RadarPoint},
+    models::{ClusterUiState, DetectedVehicle, ObjectKind, RadarPoint},
 };
 use std::collections::HashSet;
 
@@ -45,6 +45,22 @@ fn source_priority(vehicle: &DetectedVehicle) -> u8 {
     }
 }
 
+/// Shape for a merged pair. Distant or conflicting shapes never overwrite each other.
+fn matching_display_kind(
+    base: &DetectedVehicle,
+    kind: Option<ObjectKind>,
+    longitudinal_m: f64,
+    lateral_m: f64,
+) -> Option<ObjectKind> {
+    if kind.is_none()
+        || (base.longitudinal_m - longitudinal_m).abs() > 1.5
+        || (base.lateral_m - lateral_m).abs() > 1.0
+    {
+        return base.object_kind;
+    }
+    kind.filter(|_| base.object_kind.is_none() || base.object_kind == kind)
+}
+
 #[must_use]
 pub fn merge_detected_vehicle_for_display(
     base: &DetectedVehicle,
@@ -63,6 +79,12 @@ pub fn merge_detected_vehicle_for_display(
         x_std_m: base.x_std_m.or(other.x_std_m),
         y_std_m: base.y_std_m.or(other.y_std_m),
         radar_track_id: base.radar_track_id.or(other.radar_track_id),
+        object_kind: matching_display_kind(
+            base,
+            other.object_kind,
+            other.longitudinal_m,
+            other.lateral_m,
+        ),
         ..base.clone()
     }
 }
@@ -133,6 +155,12 @@ pub fn detected_vehicles_with_merged_radar(
             used.insert(point.label.as_str());
             DetectedVehicle {
                 source: format!("{}{RADAR_MERGED_SOURCE_TAG}{}", vehicle.source, point.label),
+                object_kind: matching_display_kind(
+                    vehicle,
+                    point.object_kind,
+                    point.longitudinal_m,
+                    point.lateral_m,
+                ),
                 relative_speed_mps: point.relative_speed_mps.or(vehicle.relative_speed_mps),
                 absolute_speed_kph: radar_point_absolute_speed_kph(point, state)
                     .or(vehicle.absolute_speed_kph),

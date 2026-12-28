@@ -21,10 +21,11 @@ default = ["device"]
 # The comma's HUD process: USB/H264 output, autorun and CPU scheduling. Without
 # it the crate is the renderer and live-state core the Jetlink app's phone HUD
 # builds for Android (no ui-application, whose Wi-Fi uses D-Bus).
-device = ["dep:openpilot-ui-application", "dep:openpilot-jetlink", "dep:openpilot-usbgpu"]
+device = ["dep:openpilot-ui-application", "dep:openpilot-jetlink", "dep:openpilot-usbgpu", "dep:socket2"]
 native-media = ["device", "dep:openpilot-encoderd"]
 
 [dependencies]
+socket2 = { version = "0.6", features = ["all"], optional = true }
 openpilot-cluster-wifi = { path = "../cluster-wifi" }
 openpilot-can = { path = "../can" }
 openpilot-ssikssik-navi = { path = "../ssikssik-navi", features = ["native"] }

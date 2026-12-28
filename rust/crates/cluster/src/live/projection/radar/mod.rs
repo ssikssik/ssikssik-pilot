@@ -3,8 +3,12 @@ mod leads;
 mod tracks;
 use super::Data;
 use crate::models::{DetectedVehicle, RadarPoint};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent radar capabilities and receipt state"
+)]
 pub(super) struct Radar {
     pub front_only: bool,
     pub brand: String,
@@ -14,6 +18,9 @@ pub(super) struct Radar {
     pub can_time: [f64; 2],
     detections: Vec<DetectedVehicle>,
     detection_time: f64,
+    /// Stock display icons exist on this car, so lead continuity is worth tracking.
+    icons: bool,
+    lead_since: HashMap<i64, f64>,
     held_cutins: Vec<DetectedVehicle>,
     cutin_ids: BTreeSet<i64>,
     cutin_time: f64,
@@ -34,6 +41,8 @@ impl Default for Radar {
             can_time: [-999.0; 2],
             detections: Vec::new(),
             detection_time: -999.0,
+            icons: false,
+            lead_since: HashMap::new(),
             held_cutins: Vec::new(),
             cutin_ids: BTreeSet::new(),
             cutin_time: -999.0,
@@ -48,7 +57,15 @@ impl Radar {
     pub fn active(&self) -> bool {
         !self.front_only && (self.supported || self.corner_seen)
     }
+    pub fn detection_time(&self) -> f64 {
+        self.detection_time
+    }
+    pub fn lead_since(&self) -> &HashMap<i64, f64> {
+        &self.lead_since
+    }
     pub fn car_params(&mut self, params: Data<'_>) {
+        self.icons =
+            super::objects::has_icons(&params.field("carFingerprint").text().unwrap_or_default());
         if let Some(brand) = params.field("brand").text() {
             self.brand = brand.to_lowercase();
         }

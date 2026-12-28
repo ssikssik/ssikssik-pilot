@@ -112,14 +112,14 @@ mod tests {
             ],
         )
         .unwrap();
-        let rate = args.output_rate(false, false).unwrap();
+        let rate = args.output_rate(false, 10.0).unwrap();
         let config = software(&args, rate).unwrap();
         assert_eq!(config.ffmpeg_threads, 1);
-        let argv = config.arguments("libx264", "h264");
-        assert!(argv
+        let ffmpeg_arguments = config.arguments("libx264", "h264");
+        assert!(ffmpeg_arguments
             .windows(2)
             .any(|pair| pair[0] == "-filter_threads" && pair[1] == "1"));
-        assert!(argv
+        assert!(ffmpeg_arguments
             .windows(2)
             .any(|pair| pair[0] == "-threads:v" && pair[1] == "1"));
     }

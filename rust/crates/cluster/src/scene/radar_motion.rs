@@ -2,6 +2,7 @@ use super::math::{clamp, normalize2};
 use crate::models::{ClusterUiState, RadarPoint};
 
 pub const RADAR_STATIC_OBJECT_SPEED_KPH: f64 = 8.0;
+pub const RADAR_CROSS_TRAFFIC_MIN_LATERAL_SPEED_MPS: f64 = 2.0;
 
 #[must_use]
 pub fn radar_point_absolute_speed_kph(point: &RadarPoint, state: &ClusterUiState) -> Option<f64> {
@@ -45,7 +46,8 @@ pub fn radar_point_display_lateral_speed_mps(point: &RadarPoint, offset: f64) ->
 
 #[must_use]
 pub fn radar_point_is_cross_traffic(point: &RadarPoint, offset: f64) -> bool {
-    radar_point_display_lateral_speed_mps(point, offset).is_some_and(|speed| speed.abs() >= 2.0)
+    radar_point_display_lateral_speed_mps(point, offset)
+        .is_some_and(|speed| speed.abs() >= RADAR_CROSS_TRAFFIC_MIN_LATERAL_SPEED_MPS)
 }
 
 #[must_use]

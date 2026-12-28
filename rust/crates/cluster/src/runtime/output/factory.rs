@@ -106,7 +106,7 @@ mod tests {
                 )
                 .unwrap();
                 let preferences = Reader::new(None).snapshot();
-                let rate = args.output_rate(true, false).unwrap();
+                let rate = args.output_rate(true, 10.0).unwrap();
                 let spec = Spec::new(&args, &preferences, rate).unwrap();
                 assert_eq!(spec.options.expected_product_id, Some(0x0092));
                 assert_eq!(spec.options.brightness, 80);

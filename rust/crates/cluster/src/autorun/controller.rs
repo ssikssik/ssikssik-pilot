@@ -66,7 +66,14 @@ pub fn run(
             }
             continue;
         }
+        if params.jetson() {
+            super::jetson::serve(params, platform)?;
+            continue;
+        }
         platform.startup(params)?;
+        if params.jetson() {
+            continue;
+        }
         if platform.find(expected).is_none() {
             if !platform.board() {
                 println!(
@@ -109,7 +116,8 @@ pub fn run(
         ) {
             Ok(()) => {
                 let next = params.settings();
-                if next.hud_mode != settings.hud_mode
+                if params.jetson()
+                    || next.hud_mode != settings.hud_mode
                     || next.encoder.setting() != settings.encoder.setting()
                     || (next.orientation.is_some() && next.orientation != settings.orientation)
                 {
@@ -258,6 +266,27 @@ mod tests {
                 assert!(!request.usbgpu_active);
             });
         }
+    }
+
+    #[test]
+    fn jetson_is_opt_in_and_does_not_change_the_panel_or_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let params = Params::open(dir.path(), "d").unwrap();
+        params.put("ClusterHud", b"1").unwrap();
+        params.put("ClusterHudScreenMode", b"9").unwrap();
+        let reader = Reader::new(params.clone());
+        let local = crate::runtime_preferences::Reader::new(Some(params.clone()));
+        assert!(!reader.jetson());
+        for (value, jetson) in [("1", true), ("0", false), ("9", false), ("invalid", false)] {
+            params.put("ClusterHudOutput", value.as_bytes()).unwrap();
+            assert_eq!(reader.jetson(), jetson);
+            assert_eq!(reader.hud_mode(), 1);
+            let selected = local.snapshot();
+            assert_eq!(selected.hud_mode, Some(i64::from(!jetson)));
+            assert_eq!(selected.screen_mode, 9);
+        }
+        params.put("ExternalHudEnabled", b"0").unwrap();
+        assert_eq!(reader.hud_mode(), 0);
     }
 
     #[test]

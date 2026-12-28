@@ -10,7 +10,7 @@
 //! into the vertex colours ([`vehicle::bake`]); the sprites are made once.
 mod park;
 mod reverse;
-mod vehicle;
+pub(super) mod vehicle;
 pub mod weather;
 
 use super::{ClusterUiRenderer, Result};

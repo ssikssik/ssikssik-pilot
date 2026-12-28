@@ -184,6 +184,14 @@ impl Default for ClusterUiState {
             recorded_cutin_active: false,
             recorded_cutin_sound: false,
             alert: None,
+            reverse_kinematics: None,
+            rear_lamps: None,
+            lead_start_sample: None,
+            blindspot_data_valid: true,
+            assist_activity: None,
+            stock_turn: None,
+            stock_lanes: None,
+            sent_accel_mps2: None,
         }
     }
 }

@@ -66,6 +66,16 @@ impl Reader {
     }
 
     #[must_use]
+    pub fn jetson(&self) -> bool {
+        matches!(self.bytes(crate::config::CLUSTER_OUTPUT_PARAM), Ok(Some(value)) if value == b"1")
+    }
+
+    pub(super) fn connected(&self, connected: bool) -> Result<(), Error> {
+        self.store.raw.put_bool("ClusterHudConnected", connected)?;
+        Ok(())
+    }
+
+    #[must_use]
     pub fn encoder(&self) -> Encoder {
         let value = self.read_integer("ClusterHudEncoder").unwrap_or(0);
         if !(0..=3).contains(&value) {

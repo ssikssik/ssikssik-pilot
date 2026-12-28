@@ -26,7 +26,7 @@ void *library() {
       throw std::runtime_error(
           "native startup raylib plugin contract mismatch");
     }
-    const char *required[] = {"rlGetVersion", "rlGetActiveFramebuffer", "rlFramebufferComplete", "rlEnableFramebuffer", "rlSetBlendFactorsSeparate","BeginMode3D", "EndMode3D", "rlViewport", "DrawTriangle3D", "DrawLine3D", "DrawSphereEx", "DrawCubeV", "GetWorldToScreenEx", "rlEnableBackfaceCulling", "rlDisableBackfaceCulling", "rlBegin", "rlVertex3f", "rlColor4ub", "rlEnd", "MemAlloc", "MemFree", "UploadMesh", "UnloadMesh", "LoadModelFromMesh", "IsModelValid", "UnloadModel", "DrawModelEx", "BeginBlendMode", "rlSetBlendFactors", "EndBlendMode", "GenImageColor", "ImageDrawTextEx", "LoadImage", "LoadImageFromMemory", "GetFontDefault", "DrawRectangleRec", "DrawTriangle", "rlTranslatef", "ImageFormat", "DrawRing", "DrawCircleLines", "UpdateTexture", "SetShaderValueTexture",
+    const char *required[] = {"rlGetVersion", "rlGetActiveFramebuffer", "rlFramebufferComplete", "rlEnableFramebuffer", "rlSetBlendFactorsSeparate","BeginMode3D", "EndMode3D", "rlViewport", "DrawTriangle3D", "DrawLine3D", "DrawSphereEx", "DrawCubeV", "GetWorldToScreenEx", "rlEnableBackfaceCulling", "rlDisableBackfaceCulling", "rlEnableDepthMask", "rlDisableDepthMask", "rlBegin", "rlVertex3f", "rlColor4ub", "rlEnd", "MemAlloc", "MemFree", "UploadMesh", "UnloadMesh", "LoadModelFromMesh", "IsModelValid", "UnloadModel", "DrawModelEx", "BeginBlendMode", "rlSetBlendFactors", "EndBlendMode", "GenImageColor", "ImageDrawTextEx", "LoadImage", "LoadImageFromMemory", "GetFontDefault", "DrawRectangleRec", "DrawTriangle", "rlTranslatef", "ImageFormat", "DrawRing", "DrawCircleLines", "UpdateTexture", "SetShaderValueTexture",
                               "UnloadImage",
                               "ImageAlphaPremultiply",
                               "ImageResize",
@@ -153,6 +153,9 @@ FORWARD(void, DrawTriangleStrip3D, (const Vector3 *points,int count,Color color)
 FORWARD(Vector2, GetWorldToScreenEx, (Vector3 point,Camera camera,int width,int height), (point,camera,width,height))
 FORWARD(void, rlEnableBackfaceCulling, (), ())
 FORWARD(void, rlDisableBackfaceCulling, (), ())
+FORWARD(int, rlGetVersion, (), ())
+FORWARD(void, rlEnableDepthMask, (), ())
+FORWARD(void, rlDisableDepthMask, (), ())
 FORWARD(void, rlBegin, (int mode), (mode))
 FORWARD(void, rlVertex3f, (float x,float y,float z), (x,y,z))
 FORWARD(void, rlColor4ub, (unsigned char r,unsigned char g,unsigned char b,unsigned char a), (r,g,b,a))

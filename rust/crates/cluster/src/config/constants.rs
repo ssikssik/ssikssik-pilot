@@ -8,6 +8,7 @@ pub const CLUSTER_ENCODER_JPEG: i64 = 1;
 pub const CLUSTER_ENCODER_HARDWARE: i64 = 2;
 pub const CLUSTER_ENCODER_SOFTWARE: i64 = 3;
 pub const CLUSTER_HUD_PARAM: &str = "ClusterHud";
+pub const CLUSTER_OUTPUT_PARAM: &str = "ClusterHudOutput";
 pub const CLUSTER_HUD_DEBUG_PARAM: &str = "ClusterHudDebug";
 pub const CLUSTER_BRIGHTNESS_PARAM: &str = "ClusterHudBrightness";
 pub const CLUSTER_ORIENTATION_PARAM: &str = "ClusterHudOrientation";
@@ -40,6 +41,11 @@ pub const CLUSTER_SCREEN_MODE_TRIP_REPORT: i64 = 5;
 pub const CLUSTER_SCREEN_MODE_NAVI: i64 = 6;
 /// The driving view and the N16 navigation model's route map (carrot 7).
 pub const CLUSTER_SCREEN_MODE_NAV_MODEL: i64 = 7;
+/// Surround driving screen drawn as a full-width 3D scene.
+pub const CLUSTER_SCREEN_MODE_SURROUND: i64 = 8;
+/// Surround with the asphalt road, vehicle motion and floor effects.
+pub const CLUSTER_SCREEN_MODE_SURROUND_MOTION: i64 = 9;
+pub const CLUSTER_SURROUND_FPS_PARAM: &str = "ClusterHudSurroundFps";
 pub const CLUSTER_SCREEN_MODE_PARAM: &str = "ClusterHudScreenMode";
 pub const CLUSTER_RADAR_INFO_NONE: i64 = 0;
 pub const CLUSTER_RADAR_INFO_VEHICLE_SPEED: i64 = 1;

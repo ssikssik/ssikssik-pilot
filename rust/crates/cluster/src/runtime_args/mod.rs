@@ -145,14 +145,14 @@ impl RuntimeArgs {
         matches!(self.output, Output::Usb | Output::Both)
     }
 
-    /// Resolve the rate using the current `UsbGpuActive` state.
+    /// Resolve the rate; `policy_fps` is the live USB rate for the current screen.
     ///
     /// # Errors
     /// Fails when the source's rounded display rate cannot become an integer.
-    pub fn output_rate(&self, tici: bool, egpu_active: bool) -> Result<OutputRate, crate::Error> {
+    pub fn output_rate(&self, tici: bool, policy_fps: f64) -> Result<OutputRate, crate::Error> {
         let fixed = tici && self.input == InputSource::Live && self.usb_output();
         let (target, source) = if fixed {
-            (if egpu_active { 5.0 } else { 10.0 }, "fixed USB policy")
+            (policy_fps, "fixed USB policy")
         } else if self.usb_output() && self.usb_codec == Codec::H264 && !self.fps_from_cli() {
             (
                 num_traits::ToPrimitive::to_f64(&self.usb_h264_fps)
@@ -170,11 +170,8 @@ impl RuntimeArgs {
             )
         };
         let display = if fixed {
-            if egpu_active {
-                5
-            } else {
-                10
-            }
+            num_traits::ToPrimitive::to_i64(&policy_fps)
+                .ok_or(crate::Error::Contract("USB FPS conversion failed"))?
         } else if self.usb_output() {
             crate::rate::display_fps(
                 self.usb_display_fps,
@@ -206,8 +203,8 @@ mod tests {
     #[test]
     fn usb_h264_ffmpeg_threads_parses_bounds_and_allows_explicit_auto_override() {
         let root = Path::new(".");
-        let default = RuntimeArgs::parse_from(root, &["--input", "random", "--output", "window"])
-            .unwrap();
+        let default =
+            RuntimeArgs::parse_from(root, &["--input", "random", "--output", "window"]).unwrap();
         assert_eq!(default.usb_h264_ffmpeg_threads, 0);
 
         let limited = RuntimeArgs::parse_from(
@@ -224,11 +221,7 @@ mod tests {
         .unwrap();
         assert_eq!(limited.usb_h264_ffmpeg_threads, 1);
 
-        let max = RuntimeArgs::parse_from(
-            root,
-            &["--usb-h264-ffmpeg-threads", "16"],
-        )
-        .unwrap();
+        let max = RuntimeArgs::parse_from(root, &["--usb-h264-ffmpeg-threads", "16"]).unwrap();
         assert_eq!(max.usb_h264_ffmpeg_threads, 16);
 
         let overridden = RuntimeArgs::parse_from(
@@ -271,14 +264,14 @@ mod tests {
         )
         .unwrap();
 
-        let normal = args.output_rate(true, false).unwrap();
+        let normal = args.output_rate(true, 10.0).unwrap();
         assert_eq!(normal.fps_source, "fixed USB policy");
         assert!(normal.fixed_usb_policy);
         assert!(normal.usb_display_fps_auto);
         assert_eq!(normal.target_fps.to_bits(), 10.0_f64.to_bits());
         assert_eq!(normal.usb_display_fps, 10);
 
-        let egpu = args.output_rate(true, true).unwrap();
+        let egpu = args.output_rate(true, 5.0).unwrap();
         assert_eq!(egpu.fps_source, "fixed USB policy");
         assert!(egpu.fixed_usb_policy);
         assert!(egpu.usb_display_fps_auto);

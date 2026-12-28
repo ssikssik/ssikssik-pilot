@@ -5,7 +5,10 @@ use crate::models::{
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneStateKey {
-    visibility: [bool; 5],
+    visibility: [bool; 6],
+    lfa_active: Option<bool>,
+    gear_text: Option<String>,
+    car_fingerprint: String,
     speed_kph: f64,
     steering: f64,
     vision_yaw_rate_rps: Option<f64>,
@@ -50,7 +53,11 @@ impl SceneStateKey {
                 state.extra_right_lane_visible,
                 state.left_blindspot,
                 state.right_blindspot,
+                state.stock_route_can_follow_path(),
             ],
+            lfa_active: state.lfa_active,
+            gear_text: state.gear_text.clone(),
+            car_fingerprint: state.car_fingerprint.clone(),
             speed_kph: state.speed_kph,
             steering: state.steering,
             vision_yaw_rate_rps: state.vision_yaw_rate_rps,
@@ -95,7 +102,11 @@ impl SceneStateKey {
                 state.extra_right_lane_visible,
                 state.left_blindspot,
                 state.right_blindspot,
+                state.stock_route_can_follow_path(),
             ]
+            && self.lfa_active.eq(&state.lfa_active)
+            && self.gear_text.eq(&state.gear_text)
+            && self.car_fingerprint.eq(&state.car_fingerprint)
             && self.speed_kph.eq(&state.speed_kph)
             && self.steering.eq(&state.steering)
             && self.vision_yaw_rate_rps.eq(&state.vision_yaw_rate_rps)
@@ -154,7 +165,11 @@ impl SceneStateKey {
     }
 }
 
-pub const SCENE_STATE_FIELDS: [&str; 38] = [
+pub const SCENE_STATE_FIELDS: [&str; 42] = [
+    "lfa_active",
+    "stock_route_can_follow_path",
+    "gear_text",
+    "car_fingerprint",
     "speed_kph",
     "steering",
     "vision_yaw_rate_rps",

@@ -114,6 +114,10 @@ pub fn merged_radar_point(points: &[RadarPoint], state: &ClusterUiState) -> Opti
         .filter_map(|point| point.motion_consistent)
         .reduce(|left, right| left && right);
     merged.promotion_held = points.iter().any(|point| point.promotion_held);
+    let mut kinds = points.iter().filter_map(|point| point.object_kind);
+    merged.object_kind = kinds
+        .next()
+        .filter(|kind| kinds.all(|other| other == *kind));
     Some(merged)
 }
 

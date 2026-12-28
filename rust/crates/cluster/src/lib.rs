@@ -13,8 +13,8 @@ pub mod models;
 pub mod monitors;
 pub mod navi_simulator;
 pub mod rate;
-pub mod renderer;
 pub mod remote;
+pub mod renderer;
 pub mod replay_tools;
 #[cfg(feature = "device")]
 pub mod runtime;
@@ -23,6 +23,7 @@ pub mod runtime_locale;
 pub mod runtime_preferences;
 pub mod scene;
 pub mod simulator;
+pub mod surround;
 pub mod uevent;
 #[cfg(feature = "device")]
 pub mod usb;

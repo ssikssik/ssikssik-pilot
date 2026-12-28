@@ -102,8 +102,23 @@ impl ClusterUiRenderer {
     }
 
     pub(super) fn draw_park_screen(&mut self, state: &ClusterUiState) -> Result<()> {
-        let colors = self.palette();
-        self.gear_background(colors)?;
+        let mut colors = self.palette();
+        if super::vehicle::ego_model_name(&state.car_fingerprint) == "k8" {
+            let mut theme = self.current_theme();
+            (theme.bg, theme.road) = if theme.is_dark {
+                ([35, 36, 39], [53, 53, 55])
+            } else {
+                colors.muted = [55, 60, 64];
+                ([175, 172, 167], [151, 148, 144])
+            };
+            self.gfx.clear(theme.bg)?;
+            self.gfx
+                .begin_mode3d(&crate::scene::SURROUND_DRIVING_CAMERA)?;
+            let floor = self.draw_surround_mesh(&crate::surround::mesh::ground(&theme));
+            floor.and(self.gfx.end_mode3d())?;
+        } else {
+            self.gear_background(colors)?;
+        }
         self.gfx.push_matrix()?;
         let result = self
             .gfx
@@ -293,8 +308,12 @@ impl ClusterUiRenderer {
         (car_cx, car_bottom, car_h): (f64, f64, f64),
         dark: bool,
     ) -> Result<()> {
-        let ev6 = super::vehicle::ego_model_name(&state.car_fingerprint) == "ev6";
-        let photo = if ev6 { self.park_photo(dark) } else { None };
+        let model = super::vehicle::ego_model_name(&state.car_fingerprint);
+        let photo = if model == "ev6" {
+            self.park_photo(dark)
+        } else {
+            None
+        };
         let texture = match (photo, &self.gear.photo, &self.gear.park_sprite) {
             (Some(index), Some(textures), _) => Some(&textures[index]),
             (_, _, Some((_, Some(sprite)))) => Some(&sprite.texture),
@@ -304,7 +323,13 @@ impl ClusterUiRenderer {
             return Ok(());
         };
         let (width, height) = (f64::from(texture.width), f64::from(texture.height));
-        let car_w = car_h * width / height.max(1.0);
+        let aspect = width / height.max(1.0);
+        let car_h = if model == "k8" {
+            car_h.min(700.0 / aspect)
+        } else {
+            car_h
+        };
+        let car_w = car_h * aspect;
         let view = Self::texture_view(texture);
         let source = Rect::new(0.0, 0.0, width, height);
         let destination = Rect::new(car_cx - car_w / 2.0, car_bottom - car_h, car_w, car_h);

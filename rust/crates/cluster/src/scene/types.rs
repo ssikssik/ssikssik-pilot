@@ -1,3 +1,4 @@
+use crate::models::ObjectKind;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -44,6 +45,10 @@ impl MeshStrip {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent display flags in the serialized scene"
+)]
 pub struct VehicleBox {
     pub center: Vec3,
     pub right_x: f64,
@@ -69,6 +74,24 @@ pub struct VehicleBox {
     pub cut_in: bool,
     pub primary: bool,
     pub annotate: bool,
+    /// Radar track number, kept for shape and motion continuity.
+    #[serde(default)]
+    pub model_key: Option<i64>,
+    #[serde(default)]
+    pub ego_model: EgoModel,
+    /// The heading already follows the rendered lane.
+    #[serde(default)]
+    pub road_aligned: bool,
+    #[serde(default)]
+    pub object_kind: Option<ObjectKind>,
+}
+
+/// Mesh used for the driver's own vehicle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EgoModel {
+    #[default]
+    Standard,
+    K8,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -106,4 +129,9 @@ pub struct ClusterScene {
     pub planned_path: Vec<MeshStrip>,
     pub radar_points: Vec<RadarPointMarker>,
     pub vehicles: Vec<VehicleBox>,
+    /// The planned path shows a confirmed fork instead of the model path.
+    #[serde(default)]
+    pub fork_path: bool,
+    #[serde(default)]
+    pub maneuver_path: Vec<MeshStrip>,
 }

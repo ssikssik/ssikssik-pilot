@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     config::{cluster_camera_view_is_road_camera, EGO_FORWARD_M, VEHICLE_LENGTH_M},
-    models::{ClusterUiState, DetectedVehicle, LaneMarking, ModelPathPoint},
+    models::{ClusterUiState, DetectedVehicle, LaneMarking, ModelPathPoint, ObjectKind},
 };
 
 #[must_use]
@@ -43,12 +43,24 @@ pub fn scene_data_relative_forward_m(forward: f64) -> f64 {
 }
 
 #[must_use]
-pub fn detected_vehicle_scene_forward_m(vehicle: &DetectedVehicle, state: &ClusterUiState) -> f64 {
+pub fn detected_vehicle_scene_forward_m(
+    vehicle: &DetectedVehicle,
+    state: &ClusterUiState,
+    surround: bool,
+) -> f64 {
     let mut forward = render_scene_forward_m(vehicle.longitudinal_m, state);
     if vehicle.longitudinal_m > 0.0 && (vehicle.primary || vehicle.cut_in) {
-        forward += VEHICLE_LENGTH_M * 0.5;
+        forward += object_length_m(vehicle.object_kind, surround) * 0.5;
     }
     forward
+}
+
+/// Drawn length: only the surround screens show a kind-specific mesh.
+#[must_use]
+pub fn object_length_m(kind: Option<ObjectKind>, surround: bool) -> f64 {
+    kind.filter(|_| surround)
+        .and_then(ObjectKind::surround_size)
+        .map_or(VEHICLE_LENGTH_M, |(_, length, _)| length)
 }
 
 #[must_use]

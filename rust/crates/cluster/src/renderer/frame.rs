@@ -11,7 +11,9 @@ impl ClusterUiRenderer {
         lights: Option<(bool, bool)>,
     ) -> Result<()> {
         // carrot c8454993d: onroad P/R screens replace the road view.
-        if !self.draw_gear_screen(state)? {
+        let gear_screen = self.draw_gear_screen(state)?;
+        self.prepare_surround_frame(state, clock, gear_screen);
+        if !gear_screen {
             let lights =
                 lights.unwrap_or_else(|| self.hud.signals.lights(state, clock.perf_counter));
             let start = self.profile_start();
@@ -29,7 +31,10 @@ impl ClusterUiRenderer {
         }
         let start = self.profile_start();
         self.draw_indicator_status(clock.monotonic)?;
-        self.draw_alert_overlay(state.alert.as_ref())?;
+        self.draw_alert_overlay_in_panel(
+            state.alert.as_ref(),
+            !gear_screen && self.surround_active(state),
+        )?;
         self.profile_add("render.alert", start);
         Ok(())
     }
@@ -85,7 +90,17 @@ impl ClusterUiRenderer {
         if !road || !state.onroad {
             self.close_live_road_camera()?;
         }
-        let theme = self.current_theme();
+        let surround = self.surround_active(state);
+        let theme = if surround {
+            self.surround_theme()
+        } else {
+            self.current_theme()
+        };
+        let fork = surround
+            .then(|| self.surround.fork.update(state, clock.monotonic))
+            .flatten();
+        let approach = fork.as_ref().map(|projection| projection.approach(state));
+        let scene_state = approach.as_ref().unwrap_or(state);
         let start = self.profile_start();
         let highlight = self
             .hud
@@ -95,7 +110,9 @@ impl ClusterUiRenderer {
         let mut add = |name: &str, elapsed: f64| samples.push((name.into(), elapsed));
         let callback: &mut dyn FnMut(&str, f64) = &mut add;
         let profile = self.profile_enabled.then_some(callback);
-        let scene = self.scene_cache.get(state, highlight, &theme, profile);
+        let scene = self
+            .scene_cache
+            .get(scene_state, highlight, &theme, surround, profile);
         self.profile_add("render_world.build_scene", start);
         let start = self.profile_start();
         self.gfx.clear(theme.bg)?;
@@ -112,7 +129,13 @@ impl ClusterUiRenderer {
         } else {
             self.camera_overlay.wide = false;
             let start = self.profile_start();
-            self.draw_scene(&scene, state)?;
+            if surround {
+                let mut scene = (*scene).clone();
+                self.update_surround_scene(&mut scene, state, clock, &theme, fork.as_ref());
+                self.draw_surround_scene(&scene, state, clock, &theme)?;
+            } else {
+                self.draw_scene(&scene, state)?;
+            }
             self.profile_add("render_world.draw_scene", start);
         }
         Ok(())

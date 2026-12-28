@@ -247,6 +247,44 @@ impl RemoteHud {
         Ok(self.renderer.render_to_png_bytes(&state, false)?)
     }
 
+    // A TURZX accepts portrait uploads. Encode directly from the same
+    // capture buffer as local USB, without copying 3.5 MiB per frame.
+    #[cfg(feature = "device")]
+    pub(crate) fn panel_frame(
+        &mut self,
+        codec: &mut crate::jpeg_async::codec::Codec,
+    ) -> Result<(Vec<u8>, i32, i32, f64)> {
+        use crate::renderer::FrameClock;
+        use std::io;
+        let state = self.frame(chrono::Local::now().offset().local_minus_utc())?;
+        let jpeg = self.renderer.with_rgba_buffer_at(
+            &state,
+            FrameClock::now()?,
+            CaptureOptions {
+                portrait_upload: true,
+                ..CaptureOptions::default()
+            },
+            |_, pixels, (w, h)| {
+                Ok(codec.encode_pixels(
+                    pixels,
+                    u32::try_from(w).map_err(io::Error::other)?,
+                    u32::try_from(h).map_err(io::Error::other)?,
+                )?)
+            },
+        )?;
+        let brightness = if self.preferences.brightness == 0 {
+            self.input.brightness()?.unwrap_or(80)
+        } else {
+            i32::try_from(self.preferences.brightness).unwrap_or(80)
+        };
+        Ok((
+            jpeg,
+            brightness,
+            i32::from(self.preferences.orientation == 2) * 2,
+            self.preferences.usb_fps,
+        ))
+    }
+
     /// The projected state for this frame (also used by host tests).
     ///
     /// # Errors

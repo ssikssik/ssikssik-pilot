@@ -12,6 +12,14 @@ impl ClusterUiRenderer {
     /// # Errors
     /// Returns font fitting, drawing, or native matrix errors.
     pub fn draw_alert_overlay(&mut self, alert: Option<&ClusterAlert>) -> Result<()> {
+        self.draw_alert_overlay_in_panel(alert, false)
+    }
+
+    pub(in crate::renderer) fn draw_alert_overlay_in_panel(
+        &mut self,
+        alert: Option<&ClusterAlert>,
+        full_width: bool,
+    ) -> Result<()> {
         let Some(alert) = alert
             .filter(|alert| alert.size > 0 && !(alert.text1.is_empty() && alert.text2.is_empty()))
         else {
@@ -21,13 +29,18 @@ impl ClusterUiRenderer {
         let result = (|| {
             self.gfx
                 .scale(self.width / 1920.0, self.height / 480.0, 1.0)?;
-            let center = self.driving_panel_offset_design_x() + CAMERA_BACKGROUND_W * 0.5;
-            let (width, title_size, detail_size) = if alert.size >= CLUSTER_ALERT_SIZE_FULL {
-                (CAMERA_BACKGROUND_W - 100.0, 56.0, 32.0)
-            } else if alert.size == CLUSTER_ALERT_SIZE_MID {
-                (CAMERA_BACKGROUND_W - 128.0, 48.0, 28.0)
+            let (left, panel_width) = if full_width {
+                (0., 1920.)
             } else {
-                (CAMERA_BACKGROUND_W - 200.0, 42.0, 24.0)
+                (self.driving_panel_offset_design_x(), CAMERA_BACKGROUND_W)
+            };
+            let center = left + panel_width * 0.5;
+            let (width, title_size, detail_size) = if alert.size >= CLUSTER_ALERT_SIZE_FULL {
+                (panel_width - 100.0, 56.0, 32.0)
+            } else if alert.size == CLUSTER_ALERT_SIZE_MID {
+                (panel_width - 128.0, 48.0, 28.0)
+            } else {
+                (panel_width - 200.0, 42.0, 24.0)
             };
             let (mut title, mut detail) = self.cluster_alert_text(alert);
             if title.is_empty() && !detail.is_empty() {
