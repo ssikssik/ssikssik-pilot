@@ -22,6 +22,8 @@ def publish_prepare_observation(record, directory=ENABLE_PATH.parent, path=OBSER
   obj = dict(version=1, stream='road', size=[1344, 760], session=record['session'],
              frame_id=record['frame_id'], timestamp=record['timestamp_eof']/1e9,
              tracks=record['tracks'][:20])
+  if 'paint' in record and len(record['tracks']) <= 20:
+    obj['paint'] = record['paint']
   data = json.dumps(obj, allow_nan=False)
   if len(data.encode()) > MAX_BYTES:
     raise ValueError('prepare observation too large')
@@ -44,12 +46,13 @@ class SignalPrepareRuntime(SignalAssistRuntime):
     self.yaw_deg_s = None
     self.course_observation = None
     obs, context = super().read(sm, now)
-    from openpilot.selfdrive.ssikssik.signal_mode import signal_mode
+    from openpilot.selfdrive.ssikssik.signal_mode import paint_enabled, signal_mode
     mode = signal_mode()
     if mode != self.mode:
       self.mode, self.mode_since = mode, context['now']
       self.prepare.reset('mode_change')
     context['actuate'] = mode == 2
+    context['paint_enabled'] = paint_enabled()
     if obs is not None and obs.get('timestamp', -math.inf) < self.mode_since:
       obs = None
     context.update(geometry=lambda box: None, alignment=None, night_geometry=None, turning=True)
@@ -99,6 +102,8 @@ class SignalPrepareRuntime(SignalAssistRuntime):
       self.yaw_deg_s = yaw if math.isfinite(yaw) else None
       rate_uncertain = math.degrees(np.linalg.norm(std)) > 2.
       context['turning'] = abs(yaw) > 1.5 or rate_uncertain
+      if context['paint_enabled'] and len(getattr(calib, 'height', ())) == 1:
+        context['paint_camera'] = (*rpy, calib.height[0])
       model = sm['modelV2']
       context['geometry'] = lambda box: housing_range(
         box, config.fcam.focal_length, rpy, model.roadEdges, model.roadEdgeStds,

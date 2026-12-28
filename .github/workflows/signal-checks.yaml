@@ -11,6 +11,10 @@ on:
       - 'openpilot/selfdrive/ssikssik/drive_mode_profile.py'
       - 'openpilot/selfdrive/ssikssik/ssikssik_functions.py'
       - 'openpilot/selfdrive/ssikssik/tests/test_drive_mode_profile.py'
+      - 'openpilot/selfdrive/modeld/signal_tracking_shadow.py'
+      - 'openpilot/selfdrive/ssikssik/signal_mode.py'
+      - 'openpilot/selfdrive/ssikssik/signal_paint*.py'
+      - 'openpilot/selfdrive/ssikssik/tests/test_signal_paint_stop.py'
       - 'openpilot/selfdrive/ssikssik/signal_red_stop.py'
       - 'openpilot/selfdrive/ssikssik/signal_stop_prepare.py'
       - 'openpilot/selfdrive/ssikssik/signal_stop_prepare_runtime.py'
@@ -131,6 +135,7 @@ jobs:
             opendbc_repo/opendbc/safety/tests/test_hyundai_canfd_spas_piggyback.py \
             openpilot/selfdrive/ssikssik/tests/test_radar_moving_lead_shield.py \
             openpilot/selfdrive/ssikssik/tests/test_signal_night_prepare.py \
+            openpilot/selfdrive/ssikssik/tests/test_signal_paint_stop.py \
             openpilot/selfdrive/ssikssik/tests/test_signal_red_stop.py \
             openpilot/selfdrive/ssikssik/tests/test_red_stop_hold.py \
             openpilot/selfdrive/ssikssik/tests/test_drive_mode_profile.py \

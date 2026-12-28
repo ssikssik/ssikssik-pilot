@@ -386,7 +386,7 @@ SECRET_PARAMS = frozenset({
   "MapboxSecretKey",
 })
 BACKUP_EXCLUDED_PARAMS = frozenset({
-  "DriverMonitoringEnabled", "ModelVSignalDecel", "SsikssikResearchMode",
+  "DriverMonitoringEnabled", "ModelVSignalDecel", "SignalPaintStop", "SsikssikResearchMode",
   # Older backups and native Params builds may still contain the retired ej controls.
   "LaneCenterEnable", "LaneCenterMinSpeed", "LaneCenterThreshold", "LaneCenterGain", "LaneAvoidanceMode", "LatEntryLead",
   "SteerActuatorDelayAutoMigrated",

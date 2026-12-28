@@ -6,6 +6,7 @@ DIRECTORY = Path('/data/signal-color-shadow')
 PARAM = 'SignalAssistMode'
 _params = None
 _mode = 0
+_paint = False
 _next_read = 0.
 
 
@@ -20,15 +21,23 @@ def read_mode(params):
 
 
 def signal_mode():
-  global _params, _mode, _next_read
+  global _params, _mode, _next_read, _paint
   now = time.monotonic()
   if now >= _next_read:
     if _params is None:
       from openpilot.common.params import Params
       _params = Params()
     _mode = read_mode(_params)
+    try:
+      _paint = _mode == 2 and _params.get_bool('SignalPaintStop')
+    except Exception:
+      _paint = False
     _next_read = now + .5
   return _mode
+
+
+def paint_enabled():
+  return signal_mode() == 2 and _paint
 
 
 def flag_override(path):

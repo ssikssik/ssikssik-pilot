@@ -282,6 +282,14 @@ class LongitudinalPlanner:
       if self.tesla_traffic_decision.active:
         self.mpc.mode = 'acc'
 
+    # Independent ego endpoint in the same MPC column as the OEM line. Keep
+    # the ordinary model and both physical lead constraints intact.
+    paint = getattr(ssikssik, 'paint_stop', None)
+    if paint is not None and (reset_state or not self.CP.openpilotLongitudinalControl or self.mpc.mode != 'acc'
+                              or force_slow_decel or getattr(self, 'tesla_traffic_stop', None) is not None):
+      paint.clear()
+    paint_target = paint.target if paint is not None else None
+
     # Keep the MPC warm across brief engaged gas taps (gas-tok speed steps).
     # Non-MPC safety/override guards continue to observe base reset_state.
     mpc_reset = self.update_gas_tok_hold(
@@ -423,7 +431,7 @@ class LongitudinalPlanner:
       and ssikssik.stop_dist >= 1000. and ssikssik.v_cruise > 0. and ssikssik.xState.name == 'lead'
       and not ssikssik.ssikssik_stay_stop and ssikssik.user_stop_distance < 0
       and not ssikssik.prepare_control_active and not (ssikssik.start_decision and ssikssik.start_decision.hold)
-      and ssikssik.signal_observation_color not in (1, 3) and not (self.tesla_traffic_decision and self.tesla_traffic_decision.active)
+      and paint_target is None and ssikssik.signal_observation_color not in (1, 3) and not (self.tesla_traffic_decision and self.tesla_traffic_decision.active)
       and sm.all_checks(service_list=['carControl', 'carState', 'radarState', 'modelV2', 'controlsState', 'selfdriveState'])
       and abs(sm.logMonoTime['radarState'] - sm.logMonoTime['carState']) <= 150_000_000
     )
@@ -451,7 +459,7 @@ class LongitudinalPlanner:
       measured_a_ego=sm['carState'].aEgo,
       tesla_stop_distance=(
         max(0.0, self.tesla_traffic_decision.distance - STOP_BUFFER)
-        if self.tesla_traffic_decision is not None and self.tesla_traffic_decision.active else None
+        if self.tesla_traffic_decision is not None and self.tesla_traffic_decision.active else paint_target
       ),
       t_follow_offset=self.lead2_predecel_decision.t_follow_offset,
     )
@@ -497,7 +505,7 @@ class LongitudinalPlanner:
     leads = (sm['radarState'].leadOne, sm['radarState'].leadTwo)
     lead = leads[lead_index]
     preview_enabled = (
-      self.mpc.mode == 'acc'
+      paint_target is None and self.mpc.mode == 'acc'
       and not reset_state
       and not sm['carState'].gasPressed
       and not sm['carState'].brakePressed
@@ -579,7 +587,7 @@ class LongitudinalPlanner:
     self.smooth_lead_stop = False
     if (getattr(self.CP, "carFingerprint", "") in SMOOTH_LEAD_STOP_CAR and self.CP.openpilotLongitudinalControl
         and self.smooth_lead_stop_enabled and self.mpc.mode == "acc"
-        and self.mpc.source == "lead0" and self.mpc.solution_status == 0
+        and paint_target is None and self.mpc.source == "lead0" and self.mpc.solution_status == 0
         and not reset_state and not force_slow_decel and not self.fcw
         and cutin_predecel_limit is None and not ssikssik.lane_change_active and not ssikssik.prepare_control_active
         and not (ssikssik.start_decision and ssikssik.start_decision.hold)
@@ -619,6 +627,19 @@ class LongitudinalPlanner:
 
     self.limit_lane_change_acceleration(sm['carState'], ssikssik, previous_a_target, reset_state)
     self.apply_closing_merge_coast(sm, ssikssik, previous_a_target, reset_state)
+    paint = getattr(ssikssik, 'paint_stop', None)
+    if paint is not None and paint.target is not None:
+      self.apply_paint_stop(paint.hold, v_ego)
+
+  def apply_paint_stop(self, hold, v_ego):
+    self.coasting_target = 0.
+    self.coasting.reset()
+    self.output_a_target = min(self.output_a_target, 0.)
+    self.a_desired = min(self.a_desired, 0.)
+    self.output_v_target_now = min(self.output_v_target_now, v_ego)
+    if hold:
+      self.output_should_stop = True
+      self.output_v_target_now = 0.
 
   def apply_closing_merge_coast(self, sm, ssikssik, previous_a_target, reset_state):
     cs = sm['carState']

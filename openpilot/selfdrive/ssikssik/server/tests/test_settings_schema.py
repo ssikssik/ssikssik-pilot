@@ -130,20 +130,23 @@ def test_localized_setting_summaries_and_related_controls(params):
   assert "AutoBlinkerControl" in manual["related"]
 
 
-def test_model_v_signal_trial_is_an_opt_in_speed_switch(settings):
+@pytest.mark.parametrize("name", ("ModelVSignalDecel", "SignalPaintStop"))
+def test_signal_trials_are_opt_in_speed_switches(settings, name):
   from openpilot.selfdrive.ssikssik.server.services.params import filter_param_backup_values
   _, by_name, _ = group_index(settings)
   driving = next(c for c in build_menu_categories(settings, by_name) if c["id"] == "DRIVING")
   speed = next(g for g in driving["groups"] if g["id"] == "SPEED")
   traffic = next(s for s in speed["sections"] if s["id"] == "SPEED_TRAFFIC")
-  name = "ModelVSignalDecel"
   item = by_name[name]
   assert (item["control"], item["default"], item["risk"]) == ("toggle", 0, "high")
   assert item["related"] == ["SignalAssistMode", "TrafficLightDetectMode"]
   assert {name, *item["related"]} <= set(traffic["items"])
   for prefix, warning, saved in (("", "폐쇄 코스", "직접 끌 때까지"), ("e", "Closed courses", "until switched off"), ("c", "封闭场地", "手动关闭")):
     assert item[prefix + "title"] and all(s in item[prefix + "descr"] for s in (warning, saved, "openpilot", "2", "3"))
-  assert '{"ModelVSignalDecel", {PERSISTENT, BOOL, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+  assert ('{"' + name + '", {PERSISTENT, BOOL, "0"}}') in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+  if name == "SignalPaintStop":
+    for prefix, crossing in (("", "횡단보도"), ("e", "crosswalk"), ("c", "人行横道")):
+      assert all(item in by_name[name][prefix + "descr"] for item in (crossing, "1344×760", "25"))
   assert name not in filter_param_backup_values({name: 1})
 
 

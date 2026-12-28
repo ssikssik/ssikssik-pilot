@@ -264,7 +264,7 @@ For stock-navigation camera limits, curves and junctions, see the [vNAVI setting
 | [Road speed limit](speed-deceleration.md#road-speed-limit) | `AutoRoadSpeedLimitOffset`, `AutoRoadSpeedAdjust`, `AutoSpeedUptoRoadSpeedLimit`, `GpsSpeedCalib` | Desired-speed adjustment from the road limit |
 | [Speed bumps](speed-deceleration.md#speed-bump) | `AutoNaviSpeedBumpTime`, `AutoNaviSpeedBumpSpeed`, `AutoNaviSpeedBumpEndDistance` | Completion time, crossing speed, and early-release distance |
 | [Curves and turns](speed-deceleration.md#curve-turn) | `AutoCurveSpeedFactor`, `AutoCurveSpeedLowerLimit`, `TurnSpeedControlMode`, `MapTurnSpeedFactor`, `ApplyModelSpeed`, `VehicleNaviCurveControl`, `VehicleNaviCurveMppControl`, `VehicleNaviRampCurveControl`, `VehicleNaviCurveSpeedFactor`, `VehicleNaviCurveCtrlEnd`, `VehicleNaviJunctionAssist` | Curve slowing from curvature and distance, prompt recovery after confirmed easing, route-turn speed, and stock-navigation main-road curve, conditional exit-ramp, and junction assist |
-| [Traffic lights](speed-deceleration.md#traffic-light) | `TrafficLightDetectMode`, `SignalAssistMode`, `ModelVSignalDecel`, `LeadBrakeLights`, `TrafficStopDistanceAdjust` | Stop/go detection, stop-position adjustment, and automatic stopped-vehicle alignment |
+| [Traffic lights](speed-deceleration.md#traffic-light) | `TrafficLightDetectMode`, `SignalAssistMode`, `SignalPaintStop`, `ModelVSignalDecel`, `LeadBrakeLights`, `TrafficStopDistanceAdjust` | Stop/go detection, stop-position adjustment, and automatic stopped-vehicle alignment |
 
 `AutoNaviSpeedCtrlMode` is `0` off, `1` fixed speed cameras, `2` cameras plus speed bumps, or `3` those events plus mobile-camera events.
 
@@ -640,7 +640,9 @@ In mode `2`, eight qualifying observations of the same two red lamps over at lea
 
 If the driving model has already set a stopping target and the same red light remains visible ahead, the planner can track the remaining distance for up to four seconds as the model predicts a turn. The car must still be moving straight, even with the indicator on. An actual turn, pedal input or a detected lead ends this extra assistance. The target speed drops to zero on entering the stopped state.
 
-Preparation releases when red evidence disappears or conflicts with green. The existing driving model still controls stopping toward the stop line; this trial does not guarantee deceleration or stopping at every red signal.
+Preparation releases when red evidence disappears or conflicts with green. The driving model normally supplies the stopping point. A stop at every red light is not guaranteed.
+
+[Red light stop line assist](speed-deceleration.md#signal-paint-stop) (`SignalPaintStop`) is a separate closed-course trial, off by default. In mode 2 it can help stop at low speed without a model endpoint when two red lights, a stop line and a crosswalk are confirmed ahead. Switch it off before entering public roads.
 
 ## Safe adjustment order
 

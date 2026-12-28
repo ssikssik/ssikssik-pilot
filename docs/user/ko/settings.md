@@ -264,7 +264,7 @@ GV80은 전용 NNFF v4 모델을 지원합니다. 이 모델은 평지 직진 �
 | [도로 제한속도](speed-deceleration.md#road-speed-limit) | `AutoRoadSpeedLimitOffset`, `AutoRoadSpeedAdjust`, `AutoSpeedUptoRoadSpeedLimit`, `GpsSpeedCalib` | 도로 제한속도에 맞춘 목표 속도 조절 |
 | [과속방지턱](speed-deceleration.md#speed-bump) | `AutoNaviSpeedBumpTime`, `AutoNaviSpeedBumpSpeed`, `AutoNaviSpeedBumpEndDistance` | 방지턱 감속 완료 시점, 통과 속도와 조기 종료 거리 |
 | [커브·턴](speed-deceleration.md#curve-turn) | `AutoCurveSpeedFactor`, `AutoCurveSpeedLowerLimit`, `TurnSpeedControlMode`, `MapTurnSpeedFactor`, `ApplyModelSpeed`, `VehicleNaviCurveControl`, `VehicleNaviCurveMppControl`, `VehicleNaviRampCurveControl`, `VehicleNaviCurveSpeedFactor`, `VehicleNaviCurveCtrlEnd`, `VehicleNaviJunctionAssist` | 곡률·남은 거리 기반 감속, 회전 완화 확인 후 빠른 복구, 경로 턴 속도, 순정 내비 본선 커브·조건부 진출 램프 사전 감속 및 분기·합류 보조 |
-| [신호감지](speed-deceleration.md#traffic-light) | `TrafficLightDetectMode`, `SignalAssistMode`, `ModelVSignalDecel`, `LeadBrakeLights`, `TrafficStopDistanceAdjust` | 신호 정지·출발 감지, 정지 위치 및 정지차 기준 자동 보정 |
+| [신호감지](speed-deceleration.md#traffic-light) | `TrafficLightDetectMode`, `SignalAssistMode`, `SignalPaintStop`, `ModelVSignalDecel`, `LeadBrakeLights`, `TrafficStopDistanceAdjust` | 신호 정지·출발 감지, 정지 위치 및 정지차 기준 자동 보정 |
 
 `AutoNaviSpeedCtrlMode`는 `0` 미사용, `1` 과속카메라, `2` 과속카메라+방지턱, `3` 과속카메라+방지턱+이동식카메라입니다.
 
@@ -657,7 +657,9 @@ ssikssik Vision에는 `ssikssik_settings.json` 카탈로그와 별도로 **AR �
 
 주행 모델이 이미 정지 위치를 정했고 전방 빨간불도 계속 확인되면, 차가 직진 중에 모델이 회전을 예측하더라도 기존 목표까지 남은 거리를 최대 4초간 유지합니다. 방향지시등만 켠 상태도 포함합니다. 실제로 회전을 시작하거나 페달을 밟거나 앞차가 감지되면 이 추가 보조를 해제합니다. 정차 상태에 들어가는 순간부터 목표 속도는 0입니다.
 
-적색 증거가 없어지거나 녹색과 충돌하면 감속 준비를 해제합니다. 정지선까지의 제어는 기존 주행 모델이 담당하므로, 이 시험 기능이 모든 적색 신호의 감속·정지를 보장하지는 않습니다.
+적색 증거가 없어지거나 녹색과 충돌하면 감속 준비를 해제합니다. 기본 정지 위치는 주행 모델이 판단합니다. 모든 적색 신호에서 정차를 보장하지 않습니다.
+
+[적색 신호 정지선 정차 보조](speed-deceleration.md#signal-paint-stop)(`SignalPaintStop`)는 기본 꺼짐인 폐쇄 코스 시험 기능입니다. 신호보조 2에서 전방 적색 신호 두 개, 정지선과 횡단보도를 함께 확인하면 모델의 정지 위치가 없어도 저속 정차를 보조합니다. 공도 진입 전에 끄세요.
 
 ## 안전한 변경 순서
 
