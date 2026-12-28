@@ -33,6 +33,7 @@ from openpilot.selfdrive.carrot.carrot_man_input import get_carrot_man
 from openpilot.selfdrive.carrot.curve_speed import curve_speed
 from openpilot.selfdrive.carrot.radar_motion.controller import DPathRadarController
 from openpilot.selfdrive.controls.lib.cutin_predecel import apply_cutin_predecel_accel_limit, get_cutin_predecel_accel_limit
+from openpilot.selfdrive.controls.lib.lead2_predecel import Lead2PreDecelTracker, apply_lead2_predecel_accel_limit
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.turn_accel import get_future_curvature, limit_accel_in_turns
 from openpilot.selfdrive.modeld.constants import ModelConstants
@@ -68,6 +69,7 @@ def functions():
   namespace = {'np': np, 'CV': CV, 'V_CRUISE_MAX': V_CRUISE_MAX, 'V_CRUISE_UNSET': V_CRUISE_UNSET,
                'LongCtrlState': LongCtrlState, 'ACCEL_MAX': ACCEL_MAX, 'ACCEL_MIN': ACCEL_MIN,
                'A_CRUISE_MIN': source_literal(planner_path, 'A_CRUISE_MIN'),
+               'apply_lead2_predecel_accel_limit': apply_lead2_predecel_accel_limit,
                'get_future_curvature': get_future_curvature, 'limit_accel_in_turns': limit_accel_in_turns,
                'get_cutin_predecel_accel_limit': get_cutin_predecel_accel_limit,
                'apply_cutin_predecel_accel_limit': apply_cutin_predecel_accel_limit,
@@ -111,15 +113,17 @@ def planner_input(brand, cap=80., curvature=0., risk=None, gas=False, inactive=F
     raise StopBeforeSolver
 
   sm = {'modelV2': model(curvature), 'selfdriveState': NS(experimentalMode=False, enabled=not inactive),
-        'carState': NS(vEgo=15., aEgo=0., vCruise=80., vCluRatio=1., standstill=False, gasPressed=gas),
-        'carControl': NS(orientationNED=[]), 'radarState': NS(leadCutInRisk=NS(**risk) if risk else None),
+        'carState': NS(vEgo=15., aEgo=0., vCruise=80., vCluRatio=1., standstill=False, gasPressed=gas,
+                       leftBlinker=False, rightBlinker=False),
+        'carControl': NS(orientationNED=[]), 'radarState': NS(leadOne=NS(status=False), leadCutInRisk=NS(**risk) if risk else None),
         'controlsState': NS(longControlState=LongCtrlState.off if inactive else LongCtrlState.pid,
                             forceDecel=False, desiredCurvature=0., curvature=0.)}
   carrot = NS(update=lambda *args: consume_cap(cap), mode='acc', soft_hold_active=False,
               get_carrot_accel=lambda _: 1.6, leadAccelResponse=5, lane_change_active=False)
   planner = NS(CP=NS(brand=brand, openpilotLongitudinalControl=True),
                mpc=NS(set_accel_limits=capture, set_cur_state=stop), coasting_param_time=0., dt=DT_MDL,
-               a_desired=0., reset_decel_timer=0, output_should_stop=False,
+               a_desired=0., reset_decel_timer=0, output_should_stop=False, output_a_target=0.,
+               lead2_predecel=Lead2PreDecelTracker(), lead2_predecel_enabled=False,
                v_desired_filter=NS(update=lambda value: value), parse_model=lambda _: (0., 0., 0., 0., 1.),
                update_lead_tracks=lambda _: (0, 0), vCluRatio=1.)
   with pytest.raises(StopBeforeSolver):
