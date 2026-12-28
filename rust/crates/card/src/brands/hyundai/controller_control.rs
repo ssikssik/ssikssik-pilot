@@ -1,5 +1,5 @@
 use super::{
-    authority::{AngleAuthority, AuthorityInput},
+    authority::{request_error, AngleAuthority, AuthorityInput},
     controller_settings::Settings,
     flags as f,
     limits::{self, AngleInput},
@@ -124,15 +124,27 @@ impl Steering {
             max_angle: 175.,
             y_std,
         })?;
+        let healthy = self.model_clock.update(model.frame_id, y_std, now_ns)
+            && cs.get_can_valid()
+            && !cs.get_steer_fault_temporary()
+            && !cs.get_steer_fault_permanent();
         let mut authority = self.authority.update(AuthorityInput {
             active: lat,
             pressed: cs.get_steering_pressed(),
             torque: f64::from(cs.get_steering_torque()),
             threshold: settings.limits.threshold,
             y_std,
+            request: if healthy && state.config.flags & f::ANGLE_CONTROL != 0 {
+                let measured = f64::from(cs.get_steering_angle_deg());
+                request_error(
+                    f64::from(actuators.get_steering_angle_deg()) - measured,
+                    angle - measured,
+                )
+            } else {
+                0.
+            },
         })?;
         if state.config.flags & f::ANGLE_CONTROL != 0 {
-            let valid_model = self.model_clock.update(model.frame_id, y_std, now_ns);
             let previous = self.handover.state;
             authority = self.handover.update(super::steering_handover::Input {
                 mode: 3,
@@ -143,6 +155,7 @@ impl Steering {
                 driver: f64::from(cs.get_steering_torque()),
                 threshold: settings.limits.threshold,
                 pressed: cs.get_steering_pressed(),
+                assisting: self.authority.bypasses_handover(),
                 target_error: f64::from(actuators.get_steering_angle_deg())
                     - f64::from(cs.get_steering_angle_deg()),
                 command_error: angle - f64::from(cs.get_steering_angle_deg()),
@@ -150,11 +163,11 @@ impl Steering {
                 wheelbase: state.config.wheelbase,
                 steer_ratio: state.config.steer_ratio,
                 active: lat,
-                valid: cs.get_can_valid()
-                    && !cs.get_steer_fault_temporary()
-                    && !cs.get_steer_fault_permanent()
-                    && valid_model,
+                valid: healthy,
             });
+            if self.authority.bypasses_handover() {
+                self.authority.max_torque = authority;
+            }
             if should_log_handover(previous, self.handover.state, frame) {
                 self.logs.push(crate::core::VehicleLog {
                     level: crate::query::DiagnosticLevel::Info,

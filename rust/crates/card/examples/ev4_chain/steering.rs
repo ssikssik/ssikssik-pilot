@@ -89,6 +89,7 @@ impl Trace {
             driver: f64::from(cs.get_steering_torque()),
             threshold: settings.limits.threshold,
             pressed: cs.get_steering_pressed(),
+            assisting: steering.authority.bypasses_handover(),
             target_error: f64::from(cc.get_actuators()?.get_steering_angle_deg()) - measured,
             command_error: steering.angle - measured,
             speed: f64::from(cs.get_v_ego_raw()),

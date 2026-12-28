@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from openpilot.selfdrive.ssikssik.curve_speed import (
-  APPROACH_DECEL, CurveSpeed, NO_LIMIT_KPH, VisionCurveSpeed, curve_speed,
+  APPROACH_DECEL, CurveSpeed, NO_LIMIT_KPH, VisionCurveSpeed, curve_speed, distant_curve,
 )
 from openpilot.selfdrive.modeld.constants import ModelConstants
 
@@ -38,7 +38,7 @@ def test_same_curve_has_same_target_at_different_model_and_vehicle_speeds(direct
 
 
 def test_remaining_distance_relaxes_approach_but_not_curve_target():
-  results = [curve_speed(model(20., .025, start), 60 / 3.6) for start in (0., 40., 80.)]
+  results = [curve_speed(model(20., .012, start), 60 / 3.6) for start in (0., 40., 80.)]
   assert results[0].approach_kph < results[1].approach_kph < results[2].approach_kph
   assert len({r.curve_kph for r in results}) == 1
   for result in results:
@@ -83,7 +83,8 @@ def test_sustained_curve_and_both_s_curve_directions_survive_filter():
   path.orientationRate.z[TIMES > 1.] = -.03 * 15.
   result = curve_speed(path, 15., lower_limit_kph=20.)
   assert result.direction == -1
-  assert result.curve_kph == pytest.approx(math.sqrt(1.9 / .03) * 3.6)
+  # The tight reversal is still ahead, so it may carry the distant correction.
+  assert math.sqrt(1.9 / .03 / 1.25) * 3.6 <= result.curve_kph < math.sqrt(1.9 / .03) * 3.6
 
 
 def test_distant_tail_and_unreachable_curve_are_not_used():
@@ -201,3 +202,25 @@ def test_response_time_is_clamped_and_validated():
   assert curve_speed(m, 15., response_time=99.).approach_kph == curve_speed(m, 15., response_time=3.0).approach_kph
   assert curve_speed(m, 15., response_time=0.).approach_kph == curve_speed(m, 15., response_time=0.5).approach_kph
   assert curve_speed(m, 15., response_time=math.nan) is None
+
+
+@pytest.mark.parametrize('curvature,distance,current,gain', [
+  (.025, 12., 0., 1.), (.025, 21., 0., 1.125), (-.025, 30., 0., 1.25), (.025, 90., -.02, 1.25), (.025, 90., .0125, 1.125),
+  (.025, 90., .025, 1.), (.025, 90., .04, 1.), (.013, 90., 0., 1.), (.0155, 90., 0., 1.125),
+])
+def test_distant_tight_curves_are_corrected_and_others_are_not(curvature, distance, current, gain):
+  assert distant_curve(curvature, distance, current) == pytest.approx(curvature * gain)
+
+
+def test_distant_correction_lowers_only_an_approaching_tight_curve():
+  def target(start, curvature):
+    return curve_speed(model(20., curvature, start), 15.).curve_kph
+  assert target(60., .018) == pytest.approx(target(0., .018) / math.sqrt(1.25))
+  assert target(60., .010) == pytest.approx(target(0., .010))
+
+
+@pytest.mark.parametrize('missing', [[0, 1], [2, 5, 8]])
+def test_missing_near_samples_do_not_correct_the_curve_being_driven(missing):
+  path = model(20., .018)
+  path.velocity.x[missing] = math.nan
+  assert curve_speed(path, 15.).curve_kph == pytest.approx(curve_speed(model(20., .018), 15.).curve_kph)

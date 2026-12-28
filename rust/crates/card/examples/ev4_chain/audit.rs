@@ -363,6 +363,7 @@ mod tests {
             torque: 0.,
             threshold: 250.,
             y_std: Some(0.1),
+            request: 0.,
         };
         assert_eq!(authority.update(input).unwrap(), 230.);
         input.pressed = false;

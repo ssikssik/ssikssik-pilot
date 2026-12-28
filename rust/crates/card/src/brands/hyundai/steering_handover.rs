@@ -86,6 +86,9 @@ pub struct Input {
     pub driver: f64,
     pub threshold: f64,
     pub pressed: bool,
+    /// The driver is helping toward the command; the baseline handles it alone.
+    #[serde(default)]
+    pub assisting: bool,
     pub target_error: f64,
     pub command_error: f64,
     pub speed: f64,
@@ -111,6 +114,13 @@ impl SteeringHandover {
         if mode == 0 || mode != self.mode || !i.active {
             self.reset(mode, Some(i.now));
             return i.baseline;
+        }
+        if i.assisting {
+            // The controller adopts an owned cap as its baseline, so assistance
+            // continues without a jump. Evidence starts over afterwards.
+            let owned = (self.state != Waiting).then_some(self.cap);
+            self.reset(mode, Some(i.now));
+            return owned.unwrap_or(i.baseline);
         }
         let dt = self.last_time.map_or(0., |t| i.now - t);
         self.last_time = Some(i.now);
@@ -375,5 +385,43 @@ impl ModelFreshness {
             && now >= self.time
             && now - self.time <= 150_000_000
             && y_std.is_some_and(|value| value.is_finite() && (0. ..=0.3).contains(&value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assistance_takes_the_owned_cap_once_and_clears_evidence() {
+        for cap in [25., 80., 200.] {
+            let mut h = SteeringHandover::default();
+            h.reset(3, Some(0.));
+            h.state = State::Offering;
+            h.cap = cap;
+            h.armed_at = Some(0.);
+            let mut i = Input {
+                mode: 3,
+                now: 0.04, // a late frame must not lose the handback
+                baseline: 60.,
+                minimum: 25.,
+                maximum: 250.,
+                driver: 400.,
+                threshold: 250.,
+                pressed: true,
+                assisting: true,
+                target_error: 8.,
+                command_error: 8.,
+                speed: 12.,
+                wheelbase: 2.82,
+                steer_ratio: 16.,
+                active: true,
+                valid: true,
+            };
+            assert_eq!(h.update(i), cap);
+            assert!(h.state == State::Waiting && h.armed_at.is_none());
+            i.now = 0.05;
+            assert_eq!(h.update(i), 60.);
+        }
     }
 }

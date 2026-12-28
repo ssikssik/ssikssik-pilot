@@ -5,12 +5,20 @@ Angle commands and their limits stay unchanged. Legacy recovery history continue
 independently for bounded handback.
 """
 from collections import deque
-from math import atan, degrees, isfinite
+from math import atan, copysign, degrees, isfinite
 from statistics import median
 
 
 def approach(value, target, step):
   return value + max(-step, min(step, target - value))
+
+
+def request_error(target, command):
+  """Signed angle still missing toward the request, or zero when the model
+  target and the rate-limited command disagree on the direction."""
+  if isfinite(target) and isfinite(command) and target * command > 0.0:
+    return copysign(min(abs(target), abs(command)), target)
+  return 0.0
 
 
 class SteeringHandover:
@@ -42,9 +50,15 @@ class SteeringHandover:
 
   def update(self, *, mode, now, baseline, minimum, maximum, driver, threshold,
              pressed, target_error, command_error, speed, wheelbase, steer_ratio,
-             active, valid):
+             active, valid, assisting=False):
     mode = mode if mode in (1, 2, 3) else 0
     if mode == 0 or mode != self.mode or not active:
+      self.reset(mode, now)
+      return baseline
+    if assisting:
+      # The controller adopts an owned cap as its baseline, so assistance
+      # continues without a jump. Evidence starts over afterwards.
+      baseline = self.cap if self.state != "waiting" else baseline
       self.reset(mode, now)
       return baseline
 

@@ -50,6 +50,21 @@ impl Default for CurveSpeed {
     }
 }
 
+/// The model draws distant tight curves too gently (measured/predicted median
+/// 1.15 at 20 m, 1.29 at 30 m, 1.24 at 40 m for radii under about 55 m). Only the
+/// part beyond the curve being driven now is corrected; gentler curves match, and
+/// near geometry is always used as is.
+fn distant_curve(curvature: f64, distance: f64, current: f64) -> f64 {
+    let tight = ((curvature.abs() - 0.013) / 0.005).clamp(0., 1.);
+    let far = ((distance - 12.) / 18.).clamp(0., 1.);
+    let current = if current * curvature > 0. {
+        current.abs()
+    } else {
+        0.
+    };
+    curvature + (0.25 * tight * far * (curvature.abs() - current).max(0.)).copysign(curvature)
+}
+
 pub fn curve_speed(model: &ModelPath, input: CurveInput) -> Option<CurveSpeed> {
     let CurveInput {
         v_ego,
@@ -128,6 +143,16 @@ pub fn curve_speed(model: &ModelPath, input: CurveInput) -> Option<CurveSpeed> {
     let response_distance = v_ego * response_time;
     let floor = lower_limit_kph.max(5.) * ratio / 3.6;
     let lateral_budget = 1.9 / sensitivity.clamp(0.5, 3.);
+    let median = |start: usize| {
+        let mut nodes = [curvature[start], curvature[start + 1], curvature[start + 2]];
+        nodes.sort_by(f64::total_cmp);
+        nodes[1]
+    };
+    // Curvature being driven now; missing first samples are not a straight road.
+    let current = (0..end - 2)
+        .take_while(|i| distance[*i] <= 12.)
+        .find(|i| valid[*i..*i + 3].iter().all(|v| *v) && distance[*i + 2] - distance[*i] >= 0.05)
+        .map(median);
     let mut best = CurveSpeed::default();
     let mut found = false;
     for i in 0..end {
@@ -139,9 +164,8 @@ pub fn curve_speed(model: &ModelPath, input: CurveInput) -> Option<CurveSpeed> {
             continue;
         }
         found = true;
-        let mut nodes = [curvature[start], curvature[start + 1], curvature[start + 2]];
-        nodes.sort_by(f64::total_cmp);
-        let curve = nodes[1];
+        let curve = median(start);
+        let curve = current.map_or(curve, |now| distant_curve(curve, distance[i], now));
         if curve.abs() < 1e-6 {
             continue;
         }
@@ -337,6 +361,47 @@ mod tests {
         let here_base = curve_speed(&here, curve_input(15., 0., RESPONSE_TIME)).unwrap();
         let here_longer = curve_speed(&here, curve_input(15., 0., 2.0)).unwrap();
         assert!((here_longer.approach_kph - here_base.approach_kph).abs() < 1e-9);
+    }
+
+    #[test]
+    fn distant_tight_curves_are_corrected_and_others_are_not() {
+        for (curvature, distance, current, gain) in [
+            (0.025, 12., 0., 1.),
+            (0.025, 21., 0., 1.125),
+            (-0.025, 30., 0., 1.25),
+            (0.025, 90., -0.02, 1.25),
+            (0.025, 90., 0.0125, 1.125),
+            (0.025, 90., 0.025, 1.),
+            (0.025, 90., 0.04, 1.),
+            (0.013, 90., 0., 1.),
+            (0.0155, 90., 0., 1.125),
+        ] {
+            let actual = super::distant_curve(curvature, distance, current) / curvature;
+            assert!(
+                (actual - gain).abs() < 1e-9,
+                "{curvature} {distance} {current} {actual}"
+            );
+        }
+        let target = |start, curvature| {
+            curve_speed(
+                &test_model(20., curvature, start),
+                curve_input(15., 0., RESPONSE_TIME),
+            )
+            .unwrap()
+            .curve_kph
+        };
+        assert!((target(60., 0.018) - target(0., 0.018) / 1.25_f64.sqrt()).abs() < 1e-9);
+        let mut gap = test_model(20., 0.018, 0.);
+        gap.velocity[..2].fill(f64::NAN);
+        let mut scattered = test_model(20., 0.018, 0.);
+        for i in [2, 5, 8] {
+            scattered.velocity[i] = f64::NAN;
+        }
+        for path in [gap, scattered] {
+            let limited = curve_speed(&path, curve_input(15., 0., RESPONSE_TIME)).unwrap();
+            assert!((limited.curve_kph - target(0., 0.018)).abs() < 1e-9);
+        }
+        assert!((target(60., 0.010) - target(0., 0.010)).abs() < 1e-9);
     }
 
     #[test]

@@ -1,6 +1,10 @@
 use super::{CarrotPlanner, EventName, Input, Navigation, XState};
 use openpilot_control_policy::math::minimum;
 
+const CURVE_DECEL_MAX_KPH: f64 = 80.;
+const CURVE_DECEL_START_KPH: f64 = 3.;
+const CURVE_DECEL_END_KPH: f64 = 1.;
+
 impl CarrotPlanner {
     pub(super) fn navigation(
         &mut self,
@@ -16,6 +20,7 @@ impl CarrotPlanner {
             self.distance_to_turn = 0.;
             self.atc_type.clear();
             self.navi_decel_active = false;
+            self.curve_decel_active = false;
             return (cruise, false);
         };
         let traffic = if self.signal_detection_suspended {
@@ -51,13 +56,37 @@ impl CarrotPlanner {
             && 0. < self.distance_to_turn
             && self.distance_to_turn < 100.;
         self.atc_type.clone_from(&navigation.atc_type);
+        self.curve_decel_active = self.curve_decel(input, navigation, cruise);
         self.navi_decel_active = matches!(
             navigation.desired_source.as_str(),
             "hda" | "hda_bump" | "cam" | "bump" | "hda_section" | "section" | "school"
         ) && navigation.desired_speed <= cruise
             && !input.car.gas_pressed
-            && !input.car.standstill;
+            && !input.car.standstill
+            || self.curve_decel_active;
         (minimum(cruise, navigation.desired_speed), active)
+    }
+
+    /// Vision curve slowing uses the quicker cap response only for a clear excess
+    /// before a tight curve. Fast, gentle curves keep the ordinary response.
+    fn curve_decel(&self, input: &Input<'_>, navigation: &Navigation, cruise: f64) -> bool {
+        // The planner converts displayed targets with the same ratio.
+        let ratio = if input.car.v_clu_ratio > 0.5 {
+            input.car.v_clu_ratio
+        } else {
+            1.
+        };
+        let excess = input.car.v_ego * 3.6 - navigation.desired_speed * ratio;
+        navigation.desired_source == "vturn"
+            && navigation.desired_speed <= cruise.min(CURVE_DECEL_MAX_KPH)
+            && excess
+                > if self.curve_decel_active {
+                    CURVE_DECEL_END_KPH
+                } else {
+                    CURVE_DECEL_START_KPH
+                }
+            && !input.car.gas_pressed
+            && !input.car.standstill
     }
 
     pub(super) fn eco_control(&mut self, ego_kph: f64, cruise: f64) -> f64 {
@@ -229,5 +258,56 @@ mod tests {
         assert!(planner.navi_decel_active);
         let _ = run(&mut planner, &car, None, 80.);
         assert!(!planner.navi_decel_active);
+    }
+
+    #[test]
+    fn vision_curve_uses_quick_response_only_for_a_clear_excess_before_a_tight_curve() {
+        let mut planner = CarrotPlanner::new(&mut Settings).unwrap();
+        let model = Model::default();
+        let radar = Radar::default();
+        // Slowing for another source does not lower the starting threshold.
+        planner.navi_decel_active = true;
+        let mut run = |kph: f64, desired: f64, cruise: f64, gas: bool, standstill: bool| {
+            let car = CarState {
+                v_ego: kph / 3.6,
+                gas_pressed: gas,
+                standstill,
+                ..CarState::default()
+            };
+            let nav = Navigation {
+                desired_speed: desired,
+                desired_source: "vturn".into(),
+                ..Navigation::default()
+            };
+            let input = Input {
+                car: &car,
+                model: &model,
+                radar: &radar,
+                personality: Personality::Standard,
+                navigation: Some(&nav),
+                navigation_receive_time: None,
+                mode_checks: false,
+                lane_valid: false,
+                model_ns: 0,
+                radar_ns: 0,
+                car_ns: 0,
+                live_tracks_ns: 0,
+                sensors_valid: false,
+                pose_ns: 0,
+                pose_valid: false,
+                yaw_rate: 0.,
+            };
+            planner.navigation(&input, Some(&nav), cruise, &mut || 100.);
+            planner.navi_decel_active
+        };
+        assert!(!run(62.9, 60., 80., false, false));
+        assert!(run(63.1, 60., 80., false, false));
+        assert!(run(61.1, 60., 80., false, false));
+        assert!(!run(60.9, 60., 80., false, false));
+        assert!(!run(62., 60., 80., false, false));
+        assert!(!run(100., 81., 110., false, false));
+        assert!(!run(70., 60., 50., false, false));
+        assert!(!run(70., 60., 80., true, false));
+        assert!(!run(70., 60., 80., false, true));
     }
 }

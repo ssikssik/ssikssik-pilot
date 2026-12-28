@@ -1,3 +1,4 @@
+import itertools
 from types import SimpleNamespace as NS
 
 import pytest
@@ -160,6 +161,7 @@ def test_combined_recovery_preserves_legacy_angle_commands(monkeypatch, camera):
 def test_recovery_selected_total_cap_reaches_both_can_paths(monkeypatch, camera):
   controller, cs, cc, _ = setup_controller(monkeypatch, camera=camera)
   cc.actuators.steeringAngleDeg = 12
+  cs.out.steeringTorque = -300  # against the command
   for _ in range(100):
     step(controller, cs, cc)
   cs.out.steeringPressed = False
@@ -283,3 +285,204 @@ def test_steering_handover_info_logs_skip_idle_waiting_and_keep_transitions_and_
   after_logs = [r for r in records if r.startswith("SteeringHandover")]
   assert len(after_logs) == 1
   assert "state=waiting" in after_logs[0]
+
+
+def settle(controller, cs, cc, *, torque, error, frames):
+  # The measured angle keeps a fixed distance to the limited command.
+  for _ in range(frames):
+    cs.out.steeringTorque = torque
+    cs.out.steeringPressed = abs(torque) > 250
+    cs.out.steeringAngleDeg = controller.apply_angle_last - error
+    cc.actuators.steeringAngleDeg = cs.out.steeringAngleDeg + 2 * error
+    output, _ = step(controller, cs, cc)
+  return output.torqueOutputCan
+
+
+@pytest.mark.parametrize("side", [-1, 1])
+def test_driver_turning_toward_command_keeps_partial_authority(monkeypatch, side):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  assert settle(controller, cs, cc, torque=side * 500, error=side * 6, frames=100) == 120
+  assert controller.repeated_override_count == 0
+  # Turning back yields at once.
+  assert settle(controller, cs, cc, torque=-side * 500, error=side * 6, frames=8) == 25
+
+
+@pytest.mark.parametrize("error,y_std", [(-6, .1), (0, .1), (6, .4)])
+def test_opposing_or_uncertain_input_still_yields(monkeypatch, error, y_std):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  cs.modelV2.position.yStd = [y_std] * 33
+  assert settle(controller, cs, cc, torque=500, error=error, frames=20) == 25
+
+
+def test_release_after_helping_restores_full_authority_quickly(monkeypatch):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  settle(controller, cs, cc, torque=500, error=6, frames=60)
+  assert settle(controller, cs, cc, torque=0, error=1, frames=80) == 250
+
+
+@pytest.mark.parametrize("bad_input", ["can", "temporary", "permanent", "frozen"])
+def test_unhealthy_input_ends_assistance(monkeypatch, bad_input):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  assert settle(controller, cs, cc, torque=500, error=6, frames=60) == 120
+  if bad_input == "can":
+    cs.out.canValid = False
+  elif bad_input == "temporary":
+    cs.out.steerFaultTemporary = True
+  elif bad_input == "permanent":
+    cs.out.steerFaultPermanent = True
+  for _ in range(24):
+    output, _ = step(controller, cs, cc, fresh=bad_input != "frozen")
+  assert output.torqueOutputCan == 25
+
+
+def test_holding_past_the_command_becomes_an_ordinary_override(monkeypatch):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  assert settle(controller, cs, cc, torque=400, error=2, frames=60) == 120
+  assert settle(controller, cs, cc, torque=400, error=-8, frames=5) == 25
+  assert max(settle(controller, cs, cc, torque=400, error=-8, frames=1) for _ in range(60)) == 25
+  assert not controller.driver_helping
+  # The usual quick release recovery is available again.
+  assert settle(controller, cs, cc, torque=0, error=-1, frames=80) == 250
+
+
+@pytest.mark.parametrize("ending", ["hold", "reverse", "uncertain"])
+def test_assistance_continues_from_the_owned_cap(monkeypatch, ending):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  settle(controller, cs, cc, torque=-350, error=6, frames=100)
+  settle(controller, cs, cc, torque=0, error=6, frames=80)
+  caps = [settle(controller, cs, cc, torque=350, error=6, frames=1) for _ in range(7)]
+  if ending == "hold":
+    caps += [settle(controller, cs, cc, torque=350, error=6, frames=1) for _ in range(100)]
+    rising = [b - a for a, b in zip(caps, caps[1:], strict=False)]
+    assert caps[-1] == 120 and max(rising) <= 1.51 and max(caps[1:]) <= max(caps[0], 120)
+  elif ending == "reverse":
+    settle(controller, cs, cc, torque=0, error=6, frames=1)
+    # The driver now leans against the command without a confirmed press.
+    assert max(settle(controller, cs, cc, torque=-180, error=6, frames=1) for _ in range(100)) <= caps[-1]
+  else:
+    cs.modelV2.position.yStd = [.45] * 33
+    assert settle(controller, cs, cc, torque=350, error=6, frames=1) <= caps[-1] - 20
+
+
+def test_assistance_lowers_an_already_owned_cap(monkeypatch):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  settle(controller, cs, cc, torque=-300, error=6, frames=40)
+  settle(controller, cs, cc, torque=0, error=1, frames=50)
+  assert settle(controller, cs, cc, torque=300, error=6, frames=100) == 120
+
+
+def test_turning_back_after_helping_never_raises_authority(monkeypatch):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  previous = settle(controller, cs, cc, torque=300, error=6, frames=100)
+  # The press is confirmed five frames late in both directions.
+  for torque, pressed, frames in ((0, True, 4), (0, False, 3), (-500, False, 5), (-500, True, 6)):
+    cs.out.steeringTorque, cs.out.steeringPressed = torque, pressed
+    for _ in range(frames):
+      output, _ = step(controller, cs, cc)
+      assert output.torqueOutputCan <= previous
+      previous = output.torqueOutputCan
+    if torque and not pressed:
+      assert previous <= 40  # yields before the press is confirmed
+  assert previous == 25
+
+
+def test_recovered_authority_ignores_the_earlier_helping_side(monkeypatch):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  settle(controller, cs, cc, torque=500, error=6, frames=60)
+  assert settle(controller, cs, cc, torque=0, error=1, frames=100) == 250
+  assert settle(controller, cs, cc, torque=-160, error=1, frames=100) == 250
+
+
+@pytest.mark.parametrize("sequence", [
+  ((300, 100), (180, 35), (-150, 8), (-180, 150)),
+  ((300, 100), (-300, 1), (-180, 150)),
+])
+def test_leaning_against_the_command_after_helping_stays_yielded(monkeypatch, sequence):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  for torque, frames in sequence[:-1]:
+    settle(controller, cs, cc, torque=torque, error=2, frames=frames)
+  torque, frames = sequence[-1]
+  settle(controller, cs, cc, torque=torque, error=2, frames=10)
+  assert max(settle(controller, cs, cc, torque=torque, error=2, frames=1) for _ in range(frames)) == 25
+
+
+@pytest.mark.parametrize("error,y_std", [(-.2, .1), (2, .45)])
+def test_light_force_past_the_command_or_uncertain_yields(monkeypatch, error, y_std):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  settle(controller, cs, cc, torque=300, error=2, frames=100)
+  assert settle(controller, cs, cc, torque=180, error=2, frames=100) == 120
+  cs.modelV2.position.yStd = [y_std] * 33
+  assert settle(controller, cs, cc, torque=180, error=error, frames=10) == 25
+
+
+def test_opposing_force_restarts_the_release_timer(monkeypatch):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  for torque, frames in ((300, 6), (0, 9), (-180, 4), (0, 1)):
+    settle(controller, cs, cc, torque=torque, error=2, frames=frames)
+  assert max(settle(controller, cs, cc, torque=-500, error=2, frames=1) for _ in range(20)) == 25
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_assistance_keeps_a_higher_offered_cap(monkeypatch, late):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  offered = settle(controller, cs, cc, torque=300, error=.5, frames=100)
+  assert offered > 60
+  if late:
+    settle(controller, cs, cc, torque=300, error=1.5, frames=1)
+  caps = [settle(controller, cs, cc, torque=300, error=1.5, frames=1) for _ in range(60)]
+  assert caps == sorted(caps) and caps[0] >= offered and caps[-1] == 120
+
+
+def test_opposing_force_stops_the_recovery_after_helping(monkeypatch):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  settle(controller, cs, cc, torque=300, error=2, frames=100)
+  assert settle(controller, cs, cc, torque=0, error=2, frames=20) > 120
+  settle(controller, cs, cc, torque=-210, error=2, frames=10)
+  assert max(settle(controller, cs, cc, torque=-210, error=2, frames=1) for _ in range(120)) == 25
+
+
+def test_brief_gap_does_not_pin_the_authority_high(monkeypatch):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  settle(controller, cs, cc, torque=300, error=1.2, frames=1)
+  settle(controller, cs, cc, torque=240, error=.9, frames=1)
+  assert settle(controller, cs, cc, torque=300, error=.9, frames=20) == 120
+
+
+@pytest.mark.parametrize("frames", [20, 35])
+def test_override_after_helping_recovers_like_any_override(monkeypatch, frames):
+  traces = []
+  for helped in (True, False):
+    controller, cs, cc, _ = setup_controller(monkeypatch)
+    controller.lkas_max_torque = 250
+    settle(controller, cs, cc, torque=300 if helped else 0, error=2, frames=100)
+    settle(controller, cs, cc, torque=0, error=2, frames=4)
+    settle(controller, cs, cc, torque=-300, error=2, frames=frames)
+    traces.append([settle(controller, cs, cc, torque=0, error=2, frames=1) for _ in range(60)])
+  assert all(a >= b - 5 for a, b in zip(*traces, strict=True))
+
+
+def test_reversing_after_passing_the_command_stays_yielded(monkeypatch):
+  for passed, start in itertools.product(range(12, 24), (1, 22)):
+    controller, cs, cc, _ = setup_controller(monkeypatch)
+    controller.lkas_max_torque = 250
+    settle(controller, cs, cc, torque=0, error=1.5, frames=start)
+    settle(controller, cs, cc, torque=300, error=1.5, frames=30)
+    settle(controller, cs, cc, torque=300, error=-.4, frames=passed)
+    for torque in range(240, -180, -60):
+      settle(controller, cs, cc, torque=torque, error=-.4, frames=1)
+    settle(controller, cs, cc, torque=-180, error=2, frames=110)
+    assert settle(controller, cs, cc, torque=-210, error=2, frames=60) == 25, passed

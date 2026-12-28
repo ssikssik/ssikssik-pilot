@@ -244,6 +244,7 @@ mod ev4_tests {
                 torque: 0.,
                 threshold: 250.,
                 y_std: Some(0.1),
+                request: 0.,
             };
             for _ in 0..100 {
                 a.update(input).unwrap();

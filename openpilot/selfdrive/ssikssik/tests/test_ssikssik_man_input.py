@@ -118,3 +118,29 @@ def test_curve_cap_tracks_live_target_during_lane_change(source):
     assert ssikssik_man_input.curve_speed_kph(ssikssik_man_input.get_ssikssik_man(sm)) == speed
   sm.recv_time['carrotMan'] = 98.
   assert ssikssik_man_input.curve_speed_kph(ssikssik_man_input.get_ssikssik_man(sm)) == float('inf')
+
+
+def test_vision_curve_uses_quick_response_only_for_a_clear_excess_before_a_tight_curve():
+  value = planner()
+
+  def active(ego, desired, cruise, *, gas=False, standstill=False, ratio=1.):
+    sm = SubMaster(speed=desired)
+    sm['carrotMan'].desiredSource = 'vturn'
+    sm['carState'].gasPressed = gas
+    sm['carState'].vCluRatio = ratio
+    sm['carState'].standstill = standstill
+    assert value._update_ssikssik_man(sm, ego, cruise)[0] == min(desired, cruise)
+    return value.navi_decel_active
+
+  value.navi_decel_active = True  # another source does not lower the starting threshold
+  assert not active(62, 60, 80)
+  assert active(62, 60, 80, ratio=.96)
+  assert not active(58.5, 60, 80, ratio=.96)
+  assert not active(62.9, 60, 80)
+  assert active(63.1, 60, 80)
+  assert active(61.1, 60, 80)
+  assert not active(60.9, 60, 80)
+  assert not active(100, 81, 110)
+  assert not active(70, 60, 50)
+  assert not active(70, 60, 80, gas=True)
+  assert not active(70, 60, 80, standstill=True)

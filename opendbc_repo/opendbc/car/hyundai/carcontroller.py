@@ -15,7 +15,7 @@ from opendbc.car.hyundai.lane_crossing import LaneCrossing
 from opendbc.car.hyundai.stopping import CanfdStopping
 from opendbc.car.hyundai.palisade_cgw_test import PalisadeCgwTest, cgw_frame
 from opendbc.car.hyundai.reverse_bvm import ReverseBvm
-from opendbc.car.hyundai.steering_handover import SteeringHandover
+from opendbc.car.hyundai.steering_handover import SteeringHandover, request_error
 from opendbc.car.hyundai.pass_recovery import PassRecovery
 from opendbc.car.hyundai.shudder_damping import AngleStepSmoother, ShudderDamper
 from opendbc.car.carlog import carlog
@@ -53,6 +53,12 @@ PRE_OVERRIDE_CONFIRM_FRAMES = 2
 PRE_OVERRIDE_MAX_TORQUE_DELTA = -10.0
 # Hand-resting torque blips shorter than this must not stretch recovery_time.
 OVERRIDE_COUNT_MIN_FRAMES = int(0.3 / DT_CTRL)
+ASSIST_TORQUE = 120.0  # authority kept while the driver turns the wheel toward the commanded angle
+ASSIST_START_ERROR = 1.0  # degrees left to the command before driver input counts as helping
+ASSIST_MAX_Y_STD = 0.3
+HELPED_RELEASE_FRAMES = int(0.1 / DT_CTRL)
+HELPED_WATCH_FRAMES = int(0.7 / DT_CTRL)  # a light lean against the command still yields this long after helping
+ORDINARY_OVERRIDE_FRAMES = int(0.2 / DT_CTRL)  # longer than the 0.15 s press that arms the handover's release recovery
 LOW_SPEED_ANGLE_RATE_RAMP_SPEED = 15.0 * CV.KPH_TO_MS
 MID_SPEED_ANGLE_RATE_LIMIT_SPEED = 40.0 * CV.KPH_TO_MS
 # SteerAngleTest range. Non-EV4 LKAS angles stay at STEER_ANGLE_MAX: 10-29 test (20261029_2056) the EPS stopped at
@@ -498,6 +504,8 @@ class CarController(CarControllerBase):
     self.override_release_frames = 0
     self.driver_torque_filtered = 0.0
     self.driver_torque_filtered_prev = 0.0
+    self.driver_assisting = False
+    self.driver_helping = False
     self.pre_override_frames = 0
 
     self.steer_handover = SteeringHandover()
@@ -1142,16 +1150,50 @@ class CarController(CarControllerBase):
     steering_pressed_rising = CS.out.steeringPressed and not self.steering_pressed_prev
     if steering_pressed_rising:
       self.recovering_from_override = True
-    self.steering_pressed_frames = self.steering_pressed_frames + 1 if CS.out.steeringPressed and CC.latActive else 0
+
+    # Use one-second model uncertainty to set the base torque recovery time.
+    # Missing or invalid model data falls back to a moderate recovery.
+    y_std_1s = None
+    if CS.modelV2 is not None and len(CS.modelV2.position.yStd) > 10:
+      model_y_std_1s = float(CS.modelV2.position.yStd[10])
+      if np.isfinite(model_y_std_1s) and model_y_std_1s >= 0.0:
+        y_std_1s = model_y_std_1s
+
+    model = CS.modelV2
+    if model is not None and model.frameId != self.handover_model_frame:
+      self.handover_model_frame = model.frameId
+      self.handover_model_time = now_nanos
+    model_valid = (model is not None and 0 <= now_nanos - self.handover_model_time <= 150_000_000 and
+                   len(model.position.yStd) > 10 and np.isfinite(model.position.yStd[10]) and
+                   0 <= model.position.yStd[10] <= 0.3)
+    steer_healthy = bool(CS.out.canValid and not CS.out.steerFaultTemporary and not CS.out.steerFaultPermanent and model_valid)
+
+    # The driver turns the wheel toward the command: both push the same way.
+    request = 0.0
+    if angle_control and steer_healthy:
+      request = request_error(actuators.steeringAngleDeg - CS.out.steeringAngleDeg,
+                              apply_angle - CS.out.steeringAngleDeg)
+    driver_torque = float(CS.out.steeringTorque)
+    torque_threshold = max(self.params.STEER_THRESHOLD, 1.0)
+    toward = math.copysign(1.0, driver_torque) * request
+    aligned = CC.latActive and toward > 0.0 and y_std_1s is not None and y_std_1s <= ASSIST_MAX_Y_STD
+    self.driver_assisting = bool(
+      aligned and CS.out.steeringPressed and
+      driver_torque * self.driver_torque_filtered > 0.0 and abs(driver_torque) >= 0.6 * torque_threshold and
+      (self.driver_helping or toward >= ASSIST_START_ERROR)
+    )
+    self.driver_helping = self.driver_helping or self.driver_assisting
+    opposed_press = CS.out.steeringPressed and CC.latActive and not (self.driver_helping and aligned)
+    self.steering_pressed_frames = self.steering_pressed_frames + 1 if opposed_press else 0
+    if self.steering_pressed_frames == ORDINARY_OVERRIDE_FRAMES:
+      self.driver_helping = False
     if self.steering_pressed_frames == OVERRIDE_COUNT_MIN_FRAMES:
       if 0 < self.full_recovery_frames < int(5.0 / DT_CTRL):
         self.repeated_override_count = min(self.repeated_override_count + 1, 3)
       self.full_recovery_frames = 0
 
-    torque_threshold = max(self.params.STEER_THRESHOLD, 1.0)
     # Filter signed torque so alternating sensor noise cancels out before its
     # magnitude is used for pre-override prediction.
-    driver_torque = float(CS.out.steeringTorque)
     driver_torque_abs = abs(driver_torque)
     if not CC.latActive:
       self.driver_torque_filtered = driver_torque
@@ -1184,7 +1226,22 @@ class CarController(CarControllerBase):
       pre_override_yield = interp_float(predicted_torque_ratio, *_INTERP_TABLES["pre_override_yield"])
     recovery_allowed = False
 
-    if CS.out.steeringPressed:
+    if self.driver_assisting:
+      # Same direction: keep part of the authority.
+      self.override_latched = True
+      self.override_release_frames = 0
+      torque_delta = clip_float(ASSIST_TORQUE - self.lkas_max_torque, -10.0, 1.5)
+    elif self.driver_helping:
+      # Hold while the hand relaxes, then recover. Force past the command, against
+      # it or toward an uncertain one yields at once.
+      needed = HELPED_RELEASE_FRAMES if self.lkas_max_torque >= ASSIST_TORQUE else int(0.2 / DT_CTRL)
+      torque_delta = 0.0
+      if raw_torque_ratio >= 0.6:
+        torque_delta = clip_float(ASSIST_TORQUE - self.lkas_max_torque, -10.0, 0.0) if aligned else -20.0
+      quiet = not CS.out.steeringPressed and torque_ratio < 0.6 and raw_torque_ratio < 0.6
+      self.override_release_frames = self.override_release_frames + 1 if quiet else 0
+      recovery_allowed = self.override_release_frames >= needed
+    elif CS.out.steeringPressed:
       # Start yielding immediately when driver override is confirmed.
       self.override_latched = True
       self.override_release_frames = 0
@@ -1208,15 +1265,7 @@ class CarController(CarControllerBase):
       recovery_allowed = True
 
     if recovery_allowed:
-      # Use one-second model uncertainty to set the base torque recovery time.
-      # Missing or invalid model data falls back to a moderate 1.5-second recovery.
-      y_std_1s = 0.2
-      if CS.modelV2 is not None and len(CS.modelV2.position.yStd) > 10:
-        model_y_std_1s = float(CS.modelV2.position.yStd[10])
-        if np.isfinite(model_y_std_1s) and model_y_std_1s >= 0.0:
-          y_std_1s = model_y_std_1s
-
-      recovery_time = interp_float(y_std_1s, *_INTERP_TABLES["recovery_time_y_std"])
+      recovery_time = interp_float(0.2 if y_std_1s is None else y_std_1s, *_INTERP_TABLES["recovery_time_y_std"])
       recovery_time = max(recovery_time, interp_float(self.repeated_override_count, *_INTERP_TABLES["recovery_time_repeats"]))
       base_rate_up = (angle_torque_cap - self.params.ANGLE_MIN_TORQUE) * DT_CTRL / recovery_time
 
@@ -1224,6 +1273,10 @@ class CarController(CarControllerBase):
       torque_delta = base_rate_up * interp_float(torque_ratio, *_INTERP_TABLES["recovery_taper"])
     self.lkas_max_torque = clip_float(self.lkas_max_torque + torque_delta, self.params.ANGLE_MIN_TORQUE, angle_torque_cap)
 
+    if self.driver_helping and self.override_release_frames >= HELPED_WATCH_FRAMES and self.lkas_max_torque >= angle_torque_cap:
+      self.driver_helping = False
+      self.override_latched = False
+      self.override_release_frames = 0
     if not CS.out.steeringPressed and self.recovering_from_override and self.lkas_max_torque >= angle_torque_cap:
       self.recovering_from_override = False
       self.full_recovery_frames = 1
@@ -1244,6 +1297,8 @@ class CarController(CarControllerBase):
       self.driver_torque_filtered = 0.0
       self.driver_torque_filtered_prev = 0.0
       self.pre_override_frames = 0
+      self.driver_assisting = False
+      self.driver_helping = False
 
     self.steering_pressed_prev = CS.out.steeringPressed if CC.latActive else False
 
@@ -1251,24 +1306,22 @@ class CarController(CarControllerBase):
     # authority. A legacy max() would bypass its error-dependent recovery rate.
     steering_authority = self.lkas_max_torque
     if angle_control:
-      model = CS.modelV2
-      if model is not None and model.frameId != self.handover_model_frame:
-        self.handover_model_frame = model.frameId
-        self.handover_model_time = now_nanos
-      model_valid = (model is not None and 0 <= now_nanos - self.handover_model_time <= 150_000_000 and
-                     len(model.position.yStd) > 10 and np.isfinite(model.position.yStd[10]) and
-                     0 <= model.position.yStd[10] <= 0.3)
+      # Stay out while helping, but keep watching a press that may become an ordinary override.
+      helping = self.driver_helping and self.steering_pressed_frames == 0
       previous_handover_state = self.steer_handover.state
       steering_authority = self.steer_handover.update(
         # Combined convergence/release recovery is standard for angle control.
         mode=3, now=now_nanos * 1e-9, baseline=self.lkas_max_torque,
         minimum=self.params.ANGLE_MIN_TORQUE, maximum=angle_torque_cap,
         driver=driver_torque, threshold=torque_threshold, pressed=CS.out.steeringPressed,
+        assisting=helping,
         target_error=actuators.steeringAngleDeg - CS.out.steeringAngleDeg,
         command_error=apply_angle - CS.out.steeringAngleDeg, speed=CS.out.vEgoRaw,
         wheelbase=self.CP.wheelbase, steer_ratio=self.CP.steerRatio, active=CC.latActive,
-        valid=bool(CS.out.canValid and not CS.out.steerFaultTemporary and not CS.out.steerFaultPermanent and model_valid),
+        valid=steer_healthy,
       )
+      if helping:
+        self.lkas_max_torque = steering_authority
       if previous_handover_state != self.steer_handover.state or (
           self.steer_handover.state != "waiting" and self.frame % 100 == 0):
         carlog.info("SteeringHandover mode=3 state=%s effort=%.3f error=%.3f legacy=%.1f cap=%.1f",

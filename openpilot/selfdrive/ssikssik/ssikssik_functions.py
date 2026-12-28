@@ -44,6 +44,9 @@ LANE_CHANGE_ACCEL_SCALE = 1.5
 LANE_CHANGE_ACCEL_MAX = 1.2  # m/s^2
 LANE_CHANGE_ACCEL_RISE_S = 0.5
 LANE_CHANGE_ACCEL_FALL_S = 1.5
+CURVE_DECEL_MAX_KPH = 80.0
+CURVE_DECEL_START_KPH = 3.0
+CURVE_DECEL_END_KPH = 1.0
 
 def ramp_lane_change_accel_scale(scale, boost, dt):
   if boost:
@@ -277,6 +280,7 @@ class SsikssikPlanner:
     self.atcType = ""
     self.atc_active = False
     self.navi_decel_active = False
+    self.curve_decel_active = False
 
     self._stop_x_rl = None
     self._traffic_stop_model_lead_matcher = TrafficStopModelLeadMatcher()
@@ -732,6 +736,18 @@ class SsikssikPlanner:
     else:
       self.trafficState = TrafficState.off
 
+  def _curve_decel(self, cs, v_ego_kph, desired_kph, v_cruise_kph):
+    """Vision curve slowing uses the quicker cap response only for a clear
+    excess before a tight curve. Fast, gentle curves keep the ordinary one."""
+    # The planner converts displayed targets with the same cluster ratio.
+    ratio = getattr(cs, "vCluRatio", 0.0)
+    excess = v_ego_kph - desired_kph * (ratio if ratio > 0.5 else 1.0)
+    active = getattr(self, "curve_decel_active", False)
+    return bool(desired_kph <= min(v_cruise_kph, CURVE_DECEL_MAX_KPH)
+                and excess > (CURVE_DECEL_END_KPH if active else CURVE_DECEL_START_KPH)
+                and not cs.gasPressed
+                and not cs.standstill)
+
   def _update_ssikssik_man(self, sm, v_ego_kph, v_cruise_kph):
     atc_active = False
     ssikssik_man = get_ssikssik_man(sm)
@@ -770,6 +786,8 @@ class SsikssikPlanner:
         and not cs.gasPressed
         and not cs.standstill
       )
+      self.curve_decel_active = desired_source == "vturn" and self._curve_decel(cs, v_ego_kph, ssikssik_man.desiredSpeed, v_cruise_kph)
+      self.navi_decel_active = self.navi_decel_active or self.curve_decel_active
       v_cruise_kph = min(v_cruise_kph, ssikssik_man.desiredSpeed)
     else:
       self.trafficState_ssikssik = 0
@@ -778,6 +796,7 @@ class SsikssikPlanner:
       self.xDistToTurn = 0
       self.atcType = ""
       self.navi_decel_active = False
+      self.curve_decel_active = False
 
     return v_cruise_kph, atc_active
 

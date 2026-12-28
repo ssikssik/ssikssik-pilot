@@ -30,6 +30,19 @@ RELEASE_RATE_KPH = 7.2
 MODEL_END = int(np.searchsorted(ModelConstants.T_IDXS, MAX_MODEL_TIME, side="right"))
 
 
+def distant_curve(curvature, distance, current):
+  """Correct distant tight curves, which the model draws too gently.
+
+  Measured/predicted median: 1.15 at 20 m, 1.29 at 30 m, 1.24 at 40 m for radii
+  under about 55 m. Only the part beyond the curve being driven now is
+  corrected; gentler curves match, and near geometry is used as is.
+  """
+  tight = min(1.0, max(0.0, (abs(curvature) - 0.013) / 0.005))
+  far = min(1.0, max(0.0, (distance - 12.0) / 18.0))
+  current = abs(current) if current * curvature > 0.0 else 0.0
+  return curvature + math.copysign(0.25 * tight * far * max(0.0, abs(curvature) - current), curvature)
+
+
 @dataclass(frozen=True)
 class CurveSpeed:
   approach_kph: float = NO_LIMIT_KPH
@@ -90,6 +103,9 @@ def curve_speed(model, v_ego, sensitivity=1.0, lower_limit_kph=30.0, *, speed_ra
   distance_l = distance.tolist()
   max_distance_f = float(max_distance)
   n = len(distance_l)
+  # Curvature being driven now; missing first samples are not a straight road.
+  current = next((sorted(curvature_l[i:i + 3])[1] for i in range(n - 2)
+                  if distance_l[i] <= 12.0 and valid_windows[i] and distance_l[i + 2] - distance_l[i] >= 0.05), None)
   for i in range(n):
     start = min(max(i - 1, 0), n - 3)
     if distance_l[i] > max_distance_f or not valid_windows[start]:
@@ -100,6 +116,8 @@ def curve_speed(model, v_ego, sensitivity=1.0, lower_limit_kph=30.0, *, speed_ra
     found_valid = True
     # Three finite values (valid nodes): the median is the middle one.
     curve = sorted(curvature_l[start:start + 3])[1]
+    if current is not None:
+      curve = distant_curve(curve, distance_l[i], current)
     if abs(curve) < 1e-6:
       continue
     curve_ms = max(floor_ms, math.sqrt(lateral_budget / abs(curve)))

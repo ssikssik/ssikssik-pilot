@@ -1,7 +1,7 @@
 //! Offline numerical diagnostic for a recording starting in an EV4 recovery ramp.
 //! Feed only the stamped rows from rust/tools/ssikssik_ev4_recovery.py.
 use openpilot_card::brands::hyundai::{
-    authority::{AngleAuthority, AuthorityInput},
+    authority::{request_error, AngleAuthority, AuthorityInput},
     flags,
     limits::{angle_limit, AngleInput, TorqueLimits},
     steering_handover::{Input, ModelFreshness, SteeringHandover},
@@ -64,6 +64,7 @@ fn estimate(initial: f32, prefix: &[Row], threshold: f64) -> Result<Estimate> {
             torque: 0.,
             threshold,
             y_std: Some(0.),
+            request: 0.,
         })?;
         if cap as f32 == prefix[0].cap {
             modes.push((repeats, cap - f64::from(initial)));
@@ -180,14 +181,19 @@ fn replay(c: &Clip, threshold: f64, e: &Estimate, seed: f64) -> Result<Report> {
             max_angle: 175.,
             y_std,
         })?;
+        let healthy = clock.update(Some(r.frame), y_std, r.now) && r.valid;
         let baseline = a.update(AuthorityInput {
             active: true,
             pressed: r.pressed,
             torque: r.driver,
             threshold,
             y_std,
+            request: if healthy {
+                request_error(r.target - r.measured, angle - r.measured)
+            } else {
+                0.
+            },
         })?;
-        let fresh = clock.update(Some(r.frame), y_std, r.now);
         let value = handover.update(Input {
             mode: 3,
             now: r.now as f64 * 1e-9,
@@ -197,14 +203,18 @@ fn replay(c: &Clip, threshold: f64, e: &Estimate, seed: f64) -> Result<Report> {
             driver: r.driver,
             threshold,
             pressed: r.pressed,
+            assisting: a.bypasses_handover(),
             target_error: r.target - r.measured,
             command_error: angle - r.measured,
             speed: r.speed,
             wheelbase: c.wheelbase,
             steer_ratio: c.ratio,
             active: true,
-            valid: r.valid && fresh,
+            valid: healthy,
         });
+        if a.bypasses_handover() {
+            a.max_torque = value;
+        }
         if i >= e.single_len {
             out.original_window.add(r, value);
         }
@@ -265,6 +275,7 @@ mod tests {
                         torque: driver,
                         threshold: 250.,
                         y_std: Some(0.05),
+                        request: 0.,
                     })
                     .unwrap();
                 Row {

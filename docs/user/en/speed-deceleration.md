@@ -318,6 +318,8 @@ The code divides predicted yaw rate by velocity at the same point to obtain curv
 
 The curve target and remaining path distance determine the speed ceiling at the current position. A distant curve permits a higher approach speed; the ceiling decreases toward the curve target as the vehicle approaches. The calculation reserves time for control response and gradual braking buildup. When consecutive fresh model paths confirm that the turn is easing, vTurn recovers promptly to the lowest ceiling from roughly the last 0.25 seconds. A tighter curve limit applies immediately; repeated frames or missing model input do not justify fast release. Actual acceleration still follows the existing acceleration and jerk limits.
 
+The model tends to draw distant tight curves too gently, so tight curves (radius under about 77 m) more than 12 m ahead are treated as up to 25% sharper. Only the part tighter than the curve being driven now is corrected, and gentler curves keep their target. When the vision curve target is 80 km/h or less and the car is more than 3 km/h above it, slowing uses the same quicker response as speed-camera slowing. This has been checked with recorded and simulated data only, not on the road.
+
 Slow or invalid model predictions and isolated yaw-rate spikes are excluded. Late or inaccurate curve predictions can still lead to late deceleration.
 
 The relationship is approximately inverse-square-root: changing 100% to 120% produces about `1 / √1.2`, or 91% of the previous calculated speed. Raise it one step if curves are too fast; lower it if they are too slow.
