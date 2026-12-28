@@ -4,7 +4,7 @@ import math
 from openpilot.selfdrive.ssikssik.signal_red_stop import _direct_red
 
 FOCAL = 1141.5
-RESERVE = 4.  # measured from the camera, including room ahead of the bumper
+RESERVE = 5.5  # camera to line, including room for tracking error and bumper overhang
 
 
 def _valid_camera(camera):

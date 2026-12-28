@@ -91,7 +91,7 @@ def test_observer_transport_and_planner_with_no_model_stop(tmp_path):
     planner.update(sm, 60., 'acc', prepare_observation=json.loads(path.read_text()), prepare_context={
       'now': t, 'drive': True, 'valid': True, 'enabled': True, 'actuate': True, 'turning': False, 'paint_camera': CAMERA, 'paint_enabled': True})
     assert planner.stop_dist == 1000.
-  assert planner.paint_stop.target == pytest.approx(13.25, abs=.3)
+  assert planner.paint_stop.target == pytest.approx(11.75, abs=.3)
   sm['carState'].gasPressed = True
   planner.update(sm, 60., 'acc')
   assert planner.paint_stop.target is None
@@ -102,7 +102,7 @@ def ready():
   for i in range(9):
     t = i*.05
     tick(stop, t, frame(t, 20.-5*t))
-  assert stop.target == pytest.approx(14.)
+  assert stop.target == pytest.approx(12.5)
   return stop
 
 
@@ -184,6 +184,18 @@ def test_confirmation_requires_feasible_approach(scenario):
       del o['paint']
     assert tick(stop, t, o, speed=.4 if scenario == 'slow' else 5.,
                 entry=scenario != 'lead', calibration=None if scenario == 'no_calibration' else CAMERA) is None
+
+
+@pytest.mark.parametrize(('initial', 'expected'), [(17., None), (18., 10.5)])
+def test_camera_clearance_and_response_time_must_both_fit(initial, expected):
+  stop = PaintStop()
+  for i in range(9):
+    t = i*.05
+    tick(stop, t, frame(t, initial-5.*t))
+  if expected is None:
+    assert stop.target is None
+  else:
+    assert stop.target == pytest.approx(expected)
 
 
 def test_target_reaches_zero_even_when_paint_leaves_view_and_red_is_lost_at_rest():

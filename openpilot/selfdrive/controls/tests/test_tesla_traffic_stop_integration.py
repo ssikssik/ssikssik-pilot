@@ -196,6 +196,41 @@ def test_complete_planner_disabled_and_foreign_misconfigured_switch_are_identica
   assert modified.tesla_traffic_stop is None
 
 
+@pytest.mark.parametrize("veto", [None, "reset", "inactive", "invalid", "force_decel", "stock_long", "oem"])
+def test_paint_stop_rechecks_control_and_preserves_model_and_radar(planner_factory, veto):
+  from openpilot.selfdrive.ssikssik.signal_paint_stop import PaintStop
+
+  planner, sm, carrot, update = planner_factory("tesla" if veto == "oem" else "hyundai", veto == "oem", speed=5.)
+  original = [sm[k].to_dict() for k in ("modelV2", "radarState")]
+  carrot.paint_stop = PaintStop()
+  carrot.paint_stop.target = 10.5
+  if veto == "reset":
+    sm["controlsState"].longControlState = "off"
+  elif veto == "inactive":
+    sm["carControl"].longActive = False
+  elif veto == "invalid":
+    sm.healthy = False
+  elif veto == "force_decel":
+    sm["controlsState"].forceDecel = True
+  elif veto == "stock_long":
+    planner.CP.openpilotLongitudinalControl = False
+  update(0.)
+  assert [sm[k].to_dict() for k in ("modelV2", "radarState")] == original
+  if veto is not None:
+    assert carrot.paint_stop.target is None
+    return
+  assert planner.mpc.solution_status == 0
+  assert np.all(planner.mpc.params[:, 2] <= 10.5 + carrot.stop_distance)
+  assert planner.output_a_target < 0.
+  assert carrot.stop_dist == 1000.
+  sm["carState"].vEgo = 0.
+  carrot.paint_stop.target, carrot.paint_stop.hold = 0., True
+  update(.05, light="green")
+  assert planner.output_should_stop
+  assert planner.output_v_target_now == 0.
+  assert planner.output_a_target <= 0.
+
+
 @pytest.mark.parametrize("mode", ["acc", "blended"])
 def test_complete_planner_delivers_can_stop_and_does_not_forge_model_or_radar(planner_factory, mode):
   planner, sm, _, update = planner_factory(mode=mode)

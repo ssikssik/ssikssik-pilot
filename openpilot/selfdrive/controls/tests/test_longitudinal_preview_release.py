@@ -30,7 +30,8 @@ def planner_preview():
   state = SimpleNamespace(lead_preview=.87, mpc=SimpleNamespace(mode='acc', source='lead0'))
 
   def step(a_lead, *, a_ego=0., mode=preview.DRIVING_MODE_NORMAL, status=True, radar=True,
-           track_id=52, gas=False, brake=False, reset=False, mpc_mode='acc', source='lead0', a_now=1.6, jerk=-.6):
+           track_id=52, gas=False, brake=False, reset=False, mpc_mode='acc', source='lead0', a_now=1.6, jerk=-.6,
+           paint_target=None):
     state.mpc.mode, state.mpc.source = mpc_mode, source
     state.v_desired_trajectory = 10 + a_now * times + .5 * jerk * times**2
     state.a_desired_trajectory = a_now + jerk * times
@@ -39,7 +40,7 @@ def planner_preview():
     rs = SimpleNamespace(leadOne=lead if source != 'lead1' else absent, leadTwo=lead if source == 'lead1' else absent)
     base = ns['get_accel_from_plan'](state.v_desired_trajectory, state.a_desired_trajectory, times, action_t=.35)[0]
     ns.update(self=state, sm={'radarState': rs, 'carState': SimpleNamespace(aEgo=a_ego, gasPressed=gas, brakePressed=brake)},
-              ssikssik=SimpleNamespace(myDrivingMode=mode), reset_state=reset, action_t=.35,
+              ssikssik=SimpleNamespace(myDrivingMode=mode), reset_state=reset, action_t=.35, paint_target=paint_target,
               vEgoStopping=.05, CONTROL_N_T_IDX=times, output_a_target_base=base)
     exec(code, ns)
     return ns['output_a_target_mpc'], base, state.lead_preview
@@ -64,6 +65,15 @@ def test_zero_crossing_releases_preview_without_returning_abruptly_to_base(plann
 def test_repeated_deadband_crossings_do_not_toggle_the_output(planner_preview):
   targets = [planner_preview(a)[0] for a in [-.31, .05, -.31, .05, -.31, .05]]
   assert max(abs(np.diff(targets))) < .05
+
+
+@pytest.mark.parametrize('paint_target', [10.5, 0.])
+def test_paint_stop_discards_lead_preview_until_release(planner_preview, paint_target):
+  assert planner_preview(-1.)[2] > 0.
+  target, base, offset = planner_preview(-1., paint_target=paint_target)
+  assert offset == 0.
+  assert target == pytest.approx(base)
+  assert planner_preview(.5)[2] == 0.
 
 
 @pytest.mark.parametrize('blocked', [{'gas': True}, {'brake': True}, {'reset': True}, {'mpc_mode': 'blended'}])
