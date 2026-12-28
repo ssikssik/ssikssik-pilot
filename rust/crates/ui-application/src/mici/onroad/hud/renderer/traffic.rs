@@ -92,7 +92,7 @@ impl Hud {
         if crate::signal_status::Status::from_messages(&self.context.messages.borrow().state)?
             .paused
         {
-            return Ok(Some(("paused".into(), "0".into())));
+            return Ok(None);
         }
         self.traffic_cache
             .read((self.context.now_monotonic)(), self.context.memory.as_ref())
@@ -102,10 +102,6 @@ impl Hud {
             return Ok(false);
         };
         let [x, y] = position;
-        if lamp == "paused" {
-            crate::signal_status::draw_pause(draw, x + 24., y, 24.)?;
-            return Ok(true);
-        }
         let center = Point {
             x: math::float(x + 24.0),
             y: math::float(y),
@@ -189,9 +185,7 @@ mod tests {
     #[test]
     fn traffic_cache_throttles_reads_to_quarter_second_and_expires_stale_samples() {
         let mem = CountingMemory {
-            payload: RefCell::new(Some(
-                br#"{"lamp":"green","remain":9,"ts":10.0}"#.to_vec(),
-            )),
+            payload: RefCell::new(Some(br#"{"lamp":"green","remain":9,"ts":10.0}"#.to_vec())),
             reads: Cell::new(0),
         };
         let mut cache = TrafficCache::default();
