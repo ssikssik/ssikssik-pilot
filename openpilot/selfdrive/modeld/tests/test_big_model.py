@@ -246,7 +246,7 @@ def test_status_reporter_rate_limits_download_updates(monkeypatch, tmp_path: Pat
 
 
 def test_web_surface_is_hidden_without_egpu_history_and_restart_is_gated():
-  source = (Path(big_model.__file__).parents[1] / "carrot/server/features/egpu_model.py").read_text(encoding="utf-8")
+  source = (Path(big_model.__file__).parents[1] / "ssikssik/server/features/egpu_model.py").read_text(encoding="utf-8")
   assert 'return {"ok": True, "available": False}' in source
   assert '"UsbGpuHardwareSeen"' in source
   assert "if not hardware_seen:" in source
