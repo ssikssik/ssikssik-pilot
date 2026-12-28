@@ -2472,6 +2472,9 @@ class DesireHelper:
                 if (self.auto_overtake_in_progress or self.auto_overtake_return_in_progress or
                     self.merge_lane_change_in_progress or self.keep_right_in_progress):
                   self.carrot_lane_change_count = 0
+                # Publish ownership on the same model frame as the start so a lamp echo cannot request another change.
+                if self.kick_model and not driver_enabled and not (carstate.leftBlinker or carstate.rightBlinker):
+                  self.boundary_indicator.own(time.monotonic(), blinker_state)
                 self.lane_change_state = LaneChangeState.laneChangeStarting
 
         elif self.lane_change_state == LaneChangeState.laneChangeStarting:
