@@ -684,16 +684,16 @@
       "eventName": "preLaneChangeLeft",
       "eventType": "WARNING",
       "source": "EVENTS",
-      "title": "차선 변경 대기",
-      "subtitle": "좌측 조향 시 시작",
+      "title": "좌측 차선 변경 대기",
+      "subtitle": "{laneChangeWait}",
       "titleFontPx": 62
     },
     "EVENTS.preLaneChangeRight.WARNING": {
       "eventName": "preLaneChangeRight",
       "eventType": "WARNING",
       "source": "EVENTS",
-      "title": "차선 변경 대기",
-      "subtitle": "우측 조향 시 시작",
+      "title": "우측 차선 변경 대기",
+      "subtitle": "{laneChangeWait}",
       "titleFontPx": 62
     },
     "EVENTS.resumeBlocked.NO_ENTRY": {

@@ -239,6 +239,9 @@ def _ev4_rear_gap_clear(distance: float, display_active: bool, receded_out: bool
   return bool(display_active and receded_out)
 
 
+WaitReason = log.LaneChangeWaitReason
+
+
 class DesireHelper:
   def __init__(self, tesla_auto_signals=False, boundary_indicator_supported=False, *, fingerprint='', native_voice_signal=False,
                kick_supported=False, has_rear_bsm=False, require_live_bsm=False):
@@ -283,6 +286,7 @@ class DesireHelper:
     self.lane_change_state = LaneChangeState.off
     self.lane_change_direction = LaneChangeDirection.none
     self.lane_change_alert_direction = LaneChangeDirection.none
+    self.lane_change_wait_reason = WaitReason.none
     self.lane_change_timer = 0.0
     self.lane_change_ll_prob = 1.0
     self.lane_change_delay = 0.0
@@ -2566,6 +2570,7 @@ class DesireHelper:
     trailer_maneuver_blocked = carstate.trailerConnected
 
     prev_lane_change_state = self.lane_change_state
+    wait_reason = WaitReason.none
     overtake_completed = False
     second_lane_admitted = False
     second_lane_right_admitted = False
@@ -3348,6 +3353,7 @@ class DesireHelper:
                               (self.auto_signal_request_id != 0 and
                                getattr(carstate, "autoTurnSignalReadyRequestId", 0) == self.auto_signal_request_id))
               can_start = False
+              steering_wait = False
               if start_gate and not lever_undecided and signal_ready:
                 if solid_line_blocked:
                   if atc_line_release or (torque_applied and not (bsd_active and block_lanechange_bsd)):
@@ -3359,9 +3365,12 @@ class DesireHelper:
                   if torque_applied:
                     can_start = True
                 elif self.laneChangeNeedTorque > 0 or (self.next_lane_change and not atc_repeat_ready) or in_tunnel:
+                  # An ATC repeat can still admit itself once its new boundary is confirmed.
+                  steering_wait = self.laneChangeNeedTorque > 0 or not atc_lane_change_only
                   if torque_applied:
                     can_start = True
                 elif driver_enabled and getattr(self, "atc_unverified_lamp", BLINKER_NONE) == blinker_state:
+                  steering_wait = not torque_applied and (side.lane_change_available or atc_line_release)
                   # an unverified lamp opposite to ATC: only the driver's torque confirms this change
                   if torque_applied and (side.lane_change_available or atc_line_release):
                     can_start = True
@@ -3399,12 +3408,14 @@ class DesireHelper:
                     atc_dashed_ready if side.lane_line_info_mod in (0, 5) else
                     (atc_inputs_clear and (side.lane_change_available or ramp_ready))
                   )
+              risk_wait = False
               if can_start and self.ev4_lane_checks and not torque_applied:
                 # A fresh lever may replace the cancelled request, but still needs a safe target lane.
                 self.ev4_receding_at_start = driver_enabled and side.bsd_rear_receding and (
                   carstate.leftBlindspot if target_left else carstate.rightBlindspot)
                 can_start = ((driver_enabled or not atc_bsd_blocked) and
                              not self._ev4_lane_risk(carstate, radarState, target_left, assistant_valid or atc_valid))
+                risk_wait = not can_start
               # Even a turn cue can retain a pending lane change on a line edge.
               if hold_atc_lane and not torque_applied:
                 can_start = False
@@ -3412,10 +3423,12 @@ class DesireHelper:
                 can_start = can_start and self.lane_change_delay == 0 and not driver_enabled and blinker_state == self.ssikssik_blinker_state
               if not self.auto_lane_allowed:
                 can_start = can_start and driver_enabled and driver_st == blinker_state and torque_applied
+              signal_wait = not signal_ready
               if can_start and assistant_direction and not self.tesla_auto_signals and self.assistant_lane.signal_route != 'ordinary':
                 # Reserve our lamp before publishing its intent. A delayed blink must never become driver input.
                 self.boundary_indicator.own(time.monotonic(), blinker_state)
                 can_start = self.assistant_lane.request_signal(assistant_direction, carstate)
+                signal_wait = not can_start
               elif self.assistant_lane.signal_id:
                 # Once armed, losing admission cancels the attempt rather than rearming a delayed maneuver.
                 can_start = False
@@ -3480,9 +3493,64 @@ class DesireHelper:
                                         carrotMan.xDistToTurn, native_ev4=self.drive_profile.hyundai_city_signal and not self.kick_supported)
                   if signal.request_ns:
                     self.boundary_indicator.own(now, blinker_state)
+                signal_wait |= city_signal_checked and not ready
                 can_start = can_start and ready and front_clear and side.lane_available and not side.side_object_detected
                 if can_start:
                   signal.end(cancelled=False)
+              # Report one outstanding condition. Never suggest steering past a safety or route hold.
+              if not can_start and self.lane_change_state == LaneChangeState.preLaneChange:
+                auto_atc = atc_lane_change_only or self.atc_pre_lane_move
+                front = True
+                if auto_atc:
+                  front = front_clear if city_signal_checked else target_front_clearance(radarState, left=target_left)
+                if bsd_active or (not driver_enabled and atc_bsd_blocked) or (auto_atc and (
+                    getattr(carstate, "leftBlindspot" if target_left else "rightBlindspot", False) or
+                    getattr(carstate, "leftBlindspotOem" if target_left else "rightBlindspotOem", False))):
+                  wait_reason = WaitReason.blindspot
+                elif not carstate.canValid or (auto_atc and (not atc_valid or front is None or
+                                                            not getattr(carstate, "tbtRearInputsAvailable", False))):
+                  wait_reason = WaitReason.inputs
+                elif rear_far_active or self.rear_gap_blocked & blinker_state or not _object_gap_ready(carstate, target_left) or (
+                    auto_atc and getattr(carstate, "tbtLeftRearBlocked" if target_left else "tbtRightRearBlocked", False)):
+                  wait_reason = WaitReason.rear
+                elif not front:
+                  wait_reason = WaitReason.front
+                elif side.side_object_detected:
+                  wait_reason = WaitReason.side
+                elif risk_wait:
+                  wait_reason = WaitReason.clearance
+                elif in_tunnel:
+                  wait_reason = WaitReason.restricted
+                elif hold_atc_lane or (auto_atc and earlier_exit):
+                  wait_reason = WaitReason.route
+                elif atc_lane_change_only and self.next_lane_change and not self.atc_repeat_crossed:
+                  wait_reason = WaitReason.crossing
+                elif lever_undecided:
+                  wait_reason = WaitReason.lever
+                elif not self.auto_lane_allowed and not (driver_enabled and driver_st == blinker_state):
+                  wait_reason = WaitReason.driverSignal
+                elif not (side.lane_available or side.edge_available):
+                  wait_reason = WaitReason.lane
+                elif city_lines_lost or (auto_atc and not line_fresh):
+                  wait_reason = WaitReason.line
+                elif ((city_atc_auto and not city_dashed_ok) or
+                      (auto_atc and not atc_lane_change_manual_only and not ramp_ready and
+                       (atc_lane_change_retry_line_blocked or side.lane_line_info_raw not in atc_allowed_dashed))):
+                  wait_reason = WaitReason.dashed
+                elif (auto_atc and self.ev4_lane_checks and not (exit_ready or prepared_ready) and
+                      now - self.atc_solid_time.get(blinker_state, -1e9) < ATC_SOLID_HOLD_S):
+                  wait_reason = WaitReason.line
+                elif not side.lane_change_available_geom and not atc_line_release:
+                  wait_reason = WaitReason.line
+                elif self.lane_change_delay > 0 and not self.auto_overtake_fast_triggered:
+                  wait_reason = WaitReason.delay
+                elif signal_wait:
+                  wait_reason = WaitReason.signal
+                elif start_gate and not torque_applied and (steering_wait or atc_lane_change_manual_only or
+                                                          pending_turn or not self.auto_lane_allowed):
+                  wait_reason = WaitReason.steering
+                elif auto_atc and self.atc_dashed_count > 0 and not atc_dashed_ready:
+                  wait_reason = WaitReason.dashed
               if can_start:
                 if self.second_lane_queued:
                   origin, count = self.second_lane_origin
@@ -3638,6 +3706,8 @@ class DesireHelper:
     # can already use the selected request, including automatic changes without a lamp.
     self.lane_change_alert_direction = (BLINKER_DIRECTIONS.get(blinker_state, LaneChangeDirection.none)
                                         if self.lane_change_state == LaneChangeState.preLaneChange else LaneChangeDirection.none)
+
+    self.lane_change_wait_reason = wait_reason if self.lane_change_alert_direction != LaneChangeDirection.none else WaitReason.none
 
     # final desire
     if self.turn_direction != TurnDirection.none:

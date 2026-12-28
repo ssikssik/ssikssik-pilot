@@ -112,6 +112,23 @@ def rendered_alerts(width=476):
 
 
 class TestMiciAlertLayout(unittest.TestCase):
+  def test_lane_wait_subtitle_tracks_selected_reason_without_stale_steering(self):
+    m = load_events("mici")
+    for direction, title in (("Left", "좌측 차선 변경 대기"), ("Right", "우측 차선 변경 대기")):
+      events = m.Events()
+      events.add(getattr(m.EventName, "preLaneChange" + direction))
+      args = callback_args()
+      args[2].all_checks = lambda services: True
+      for reason, text in (("steering", "운전자 조향 입력 대기"), ("rear", "후방 간격 확인 중"),
+                           ("dashed", "점선 확인 중"), ("signal", "방향지시등 점등 대기"),
+                           ("future", "변경 조건 확인 중"), (None, "변경 조건 확인 중")):
+        if reason is not None:
+          args[2]["modelV2"].meta = SimpleNamespace(laneChangeWaitReason=reason)
+        else:
+          del args[2]["modelV2"].meta
+        alert, = events.create_alerts([m.ET.WARNING], args)
+        self.assertEqual((alert.alert_text_1, alert.alert_text_2), (title, text))
+
   def test_lane_and_reverse_alerts_keep_device_specific_visibility_and_sound(self):
     for device in ('mici', 'tici'):
       m = load_events(device)

@@ -10,6 +10,28 @@ from pathlib import Path
 from string import Formatter
 
 
+LANE_CHANGE_WAIT_TEXT = {
+  "none": "변경 조건 확인 중",
+  "steering": "운전자 조향 입력 대기",
+  "blindspot": "사각지대 확인 중",
+  "rear": "후방 간격 확인 중",
+  "front": "앞차와 거리 확보 대기",
+  "side": "옆 차량 통과 대기",
+  "lane": "옆 차로 확인 중",
+  "line": "차선 표시 확인 중",
+  "dashed": "점선 확인 중",
+  "delay": "설정된 지연 시간 대기",
+  "crossing": "이전 차선 변경 확인 중",
+  "route": "진입 위치 확인 중",
+  "lever": "레버 입력 확인 중",
+  "signal": "방향지시등 점등 대기",
+  "driverSignal": "운전자 방향지시등 대기",
+  "inputs": "센서 정보 확인 중",
+  "restricted": "자동 변경 제한 구간",
+  "clearance": "주변 차량 확인 중",
+}
+
+
 OVERRIDES_PATH = Path(__file__).resolve().parents[1] / "ui/mici/mici_event_alert_overrides.json"
 EVENT_TYPE_JSON_NAME = {
   "enable": "ENABLE", "preEnable": "PRE_ENABLE",
@@ -82,10 +104,23 @@ def format_fields(event_name: str, event_type: str) -> frozenset[str]:
     return frozenset()
 
 
+def lane_change_wait_text(sm) -> str:
+  try:
+    if sm.all_checks(["modelV2"]):
+      return LANE_CHANGE_WAIT_TEXT.get(str(sm["modelV2"].meta.laneChangeWaitReason), LANE_CHANGE_WAIT_TEXT["none"])
+  except (AttributeError, KeyError, RuntimeError):
+    # Old producers lack the field. pycapnp raises RuntimeError for future enum values.
+    pass
+  return LANE_CHANGE_WAIT_TEXT["none"]
+
+
 def format_values(callback_args, *, display_speed, min_speed_filter, feedback_duration, sample_buffer, sample_rate,
                   fields: frozenset[str]) -> dict:
+  values = {}
+  if "laneChangeWait" in fields:
+    values["laneChangeWait"] = LANE_CHANGE_WAIT_TEXT["none"]
   if not fields or len(callback_args) < 4:
-    return {}
+    return values
   CP, _CS, sm, metric = callback_args[:4]
   # Resolve each field independently: a missing diagnostic must not suppress
   # other fields, invent a value, or leave a raw template on the display.
@@ -105,10 +140,10 @@ def format_values(callback_args, *, display_speed, min_speed_filter, feedback_du
     "memoryUsagePercent": lambda: str(sm["deviceState"].memoryUsagePercent),
     "temperature": lambda: "{:.0f}".format(max(max(sm['deviceState'].cpuTempC, default=0.),
                                              max(sm['deviceState'].gpuTempC, default=0.), sm['deviceState'].memoryTempC)),
+    "laneChangeWait": lambda: lane_change_wait_text(sm),
     "frameDropPerc": lambda: f"{sm['modelV2'].frameDropPerc:.1f}",
     "offset": lambda: f"{sm['liveParameters'].angleOffsetDeg:.1f}",
   }
-  values = {}
   for key, read in readers.items():
     if key not in fields:
       continue
