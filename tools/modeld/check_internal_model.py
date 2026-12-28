@@ -1,20 +1,22 @@
 """Run the boot-selected internal artifact through its matching production path."""
 import argparse
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 
 from openpilot.selfdrive.modeld.internal_model_warmup import warm_internal_model
-from openpilot.selfdrive.modeld.modeld import ModelState, SEND_RAW_PRED
 
 
 def check(path, width, height):
   from openpilot.common.internal_model_catalog import effective_id
   kind = effective_id()
-  if kind == 'cheddar':
+  from openpilot.selfdrive.modeld.cheddar_runtime import RUNTIMES
+  if kind in RUNTIMES:
     from tools.modeld.check_cheddar_model import check as check_cheddar
-    return check_cheddar(path, width, height)
+    return check_cheddar(path, width, height, kind=kind)
+  from openpilot.selfdrive.modeld.modeld import ModelState
   model = ModelState(width, height, False, path, enable_shadow=False)
   frames = {name: SimpleNamespace(data=np.full(model.frame_buf_params[name][3], 128, np.uint8))
             for name in model.vision_input_names}
@@ -46,6 +48,6 @@ if __name__ == '__main__':
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('model', type=Path)
   args = parser.parse_args()
-  assert SEND_RAW_PRED, 'Run with SEND_RAW_PRED=1'
+  assert os.getenv('SEND_RAW_PRED'), 'Run with SEND_RAW_PRED=1'
   for size in ((1928, 1208), (1344, 760)):
     check(args.model, *size)
