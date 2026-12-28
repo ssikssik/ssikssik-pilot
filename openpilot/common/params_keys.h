@@ -352,6 +352,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"VehicleDriveModeProfile", {PERSISTENT, BOOL, "0"}},
     {"TrafficLightDetectMode", {PERSISTENT, INT, "2"}},
     {"SignalAssistMode", {PERSISTENT, INT, "0"}},
+    {"SignalPaintStop", {PERSISTENT, BOOL, "0"}},
     {"ModelVSignalDecel", {PERSISTENT, BOOL, "0"}},
     {"LeadBrakeLights", {PERSISTENT, BOOL, "0"}},
 

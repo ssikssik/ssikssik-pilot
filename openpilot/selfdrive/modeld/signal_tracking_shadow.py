@@ -163,6 +163,8 @@ def run(directory=DIRECTORY, duration=None, comparison_override=None):
     from openpilot.selfdrive.ssikssik.signal_display import display_requested, publish_display
     from openpilot.selfdrive.ssikssik.signal_start_guard import publish_start_observation
     from openpilot.selfdrive.ssikssik.signal_stop_prepare_runtime import publish_prepare_observation
+    from openpilot.selfdrive.ssikssik.signal_mode import paint_enabled
+    from openpilot.selfdrive.ssikssik.signal_paint import paint_rows
     from openpilot.selfdrive.ssikssik.lead_brake_lights import BrakeRuntime
     brake_observer = BrakeRuntime()
     comparison_selection = comparison_requested(directory)
@@ -230,6 +232,9 @@ def run(directory=DIRECTORY, duration=None, comparison_override=None):
       native = size == REFERENCE_SIZE
       view = REFERENCE_SIZE if native else C3_VIEW
       result = tracker.process(rgb, eof / 1e9)
+      paint = None
+      if native and paint_enabled() and 2 <= len(result['tracks']) <= 20 and sum(t['state'] == 'red' for t in result['tracks']) >= 2:
+        paint = paint_rows(rgb)
       age = (time.monotonic_ns() - eof) / 1e6
       record = {'mode': 'tracking_observation', 'algorithm_sha256': source_sha, 'stream': 'road',
                 'frame_id': frame_id, 'frame_gap': gap, 'timestamp_eof': eof,
@@ -242,6 +247,8 @@ def run(directory=DIRECTORY, duration=None, comparison_override=None):
                 'assist_transport': native and not comparison, 'revalidated': revalidated,
                 'single_tracker': single, 'verified_lamps': single,
                 'session': session_id, **result_fields(result, age)}
+      if paint is not None:
+        record['paint'] = paint
       if native:
         try:
           publish_control_observation(result, frame_id, eof / 1e9, session_id,

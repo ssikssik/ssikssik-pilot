@@ -396,6 +396,17 @@ Detection is disabled or limited in high-speed driving mode (`MyDrivingMode=4`),
 
 **Signal assistance and camera support** — On comma 3 and 3X devices with a 1928×1208 road camera, Signal Assistance modes 1 and 2 display signal colors only. This video analysis cannot request a red-light hold or deceleration. The existing traffic light detection setting remains separate.
 
+<a id="signal-paint-stop"></a>
+
+### Red light stop line assist (trial) `SignalPaintStop`
+
+**Use only on a closed course.** Select it under Driving → Speed & Decel → Traffic Light. It defaults to off and persists across restarts. Backups and profiles exclude it. Switch it off before entering public roads.
+
+- Requires openpilot longitudinal control, a calibrated 1344×760 road camera, Signal Assist 2 and traffic light detection 1 or 2. It can start while driving straight at 3.6–25 km/h with enough braking distance, no lead and no existing stop target.
+- The same two red lights, a white stop line and a crosswalk beyond it must appear in at least six observations spanning 0.35 seconds. The measured range must agree with at least 1.5 m of travel. The target leaves 4 m from the camera to the line. Actual bumper clearance depends on the vehicle and calibration.
+- As the line leaves view, the planner can briefly use continued red observations and measured travel. Losing the lights, turning or pressing a pedal can end the extra constraint while moving. Once this feature holds a stop, green alone cannot start the car. Check the road and initiate departure yourself.
+- Rain, glare, slopes, worn paint or lights for adjacent lanes can cause false braking or missed stops. Stay ready to brake.
+
 <a id="model-v-signal-decel"></a>
 
 ### Model Speed Deceleration Assist (Trial) `ModelVSignalDecel`

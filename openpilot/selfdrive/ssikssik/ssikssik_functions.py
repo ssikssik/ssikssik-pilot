@@ -155,6 +155,8 @@ class SsikssikPlanner:
     self.start_decision = None
     from openpilot.selfdrive.ssikssik.signal_red_stop import RedStop
     self._red_stop = RedStop()
+    from openpilot.selfdrive.ssikssik.signal_paint_stop import PaintStop
+    self.paint_stop = PaintStop()
     from openpilot.selfdrive.ssikssik.signal_stop_prepare_runtime import SignalPrepareRuntime
     self._prepare_runtime = SignalPrepareRuntime() if stop_prepare is None else None
     self.stop_prepare = stop_prepare if stop_prepare is not None else self._prepare_runtime.prepare
@@ -1240,6 +1242,18 @@ class SsikssikPlanner:
     self.v_cruise = v_cruise
     self.stop_dist = stop_dist
     self.mode = mode
+    self.paint_stop.update(
+      prepare_observation, prep.get('now', -1.), v_ego,
+      enabled=(prep.get('paint_enabled') and prep.get('actuate') and prep.get('enabled') and prep.get('drive')
+               and forward_driving and not suspended and mode == 'acc' and self.myDrivingMode != DrivingMode.High
+               and self.trafficLightDetectMode in (1, 2) and self.soft_hold_active == 0 and self.user_stop_distance < 0),
+      override=carstate.gasPressed or carstate.brakePressed or self._paddle_stop,
+      straight=(prep.get('valid') and not prep.get('turning', True) and not self.lane_change_active
+                and not (carstate.leftBlinker or carstate.rightBlinker) and abs(carstate.steeringAngleDeg) <= 8.
+                and self.signal_observation_color not in (2, 3) and not self.signal_green_active),
+      entry=(self.xState in (XState.e2eCruise, XState.e2eStopPrepare) and self.traffic_starting_count == 0
+             and not (lead_detected or radarstate.leadTwo.status)),
+      calibration=prep.get('paint_camera'))
     if self.stop_prepare is not None:
       from openpilot.selfdrive.ssikssik.signal_stop_prepare import prepare_lead_blocked
       context = prepare_context or {'now': time.monotonic(), 'enabled': False, 'valid': False, 'drive': False}
