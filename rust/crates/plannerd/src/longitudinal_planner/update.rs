@@ -750,6 +750,10 @@ impl LongitudinalPlanner {
                 now,
                 dt: self.dt,
                 prepare_active: carrot.prepare_decision.as_ref().is_some_and(|d| d.active),
+                ease_entry: carrot
+                    .prepare_decision
+                    .as_ref()
+                    .is_some_and(|d| d.ease_entry),
                 ease_only: carrot
                     .prepare_decision
                     .as_ref()

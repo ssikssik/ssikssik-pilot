@@ -10,6 +10,8 @@ pub struct Input {
     #[serde(default)]
     pub ease_only: bool,
     #[serde(default)]
+    pub ease_entry: bool,
+    #[serde(default)]
     pub recovering: bool,
     pub control_active: bool,
     pub hold: bool,
@@ -91,7 +93,7 @@ impl Constraints {
         let previous = self.previous.unwrap_or(input.ego_accel);
         let uncapped = output.accel;
         // Finish easing positive propulsion before the gentler negative ramp.
-        let easing = input.ease_only || (self.easing && previous > 0.);
+        let easing = input.ease_only || ((self.easing || input.ease_entry) && previous > 0.);
         self.easing = prepare_active
             && easing
             && !input.recovering
@@ -156,6 +158,7 @@ mod tests {
             dt: 0.05,
             prepare_active: true,
             ease_only: false,
+            ease_entry: false,
             recovering: false,
             control_active: true,
             hold: false,
@@ -180,6 +183,23 @@ mod tests {
             coasting: 10.,
         };
         (input, output)
+    }
+
+    #[test]
+    fn confirmed_pair_finishes_positive_ramp_even_without_an_easing_frame() {
+        let (mut input, mut output) = sample();
+        let mut constraints = Constraints::default();
+        input.ego_accel = 0.4;
+        for (i, expected) in [0.325, 0.25, 0.175, 0.1, 0.025, 0., -0.0125]
+            .into_iter()
+            .enumerate()
+        {
+            input.now += 0.05;
+            input.ease_entry = i == 0;
+            output.accel = 0.4;
+            constraints.apply(&input, &mut output);
+            assert!((output.accel - expected).abs() < 1e-9);
+        }
     }
 
     #[test]
@@ -242,6 +262,7 @@ mod tests {
             dt: 0.05,
             prepare_active: false,
             ease_only: false,
+            ease_entry: false,
             recovering: false,
             control_active: false,
             hold: false,

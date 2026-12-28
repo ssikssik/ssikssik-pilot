@@ -444,6 +444,7 @@ mod tests {
     fn prepare_decision(reason: &str) -> PrepareDecision {
         PrepareDecision {
             ease_only: false,
+            ease_entry: false,
             recovering: false,
             active: false,
             entered: false,
@@ -648,6 +649,7 @@ mod tests {
                 || self.coasting_target > 0.;
             let signal_input = SignalInput {
                 ease_only: false,
+                ease_entry: false,
                 recovering: false,
                 now,
                 dt: 0.05,

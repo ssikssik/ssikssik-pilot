@@ -30,6 +30,7 @@ pub struct Input {
 pub struct Decision {
     pub active: bool,
     pub ease_only: bool,
+    pub ease_entry: bool,
     pub recovering: bool,
     pub entered: bool,
     pub reason: String,
@@ -47,6 +48,7 @@ impl Decision {
         Self {
             active: false,
             ease_only: false,
+            ease_entry: false,
             recovering: false,
             entered: false,
             reason: reason.into(),
@@ -529,6 +531,13 @@ impl Prepare {
                     && self.last_night_support - since >= 0.3 - 1e-9
                     && direct_reds.contains(id)
             });
+        // On a slower camera the fifth vote may be the confirmation frame.
+        let ease_entry = self.active
+            && !was_active
+            && direct_pair
+            && greens.is_empty()
+            && self.last_night_support == stamp
+            && self.histories.values().all(|(_, count)| *count >= 5);
         self.easing = ease_only;
         let entered = self.active && !was_active && now - self.last_sound >= 10.;
         if entered {
@@ -537,6 +546,7 @@ impl Prepare {
         Ok(Decision {
             active: self.active,
             ease_only,
+            ease_entry,
             recovering: false,
             entered,
             reason: if self.active {
@@ -617,6 +627,17 @@ mod night_pair_tests {
         assert_eq!(gate.histories[&1].1, 7);
         gate
     }
+    #[test]
+    fn fifth_vote_can_also_begin_braking_on_a_slow_camera() {
+        let mut gate = Prepare::default();
+        for frame in [0, 3, 6, 9, 12, 15] {
+            let d = gate.update(&sample(frame, 8), &mut Road(true));
+            assert_eq!(d.active, frame >= 12);
+            assert_eq!(d.ease_entry, frame == 12);
+            assert!(!d.ease_only);
+        }
+    }
+
     #[test]
     fn dense_pair_must_enter_on_strict_support_and_follow_only_briefly() {
         let mut gate = pair();
