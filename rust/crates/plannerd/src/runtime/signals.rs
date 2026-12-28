@@ -185,6 +185,9 @@ impl prepare::Geometry for ModelGeometry {
             .as_ref()?
             .alignment(candidate.bounds, candidate.distance)
     }
+    fn night_follow(&mut self, bounds: [f64; 4]) -> Option<[f64; 2]> {
+        self.0.as_ref()?.night_projection(bounds, true)
+    }
     fn night(&self) -> bool {
         self.0.is_some()
     }

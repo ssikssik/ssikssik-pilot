@@ -142,14 +142,17 @@ impl CarrotPlanner {
                             minimum(self.comfort_brake, self.config.comfort_brake * 0.9);
                         let ratio = interp(car.v_ego * 3.6, &[0., 100.], &[1., 0.7])?;
                         let stop = stop_rl * interp(stop_rl, &[0., 50.], &[1., ratio])?;
-                        if stop_hold {
+                        if stop_hold || self.red_stop.retaining {
                             // Refine the line only if the raw model still plans a stop.
                             let v = &input.model.velocity.x;
                             let planned_stop = match (v.first(), v.last()) {
                                 (Some(first), Some(last)) => *last < maximum(3., first * 0.7),
                                 _ => false,
                             };
-                            if self.model_updated && planned_stop && self.actual_stop_distance > 10.
+                            if !self.red_stop.retaining
+                                && self.model_updated
+                                && planned_stop
+                                && self.actual_stop_distance > 10.
                             {
                                 if let Some(&x) = input.model.position.x.get(31) {
                                     let hold = x * interp(x, &[0., 50.], &[1., ratio])?;
@@ -167,6 +170,8 @@ impl CarrotPlanner {
                             10.
                         };
                         if car.v_ego < 0.3 {
+                            // No residual speed request on the first stopped tick.
+                            *cruise = 0.;
                             self.stopping_count = 10;
                             self.x_state = XState::E2eStopped;
                         }

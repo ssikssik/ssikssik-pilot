@@ -152,6 +152,7 @@ pub struct CarrotPlanner {
     pub prepare_control_active: bool,
     start_guard: crate::signal::start::Guard,
     signal_stop_owned: bool,
+    red_stop: crate::signal::red_stop::RedStop,
     stop_prepare: crate::signal::prepare::Prepare,
     pub vehicle_navi_junction_accel_limited: bool,
 }
@@ -246,6 +247,7 @@ impl CarrotPlanner {
             prepare_control_active: false,
             start_guard: crate::signal::start::Guard::default(),
             signal_stop_owned: false,
+            red_stop: crate::signal::red_stop::RedStop::default(),
             stop_prepare: crate::signal::prepare::Prepare::default(),
             vehicle_navi_junction_accel_limited: false,
         })
@@ -529,6 +531,134 @@ mod stop_release_tests {
             &mut || 100.,
             &mut || 100.,
         )?;
+        Ok(())
+    }
+
+    struct Road;
+    impl crate::signal::prepare::Geometry for Road {
+        fn range(&mut self, _: [f64; 4], _: bool) -> Option<[f64; 2]> {
+            None
+        }
+        fn alignment(&mut self, _: &crate::signal::priority::Candidate) -> Option<[f64; 2]> {
+            None
+        }
+        fn night(&self) -> bool {
+            true
+        }
+    }
+
+    fn red_frame(frame: i64) -> serde_json::Value {
+        serde_json::json!({"version":1,"session":"same","frame_id":frame,"timestamp":frame as f64 * 0.05,
+          "stream":"road","size":[1344,760],"tracks":[
+            {"id":1,"box":[667,260,707,270],"age":0,"state":"red","observations":10,
+             "evidence":{"raw":"red","source":"detected","quality":0.7,"red_score":0.8,"green_score":0}}]})
+    }
+
+    fn signal_step(
+        p: &mut CarrotPlanner,
+        i: &Input<'_>,
+        now: f64,
+        frame: serde_json::Value,
+        actuate: bool,
+        turning: bool,
+    ) -> Result<(), Error> {
+        let context = crate::signal::transport::Context {
+            now,
+            enabled: true,
+            valid: true,
+            drive: true,
+        };
+        let mut source = Signals {
+            suspended: false,
+            start: context.clone(),
+            start_observation: None,
+            prepare: context,
+            prepare_observation: Some(frame),
+            prepare_actuate: actuate,
+            turning,
+            geometry: &mut Road,
+        };
+        p.update_with_signals(
+            i,
+            80.,
+            PlannerMode::Acc,
+            &mut Settings,
+            &mut || now,
+            &mut || now,
+            Some(&mut source),
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn confirmed_line_survives_turn_prediction_to_standstill_only_in_assist() -> Result<(), Error> {
+        for veto in [
+            "none", "observe", "brake", "gas", "second", "turning", "green", "stale", "changed",
+        ] {
+            let mut p = CarrotPlanner::new(&mut Settings)?;
+            let mut m = Model::default();
+            let mut car = CarState {
+                left_blinker: true,
+                ..CarState::default()
+            };
+            let mut radar = Radar::default();
+            for k in 0..80 {
+                let turn = k >= 10;
+                car.v_ego = if turn {
+                    (7. - (k - 10) as f64 * 0.11).max(0.)
+                } else {
+                    7.
+                };
+                car.v_ego_cluster = car.v_ego;
+                car.brake_pressed = turn && veto == "brake";
+                car.gas_pressed = turn && veto == "gas";
+                radar.lead_two.status = turn && veto == "second";
+                radar.lead_two.d_rel = 80.;
+                m.position.x = vec![if turn { 55. } else { 24. }; 33];
+                m.position.y = vec![if turn { -8. } else { 0. }; 33];
+                m.velocity.x = vec![7., if turn { 2. } else { 0. }];
+                let mut i = observation(&car, &m, &radar);
+                i.model_ns = (k + 1) as u64 * 50_000_000;
+                let mut o = red_frame(k);
+                if turn {
+                    match veto {
+                        "green" => o["tracks"][0]["evidence"]["raw"] = serde_json::json!("green"),
+                        "stale" => o["timestamp"] = serde_json::json!(0.),
+                        "changed" => o["session"] = serde_json::json!("restart"),
+                        _ => {}
+                    }
+                }
+                let before = p.stop_distance;
+                signal_step(
+                    &mut p,
+                    &i,
+                    k as f64 * 0.05,
+                    o,
+                    !turn || veto != "observe",
+                    turn && veto == "turning",
+                )?;
+                if !turn {
+                    continue;
+                }
+                if veto != "none" {
+                    assert!(!p.red_stop.retaining, "{veto}");
+                    assert!(p.stop_distance >= 1000., "{veto}");
+                    break;
+                }
+                if car.v_ego >= 0.3 {
+                    assert_eq!(p.x_state, XState::E2eStop);
+                    assert_eq!(p.traffic_state, TrafficState::Red);
+                    assert!(
+                        (p.stop_distance - (before - car.v_ego * 0.05).max(0.)).abs() < 1e-6,
+                        "{k} {before} {}",
+                        p.stop_distance
+                    );
+                } else {
+                    assert_eq!(p.x_state, XState::E2eStopped);
+                    assert_eq!(p.cruise_speed, 0.);
+                }
+            }
+        }
         Ok(())
     }
 

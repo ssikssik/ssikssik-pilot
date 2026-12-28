@@ -26,12 +26,22 @@ fn pair(
     stds: &[f64],
     lanes: bool,
     inset: bool,
+    continuation: bool,
 ) -> Option<Corridor> {
     if curves.len() != 2
         || stds.len() != 2
-        || !stds
-            .iter()
-            .all(|s| s.is_finite() && *s >= 0. && *s <= if inset && !lanes { 1. } else { 0.5 })
+        || !stds.iter().all(|s| {
+            s.is_finite()
+                && *s >= 0.
+                && *s
+                    <= if inset && !lanes {
+                        1.
+                    } else if lanes && continuation {
+                        0.7
+                    } else {
+                        0.5
+                    }
+        })
     {
         return None;
     }
@@ -80,11 +90,21 @@ impl Geometry {
         inset: bool,
         with_edges: bool,
     ) -> Option<Corridor> {
+        self.corridor_for(ds, margin, inset, with_edges, false)
+    }
+    fn corridor_for(
+        &self,
+        ds: &[f64],
+        margin: f64,
+        inset: bool,
+        with_edges: bool,
+        continuation: bool,
+    ) -> Option<Corridor> {
         if !margin.is_finite() || !(0. ..=5.).contains(&margin) {
             return None;
         }
         let mut road = if with_edges {
-            pair(ds, &self.edges, &self.edge_stds, false, inset)
+            pair(ds, &self.edges, &self.edge_stds, false, inset, false)
         } else {
             None
         };
@@ -105,13 +125,21 @@ impl Geometry {
                 }
             }
         }
+        let min_prob = if continuation { 0.55 } else { 0.8 };
         let lane = if self.lanes.len() == 4
             && self.lane_probs.len() == 4
             && self.lane_stds.len() == 4
             && [1, 2].iter().all(|i| {
-                self.lane_probs[*i].is_finite() && (0.8..=1.).contains(&self.lane_probs[*i])
+                self.lane_probs[*i].is_finite() && (min_prob..=1.).contains(&self.lane_probs[*i])
             }) {
-            pair(ds, &self.lanes[1..3], &self.lane_stds[1..3], true, inset)
+            pair(
+                ds,
+                &self.lanes[1..3],
+                &self.lane_stds[1..3],
+                true,
+                inset,
+                continuation,
+            )
         } else {
             None
         };
@@ -194,12 +222,17 @@ impl Geometry {
         Some([possible[0], possible[possible.len() - 1]])
     }
     pub fn night_support(&self, b: [f64; 4]) -> Option<[f64; 2]> {
+        self.night_projection(b, false)
+    }
+    pub fn night_projection(&self, b: [f64; 4], continuation: bool) -> Option<[f64; 2]> {
         if !self.valid_box(b) {
             return None;
         }
         let ray = self.ray(b[0] + 0.125 * (b[2] - b[0]), (b[1] + b[3]) / 2.)?;
         let ds: Vec<_> = (25..191).map(f64::from).collect();
-        let c = self.corridor(&ds, 3.5, true, true)?;
+        // Narrow the search by 1 m per side on noisier lanes. Never for entry.
+        let margin = if continuation { 2.5 } else { 3.5 };
+        let c = self.corridor_for(&ds, margin, true, true, continuation)?;
         let possible: Vec<_> = ds
             .iter()
             .enumerate()

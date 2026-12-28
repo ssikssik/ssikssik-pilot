@@ -6,6 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub trait Geometry {
     fn range(&mut self, bounds: [f64; 4], night: bool) -> Option<[f64; 2]>;
     fn alignment(&mut self, candidate: &Candidate) -> Option<[f64; 2]>;
+    fn night_follow(&mut self, _bounds: [f64; 4]) -> Option<[f64; 2]> {
+        None
+    }
     fn night(&self) -> bool;
 }
 #[derive(Debug, Deserialize)]
@@ -280,6 +283,11 @@ impl Prepare {
                 }
             }
         }
+        let following = night
+            && self.active
+            && self.histories.len() == 2
+            && stamp - self.last_night_support <= 0.25;
+        let mut reduced = false;
         let mut direct_reds = BTreeSet::new();
         let mut reds = Vec::new();
         let mut greens = Vec::new();
@@ -304,10 +312,19 @@ impl Prepare {
                     direct_reds.insert(id);
                 }
             }
-            let Some(distance) = geometry.range(b, night) else {
+            let id = ident(t)?;
+            let mut distance = geometry.range(b, night);
+            if distance.is_none()
+                && following
+                && self.histories.contains_key(&id)
+                && direct_reds.contains(&id)
+            {
+                distance = geometry.night_follow(b);
+                reduced |= distance.is_some();
+            }
+            let Some(distance) = distance else {
                 continue;
             };
-            let id = ident(t)?;
             if state == "green" {
                 greens.push(Candidate {
                     id,
@@ -360,12 +377,14 @@ impl Prepare {
         let required = if night { 2 } else { 1 };
         if !(required..=4).contains(&reds.len()) {
             if night && reds.len() < 2 && stamp - self.last_night_support <= 0.35 {
-                self.active = false;
                 let mut d = Decision::reason("night_waiting");
                 d.evidence_kind = "night_lamp_group";
                 // Release only an existing cap, with the same two direct red
                 // cores still visible. Never extend the geometry deadline.
-                self.easing &= self.histories.keys().all(|id| direct_reds.contains(id));
+                self.easing = (self.easing || self.active)
+                    && self.histories.len() == 2
+                    && self.histories.keys().eq(direct_reds.iter());
+                self.active = false;
                 if self.easing {
                     d.reason = "night_recover".into();
                     d.track_ids = self.histories.keys().copied().collect();
@@ -420,6 +439,22 @@ impl Prepare {
                 }
             }
         }
+        // Lower-confidence lanes or jitter may continue the same direct pair.
+        // Never grant votes, entry or a later deadline on these frames.
+        let direct_pair = night && ids.len() == 2 && direct_reds.iter().eq(ids.iter());
+        if reduced || (row_jitter && self.active) {
+            if !direct_pair || !self.histories.keys().eq(ids.iter()) || !greens.is_empty() {
+                return Err("incompatible_red_group");
+            }
+            let mut d = Decision::reason("night_follow");
+            d.active = true;
+            d.track_id = ids[0];
+            d.track_ids = ids;
+            d.priority = "night_red_group";
+            d.evidence_kind = "night_lamp_group";
+            d.support_interval = Some(distance);
+            return Ok(d);
+        }
         let priority = if greens.is_empty() {
             Priority {
                 kind: if night { "night_red_group" } else { "red_only" },
@@ -464,7 +499,15 @@ impl Prepare {
         let mut id = confirmed.first().copied().unwrap_or(ids[0]);
         let was_active = self.active;
         self.active = if night {
-            !row_jitter && confirmed.len() >= 2
+            let dense = self.last_night_support == stamp
+                && greens.is_empty()
+                && direct_pair
+                && (self.easing || was_active)
+                && self
+                    .histories
+                    .values()
+                    .all(|(since, count)| *count >= 8 && stamp - since >= 0.5 - 1e-9);
+            !row_jitter && (confirmed.len() >= 2 || dense)
         } else {
             !confirmed.is_empty()
         };
@@ -530,6 +573,9 @@ mod night_pair_tests {
         fn alignment(&mut self, _: &Candidate) -> Option<[f64; 2]> {
             None
         }
+        fn night_follow(&mut self, _: [f64; 4]) -> Option<[f64; 2]> {
+            Some([65., 95.])
+        }
         fn night(&self) -> bool {
             true
         }
@@ -571,6 +617,43 @@ mod night_pair_tests {
         assert_eq!(gate.histories[&1].1, 7);
         gate
     }
+    #[test]
+    fn dense_pair_must_enter_on_strict_support_and_follow_only_briefly() {
+        let mut gate = pair();
+        for k in 8..=10 {
+            let a = gate.update(&sample(k, 8), &mut Road(true));
+            assert_eq!(a.active, k == 10);
+            assert_eq!(a.entered, k == 10);
+            assert!(a.distance_range.is_none());
+        }
+        for k in 11..=16 {
+            let a = gate.update(&sample(k, 8), &mut Road(false));
+            assert_eq!(a.active, k <= 15);
+            assert_eq!(a.recovering, k == 16);
+            assert!(!a.entered && a.distance_range.is_none());
+            assert_eq!(gate.last_night_support, 0.5);
+        }
+        let mut gate = pair();
+        for k in 8..20 {
+            assert!(!gate.update(&sample(k, 8), &mut Road(false)).active);
+        }
+        for change in ["replace", "template", "green", "jump"] {
+            let mut gate = pair();
+            for k in 8..=10 {
+                gate.update(&sample(k, 8), &mut Road(true));
+            }
+            let mut frame = sample(11, 8);
+            let t = &mut frame.observation.as_mut().unwrap()["tracks"][0];
+            match change {
+                "replace" => t["id"] = json!(3),
+                "template" => t["evidence"]["source"] = json!("causal_template"),
+                "green" => t["evidence"]["raw"] = json!("green"),
+                _ => t["box"] = json!([650, 260, 666, 268]),
+            }
+            assert!(!gate.update(&frame, &mut Road(false)).active);
+        }
+    }
+
     #[test]
     fn row_jitter_has_no_votes_and_does_not_extend_support() {
         let mut gate = pair();

@@ -8,6 +8,7 @@ pub mod geometry;
 pub mod longitudinal;
 pub mod prepare;
 pub mod priority;
+pub mod red_stop;
 pub mod road_policy;
 pub mod shadow;
 pub mod start;

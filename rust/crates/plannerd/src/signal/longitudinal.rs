@@ -42,6 +42,7 @@ pub struct Constraints {
     time: Option<f64>,
     previous: Option<f64>,
     accel: PrepareAccel,
+    easing: bool,
 }
 impl Constraints {
     pub fn apply(&mut self, input: &Input, output: &mut Output) {
@@ -89,13 +90,17 @@ impl Constraints {
             });
         let previous = self.previous.unwrap_or(input.ego_accel);
         let uncapped = output.accel;
-        output.accel = self.accel.apply(
-            output.accel,
-            previous,
-            elapsed,
-            prepare_active && !input.ease_only,
-        );
-        if prepare_active && input.ease_only && previous.is_finite() && output.accel.is_finite() {
+        // Finish easing positive propulsion before the gentler negative ramp.
+        let easing = input.ease_only || (self.easing && previous > 0.);
+        self.easing = prepare_active
+            && easing
+            && !input.recovering
+            && previous.is_finite()
+            && output.accel.is_finite();
+        output.accel = self
+            .accel
+            .apply(output.accel, previous, elapsed, prepare_active && !easing);
+        if prepare_active && easing && previous.is_finite() && output.accel.is_finite() {
             let rate = if input.recovering { 1. } else { -1.5 };
             output.accel = output.accel.min((previous + rate * elapsed).max(0.));
         }

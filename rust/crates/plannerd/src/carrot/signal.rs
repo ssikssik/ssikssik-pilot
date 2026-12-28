@@ -93,6 +93,9 @@ impl Geometry for GeometryRef<'_> {
     fn alignment(&mut self, candidate: &Candidate) -> Option<[f64; 2]> {
         self.0.alignment(candidate)
     }
+    fn night_follow(&mut self, bounds: [f64; 4]) -> Option<[f64; 2]> {
+        self.0.night_follow(bounds)
+    }
     fn night(&self) -> bool {
         self.0.night()
     }
@@ -200,6 +203,58 @@ impl CarrotPlanner {
         self.start_decision = Some(decision);
         hold
     }
+    // An indicator alone does not discard an existing stop before the vehicle turns.
+    pub(super) fn retain_model_stop(
+        &mut self,
+        input: &Input<'_>,
+        mode: crate::types::PlannerMode,
+        read: Option<&PrepareRead<'_>>,
+    ) -> bool {
+        let car = input.car;
+        let m = input.model;
+        let x = m.position.x.last().copied().unwrap_or(f64::NAN);
+        let y = m.position.y.last().copied().unwrap_or(f64::NAN);
+        let v = m.velocity.x.last().copied().unwrap_or(f64::NAN);
+        let first = m.velocity.x.first().copied().unwrap_or(f64::NAN);
+        let accepted = read.filter(|s| {
+            self.x_state == XState::E2eStop
+                && self.actual_stop_distance > 0.
+                && self.actual_stop_distance <= 60.
+                && (0.3..82. / 3.6).contains(&car.v_ego)
+                && s.actuate
+                && !s.mode_changed
+                && s.context.enabled
+                && s.context.valid
+                && s.context.drive
+                && !s.turning
+                && car.is_forward_driving()
+                && !self.signal_detection_suspended
+                && mode == crate::types::PlannerMode::Acc
+                && self.driving_mode != DrivingMode::High
+                && self.config.traffic_light_mode != 0
+                && !input.radar.lead_one.status
+                && !input.radar.lead_two.status
+                && !car.gas_pressed
+                && !car.brake_pressed
+                && !self.paddle_stop
+                && self.soft_hold_active == 0
+                && self.user_stop_distance < 0.
+                && self.traffic_starting_count == 0
+                && crate::traffic_stop::entry_allowed(car.steering_angle_deg)
+                && x > 0.
+                && x < 120.
+                && y.is_finite()
+                && v.is_finite()
+                && first.is_finite()
+        });
+        self.red_stop.update(
+            accepted.and_then(|s| s.observation.as_ref()),
+            accepted.map_or(0., |s| s.context.now),
+            self.traffic_state == TrafficState::Red && y.abs() < 5. && v < 3_f64.max(0.7 * first),
+            self.traffic_state == TrafficState::Off && y.abs() >= 5. && v < 5_f64.max(0.7 * first),
+        )
+    }
+
     pub(super) fn signal_prepare(&mut self, input: &Input<'_>, signals: Option<PrepareRead<'_>>) {
         let Some(s) = signals else {
             self.prepare_decision = None;

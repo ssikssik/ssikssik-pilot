@@ -160,6 +160,13 @@ impl CarrotPlanner {
         if let (Some(source), Some(decision)) = (signals.as_deref_mut(), &self.start_decision) {
             source.record_start(decision, input.car.v_ego, stop_rl)?;
         }
+        let prepare_read = match signals.as_deref_mut() {
+            Some(source) => Some(source.prepare()?),
+            None => None,
+        };
+        if self.retain_model_stop(input, mode, prepare_read.as_ref()) {
+            self.traffic_state = TrafficState::Red;
+        }
         if input.car.gas_pressed || input.car.brake_pressed {
             self.user_stop_distance = -1.;
         }
@@ -262,10 +269,6 @@ impl CarrotPlanner {
         }
         self.cruise_speed = cruise;
         self.stop_distance = stop;
-        let prepare_read = match signals.as_deref_mut() {
-            Some(source) => Some(source.prepare()?),
-            None => None,
-        };
         self.signal_prepare(input, prepare_read);
         if let (Some(source), Some(decision)) = (signals, &self.prepare_decision) {
             source.record_prepare(decision)?;
