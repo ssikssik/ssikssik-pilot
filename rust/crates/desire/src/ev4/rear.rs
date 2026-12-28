@@ -48,6 +48,7 @@ impl Rear {
         lateral: f64,
         masked: bool,
         ignore_bsd: bool,
+        far_clear: bool,
     ) {
         let d = if distance.is_finite() { distance } else { 0. };
         let visible = if masked { 0. } else { d };
@@ -105,7 +106,7 @@ impl Rear {
                         || self.last <= 0. && self.grace > 0;
                 }
                 self.grace = 0;
-                self.far_approaching = !self.receded_out;
+                self.far_approaching = !self.receded_out && !far_clear;
                 self.far_hold = if self.far_approaching { 20 } else { 0 };
             }
             self.update_ttc(speed, d, lateral, approaching);
@@ -195,44 +196,48 @@ mod tests {
     #[test]
     fn distinguishes_approach_recession_and_a_new_track_at_saturation() {
         let mut r = Rear::default();
-        r.update(30., 25., 3., false, false);
+        r.update(30., 25., 3., false, false, false);
         assert!(r.far_blocked());
-        r.update(30., 24., 3., false, false);
+        r.update(30., 25., 3., false, false, true);
+        assert!(!r.far_blocked());
+        r.update(30., 25., 3., false, false, false);
+        assert!(r.far_blocked());
+        r.update(30., 24., 3., false, false, false);
         assert!(r.ttc_blocked());
         for i in 0..11 {
-            r.update(30., 22. - 0.4 * f64::from(i), 3., false, false);
+            r.update(30., 22. - 0.4 * f64::from(i), 3., false, false, false);
         }
         assert!(r.ttc_blocked());
         for i in 0..12 {
-            r.update(30., 18. + 0.4 * f64::from(i), 3., false, false);
+            r.update(30., 18. + 0.4 * f64::from(i), 3., false, false, false);
         }
         assert!(r.receding && !r.ttc_blocked());
-        r.update(30., 25., 3., false, false);
+        r.update(30., 25., 3., false, false, false);
         assert!(r.receded_out && !r.far_blocked());
-        r.update(30., 0., 0., false, false);
-        r.update(30., 25., 3., false, false);
+        r.update(30., 0., 0., false, false, false);
+        r.update(30., 25., 3., false, false, false);
         assert!(r.receded_out);
         for _ in 0..12 {
-            r.update(30., 0., 0., false, false);
+            r.update(30., 0., 0., false, false, false);
         }
-        r.update(30., 25., 3., false, false);
+        r.update(30., 25., 3., false, false, false);
         assert!(r.far_blocked());
     }
     #[test]
     fn masked_samples_and_near_object_jumps_cannot_release_bsd() {
         let mut r = Rear::default();
         for d in [4., 0., 12.] {
-            r.update(25., d, 3., false, false);
+            r.update(25., d, 3., false, false, false);
         }
         for i in 0..11 {
-            r.update(25., 12. + 0.16 * f64::from(i), 3., false, false);
+            r.update(25., 12. + 0.16 * f64::from(i), 3., false, false, false);
         }
         assert!(!r.receding);
         for i in 0..32 {
-            r.update(25., 14. + 0.16 * f64::from(i), 3., false, false);
+            r.update(25., 14. + 0.16 * f64::from(i), 3., false, false, false);
         }
         assert!(r.receding);
-        r.update(25., 20., 3., true, false);
+        r.update(25., 20., 3., true, false, false);
         assert!(!r.receding);
     }
 }

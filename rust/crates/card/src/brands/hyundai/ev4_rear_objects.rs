@@ -11,6 +11,13 @@ pub struct RearDisplay {
     pub detect: f64,
 }
 
+const SATURATION_CLEAR_RADIUS_DM: i64 = 550;
+const FAR_SAFE_MIN_GAP_DM: i32 = 280;
+const FAR_SAFE_DISTANT_GAP_DM: i32 = 400;
+const FAR_SAFE_REQUIRED: u8 = 5;
+const FAR_SAFE_MAX: u8 = 6;
+const EXIT_CARRYOVER_MIN_GAP_DM: i32 = 470;
+
 #[derive(Default)]
 pub(super) struct RearObjects {
     opening: [crate::rear_opening::RearOpening; 2],
@@ -22,11 +29,15 @@ pub(super) struct RearObjects {
     bsd_stamp: u64,
     bsd_counter: Option<u8>,
     bsd: u8,
+    bsd_standby: bool,
     bsd_stage: [u8; 2],
     corner_stamp: u64,
     corner_counter: Option<u8>,
     corner: u8,
     count: [u8; 2],
+    far_hist: [[(u64, i32); FAR_SAFE_MAX as usize]; 2],
+    far_hist_len: [usize; 2],
+    far_safe: [u8; 2],
     display: [Option<(f64, f64)>; 2],
 }
 
@@ -56,6 +67,17 @@ fn bits(data: &[u8; 32], bit: usize, width: usize) -> i32 {
 }
 
 impl RearObjects {
+    fn clear_scan_only(&mut self) {
+        self.pending = 0;
+        self.start = 0;
+        self.stamp = 0;
+        self.counter = None;
+        self.count = [0; 2];
+        self.opening = Default::default();
+        self.far_hist_len = [0; 2];
+        self.far_safe = [0; 2];
+    }
+
     pub(super) fn update(&mut self, packets: &[Packet]) {
         for p in packets {
             let now = p.mono_time;
@@ -99,12 +121,15 @@ impl RearObjects {
                         if self.corner & (1 << s) != 0 {
                             self.count[s] = 0;
                             self.opening[s].update(now, None);
+                            self.far_hist_len[s] = 0;
+                            self.far_safe[s] = 0;
                         }
                     }
                     continue;
                 }
                 if bsd {
-                    if d[3] & 63 != 3
+                    let mode = d[3] & 63;
+                    if !matches!(mode, 2 | 3)
                         || d[3] >> 6 > 2
                         || d[4] & 3 > 2
                         || d[8] != 3
@@ -121,34 +146,50 @@ impl RearObjects {
                     }
                     self.bsd_stamp = now;
                     self.bsd_counter = Some(d[2]);
+                    self.bsd_standby = mode != 3;
                     self.bsd_stage = [d[3] >> 6, d[4] & 3];
                     let left_bsd = self.bsd_stage[0] > 0 || (d[4] & 0x04) != 0;
                     let right_bsd = self.bsd_stage[1] > 0 || (d[4] & 0x10) != 0;
                     self.bsd = u8::from(left_bsd) | (u8::from(right_bsd) << 1);
-                    for s in 0..2 {
-                        if self.bsd & (1 << s) != 0 {
-                            self.count[s] = 0;
-                            self.opening[s].update(now, None);
+                    if self.bsd_standby {
+                        self.count = [0; 2];
+                        self.opening = Default::default();
+                        self.far_hist_len = [0; 2];
+                        self.far_safe = [0; 2];
+                    } else {
+                        for s in 0..2 {
+                            if self.bsd & (1 << s) != 0 {
+                                self.count[s] = 0;
+                                self.opening[s].update(now, None);
+                                self.far_hist_len[s] = 0;
+                                self.far_safe[s] = 0;
+                            }
                         }
                     }
                     continue;
                 }
                 let i = (f.address - 0x1db) as usize;
                 if self.pending != 0 {
-                    if self.pending & (1 << i) != 0
-                        || self.counter != Some(d[2])
-                        || now < self.start
-                        || now - self.start > 25_000_000
+                    if now < self.start
+                        || (self.pending & (1 << i) != 0
+                            && self.counter == Some(d[2])
+                            && now - self.start <= 25_000_000)
                     {
                         *self = Self::default();
                         continue;
+                    }
+                    if self.counter != Some(d[2]) || now - self.start > 25_000_000 {
+                        // Abandon the incomplete prior scan without dropping this fresh frame.
+                        self.clear_scan_only();
+                        self.counter = Some(d[2]);
+                        self.start = now;
                     }
                 } else {
                     if self.counter.is_some_and(|prev| {
                         prev.wrapping_add(1) != d[2]
                             || !(65_000_000..=135_000_000).contains(&now.saturating_sub(self.stamp))
                     }) {
-                        *self = Self::default();
+                        self.clear_scan_only();
                     }
                     self.counter = Some(d[2]);
                     self.start = now;
@@ -173,6 +214,9 @@ impl RearObjects {
         let (mut occupied, mut used) = (0u8, 0);
         let mut targets = [None; 2];
         let mut ambiguous = 0u8;
+        let mut near_blocked = 0u8;
+        let mut far_nearest: [Option<i32>; 2] = [None, None];
+        let mut max_sq: i64 = 0;
         let mut nearest: [Option<(i32, i32)>; 2] = [None, None];
         for d in &self.data {
             for bit in [31, 92, 145, 199] {
@@ -187,11 +231,16 @@ impl RearObjects {
                     return;
                 }
                 used += 1;
+                let sq = i64::from(x) * i64::from(x) + i64::from(y) * i64::from(y);
+                if sq > max_sq {
+                    max_sq = sq;
+                }
                 // Decimetres, positive forward/left. Block adjacent lane within -50..+12 m, ±5.5 m;
                 // keep near centerline (x >= -4 m, |y| < 0.5 m) blocking both sides, skip same-lane trailing cars.
                 let side = if y > 0 { 1 } else { 2 };
-                // No stable IDs: require a unique, laterally consistent target.
-                if (-800..=300).contains(&x) && (5..=55).contains(&y.abs()) {
+                // Align opening uniqueness with the monitored -50..+12 m box so
+                // distant vehicles outside the box do not spuriously reset a receding track.
+                if (-500..=120).contains(&x) && (5..=55).contains(&y.abs()) {
                     let idx = usize::from(y < 0);
                     if targets[idx].is_some() || x > -200 || !(20..=50).contains(&y.abs()) {
                         ambiguous |= side;
@@ -204,9 +253,21 @@ impl RearObjects {
                     if y.abs() < 5 {
                         if x >= -40 {
                             occupied |= 3;
+                            near_blocked |= 3;
                         }
                     } else if y.abs() <= 55 {
                         occupied |= side;
+                    }
+                }
+                if (-800..=120).contains(&x) && (5..=55).contains(&y.abs()) {
+                    let idx = usize::from(y < 0);
+                    if x > -FAR_SAFE_MIN_GAP_DM {
+                        near_blocked |= side;
+                    } else {
+                        let gap = -x;
+                        if far_nearest[idx].is_none_or(|best| gap < best) {
+                            far_nearest[idx] = Some(gap);
+                        }
                     }
                 }
                 // Display-only ADRV_0x1ea LR/RR candidate: -25..+2 m, 1.0..5.5 m adjacent lane.
@@ -227,10 +288,12 @@ impl RearObjects {
                 )
             })
         });
-        if used == 16 {
-            // Saturated 16-slot scan can hide a 17th vehicle: block clearance.
+        if used == 16 && max_sq < SATURATION_CLEAR_RADIUS_DM * SATURATION_CLEAR_RADIUS_DM {
+            // Close-range saturated 16-slot scan can hide a 17th vehicle inside 50 m: block clearance.
             self.opening = Default::default();
             self.count = [0; 2];
+            self.far_hist_len = [0; 2];
+            self.far_safe = [0; 2];
             self.pending = 0;
             self.stamp = now;
             return;
@@ -238,13 +301,70 @@ impl RearObjects {
         let corner_fresh = self.corner_fresh(now);
         for (s, target) in targets.into_iter().enumerate() {
             let bit = 1 << s;
-            let valid = corner_fresh && (ambiguous | self.bsd | self.corner) & bit == 0;
+            let healthy = corner_fresh && !self.bsd_standby && (self.bsd | self.corner) & bit == 0;
+            let was_exiting = self.opening[s].confirmed()
+                && self.opening[s]
+                    .latest_gap()
+                    .is_some_and(|g| g >= EXIT_CARRYOVER_MIN_GAP_DM);
+            let valid = healthy && (ambiguous & bit) == 0;
             self.opening[s].update(now, if valid { target } else { None });
-            self.count[s] = if corner_fresh && (occupied | self.bsd | self.corner) & bit == 0 {
-                (self.count[s] + 1).min(21)
+            self.count[s] = if healthy && (occupied & bit) == 0 {
+                if was_exiting {
+                    21
+                } else {
+                    (self.count[s] + 1).min(21)
+                }
             } else {
                 0
             };
+            if !healthy || (near_blocked & bit) != 0 {
+                self.far_hist_len[s] = 0;
+                self.far_safe[s] = 0;
+            } else if let Some(gap) = far_nearest[s] {
+                let len = self.far_hist_len[s];
+                if len > 0 {
+                    let (prev_t, prev_g) = self.far_hist[s][len - 1];
+                    if !(65_000_000..=135_000_000).contains(&now.saturating_sub(prev_t))
+                        || gap < prev_g - 15
+                    {
+                        self.far_hist_len[s] = 0;
+                        self.far_safe[s] = 0;
+                    }
+                }
+                let len = self.far_hist_len[s];
+                if len == FAR_SAFE_MAX as usize {
+                    self.far_hist[s].copy_within(1.., 0);
+                    self.far_hist[s][FAR_SAFE_MAX as usize - 1] = (now, gap);
+                } else {
+                    self.far_hist[s][len] = (now, gap);
+                    self.far_hist_len[s] = len + 1;
+                }
+                if self.far_hist_len[s] >= FAR_SAFE_REQUIRED as usize {
+                    let (old_t, old_g) = self.far_hist[s][0];
+                    let dt_s = now.saturating_sub(old_t) as f64 * 1e-9;
+                    if dt_s >= 0.35 {
+                        let v_close = f64::from(old_g - gap) / 10.0 / dt_s;
+                        let gap_m = f64::from(gap) / 10.0;
+                        let safe = (v_close <= 1.0 && gap_m >= f64::from(FAR_SAFE_MIN_GAP_DM) / 10.0)
+                            || (v_close <= 6.0
+                                && gap_m >= f64::from(FAR_SAFE_DISTANT_GAP_DM) / 10.0
+                                && gap_m >= 6.5 * v_close
+                                && gap_m - 3.0 * v_close >= 25.0);
+                        self.far_safe[s] = if safe {
+                            (self.far_safe[s] + 1).min(FAR_SAFE_MAX)
+                        } else {
+                            0
+                        };
+                    } else {
+                        self.far_safe[s] = 0;
+                    }
+                } else {
+                    self.far_safe[s] = 0;
+                }
+            } else {
+                self.far_hist_len[s] = 0;
+                self.far_safe[s] = (self.far_safe[s] + 1).min(FAR_SAFE_MAX);
+            }
         }
         self.pending = 0;
         self.stamp = now;
@@ -275,7 +395,7 @@ impl RearObjects {
             2
         } else if self.bsd & 1 != 0 {
             3
-        } else if self.count[0] != 21 && !self.opening[0].confirmed() {
+        } else if self.bsd_standby || (self.count[0] != 21 && !self.opening[0].confirmed()) {
             4
         } else if self.mask(now) & 1 == 0 {
             5
@@ -284,12 +404,26 @@ impl RearObjects {
         }
     }
     pub(super) fn mask(&self, now: u64) -> u8 {
-        if !self.inputs_fresh(now) {
+        if !self.inputs_fresh(now) || self.bsd_standby {
             return 0;
         }
         let mut mask = 0;
         for s in 0..2 {
             if self.count[s] == 21 || self.opening[s].confirmed() {
+                mask |= 1 << s;
+            }
+        }
+        mask
+    }
+
+    /// Directional clearance for HDA-on 25 m display saturation using true ECAN range and closing rate.
+    pub(super) fn far_safe_mask(&self, now: u64) -> u8 {
+        if !self.inputs_fresh(now) || self.bsd_standby {
+            return 0;
+        }
+        let mut mask = 0;
+        for s in 0..2 {
+            if self.far_safe[s] >= FAR_SAFE_REQUIRED {
                 mask |= 1 << s;
             }
         }
@@ -672,5 +806,153 @@ mod tests {
         );
         // Stale scan clears display targets.
         assert_eq!(state.display_targets(t + 151_000_000), [None, None]);
+    }
+
+    fn make_full_step(objs: &[(i32, i32)], i: u8, t: u64, bsd_mode: u8, drop_first: bool) -> Vec<Packet> {
+        let mut out = Vec::with_capacity(3);
+        for k in 0..2u8 {
+            let ct = t - u64::from(1 - k) * 50_000_000;
+            let ctr = 250u8.wrapping_add(i.wrapping_mul(2)).wrapping_add(k);
+            let mut bsd = [
+                0, 0, ctr, bsd_mode, 0x80, 0, 0, 0x88, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 15,
+            ];
+            let bcrc = checksum(0x1ba, &bsd);
+            bsd[..2].copy_from_slice(&bcrc.to_le_bytes());
+            let mut corner = [0u8; 16];
+            corner[2] = ctr;
+            corner[3] = 2;
+            let ccrc = checksum(0x36a, &corner);
+            corner[..2].copy_from_slice(&ccrc.to_le_bytes());
+            out.push(Packet {
+                mono_time: ct,
+                frames: vec![
+                    Frame { address: 0x1ba, bus: 2, data: bsd.to_vec() },
+                    Frame { address: 0x36a, bus: 0, data: corner.to_vec() },
+                ],
+            });
+        }
+        let mut frames = Vec::with_capacity(4);
+        let mut idx = 0;
+        for addr in 0x1db..=0x1de {
+            let mut z: u128 = u128::from(250u8.wrapping_add(i)) << 16;
+            let mut z_hi: u128 = 0;
+            for bit in [31u32, 92, 145, 199] {
+                let mut set_bits = |shift: u32, width: u32, val: u128| {
+                    let mask = (1u128 << width) - 1;
+                    let v = val & mask;
+                    if shift < 128 {
+                        z |= v << shift;
+                        if shift + width > 128 {
+                            z_hi |= v >> (128 - shift);
+                        }
+                    } else {
+                        z_hi |= v << (shift - 128);
+                    }
+                };
+                if idx < objs.len() {
+                    let (x, y) = objs[idx];
+                    set_bits(bit - 7, 7, 42);
+                    set_bits(bit, 12, (x & 4095) as u128);
+                    set_bits(bit + 12, 11, (y & 2047) as u128);
+                } else {
+                    set_bits(bit, 12, 2047);
+                }
+                idx += 1;
+            }
+            let mut data = [0u8; 32];
+            data[..16].copy_from_slice(&z.to_le_bytes());
+            data[16..32].copy_from_slice(&z_hi.to_le_bytes());
+            let crc = checksum(addr, &data);
+            data[..2].copy_from_slice(&crc.to_le_bytes());
+            frames.push(Frame { address: addr, bus: 0, data: data.to_vec() });
+        }
+        if drop_first {
+            frames.remove(0);
+        }
+        out.push(Packet { mono_time: t, frames });
+        out
+    }
+
+    #[test]
+    fn incomplete_scan_and_low_speed_bsd_recover_without_livelock() {
+        let mut state = RearObjects::default();
+        let mut t = 10_000_000_000u64;
+        for i in 0..21u8 {
+            t += 100_000_000;
+            state.update(&make_full_step(&[], i, t, 3, false));
+        }
+        assert_eq!(state.mask(t), 3);
+        // Drop 0x1DB on one scan -> leaves pending 0b1110, immediately revoking clearance.
+        t += 100_000_000;
+        state.update(&make_full_step(&[], 21, t, 3, true));
+        assert_eq!(state.mask(t), 0);
+        assert_eq!(state.left_diagnostic(t), 1);
+        // Next complete scans must recover cleanly rather than livelocking on 0b1110.
+        for i in 22..43u8 {
+            t += 100_000_000;
+            state.update(&make_full_step(&[], i, t, 3, false));
+        }
+        assert_eq!(state.mask(t), 3);
+        // Low-speed 0x1BA standby (mode 2) stays fail-closed and recovers when returning to mode 3.
+        for i in 43..47u8 {
+            t += 100_000_000;
+            state.update(&make_full_step(&[], i, t, 2, false));
+            assert_eq!(state.mask(t), 0);
+            assert_eq!(state.far_safe_mask(t), 0);
+            assert_eq!(state.left_diagnostic(t), 4);
+        }
+        for i in 47..68u8 {
+            t += 100_000_000;
+            state.update(&make_full_step(&[], i, t, 3, false));
+        }
+        assert_eq!(state.mask(t), 3);
+    }
+
+    #[test]
+    fn far_saturation_distant_second_car_and_hda_far_safe_mask() {
+        let mut state = RearObjects::default();
+        let mut t = 10_000_000_000u64;
+        for i in 0..21u8 {
+            t += 100_000_000;
+            state.update(&make_full_step(&[], i, t, 3, false));
+        }
+        assert_eq!(state.mask(t), 3);
+        // 16 distant objects extending to 85 m do not wipe clearance.
+        let far16: Vec<(i32, i32)> = (0..16).map(|k| (250 + k * 40, if k % 2 == 0 { -80 } else { 80 })).collect();
+        t += 100_000_000;
+        state.update(&make_full_step(&far16, 21, t, 3, false));
+        assert_eq!(state.mask(t), 3);
+
+        // Receding target -28..-48 m with a 2nd car outside -50 m confirms and carries clean exit.
+        let mut s2 = RearObjects::default();
+        t = 10_000_000_000;
+        for i in 0..21u8 {
+            t += 100_000_000;
+            s2.update(&make_full_step(&[(-280 - i32::from(i) * 10, 34), (-600 - i32::from(i) * 5, 25)], i, t, 3, false));
+            assert_eq!(s2.mask(t) & 1 != 0, i == 20);
+        }
+        t += 100_000_000;
+        s2.update(&make_full_step(&[(-520, 34)], 21, t, 3, false));
+        assert_ne!(s2.mask(t) & 1, 0);
+
+        // HDA-on far_safe_mask: -32 m closing at +0.5 m/s clears; closer than 28 m or fast approach stays blocked.
+        let mut s3 = RearObjects::default();
+        t = 10_000_000_000;
+        for i in 0..9u8 {
+            t += 100_000_000;
+            s3.update(&make_full_step(&[(-325 + i32::from(i / 2), -33)], i, t, 3, false));
+            assert_eq!(s3.far_safe_mask(t) & 2 != 0, i == 8);
+        }
+        t += 100_000_000;
+        s3.update(&make_full_step(&[(-260, -33)], 9, t, 3, false));
+        assert_eq!(s3.far_safe_mask(t) & 2, 0);
+
+        let mut s4 = RearObjects::default();
+        t = 10_000_000_000;
+        for i in 0..12u8 {
+            t += 100_000_000;
+            s4.update(&make_full_step(&[(-640 + i32::from(i) * 12, -33)], i, t, 3, false));
+        }
+        assert_eq!(s4.far_safe_mask(t) & 2, 0);
     }
 }

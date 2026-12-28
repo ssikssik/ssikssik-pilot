@@ -273,6 +273,14 @@ impl Road {
             && self.rear_object_clear & direction != 0)
     }
 
+    pub(crate) fn far_clear(&self, direction: u8) -> bool {
+        self.rear_display_active
+            && self.rear_available
+            && matches!(direction, 1 | 2)
+            && self.rear_object_clear <= 3
+            && self.rear_object_clear & direction != 0
+    }
+
     fn estimated_lane(&self, sensor: (u8, u8, u8)) -> Option<u8> {
         let (lane, count, confidence) = sensor;
         (self.lane == 0 && self.count == 0 && (75..=100).contains(&confidence)
@@ -349,7 +357,7 @@ impl Road {
 fn ordered(value: f64) -> u64 {
     value.to_bits()
 }
-fn rear_gap_clear(distance: f64, display_active: bool, receded_out: bool) -> bool {
+fn rear_gap_clear(distance: f64, display_active: bool, receded_out: bool, far_clear: bool) -> bool {
     if !distance.is_finite() || distance < 0. {
         return false;
     }
@@ -362,7 +370,7 @@ fn rear_gap_clear(distance: f64, display_active: bool, receded_out: bool) -> boo
     if distance < 24.85 {
         return true;
     }
-    display_active && receded_out
+    display_active && (receded_out || far_clear)
 }
 
 #[derive(Default)]
@@ -1835,15 +1843,17 @@ impl Policy {
         purpose: Move,
         ev4_strict: bool,
     ) -> bool {
-        if self.rear_gap_blocked & (1 << s) != 0 || ev4_strict && !r.object_gap_ready(1 << s) {
+        let passing = matches!(purpose, Move::Overtake | Move::KeepRight);
+        if self.rear_gap_blocked & (1 << s) != 0 || ev4_strict && passing && !r.object_gap_ready(1 << s) {
             return false;
         }
+        let far_clear = r.far_clear(1 << s);
         // The HDA-off fallback applies only to zero slots and the observed side.
-        // saturated (>=24.85 m) slots clear only on a confirmed receding track while active.
+        // saturated (>=24.85 m) slots clear only on a confirmed receding track or ECAN far clearance while active.
         if ev4_strict
-            && (r.rear_gap_check_required || matches!(purpose, Move::Overtake | Move::KeepRight))
+            && passing
             && !(r.rear[s] == 0. && r.rear_object_clear <= 3 && r.rear_object_clear & (1 << s) != 0)
-            && !rear_gap_clear(r.rear[s], r.rear_display_active, side.rear.receded_out)
+            && !rear_gap_clear(r.rear[s], r.rear_display_active, side.rear.receded_out, far_clear)
         {
             return false;
         }
@@ -1887,7 +1897,7 @@ impl Policy {
             || passing
                 && ((r.rear[s] > 0. && r.rear[s] < 20.)
                     || (check_approach && now < self.approach[s].until)
-                    || (r.rear[s] >= 24.85 && !side.rear.receded_out))
+                    || (r.rear[s] >= 24.85 && !side.rear.receded_out && !r.far_clear(1 << s)))
             || r.front[s] > 0. && r.front[s] < if passing { 15. } else { 7. }
         {
             return false;
@@ -2579,14 +2589,26 @@ mod tests {
         assert_eq!(step(&mut policy, &mut i, &sides, State::Off), 1);
         i.ev4.as_mut().unwrap().rear_display_active = false;
         assert_eq!(step(&mut policy, &mut i, &sides, State::PreLaneChange), 0);
-        // Saturated 24.9 m clears only when confirmed receding while display is active.
-        assert!(!rear_gap_clear(24.9, true, false));
-        assert!(!rear_gap_clear(24.9, false, true));
-        assert!(rear_gap_clear(24.9, true, true));
+        // Saturated 24.9 m clears only when confirmed receding or ECAN far-clear while display is active.
+        assert!(!rear_gap_clear(24.9, true, false, false));
+        assert!(!rear_gap_clear(24.9, false, true, false));
+        assert!(!rear_gap_clear(24.9, false, false, true));
+        assert!(rear_gap_clear(24.9, true, true, false));
+        assert!(rear_gap_clear(24.9, true, false, true));
         sides[0].rear.receded_out = false;
         i.ev4.as_mut().unwrap().rear_display_active = true;
         i.ev4.as_mut().unwrap().rear[0] = 24.9;
         assert_eq!(step(&mut policy, &mut i, &sides, State::Off), 0);
+        // Navigation ATC does not require voluntary 21-scan object_gap_ready under HDA-off.
+        let r = i.ev4.as_mut().unwrap();
+        r.rear_display_active = false;
+        r.rear_gap_check_required = true;
+        r.rear_object_clear = 0;
+        r.rear[1] = 0.;
+        let r = i.ev4.as_ref().unwrap();
+        assert!(policy.clear_side(&i, r, &sides[1], 1, Move::Navigation, true));
+        assert!(!policy.clear_side(&i, r, &sides[1], 1, Move::KeepRight, true));
+        assert!(!policy.clear_side(&i, r, &sides[0], 0, Move::Overtake, true));
     }
 
     #[test]

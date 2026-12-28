@@ -138,23 +138,29 @@ pub fn update(state: &State, mut ret: car_state::Builder<'_>) -> Result<(), Erro
             .last_update
             .max(state.inputs.cam.last_update);
         let lfahda = state.inputs.captured("lfahda_cluster")?;
-        ret.set_ev4_rear_display_active(ev4_rear_display_active(
+        let display_active = ev4_rear_display_active(
             &state.inputs,
             latest,
             lfahda.as_ref(),
             adrv.as_ref(),
-        )?);
-        let required = lfahda.as_ref().and_then(|v| v.get("HDA_CntrlModSta")) == Some(&0.)
-            && (!paired_targets || state.config.ext_flags & f::ext::CORNER_235 != 0)
+        )?;
+        ret.set_ev4_rear_display_active(display_active);
+        let corner_objects_enabled = (!paired_targets || state.config.ext_flags & f::ext::CORNER_235 != 0)
             && setting_int(&state.settings, "EnableCornerRadar")? > 0;
+        let required = lfahda.as_ref().and_then(|v| v.get("HDA_CntrlModSta")) == Some(&0.)
+            && corner_objects_enabled;
         ret.set_rear_gap_check_required(required);
-        if paired_targets && required && adrv.is_some()
+        if paired_targets && corner_objects_enabled && (required || display_active) && adrv.is_some()
             && state.inputs.message_fresh(Channel::Cam, "LFAHDA_CLUSTER", 16, latest, REAR_INPUT_MAX_AGE_NS)
             && state.inputs.message_fresh(Channel::Cam, "ADRV_0x1ea", 32, latest, REAR_INPUT_MAX_AGE_NS)
             && state.inputs.message_fresh(Channel::Cam, "BLINDSPOTS_REAR_CORNERS", 24, latest, REAR_INPUT_MAX_AGE_NS)
         {
-            ret.set_ev4_rear_object_clear(state.rear_objects.mask(latest));
-            ret.set_ev4_rear_diagnostic(state.rear_objects.left_diagnostic(latest));
+            if required {
+                ret.set_ev4_rear_object_clear(state.rear_objects.mask(latest));
+                ret.set_ev4_rear_diagnostic(state.rear_objects.left_diagnostic(latest));
+            } else {
+                ret.set_ev4_rear_object_clear(state.rear_objects.far_safe_mask(latest));
+            }
             ret.set_ev4_rear_observation_mono_time(state.rear_objects.observation_time(latest));
         }
     }

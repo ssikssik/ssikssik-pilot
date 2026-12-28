@@ -28,6 +28,10 @@ impl RearOpening {
         self.samples[self.len - 1] = (now, gap, lateral);
     }
 
+    pub fn latest_gap(&self) -> Option<i32> {
+        (self.len > 0).then(|| self.samples[self.len - 1].1)
+    }
+
     pub fn confirmed(&self) -> bool {
         if self.len < 21 {
             return false;

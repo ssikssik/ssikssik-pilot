@@ -1275,6 +1275,7 @@ impl DesireHelper {
                     r.rear_lateral[index],
                     r.vision_blind[index] || front > 0. && front < 7.,
                     self.config.bsd < 0,
+                    self.ev4_enabled && r.far_clear(index as u8 + 1),
                 );
             }
             side.update_obstacles(
@@ -2558,9 +2559,16 @@ impl DesireHelper {
                                             ramp,
                                         );
                                 }
+                                let voluntary_rear_check = !driver_enabled
+                                    && (self.ev4.pass_direction() != 0
+                                        || self.ev4.keep_right_active());
                                 if can_start && !torque {
                                     can_start = self.ev4.rear_gap_blocked & blinker == 0
-                                        && input.ev4.as_ref().is_none_or(|r| r.object_gap_ready(blinker));
+                                        && (!voluntary_rear_check
+                                            || input
+                                                .ev4
+                                                .as_ref()
+                                                .is_none_or(|r| r.object_gap_ready(blinker)));
                                 }
                                 let mut risk_wait = false;
                                 if can_start && self.ev4_enabled && !torque {
@@ -2712,7 +2720,7 @@ impl DesireHelper {
                                         || side.rear.ttc_blocked()
                                         || self.ev4.rear_gap_blocked & blinker != 0
                                         || road.is_some_and(|r| {
-                                            !r.object_gap_ready(blinker)
+                                            voluntary_rear_check && !r.object_gap_ready(blinker)
                                                 || auto_atc && r.rear_block[target_idx]
                                         })
                                     {
@@ -6944,5 +6952,89 @@ mod domain3_parity_tests {
         };
         assert_eq!(run(true), (true, true));
         assert_eq!(run(false), (false, false));
+    }
+
+    #[test]
+    fn driver_and_atc_ignore_voluntary_object_gap_but_respect_signed_rear_gap() {
+        // Driver blinker under HDA-off (rear_gap_check_required=true, rear_object_clear=0)
+        // is allowed when BSD/signed rear radar are clear, but blocked by rear_gap_blocked.
+        for blocked in [0u8, 2u8] {
+            let mut helper = DesireHelper::new(false, None)
+                .with_ev4(true)
+                .with_oem_bsm(true, false);
+            let mut now = 10.0;
+            for step in 0..16 {
+                now += DT;
+                let mut input = open_road_input(now);
+                input.car.right_lane_line = 10;
+                if let Some(r) = input.ev4.as_mut() {
+                    r.rear_display_active = false;
+                    r.rear_gap_check_required = true;
+                    r.rear_object_clear = 0;
+                    r.rear_gap_blocked = blocked;
+                    r.rear = [0.0; 2];
+                }
+                if step >= 10 {
+                    input.car.right_blinker = true;
+                    input.car.stalk_counts = [0, 1];
+                }
+                helper.update(&input, Config::default, |_| None).unwrap();
+            }
+            assert_eq!(
+                helper.lane_change_state,
+                if blocked == 0 {
+                    State::Starting
+                } else {
+                    State::PreLaneChange
+                }
+            );
+            if blocked != 0 {
+                assert_eq!(helper.lane_change_wait_reason, super::WaitReason::Rear);
+            }
+        }
+    }
+
+    #[test]
+    fn hda_saturated_far_clear_unblocks_driver_entry_and_reblocks_on_loss() {
+        let mut helper = DesireHelper::new(false, None)
+            .with_ev4(true)
+            .with_oem_bsm(true, false);
+        let mut now = 10.0;
+        let make = |t: f64, blinker: bool, clear: u8| {
+            let mut input = open_road_input(t);
+            input.car.right_lane_line = 10;
+            input.car.right_blinker = blinker;
+            input.car.stalk_counts = [0, u8::from(blinker)];
+            if let Some(r) = input.ev4.as_mut() {
+                r.rear_display_active = true;
+                r.rear_gap_check_required = false;
+                r.rear_object_clear = clear;
+                r.rear[1] = 25.0;
+                r.rear_lateral[1] = 3.1;
+            }
+            input
+        };
+        for _ in 0..10 {
+            now += DT;
+            helper.update(&make(now, false, 0), Config::default, |_| None).unwrap();
+        }
+        for _ in 0..4 {
+            now += DT;
+            helper.update(&make(now, true, 0), Config::default, |_| None).unwrap();
+        }
+        assert!(helper.right.rear.far_blocked());
+        assert_eq!(helper.lane_change_state, State::PreLaneChange);
+        assert_eq!(helper.lane_change_wait_reason, super::WaitReason::Rear);
+
+        for _ in 0..4 {
+            now += DT;
+            helper.update(&make(now, true, 2), Config::default, |_| None).unwrap();
+        }
+        assert!(!helper.right.rear.far_blocked());
+        assert_eq!(helper.lane_change_state, State::Starting);
+
+        now += DT;
+        helper.update(&make(now, true, 0), Config::default, |_| None).unwrap();
+        assert!(helper.right.rear.far_blocked());
     }
 }
