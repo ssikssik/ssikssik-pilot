@@ -3,7 +3,7 @@
   "abi": 3,
   "arch": "aarch64",
   "rust": "1.94.1",
-  "inputs": "85ffdcdf8e572c323967eba51cc253ed96d2b0e17864a0e399363c0e42d5ae22",
+  "inputs": "cd05df96462cd41dfb9e19c137514d329e926e9fb6935d946c346204207e5925",
   "shared": "74ffa9789c8fbc6aef3f606f8e8fc2e21fe285d4982b5af8ddba3aa10cd4f603",
   "host": "d46cb7ab9bcf9754c804d430630d015aac553784ebf498d77b8e79aebeb4b93c",
   "assets": [
@@ -16,7 +16,7 @@
     "images/experimental.png"
   ],
   "files": {
-    "libcarrot_onroad.so": "35e7832832d151906bbde22ea90545c77f99abe173062a6585e4b9a10bcacef5"
+    "libcarrot_onroad.so": "2d67e98c2773fd00db59ed694e1bd5d7f64e9b3ea9b2ceb37ae939ffb4e5bd79"
   },
   "messages": {
     "Event": [
@@ -1176,7 +1176,9 @@
       "decelReason @56:Text",
       "atcLanes @57:Text",
       "vehicleNaviAtcRequiresLong @58:Bool",
-      "vehicleNaviAtcBlocked @59:Bool"
+      "vehicleNaviAtcBlocked @59:Bool",
+      "atcCityCurveStatus @60:UInt8",
+      "atcCityRadiusM @61:Float32"
     ],
     "custom.capnp/struct CarrotMan @0x81c2f05a394cf4af/struct DecelerationCandidate": [
       "source @0:Text",
@@ -1242,6 +1244,7 @@
       "leadCutInRisk @22:LeadData",
       "closingMerge @23:Bool",
       "ev4ReturnLead @24:LeadData",
+      "rearGapBlocked @25:UInt8",
       "deprecated:group"
     ],
     "log.capnp/struct RadarState @0x9a185389d6fdd05f/deprecated:group": [
@@ -2515,12 +2518,26 @@
       "stockDisplayLaneCount @187:UInt8",
       "stockDisplayFork @188:StockDisplayFork",
       "vehicleNaviTurnAngle @189:Float32",
+      "rearGapCheckRequired @190:Bool",
+      "rearGapBlocked @191:UInt8",
+      "teslaWheelLaneEvent @194:Int64",
+      "vehicleDriveMode @192:VehicleDriveMode",
+      "vehicleDriveModeFresh @193:Bool",
       "errorsDEPRECATED @0:List(OnroadEventDEPRECATED.EventName)",
       "brakeLights @19:Bool",
       "steeringRateLimitedDEPRECATED @29:Bool",
       "canMonoTimesDEPRECATED @12:List(UInt64)",
       "canRcvTimeoutDEPRECATED @49:Bool",
       "eventsDEPRECATED @13:List(OnroadEventDEPRECATED)"
+    ],
+    "car.capnp/struct CarState/enum VehicleDriveMode": [
+      "unknown @0",
+      "eco @1",
+      "normal @2",
+      "sport @3",
+      "snow @4",
+      "gt @5",
+      "myDrive @6"
     ],
     "car.capnp/struct CarState/struct StockDisplayFork": [
       "distanceM @0:Float32",
@@ -2755,6 +2772,7 @@
       "nooModel @34:Bool",
       "nooMapValid @35:Bool",
       "turnGuide @36:TurnGuide",
+      "hiPassGuide @37:HiPassGuide",
       "lateralPlannerSolutionDEPRECATED @25:Deprecated.LateralPlannerSolution",
       "deprecated:group"
     ],
@@ -2774,6 +2792,16 @@
       "yawStd @6:List(Float32)",
       "yawRateStd @7:List(Float32)"
     ],
+    "log.capnp/struct ModelDataV2/struct HiPassGuide": [
+      "mode @0:UInt8",
+      "distance @1:UInt16",
+      "matches @2:UInt8",
+      "anchored @3:Bool",
+      "support @4:UInt8",
+      "centerY @5:Float32",
+      "pathError @6:Float32",
+      "diagnostic @7:UInt8"
+    ],
     "log.capnp/struct ModelDataV2/struct TurnGuide": [
       "mode @0:UInt8",
       "phase @1:UInt8",
@@ -2785,7 +2813,8 @@
       "centerY @7:Float32",
       "pathError @8:Float32",
       "curvature @9:Float32",
-      "support @10:UInt8"
+      "support @10:UInt8",
+      "diagnostic @11:UInt8"
     ],
     "log.capnp/struct ModelDataV2/struct NooReadout": [
       "present @0:Bool",
@@ -2899,12 +2928,15 @@
       "laneChangeDouble @37:Bool",
       "atcLaneChange @38:Bool",
       "cityLaneSignalRequestMonoTime @39:UInt64",
+      "cornerBlockedLeft @50:Bool",
+      "cornerBlockedRight @51:Bool",
       "autoOvertakeDirection @40:LaneChangeDirection",
       "lanePosition:group",
       "ev4PassDiagnostic @46:UInt8",
       "keepRightLaneChange @45:Bool",
       "ev4LaneDecision @47:Ev4LaneDecision",
       "laneChangeAlertDirection @48:LaneChangeDirection",
+      "laneChangeWaitReason @49:LaneChangeWaitReason",
       "deprecated:group"
     ],
     "log.capnp/struct ModelDataV2/struct MetaData/lanePosition:group": [
@@ -2925,6 +2957,26 @@
       "gasDisengageProb @3:Float32",
       "steerOverrideProb @4:Float32",
       "desireState @5:List(Float32)"
+    ],
+    "log.capnp/enum LaneChangeWaitReason": [
+      "none @0",
+      "steering @1",
+      "blindspot @2",
+      "rear @3",
+      "front @4",
+      "side @5",
+      "lane @6",
+      "line @7",
+      "dashed @8",
+      "delay @9",
+      "crossing @10",
+      "route @11",
+      "lever @12",
+      "signal @13",
+      "driverSignal @14",
+      "inputs @15",
+      "restricted @16",
+      "clearance @17"
     ],
     "log.capnp/struct ModelDataV2/struct MetaData/struct Ev4LaneDecision": [
       "carStateMonoTime @0:UInt64",
