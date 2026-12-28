@@ -15,8 +15,8 @@ from openpilot.cereal import log
 import openpilot.cereal.messaging as messaging
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.time_helpers import MAX_DATE, MIN_DATE
-from openpilot.common.params import Params
-from openpilot.selfdrive.ssikssik.drive_mode_profile import get_drive_mode_profile, UnknownKeyName
+from openpilot.common.params import Params, UnknownKeyName
+from openpilot.selfdrive.ssikssik.drive_mode_profile import get_drive_mode_profile
 from openpilot.common.filter_simple import MyMovingAverage
 from openpilot.system.hardware import PC, TICI
 from openpilot.system.timezone_helper import apply_timezone

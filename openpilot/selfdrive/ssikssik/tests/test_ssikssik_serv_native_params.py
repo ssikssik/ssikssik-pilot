@@ -32,12 +32,15 @@ def test_navigation_starts_with_native_registered_defaults(tmp_path, monkeypatch
   # must not prevent any camera, bump or external-navigation output from starting.
   assert serv.autoTurnControlHighwaySpeed == 0
   assert not serv.vehicleNaviRouteDrive
+  assert not serv.vehicle_drive_mode_profile
 
   # Avoid relying on the filesystem clock advancing between two quick writes.
   os.utime(params.get_param_path(), (1, 1))
   serv._refresh_params()
   assert serv._params_stamp is not None
   new_mode = 0 if serv.autoTurnControl else 1
+  params.put_bool("VehicleDriveModeProfile", True)
   params.put_int("AutoTurnControl", new_mode)
   serv._refresh_params()
   assert serv.autoTurnControl == new_mode
+  assert serv.vehicle_drive_mode_profile

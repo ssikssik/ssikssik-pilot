@@ -21,6 +21,7 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
+from openpilot.selfdrive.ssikssik.drive_mode_profile import NEUTRAL_PROFILE, get_drive_mode_profile
 from openpilot.selfdrive.ssikssik.signal_assist import SignalAssist
 
 
@@ -51,6 +52,7 @@ def planner_class(source):
   filters = load_file(REPO / 'openpilot/common/filter_simple.py', 'replay_filters')
   driving = Enum('DrivingMode', dict(Eco=1, Safe=2, Normal=3, High=4))
   ns = dict(time=time, np=np, Enum=Enum, DT_MDL=.05, CV=NS(MS_TO_KPH=3.6, KPH_TO_MS=1/3.6),
+            NEUTRAL_PROFILE=NEUTRAL_PROFILE, get_drive_mode_profile=get_drive_mode_profile,
             DrivingMode=driving, DrivingModeDetector=NS, LaneChangeGapPlan=NS, LaneChangeGapTracker=NS,
             Params=lambda: NS(get_int=lambda name: 2 if name == 'MyDrivingMode' else 0),
             Events=Events, EventName=EventNames(), log=NS(LongitudinalPersonality=NS(standard=1)),
