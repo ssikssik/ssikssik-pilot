@@ -68,6 +68,7 @@ class AccelTransitions:
   def clear(self):
     self.stamp = self.last_limit = 0
     self.speed_trim = self.positive_error = 0.
+    self.bump_trim = 0.
     self.handoff = False
     self.previous = 0.
     self.recovering = False
@@ -183,6 +184,7 @@ class AccelTransitions:
     if self.recovering:
       self.last_limit = stamp
     braking = self.active and result < 0. and self.last_limit != 0 and stamp - self.last_limit <= 1_000_000_000
+    prior_trim = max(self.speed_trim, self.bump_trim)
     if braking or (self.recovering and result == 0.):
       self.speed_trim = excess
     elif self.recovering:
@@ -201,6 +203,21 @@ class AccelTransitions:
       corrected = min(corrected, speed + self.positive_error + growth)
       self.handoff = release_rate is not None or self.recovering or corrected < target_speed
     self.positive_error = max(0., corrected - speed)
+
+    # Keep the published bump adjustment separate from the speed error and
+    # trim used to admit or end a handoff to a lead, signal or FCW.
+    self.bump_trim = 0.
+    if self.active and not takeover and not self.handoff and margin is None and release_rate is None and result > 0.:
+      # Hold only the existing trim while propulsion is falling, then
+      # unwind at the usual rate even if the same cap applies again.
+      falling = not self.recovering and result < previous and self.last_limit and stamp - self.last_limit <= 200_000_000
+      self.bump_trim = min(excess, prior_trim if falling else max(0., prior_trim - .35 * dt))
+      if self.recovering and corrected > speed and acceleration < -.5:
+        # Falling speed can restore positive PID error between plans.
+        # Account for half a period without adding negative error.
+        drift = min(1.5, -acceleration - .5) * .5 * min(.05, dt)
+        corrected = max(speed, corrected - min(drift, .25 * result))
+      corrected = min(corrected, target_speed - self.bump_trim)
     return result, corrected
 
   def _bypass(self, planner):

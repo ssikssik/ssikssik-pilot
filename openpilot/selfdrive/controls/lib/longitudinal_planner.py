@@ -716,6 +716,22 @@ class LongitudinalPlanner:
                 or self.lead2_predecel_decision.accel_limit is not None)
     transition_profile = drive_profile(self.CP.carFingerprint)
     stamp = self._transitions.clock.read(time.monotonic, boottime_ns) if transition_profile.accel_transitions else 0
+    # Keep the boundary warning out of the planner's FCW-dependent acceleration limits.
+    if (transition_profile.accel_transitions and transition_profile.propulsion_guard
+        and self.CP.openpilotLongitudinalControl and not self.is_vw_meb
+        and ssikssik.lane_change_ignore_lead_active and ssikssik.lane_change_active
+        and not reset_state and not mpc_reset and not force_slow_decel and not invalid_cruise
+        and not self.output_should_stop and self.mpc.solution_status == 0 and self.mpc.mode == 'acc'
+        and sm['selfdriveState'].enabled and sm['carControl'].longActive
+        and sm.all_checks(['carState', 'carControl', 'selfdriveState', 'controlsState', 'modelV2', 'radarState'])
+        and sm.logMonoTime['carState'] > 0 and 0 <= stamp - sm.logMonoTime['carState'] <= 100_000_000
+        and cs.canValid and not cs.canTimeout and not cs.vehicleSensorsInvalid and cs.gearShifter == 'drive'
+        and not cs.parkingBrake and not cs.standstill and not cs.gasPressed and not cs.brakePressed
+        and not cs.regenBraking and not cs.paddlePause and not cs.paddleStopActive and not cs.brakeHoldActive and not cs.softHoldActive):
+      self.mpc.fcw_boundary.observe(stamp, sm.logMonoTime['modelV2'], sm.logMonoTime['radarState'],
+                                    sm['radarState'], cs.vEgo, self.mpc.crash_cnt)
+    else:
+      self.mpc.fcw_boundary.clear()
     self.output_a_target, self.output_v_target_now = self._transitions.update(
       sm, transition_profile, self, ssikssik, blocked, stamp, predecel=predecel)
 
@@ -943,7 +959,10 @@ class LongitudinalPlanner:
 
     longitudinalPlan.hasLead = sm['radarState'].leadOne.status
     longitudinalPlan.longitudinalPlanSource = self.mpc.source
-    longitudinalPlan.fcw = self.fcw
+    longitudinalPlan.fcw = self.fcw or (plan_send.valid and self.mpc.fcw_boundary.warning(
+      plan_send.logMonoTime, sm.logMonoTime['modelV2'], sm.logMonoTime['radarState']))
+    if longitudinalPlan.fcw and not self.fcw:
+      cloudlog.info("FCW triggered")
 
     longitudinalPlan.aTarget = float(self.output_a_target)
     longitudinalPlan.aTargetBase = float(self.output_a_target_base)

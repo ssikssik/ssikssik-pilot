@@ -2,7 +2,9 @@ from types import SimpleNamespace as NS
 
 import pytest
 
+from opendbc.can import CANPacker
 from opendbc.car.hyundai.canfd_signals import Ev4StopMotion, ev4_stop_motion
+from opendbc.car.hyundai.hyundaicanfd import create_acc_control_scc2
 from opendbc.car.hyundai.stopping import CanfdStopping, StopPhase
 from opendbc.car.hyundai.tests.test_stopping import make_cs, send, step
 
@@ -322,3 +324,144 @@ def test_ev4_partial_release_stops_immediately_when_departure_is_interrupted(int
   packet = send(True, ctrl, cs, stopping=interrupt == "stop_again", previous_value=-.11, accel=target, jerk_upper=1.)
   assert packet["StopReq"] == int(interrupt == "stop_again")
   assert packet["aReqValue"] == pytest.approx(-.13 if target < 0. else -.09)
+
+
+def creep_packet(cs, ctrl, previous, *, alt2=True, stopping=True, accel=-.5):
+  jerk = NS(ssikssik_cruise=0, jerk_u=1., jerk_l=1.)
+  hud = NS(leadDistanceBars=2, leadVisible=False)
+  msg, value = create_acc_control_scc2(CANPacker("hyundai_canfd_generated"), NS(ECAN=0), True, previous, accel,
+                                       stopping, False, 30., hud, jerk, cs, ctrl, ev4_alt2=alt2)
+  packet = int.from_bytes(msg[1], "little")
+  assert ((packet >> 128 & 2047) - 1023) * .01 == pytest.approx(value, abs=.0051)
+  return packet >> 184 & 3, value
+
+
+@pytest.mark.parametrize("guard", ["clear", "other", "stale", "braking", "inconsistent", "tiny", "wrong_way", "mixed"])
+def test_ev4_creep_feedback_needs_actual_sustained_weak_response(guard):
+  cs, ctrl = ev4_stop_at(.08 if guard == "tiny" else .2, forward=True)
+  cs.out.cruiseState.standstill = False
+  if guard == "braking":
+    cs.out.aEgo = -.18
+  if guard == "inconsistent":
+    cs.out.wheelSpeeds.fl = 0.
+  value = -.15
+  for i in range(64):
+    cs.ev4_stop_motion = motion(1 if guard == "stale" else i, forward=guard not in ("wrong_way", "mixed"), reverse=guard == "wrong_way")
+    stop, nxt = creep_packet(cs, ctrl, value, alt2=guard != "other")
+    assert stop == int(guard == "tiny")
+    assert value - .002001 <= nxt <= value + 1.e-9
+    if i < 20 or guard != "clear":
+      assert nxt == -.15
+    value = nxt
+  if guard == "clear":
+    assert -.35 <= value < -.20
+
+
+def creep_tick(ctrl, frame, previous, *, speed=.2, **kw):
+  controls = dict(a_ego=0., speed=speed, previous_value=previous, ev4_motion=motion(frame, forward=True), allow_feedback=True,
+                  allow_ev4_release=True)
+  return step(ctrl, **(controls | kw))
+
+
+@pytest.mark.parametrize("demand", [-.18, -.5])
+def test_creep_feedback_obeys_request_and_does_not_grant_extra_restart(demand):
+  ctrl, value = taper(), -.15
+  for i in range(150):
+    cmd = creep_tick(ctrl, i, value, accel=demand)
+    assert cmd.stop_req == 0 and cmd.raw == cmd.value
+    assert max(value - .002001, demand, -.35) <= cmd.value <= value + 1e-9
+    value = cmd.value
+  assert value == pytest.approx(max(demand, -.35))
+  entry = creep_tick(ctrl, 150, value, speed=.1, accel=demand)
+  assert entry.stop_req == 1 and entry.value == value
+  assert creep_tick(ctrl, 151, value, speed=.1, accel=.2, requested=False, jerk_u=1.) is None
+  assert ctrl.phase == StopPhase.idle and ctrl.ev4_extra_brake == 0.
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
+def test_creep_feedback_bad_measurement_clears_direct_control_history(bad):
+  ctrl, value = taper(), -.15
+  for i in range(45):
+    value = creep_tick(ctrl, i, value).value
+  assert value < -.18
+  assert creep_tick(ctrl, 45, value, a_ego=bad) is None
+  assert ctrl.phase == StopPhase.idle and ctrl.creep_brake is None
+
+
+@pytest.mark.parametrize("interruption", ["gap", "rollback", "no_sample", "direction", "weak_demand", "strong_brake", "hold"])
+def test_creep_feedback_needs_a_new_window_after_an_interruption(interruption):
+  ctrl, value = taper(), -.15
+  for i in range(20):
+    value = creep_tick(ctrl, i, value).value
+  frame = 26 if interruption == "gap" else 12 if interruption == "rollback" else 20
+  overrides = {"no_sample": dict(ev4_motion=None), "direction": dict(ev4_motion=motion(frame, reverse=True)),
+               "weak_demand": dict(accel=-.10), "strong_brake": dict(a_ego=-.3), "hold": dict(held=True)}
+  assert creep_tick(ctrl, frame, value, **overrides.get(interruption, {})).value == -.15
+  for i in range(1, 20):
+    assert creep_tick(ctrl, frame + i, value).value == -.15
+
+
+@pytest.mark.parametrize(("start", "end"), [(.2, .17), (.105, .095)])
+def test_creep_feedback_cannot_outlast_speed_progress_or_entry_when_acceleration_lags(start, end):
+  ctrl, value = taper(), -.15
+  for i in range(25):
+    value = creep_tick(ctrl, i, value, speed=start).value
+  assert value < -.15
+  for i in range(25, 40):
+    cmd = creep_tick(ctrl, i, value, speed=end)
+    assert cmd.stop_req == int(end <= .1) and cmd.value >= value
+    value = cmd.value
+
+
+@pytest.mark.parametrize("entry", [20, 39, 40, 41])
+def test_creep_feedback_requires_a_full_window_at_first_stop_request(entry):
+  ctrl, value = taper(), -.15
+  for i in range(entry):
+    value = creep_tick(ctrl, i, value, speed=.105).value
+  for i in range(entry, entry + 20):
+    cmd = creep_tick(ctrl, i, value, speed=.099)
+    assert cmd.stop_req == 1 and cmd.value == value
+  assert creep_tick(ctrl, entry + 20, value, speed=.099).value == pytest.approx(value - .002)
+
+
+def test_creep_feedback_after_entry_keeps_the_stricter_trend_through_wheel_jitter():
+  ctrl = taper()
+  for i in range(20):
+    creep_tick(ctrl, i, -.15, speed=.105)
+  for i in range(20, 60):
+    speed = .099 if i == 20 else .11
+    cmd = creep_tick(ctrl, i, -.15, speed=speed)
+    assert cmd.stop_req == 1 and cmd.value == -.15
+  assert creep_tick(ctrl, 60, -.15, speed=.11).value == pytest.approx(-.152)
+
+
+def test_creep_feedback_rejects_speed_progress_and_isolated_motion_below_entry():
+  ctrl = taper()
+  for i in range(70):
+    # A zero acceleration estimate alone must never qualify a decelerating car.
+    assert creep_tick(ctrl, i, -.15, speed=.26 - .002 * i).value == -.15
+  for i in range(70, 95):
+    assert creep_tick(ctrl, i, -.15, speed=.095 - .0006 * (i - 70)).value == -.15
+  for i in range(95, 230):
+    assert creep_tick(ctrl, i, -.15, speed=.03).value == -.15
+
+
+@pytest.mark.parametrize("block", ["cancel", "main", "latched", "canTimeout", "regenBraking", "gasPressed", "brakePressed",
+                                   "paddle_hold_frames", "parkingBrake", "brakeHoldActive", "unknown", "reverse"])
+def test_creep_feedback_cannot_survive_driver_or_vehicle_interlocks(block):
+  cs, ctrl = ev4_stop_at(.2, forward=True)
+  value = -.15
+  for i in range(45):
+    cs.ev4_stop_motion = motion(i, forward=True)
+    _, value = creep_packet(cs, ctrl, value)
+  assert value < -.18
+  if block in ("cancel", "main"):
+    cs.cruise_buttons_alt2 = {"CRUISE_BUTTONS": 4 if block == "cancel" else 8, "LFA_BTN": 1}
+  elif block == "latched":
+    cs.out.cruiseCancelState = True
+  elif block in ("unknown", "reverse"):
+    cs.out.gearShifter = block
+  else:
+    setattr(cs if block == "paddle_hold_frames" else cs.out, block, True)
+  assert creep_packet(cs, ctrl, value) == (0, 0.)
+  assert ctrl.phase == StopPhase.idle and ctrl.creep_brake is None

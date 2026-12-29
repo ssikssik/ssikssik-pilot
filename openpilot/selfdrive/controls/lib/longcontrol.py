@@ -7,6 +7,7 @@ from openpilot.common.constants import CV
 from openpilot.selfdrive.ssikssik.ssikssik_man_input import LANE_CHANGE_BOOST_HOLD_S
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N
 from openpilot.selfdrive.controls.lib.turn_decel import TurnDecel
+from openpilot.selfdrive.controls.lib.brake_recovery import BrakeRecovery
 from openpilot.selfdrive.ssikssik.lead_entry import MAX_ENTRY_BRAKE
 from openpilot.selfdrive.controls.lib.carrot_cruise import brake_trim, decel_only, longitudinal_targets
 from openpilot.common.pid import PIDController
@@ -210,6 +211,7 @@ class LongControl:
     self.turn_decel = TurnDecel() if self.gas_release_lead_guard is not None and profile.turn_brake_guard else None
     self._fcw_rise = profile.lane_change_rise_mps3 if self.gas_release_lead_guard is not None and profile.accel_transitions else 0.
     self._fcw_cap = math.inf
+    self.brake_recovery = BrakeRecovery()
     self.queue_approach = QueueApproachGuard() if self.gas_release_lead_guard is not None else None
     self.parallax_trim = 0.
 
@@ -276,6 +278,7 @@ class LongControl:
 
   def reset(self):
     self.pid.reset()
+    self.brake_recovery.reset()
     if self.turn_decel is not None:
       self.turn_decel.reset()
     self.coasting.reset()
@@ -283,7 +286,8 @@ class LongControl:
     self.parallax_trim = 0.
 
   def update(self, active, CS, long_plan, accel_limits, t_since_plan, radarState, radar_valid=True, radar_age=0.0,
-             *, lane_changing=False, curve_kph=math.inf, plan_valid=False, parallax=None, entry_accel=None, turn_cue=None):
+             *, lane_changing=False, curve_kph=math.inf, plan_valid=False, parallax=None, entry_accel=None, turn_cue=None,
+             recovery_sample=None):
 
     # On re-entry the reset plan can still contain the driver's positive aEgo.
     # Never add propulsion toward a close, slowing lead during that handover.
@@ -371,7 +375,15 @@ class LongControl:
 
     # A collision warning can overlap passing boost even when a clock gap
     # discarded the planner's limit. Cap the final request, not the PID inputs.
+    recovery = 0.
     if self._fcw_rise:
+      if recovery_sample is not None or self.brake_recovery.last:
+        available = (active and self.long_control_state == LongCtrlState.pid and not should_stop and not smooth_lead_stop
+                     and parallax is None and not long_plan.fcw and not long_plan.cruiseCoastingTarget
+                     and all(map(math.isfinite, (a_target_ff, v_target_now, j_target_now))))
+        errors = radarState.radarErrors
+        current = response_ready and not (errors.canError or errors.radarFault or errors.wrongConfig or errors.radarUnavailableTemporary)
+        recovery = self.brake_recovery.update(recovery_sample, CS, self.last_output_accel, available, current)
       if active and long_plan.fcw:
         self._fcw_cap = 0.
       elif math.isfinite(self._fcw_cap):
@@ -434,6 +446,8 @@ class LongControl:
           error = ev4_transition_error(error, CS, long_plan, radarState, curve_kph, self._response_clear_frames >= EV4_RESPONSE_CLEAR_FRAMES)
       previous_integral = self.pid.i
       output_accel = self.pid.update(error, speed=CS.vEgo, feedforward=a_target_ff)
+      if recovery:
+        propulsion_limit = min(propulsion_limit, self.brake_recovery.limit(recovery, a_target_ff, v_target_now - CS.vEgo, output_accel))
       if output_accel > propulsion_limit:
         # A clipped propulsion command must not build up in the integrator.
         self.pid.i = min(previous_integral, 0.0)

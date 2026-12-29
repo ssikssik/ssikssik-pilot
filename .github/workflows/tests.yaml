@@ -155,11 +155,14 @@ jobs:
             openpilot/selfdrive/car/tests/test_cruise_speed.py \
             openpilot/selfdrive/controls/tests/test_accel_transitions.py \
             openpilot/selfdrive/controls/tests/test_atc_dashed_lane.py \
+            openpilot/selfdrive/controls/tests/test_brake_recovery.py \
             openpilot/selfdrive/controls/tests/test_controlsd.py \
             openpilot/selfdrive/controls/tests/test_drive_profiles.py \
             openpilot/selfdrive/controls/tests/test_ev4_auto_overtake.py \
             openpilot/selfdrive/controls/tests/test_ev4_recovery.py \
             openpilot/selfdrive/controls/tests/test_ev4_transition.py \
+            openpilot/selfdrive/controls/tests/test_fcw_boundary.py \
+            openpilot/selfdrive/controls/tests/test_fcw_chain.py \
             openpilot/selfdrive/controls/tests/test_following_distance.py \
             openpilot/selfdrive/controls/tests/test_longcontrol_hyundai_tuning.py \
             openpilot/selfdrive/controls/tests/test_long_mpc_failure.py \

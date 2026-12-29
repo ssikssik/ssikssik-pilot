@@ -101,6 +101,109 @@ def get_jerk_factor(personality=log.LongitudinalPersonality.standard):
     raise NotImplementedError("Longitudinal personality not supported")
 
 
+class _FcwLead:
+  __slots__ = ('track', 'model', 'stamp', 'distance', 'closing', 'y', 'path', 'lateral_speed')
+
+  def __init__(self, lead, model, stamp):
+    self.track, self.model, self.stamp = lead.radarTrackId, model, stamp
+    self.distance, self.closing = lead.dRel, -lead.vRel
+    self.y, self.path, self.lateral_speed = lead.yRel, lead.dPath, abs(lead.vLat)
+
+  def continues(self, previous, fresh_ns):
+    dt = self.stamp - previous.stamp
+    # Allow the same residual on each axis after accounting for motion.
+    side = max(self.lateral_speed, previous.lateral_speed) * (dt * 1e-9) + CRASH_DISTANCE
+    return (self.track == previous.track and 0 < dt <= fresh_ns and 0 < self.model - previous.model <= fresh_ns
+            and 0. < previous.distance - self.distance <= max(self.closing, previous.closing) * (dt * 1e-9) + CRASH_DISTANCE
+            and abs(self.y - previous.y) <= side and abs(self.path - previous.path) <= side)
+
+
+class FcwBoundary:
+  """Only supplements published FCW. Never feed the extra warning into MPC or release an acceleration ceiling."""
+  END = int(FCW_IDXS.sum()) - 1
+  FRESH_NS = 100_000_000
+  FRAME_NS = 50_000_000
+
+  def __init__(self):
+    self.clear()
+
+  def clear(self):
+    self.edge = self.previous = self.raw = None
+
+  def _lead(self, radar, speed, model_ns, radar_ns):
+    errors = getattr(radar, 'radarErrors', None)
+    if (errors is None or errors.canError or errors.radarFault or errors.wrongConfig or errors.radarUnavailableTemporary
+        or radar.leadTwo.status or radar.leadsCutIn or radar.closingMerge or radar.leadCutInRisk.status):
+      return None
+    lead = radar.leadOne
+    # Hyundai reserves ID zero for SCC. Require both lateral estimates in
+    # the central metre used in overtake path matching for this extra frame.
+    lateral_speed = abs(lead.vLat)
+    bound = 1. - lateral_speed * (self.FRAME_NS * 1e-9)
+    if not (lead.status and lead.radar and lead.radarTrackId > 0 and .9 < lead.modelProb <= 1.
+            and lead.cutOutConfidence == 0. and abs(lead.dPath) < bound and abs(lead.yRel) < bound
+            and all(map(math.isfinite, (speed, lead.dRel, lead.vRel, lead.vLead, lead.aLeadK, lead.aLeadTau)))
+            and lead.dRel > 0. and lead.vRel < -.2 and lead.vLead > 0. and speed - lead.vLead > .2 and lead.aLeadTau >= 0.):
+      return None
+    return _FcwLead(lead, model_ns, radar_ns)
+
+  def receive(self, now, model_ns, radar_ns, radar, speed, valid):
+    # A radar update without a solve may invalidate the chain, never add a strike.
+    old = self.raw
+    valid = (valid and radar.mdMonoTime == model_ns and self._fresh(now, radar_ns, radar.carStateMonoTime)
+             and self._fresh(radar_ns, model_ns, radar.carStateMonoTime))
+    self.raw = self._lead(radar, speed, model_ns, radar_ns) if valid else None
+    if self.raw is None or old is None or not self.raw.continues(old, self.FRESH_NS):
+      self.previous = None
+
+  def prepare(self, lead, ego):
+    # Require closing motion on both sides of the last sample before 5 s.
+    i = self.END
+    gap = float(lead[i, 0]) - float(ego[i, 0])
+    velocity = float(ego[i, 1]) - float(lead[i, 1])
+    before = (float(lead[i-1, 0]) - float(ego[i-1, 0]) - gap) / (T_IDXS_LST[i] - T_IDXS_LST[i-1])
+    after = (gap - (float(lead[i+1, 0]) - float(ego[i+1, 0]))) / (T_IDXS_LST[i+1] - T_IDXS_LST[i])
+    valid = velocity > 0. and before > 0. and after > 0. and all(map(math.isfinite, (gap, velocity, before, after)))
+    self.edge = (gap, min(before, after, velocity)) if valid else None
+
+  def observe(self, now, model_ns, radar_ns, radar, speed, strikes):
+    edge, previous = self.edge, self.previous
+    self.edge = self.previous = None
+    if (edge is None or strikes > 2 or not self._fresh(now, model_ns, radar_ns) or self.raw is None
+        or self.raw.model != model_ns or self.raw.stamp != radar_ns or self.raw.track != radar.leadOne.radarTrackId):
+      return
+    # A live overlay can change kinematics after the original selection.
+    lead = self._lead(radar, speed, model_ns, radar_ns)
+    if lead is None:
+      return
+    gap, rate = edge
+    if strikes == 0:
+      if gap < CRASH_DISTANCE:
+        return
+    else:
+      if previous is None:
+        return
+      old, old_gap, old_rate, count = previous
+      if not (strikes == count + 1 and lead.continues(old, self.FRESH_NS) and gap < old_gap and gap < CRASH_DISTANCE):
+        return
+      # Align only the first forecast with the next fresh observation, for
+      # at most one 20 Hz frame. Require two subsequent strict strikes.
+      dt = min(radar_ns - old.stamp, model_ns - old.model, self.FRAME_NS) * 1e-9
+      if strikes == 1 and old_gap - old_rate * dt >= CRASH_DISTANCE:
+        return
+    self.previous = (lead, gap, rate, strikes)
+
+  def _fresh(self, now, first, second):
+    return min(first, second) > 0 and 0 <= now - first <= self.FRESH_NS and 0 <= now - second <= self.FRESH_NS
+
+  def warning(self, now, model_ns, radar_ns):
+    if self.previous is None or self.raw is None:
+      return False
+    lead, gap, _, count = self.previous
+    return (count == 2 and gap <= 0. and model_ns == lead.model and radar_ns == lead.stamp == self.raw.stamp
+            and self._fresh(now, model_ns, radar_ns))
+
+
 def _navi_cruise_boundary(plan, radar, row, lead0):
   """Keep the former cruise cost only for a single radar lead at the shifted boundary."""
   errors = getattr(radar, 'radarErrors', None)
@@ -332,6 +435,7 @@ class LongitudinalMpc:
     self.last_cloudlog_t = 0
     self.status = False
     self.crash_cnt = 0.0
+    self.fcw_boundary = FcwBoundary()
     self.predicted_danger_margin = 1e3
     self.solution_status = 0
     self.lead_accel_response_active = False
@@ -786,6 +890,11 @@ class LongitudinalMpc:
       return
     if mode == 'acc':
       self.update_predicted_danger_margin(radarstate.leadOne, lead_0_obstacle, t_follow, comfort_brake, stop_distance)
+
+    if mode == 'acc' and lane_change_credit_active and lane_change_ignore_lead and getattr(ssikssik, 'lane_change_active', False):
+      self.fcw_boundary.prepare(lead_xv_0, self.x_sol)
+    else:
+      self.fcw_boundary.clear()
 
     if (np.any(lead_xv_0[FCW_IDXS,0] - self.x_sol[FCW_IDXS,0] < CRASH_DISTANCE) and
             radarstate.leadOne.modelProb > 0.9):
