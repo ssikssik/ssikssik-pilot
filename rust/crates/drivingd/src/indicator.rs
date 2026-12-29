@@ -9,7 +9,7 @@ use openpilot_desire::{
     helper::DesireHelper,
     types::{Indicator, IndicatorConfig},
 };
-use openpilot_messaging::state::State;
+use openpilot_messaging::state::{State, Topic};
 use openpilot_params::Params;
 use serde_json::Value;
 use std::path::Path;
@@ -161,13 +161,20 @@ fn boottime_ns() -> u64 {
         .saturating_add(now.tv_nsec as u64)
 }
 
-// locationd stamps livePose with CLOCK_MONOTONIC. CLOCK_BOOTTIME also
-// includes suspend time and is only used for the vehicle-side signals below.
-fn pose_age_ns(now: f64, stamp: u64) -> Option<u64> {
+// Both livePose and the carState event header use CLOCK_MONOTONIC.
+// CLOCK_BOOTTIME is for the embedded vehicle-side signal timestamps.
+fn publication_age_ns(now: f64, stamp: u64) -> Option<u64> {
     if stamp == 0 || !now.is_finite() || now < 0. {
         return None;
     }
     ((now * 1e9).round() as u64).checked_sub(stamp)
+}
+
+fn current_car_state(topic: &Topic, now: f64) -> bool {
+    topic.updated
+        && topic.valid
+        && topic.alive
+        && publication_age_ns(now, topic.log_mono_time).is_some_and(|age| age < 200_000_000)
 }
 
 pub(crate) fn yaw_rate(state: &State, now: f64) -> Result<Option<f64>, Error> {
@@ -183,7 +190,7 @@ pub(crate) fn yaw_rate(state: &State, now: f64) -> Result<Option<f64>, Error> {
     let stamp = reader.get_log_mono_time();
     let rate = f64::from(angular.get_z());
     Ok(
-        (pose_age_ns(now, stamp).is_some_and(|age| age < 200_000_000)
+        (publication_age_ns(now, stamp).is_some_and(|age| age < 200_000_000)
             && pose.get_inputs_o_k()
             && pose.get_sensors_o_k()
             && pose.get_posenet_o_k()
@@ -209,7 +216,7 @@ fn turn_signal_context(
                 let pose = pose?;
                 let o = pose.get_orientation_n_e_d()?;
                 let z = f64::from(o.get_z());
-                (pose_age_ns(now, stamp).is_some_and(|age| age <= 350_000_000)
+                (publication_age_ns(now, stamp).is_some_and(|age| age <= 350_000_000)
                     && pose.get_inputs_o_k()
                     && pose.get_sensors_o_k()
                     && pose.get_posenet_o_k()
@@ -295,7 +302,8 @@ pub fn inputs(
     } else {
         (None, false)
     };
-    let (tbt_lane_request, bluetooth_lane) = if helper.kick_supported {
+    let car_state_stale = !current_car_state(state.topic("carState")?, now);
+    let (tbt_lane_request, bluetooth_lane) = if helper.kick_supported && valid && !car_state_stale {
         lane_permissions(&read("boundary-indicator.json"), now)
     } else {
         (false, 0)
@@ -307,6 +315,7 @@ pub fn inputs(
     let commanded_lamps =
         u8::from(control.get_left_blinker()) | (u8::from(control.get_right_blinker()) << 1);
     Ok(Indicator {
+        car_state_stale,
         navigation_valid,
         long_active: control.get_long_active(),
         now,
@@ -408,11 +417,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lane_admission_needs_a_valid_new_car_state_under_200_ms() -> Result<(), Error> {
+        let (mut state, _) = build_state(&[("carState", 2., true)])?;
+        let car = state.topic("carState")?;
+        assert!(current_car_state(car, 2.));
+        assert!(current_car_state(car, 2.199_999_999));
+        assert!(!current_car_state(car, 2.2));
+        assert!(!current_car_state(car, 1.999_999_999));
+        state.update(2.01, &[])?;
+        assert!(!current_car_state(state.topic("carState")?, 2.01));
+        let (invalid, _) = build_state(&[("carState", 2., false)])?;
+        assert!(!current_car_state(invalid.topic("carState")?, 2.));
+        Ok(())
+    }
+
+    #[test]
     fn pose_age_uses_the_monotonic_publication_clock() {
-        assert_eq!(pose_age_ns(2.1, 2_000_000_000), Some(100_000_000));
-        assert_eq!(pose_age_ns(2., 2_000_000_001), None);
-        assert_eq!(pose_age_ns(0.01, 0), None);
-        assert_eq!(pose_age_ns(f64::NAN, 1), None);
+        assert_eq!(publication_age_ns(2.1, 2_000_000_000), Some(100_000_000));
+        assert_eq!(publication_age_ns(2., 2_000_000_001), None);
+        assert_eq!(publication_age_ns(0.01, 0), None);
+        assert_eq!(publication_age_ns(f64::NAN, 1), None);
     }
 
     #[test]

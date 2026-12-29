@@ -277,6 +277,9 @@ pub struct LaneObservation {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Indicator {
+    /// Block new entries on a missing or stale carState. Older replay inputs
+    /// without this field represent one fresh sample per recorded frame.
+    pub car_state_stale: bool,
     pub navigation_valid: bool,
     /// `time.monotonic()` seconds.
     pub now: f64,

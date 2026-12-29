@@ -678,9 +678,14 @@ impl DesireHelper {
             }
         }
         let kick = self.kick_supported && self.indicator_config.kick;
+        let lane_kick = kick && indicator.valid && !indicator.car_state_stale;
         self.tbt_lane_signal =
-            kick && self.indicator_config.auto_blinker_mode2 && indicator.tbt_lane_request;
-        self.bluetooth_lane_signal = if kick { indicator.bluetooth_lane } else { 0 };
+            lane_kick && self.indicator_config.auto_blinker_mode2 && indicator.tbt_lane_request;
+        self.bluetooth_lane_signal = if lane_kick {
+            indicator.bluetooth_lane
+        } else {
+            0
+        };
         if self.indicator_supported {
             // Restores masks after a restart and acknowledges low-speed TBT
             // ownership. Read every frame: a lamp the comma lights itself shows
@@ -2488,7 +2493,10 @@ impl DesireHelper {
                                     || unconfirmed_side == blinker
                                         && !physical_driver
                                         && (atc_only || atc_pre_lane_move || self.tbt_lane_input);
+                                // A cached lamp must not start a crossing. A missed frame
+                                // alone does not cancel a crossing already in progress.
                                 let mut can_start = vehicle_ready
+                                    && !input.indicator.car_state_stale
                                     && !unconfirmed_repeat
                                     && gate
                                     && !yellow[usize::from(blinker == 2)]
@@ -7181,6 +7189,55 @@ mod domain3_parity_tests {
         };
         assert_eq!(run(true), (true, true));
         assert_eq!(run(false), (false, false));
+    }
+
+    #[test]
+    fn stale_state_clears_remote_permissions_but_still_masks_our_own_lamp() {
+        let mut helper = DesireHelper::new(true, None).with_kick(true);
+        helper.indicator_config = IndicatorConfig {
+            kick: true,
+            auto_blinker_mode2: true,
+            ..IndicatorConfig::default()
+        };
+        let mut input = open_road_input(10.);
+        input.indicator.tbt_lane_request = true;
+        input.indicator.bluetooth_lane = 2;
+        helper.update_indicators(&input);
+        assert!(helper.tbt_lane_signal);
+        assert_eq!(helper.remote_lane(), 2);
+        input.indicator.car_state_stale = true;
+        input.indicator.journal = Some((10., 2));
+        helper.update_indicators(&input);
+        assert!(!helper.tbt_lane_signal);
+        assert_eq!(helper.remote_lane(), 0);
+        assert_eq!(helper.boundary_indicator.filter_lamp(2), 0);
+        input.indicator.car_state_stale = false;
+        input.indicator.valid = false;
+        helper.update_indicators(&input);
+        assert!(!helper.tbt_lane_signal);
+        assert_eq!(helper.remote_lane(), 0);
+    }
+
+    #[test]
+    fn lane_entry_waits_for_new_state_without_aborting_a_crossing() {
+        let mut helper = DesireHelper::new(false, None)
+            .with_ev4(true)
+            .with_oem_bsm(true, false);
+        for step in 0..22 {
+            let mut input = open_road_input(10. + f64::from(step) * DT);
+            if step >= 10 {
+                input.car.right_blinker = true;
+                input.car.stalk_counts = [0, 1];
+                input.indicator.car_state_stale = (11..16).contains(&step) || step == 21;
+            }
+            helper.update(&input, Config::default, |_| None).unwrap();
+            if (11..16).contains(&step) {
+                assert_eq!(helper.lane_change_state, State::PreLaneChange);
+            }
+            if step >= 20 {
+                assert_eq!(helper.lane_change_state, State::Starting);
+            }
+        }
     }
 
     #[test]
