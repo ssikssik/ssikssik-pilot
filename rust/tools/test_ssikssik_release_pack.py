@@ -8,12 +8,50 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
-import unittest
+import unittest  # noqa: TID251 - release CI runs this suite with the standard library
 
 from rust.tools import ssikssik_release_pack as pack
+from rust.tools import ssikssik_release_patches as patches
 
 
 class ReleasePackTests(unittest.TestCase):
+  def test_compact_index_keeps_exact_manifest_and_legacy_metadata_on_reuse(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      stage = self._build_stage(root)
+      names = {"openpilot-launch", "jetlinkd-rs"}
+      first = root / "first"
+      original = pack.pack_release_from_stage(stage, "a" * 40, names, first, schema=3)
+      legacy = original["bundles"]["metadata"]
+      with tarfile.open(first / legacy["name"]) as archive:
+        self.assertIn("panda/board/obj/panda.bin.signed", archive.getnames())
+        self.assertIn("rust/bin/radarcan-dbc/hyundai.dbc", archive.getnames())
+      out = root / "second"
+      commit = "b" * 40
+      release = pack.pack_release_from_stage(stage, commit, names, out, schema=3,
+                                             reuse_metadata_meta=first / "metadata-meta.json")
+      self.assertEqual(legacy, release["bundles"]["metadata"])
+      self.assertFalse((out / legacy["name"]).exists())
+      upload = out / "patches-upload"
+      upload.mkdir()
+      patches.publish_index(out, upload, {"source_commit": commit, "schema": 1, "bases": []})
+      raw = (upload / "runtime-patches.json").read_bytes()
+      compact = (upload / "runtime-patch-info.gz").read_bytes()
+      manifest = (out / "runtime-manifest.json").read_bytes()
+      self.assertLess(len(compact), len(manifest))
+      self.assertEqual(gzip.decompress(compact), manifest + raw)
+      panda = json.loads(raw)["panda"]
+      self.assertEqual(panda["release_tag"], f"runtime-{commit}")
+      file = upload / panda["name"]
+      self.assertEqual(file.name, "runtime-patch-panda.tar.gz")
+      self.assertEqual(panda["bytes"], file.stat().st_size)
+      self.assertEqual(panda["sha256"], pack.sha256_file(file))
+      self.assertEqual(file.read_bytes(), (first / "patch-inputs" / file.name).read_bytes())
+      with tarfile.open(file) as archive:
+        self.assertEqual(archive.getnames(), ["panda/board/obj/panda.bin.signed"])
+        self.assertEqual(archive.getmembers()[0].mode, 0o644)
+        self.assertEqual(panda["unpacked_bytes"], archive.getmembers()[0].size)
+
   def test_boot_manifest_prioritizes_large_files_without_changing_entries(self):
     with tempfile.TemporaryDirectory() as tmp:
       root = Path(tmp)
@@ -259,7 +297,7 @@ class ReleasePackTests(unittest.TestCase):
       self.assertIn("metadata", d1["bundles"])
 
       # Verify delta gz matches exact bytes & SHA-256
-      for rel, info in d1["delta_files"].items():
+      for info in d1["delta_files"].values():
         gz_path = out1 / info["asset"]
         self.assertEqual(gz_path.stat().st_size, info["gz_bytes"])
         self.assertEqual(pack.sha256_file(gz_path), info["gz_sha256"])
@@ -545,11 +583,12 @@ esac"""),
       sigterm_flag = Path(tmp) / "sigterm"
       fake_spinner = root / "rust/bin/openpilot-spinner"
       fake_spinner.write_text(
-        "#!/usr/bin/env bash\n"
-        f"trap 'touch {sigterm_flag}; exit 0' TERM\n"
-        f"printf 'ARGS:%s\\n' \"$*\" >> {log}\n"
-        f"while IFS= read -r line; do printf '%s\\n' \"$line\" >> {log}; done\n"
-        "while true; do sleep 0.05; done\n",
+        f"""#!/usr/bin/env bash
+trap 'touch {sigterm_flag}; exit 0' TERM
+printf 'ARGS:%s\\n' "$*" >> {log}
+while IFS= read -r line; do printf '%s\\n' "$line" >> {log}; done
+while true; do sleep 0.05; done
+""",
         encoding="utf-8",
       )
       fake_spinner.chmod(0o755)

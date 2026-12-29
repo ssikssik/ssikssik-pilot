@@ -1,10 +1,12 @@
 import gzip
 import hashlib
+import json
 from pathlib import Path
 import random
 import subprocess
 import tempfile
-import unittest
+import unittest  # noqa: TID251 - release CI runs this suite with the standard library
+from unittest.mock import patch  # noqa: TID251 - release CI runs this suite with the standard library
 
 from rust.tools import ssikssik_release_patches as patches
 
@@ -32,7 +34,25 @@ class ReleasePatchTests(unittest.TestCase):
 
   def index(self, new: dict, bases: list[dict], **kwargs) -> dict:
     builder = patches.PatchBuilder("https://invalid.invalid", self.assets, self.scratch)
-    return patches.build_index(new, bases, builder, self.out, **{"max_bases": 5, "budget": 60, **kwargs})
+    return patches.build_index(new, bases, builder, self.out, **{"max_bases": patches.MAX_BASES, "budget": 60, **kwargs})
+
+  def test_recent_releases_keep_git_order_and_skip_invalid_descriptors(self):
+    commits = [c * 40 for c in "abcdef"]
+    tags = "\n".join(f"runtime-{sha}" for sha in reversed(commits))
+
+    def fetch(url, dest):
+      sha = url.split("/")[-2].removeprefix("runtime-")
+      if sha == commits[1]:
+        dest.write_text("bad json")
+      elif sha == commits[2]:
+        raise subprocess.CalledProcessError(22, "curl")
+      else:
+        dest.write_text(json.dumps({"schema": 3, "source_commit": sha, "delta_files": {}}))
+
+    with patch.object(subprocess, "check_output", side_effect=[tags, "\n".join(commits)]), \
+         patch.object(patches, "fetch", side_effect=fetch):
+      found = patches.recent_releases("x/y", "https://invalid.invalid", "0" * 40, self.scratch, 3)
+    self.assertEqual([r["source_commit"] for r in found], [commits[0], commits[3], commits[4]])
 
   def test_patches_reproduce_changed_files_and_skip_the_rest(self):
     rng = random.Random(1)
@@ -81,6 +101,30 @@ class ReleasePatchTests(unittest.TestCase):
       files[(str(i), "n")] = path
     parts = patches.write_parts(files, "a" * 40, self.out)
     self.assertEqual([len(p["patches"]) for p in parts], [2, 2])
+
+  def test_retained_bases_share_whole_parts_without_extra_downloads(self):
+    rng = random.Random(42)
+    a, b = rng.randbytes(1_100_000), rng.randbytes(1_100_000)
+    new = self.release("f", {"a": a, "b": b})
+    bases = [self.release("0", {"a": a + b"0", "b": b})]
+    bases += [self.release(str(i), {"a": a + b"0", "b": b + bytes([i])}) for i in range(1, 8)]
+    result = self.index(new, bases, max_bases=patches.MAX_BASES)
+    self.assertEqual(len(result["bases"]), 8)
+    [common] = result["bases"][0]["parts"]
+    self.assertEqual(len(list(self.out.glob("*.bin"))), 8)
+    for release, base in zip(bases, result["bases"], strict=True):
+      self.assertEqual(base["parts"][0], common)
+      pairs = [(p["base_sha256"], p["sha256"]) for part in base["parts"] for p in part["patches"]]
+      self.assertCountEqual(pairs, list(patches.changed_pairs(release, new)))
+
+  def test_unavailable_older_base_keeps_generated_patches(self):
+    data = random.Random(12).randbytes(1_100_000)
+    new = self.release("f", {"a": data})
+    bases = [self.release(str(i), {"a": data + bytes([i])}) for i in range(3)]
+    (self.assets / bases[1]["delta_files"]["rust/bin/a"]["asset"]).unlink()
+    with patch.object(patches, "fetch", side_effect=subprocess.CalledProcessError(22, "curl")):
+      result = self.index(new, bases)
+    self.assertEqual([b["base_commit"] for b in result["bases"]], ["0" * 40, "2" * 40])
 
 
 if __name__ == "__main__":

@@ -188,11 +188,11 @@ case $mode in
     args+=(--features openpilot-card/native,openpilot-ssikssik-man/native-skip-miri,openpilot-ssikssik-navi/native,openpilot-controlsd/native,openpilot-plannerd/native-skip-miri,openpilot-radard/native-skip-miri
            -- --include-ignored) ;;
   release-test)
-    # Gate the published runtime on the driving, settings and external HUD crates.
+    # Gate the published runtime on installer, driving, settings and external HUD tests.
     # Same features as the release build, limited to the packages under test.
     command=test
     args=(--lib --no-fail-fast)
-    for crate in blink can card cluster controlsd desire driving-modeld mapsd plannerd ssikssik-man ssikssik-server; do
+    for crate in blink can card cluster controlsd desire driving-modeld mapsd plannerd runtime-installer ssikssik-man ssikssik-server updated; do
       args+=(-p "openpilot-$crate")
     done
     args+=(--features openpilot-card/native,openpilot-cluster/native-media,openpilot-controlsd/native,openpilot-driving-modeld/visionipc-ion,openpilot-mapsd/native,openpilot-plannerd/native-skip-miri,openpilot-ssikssik-man/native-skip-miri) ;;

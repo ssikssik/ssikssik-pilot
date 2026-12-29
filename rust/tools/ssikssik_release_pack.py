@@ -194,6 +194,20 @@ def is_metadata_path(rel: str) -> bool:
   return rel.startswith("rust/bin/radarcan-dbc/") or rel in SOURCE_ASSET_SET
 
 
+def pack_panda_update(stage: Path, metadata_paths: list[str], output_dir: Path, commit: str) -> None:
+  """Keep the complete schema-3 bundle for older installers and first installs."""
+  paths = [path for path in metadata_paths if path.startswith("panda/board/obj/")]
+  if not paths or len(paths) == len(metadata_paths):
+    return
+  output_dir = output_dir / "patch-inputs"
+  output_dir.mkdir(exist_ok=True)
+  name = "runtime-patch-panda.tar.gz"
+  digest, size, unpacked = write_deterministic_tar_gz(stage, paths, output_dir / name)
+  bundle = {"release_tag": f"runtime-{commit}", "name": name, "sha256": digest, "bytes": size,
+            "unpacked_bytes": unpacked}
+  (output_dir / "panda-update.json").write_text(json.dumps(bundle) + "\n", encoding="utf-8")
+
+
 def write_deterministic_tar_gz(stage: Path, rel_paths: list[str], out_path: Path) -> tuple[str, int, int]:
   """Pack exact relative paths (regular files and symlinks) into deterministic tar.gz.
 
@@ -666,6 +680,7 @@ def pack_release_from_stage(
       )
 
     if metadata_paths:
+      pack_panda_update(stage, metadata_paths, output_dir, commit)
       metadata_fp = hashlib.sha256(
         json.dumps(metadata_fingerprint_rows, separators=(",", ":"), sort_keys=True).encode("utf-8")
       ).hexdigest()

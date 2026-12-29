@@ -123,10 +123,11 @@ jobs:
             --repo . \
             --state "$CARGO_TARGET_DIR/.source-mtimes.json"
 
-      - name: Test driving, settings and external HUD crates before publishing
+      - name: Test installer, driving, settings and external HUD before publishing
         run: |
           set -euo pipefail
           export CARGO_BUILD_JOBS=$(nproc)
+          python3 -m unittest discover -s rust/tools -p 'test_ssikssik_release_*.py'
           bash rust/tools/ssikssik_build.sh release-test
 
       # Patches only shrink device downloads; a failure here must not block the release.
@@ -324,7 +325,7 @@ jobs:
 
           # The index goes last, so devices only see patches whose parts are all live.
           if [[ -f "$RELEASE_OUT/patches-upload/runtime-patches.json" ]]; then
-            if ! { retry_gh gh release upload "$TAG" "$RELEASE_OUT"/patches-upload/runtime-patch-*.bin \
+            if ! { retry_gh gh release upload "$TAG" "$RELEASE_OUT"/patches-upload/runtime-patch-* \
                      --clobber --repo "${{ github.repository }}" &&
                    retry_gh gh release upload "$TAG" "$RELEASE_OUT/patches-upload/runtime-patches.json" \
                      --clobber --repo "${{ github.repository }}"; }; then

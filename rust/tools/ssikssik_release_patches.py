@@ -25,6 +25,8 @@ ZSTD_ARGS = ["-q", "-f", "-T1", "-12", "--long=27", "--zstd=hlog=24,clog=24"]
 MIN_TOTAL_BYTES = 1024 * 1024
 MAX_PATCH_RATIO = 0.7
 PART_BYTES = 6 * 1024 * 1024
+# Match the number of previous releases retained by rust-runtime-release.
+MAX_BASES = 8
 
 
 def fetch(url: str, dest: Path) -> None:
@@ -62,7 +64,9 @@ class PatchBuilder:
       return local
     cached = self.scratch / info["asset"]
     if not cached.is_file():
-      fetch(f"{self.url_base}/{info['release_tag']}/{info['asset']}", cached)
+      pending = cached.with_suffix(".pending")
+      fetch(f"{self.url_base}/{info['release_tag']}/{info['asset']}", pending)
+      pending.replace(cached)
     return cached
 
   def _unpack(self, info: dict, dest: Path) -> None:
@@ -125,6 +129,7 @@ def build_index(descriptor: dict, bases: list[dict], builder: PatchBuilder, out:
   start = time.monotonic()
   result: list[dict] = []
   seen: set[frozenset] = set()
+  published: list[tuple[set[tuple[str, str]], dict]] = []
   for old in bases:
     if len(result) >= max_bases or time.monotonic() - start > budget:
       break
@@ -133,13 +138,29 @@ def build_index(descriptor: dict, bases: list[dict], builder: PatchBuilder, out:
     if frozenset(pairs) in seen or sum(new["gz_bytes"] for _, new in pairs.values()) < MIN_TOTAL_BYTES:
       continue
     seen.add(frozenset(pairs))
-    patches = builder.build(pairs, workers)
+    try:
+      patches = builder.build(pairs, workers)
+    except subprocess.CalledProcessError:
+      # A pruned asset from an older base must not discard newer patches.
+      print(f"Skipping unavailable base {old['source_commit'][:10]}", file=sys.stderr)
+      continue
     if not patches:
       continue
-    parts = write_parts(patches, old["source_commit"], out)
+    # Keep the newest base compact. Older bases can reference entire existing
+    # parts when every byte is needed, without splitting the newest download.
+    parts = []
+    for keys, part in published:
+      if keys.issubset(patches):
+        parts.append(part)
+        for key in keys:
+          del patches[key]
+    for part in write_parts(patches, old["source_commit"], out):
+      keys = {(p["base_sha256"], p["sha256"]) for p in part["patches"]}
+      published.append((keys, part))
+      parts.append(part)
     result.append({"base_commit": old["source_commit"], "parts": parts})
-    print(f"{old['source_commit'][:10]}: {len(patches)}/{len(pairs)} patches, "
-          f"{sum(p['bytes'] for p in parts)} bytes instead of {sum(n['gz_bytes'] for _, n in pairs.values())} "
+    print(f"{old['source_commit'][:10]}: {sum(len(p['patches']) for p in parts)}/{len(pairs)} patches,",
+          f"{sum(p['bytes'] for p in parts)} bytes instead of {sum(n['gz_bytes'] for _, n in pairs.values())}",
           f"({time.monotonic() - start:.0f}s)", flush=True)
   return {"schema": 1, "source_commit": descriptor["source_commit"], "bases": result}
 
@@ -149,27 +170,61 @@ def recent_releases(repo: str, url_base: str, commit: str, scratch: Path, limit:
   tags = set(subprocess.check_output(
     ["gh", "api", "--paginate", f"repos/{repo}/releases?per_page=100", "--jq", ".[].tag_name"], text=True).split())
   history = subprocess.check_output(["git", "log", "--first-parent", "-n", "100", "--format=%H", f"{commit}^"], text=True).split()
-  found = []
-  for sha in (s for s in history if COMMIT_RE.match(s) and f"runtime-{s}" in tags):
-    if len(found) >= limit:
-      break
+  commits = [s for s in history if COMMIT_RE.match(s) and f"runtime-{s}" in tags]
+
+  def read_descriptor(sha: str) -> dict | None:
     path = scratch / f"release-{sha}.json"
     try:
       fetch(f"{url_base}/runtime-{sha}/runtime-release.json", path)
-    except subprocess.CalledProcessError:
+      descriptor = json.loads(path.read_text(encoding="utf-8"))
+    except (subprocess.CalledProcessError, ValueError):
       print(f"No descriptor for {sha[:10]}; skipped", file=sys.stderr)
-      continue
-    descriptor = json.loads(path.read_text(encoding="utf-8"))
-    if descriptor.get("schema") == 3 and descriptor.get("source_commit") == sha:
-      found.append(descriptor)
+      return None
+    if (isinstance(descriptor, dict) and descriptor.get("schema") == 3
+        and descriptor.get("source_commit") == sha and isinstance(descriptor.get("delta_files"), dict)):
+      return descriptor
+    return None
+
+  # Keep Git history order even if the older descriptors arrive first.
+  found = []
+  with ThreadPoolExecutor(max_workers=4) as pool:
+    while commits and len(found) < limit:
+      count = limit - len(found)
+      batch, commits = commits[:count], commits[count:]
+      found.extend(d for d in pool.map(read_descriptor, batch) if d is not None)
   return found
+
+
+def publish_index(release_out: Path, out: Path, index: dict) -> None:
+  # An optional field in the patch index preserves the strict schema-3
+  # descriptor and lets older installers keep using the full metadata archive.
+  panda_info = release_out / "patch-inputs" / "panda-update.json"
+  if panda_info.is_file():
+    bundle = json.loads(panda_info.read_text(encoding="utf-8"))
+    archive = panda_info.parent / "runtime-patch-panda.tar.gz"
+    if (bundle["name"] != archive.name or bundle["release_tag"] != f"runtime-{index['source_commit']}"
+        or archive.stat().st_size != bundle["bytes"] or sha256(archive) != bundle["sha256"]):
+      raise ValueError("Panda update does not match the release")
+    shutil.copyfile(archive, out / archive.name)
+    index["panda"] = bundle
+  raw_index = (json.dumps(index, separators=(",", ":")) + "\n").encode("utf-8")
+  # One bounded request instead of two. Keep the exact manifest bytes first
+  # so the installer can verify them against the strict release descriptor.
+  manifest = (release_out / "runtime-manifest.json").read_bytes()
+  compact = gzip.compress(manifest + raw_index, compresslevel=6, mtime=0)
+  publish_compact = len(compact) < len(manifest) and len(compact) <= 1024 * 1024
+  if publish_compact:
+    (out / "runtime-patch-info.gz").write_bytes(compact)
+  if index["bases"] or "panda" in index or publish_compact:
+    # Written last: its presence means every part above is complete.
+    (out / "runtime-patches.json").write_bytes(raw_index)
 
 
 def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--repo", required=True)
   parser.add_argument("--release-out", type=Path, required=True, help="Directory written by ssikssik_release_pack.py")
-  parser.add_argument("--max-bases", type=int, default=5)
+  parser.add_argument("--max-bases", type=int, default=MAX_BASES)
   parser.add_argument("--budget", type=float, default=150, help="Seconds after which no further base is started")
   args = parser.parse_args()
 
@@ -180,12 +235,10 @@ def main() -> None:
   out.mkdir()
   with tempfile.TemporaryDirectory(prefix="ssikssik-patches-") as tmp:
     scratch = Path(tmp)
-    bases = recent_releases(args.repo, url_base, descriptor["source_commit"], scratch, 8)
+    bases = recent_releases(args.repo, url_base, descriptor["source_commit"], scratch, max(MAX_BASES, args.max_bases))
     builder = PatchBuilder(url_base, args.release_out / "bins-upload", scratch)
     index = build_index(descriptor, bases, builder, out, max_bases=args.max_bases, budget=args.budget)
-  if index["bases"]:
-    # Written last: its presence means every part above is complete.
-    (out / "runtime-patches.json").write_text(json.dumps(index, separators=(",", ":")) + "\n", encoding="utf-8")
+  publish_index(args.release_out, out, index)
 
 
 if __name__ == "__main__":

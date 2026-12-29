@@ -1491,9 +1491,9 @@ fn set_aside_old_backups(staging: &Path, keep: &Path) -> Result<()> {
         aside.push(&name);
         match rustix::fs::renameat_with(
             rustix::fs::CWD,
-            &entry.path(),
+            entry.path(),
             rustix::fs::CWD,
-            &staging.join(aside),
+            staging.join(aside),
             rustix::fs::RenameFlags::NOREPLACE,
         ) {
             Ok(()) => (),
@@ -3668,6 +3668,233 @@ mod tests {
             gz,
         );
         digest
+    }
+
+    #[test]
+    fn schema_v3_downloads_identical_binary_aliases_once() {
+        use std::os::unix::fs::MetadataExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let sha = init_repo(root.path());
+        let mut dl = MapDownload::new();
+        let legacy = "openpilot-carrot-server";
+        let current = "openpilot-ssikssik-server";
+        publish_v3_release(
+            &mut dl,
+            &sha,
+            "runtime-companions-1111",
+            "runtime-metadata-2222",
+            &[legacy.to_owned()],
+            |_| "v1".into(),
+            |_| "runtime-bins-v1".into(),
+            b"dbc",
+            &valid_aarch64_elf(b"lib"),
+        );
+        for name in [legacy, current] {
+            replace_v3_binary(&mut dl, &sha, name, &valid_aarch64_elf(b"same"));
+        }
+        crate::run(
+            &crate::Options {
+                root: root.path().to_owned(),
+                check: false,
+                offline: None,
+                reuse_roots: vec![],
+                reserve_bytes: 0,
+            },
+            &dl,
+        )
+        .unwrap();
+        let requests = dl.take_requested();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|url| url.contains("-server-"))
+                .count(),
+            1
+        );
+        let inode = |name| {
+            fs::metadata(root.path().join("rust/bin").join(name))
+                .unwrap()
+                .ino()
+        };
+        assert_eq!(inode(current), inode(legacy));
+        crate::check_installed(root.path(), &sha).unwrap();
+    }
+
+    #[test]
+    fn schema_v3_compact_update_checks_firmware_and_recovers_with_full_metadata() {
+        use sha2::{Digest, Sha256};
+        let hash = |data: &[u8]| format!("{:x}", Sha256::digest(data));
+        let sha = "a".repeat(40);
+        let base =
+            format!("https://github.com/ssikssik/ssikssik-pilot/releases/download/runtime-{sha}");
+        let mut dl = MapDownload::new();
+        let dbc = "rust/bin/radarcan-dbc/hyundai.dbc";
+        let dbc_data: Vec<_> = (0..=255).collect();
+        publish_v3_release(
+            &mut dl,
+            &sha,
+            "runtime-companions-1111",
+            "runtime-metadata-2222",
+            &[],
+            |_| "v1".into(),
+            |_| "runtime-bins-v1".into(),
+            &dbc_data,
+            &valid_aarch64_elf(b"lib"),
+        );
+        let mut descriptor: identity::DescriptorV3 =
+            serde_json::from_slice(&dl.assets[&format!("{base}/runtime-release.json")]).unwrap();
+        let manifest_url = format!("{base}/runtime-manifest.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&dl.assets[&manifest_url]).unwrap();
+        let mut files = Vec::new();
+        for path in identity::PANDA_FIRMWARE_ASSETS {
+            let data = path.as_bytes().to_vec();
+            manifest["files"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "path": path, "executable": false, "sha256": hash(&data),
+                }));
+            files.push((path.to_owned(), data, 0o644));
+        }
+        let mut raw = serde_json::to_vec(&manifest).unwrap();
+        raw.resize(70_000, b' ');
+        descriptor.manifest_sha256 = hash(&raw);
+        descriptor.manifest_bytes = raw.len() as u64;
+        dl.put(&manifest_url, raw.clone());
+        let mut full = files.clone();
+        full.push((dbc.into(), dbc_data.clone(), 0o644));
+        let (body, unpacked) = build_tar_gz(&full, &[]);
+        let bundle = descriptor.bundles.metadata.as_mut().unwrap();
+        descriptor.unpacked_bytes += unpacked - bundle.unpacked_bytes;
+        bundle.sha256 = hash(&body);
+        bundle.bytes = body.len() as u64;
+        bundle.unpacked_bytes = unpacked;
+        let full_url = bundle.url();
+        dl.put(&full_url, body);
+        descriptor.validate(&sha).unwrap();
+        let panda_url = format!("{base}/runtime-patch-panda.tar.gz");
+        let compact_url = format!("{base}/runtime-patch-info.gz");
+        let index_url = format!("{base}/runtime-patches.json");
+        for case in [
+            "valid",
+            "mixed",
+            "tracked",
+            "legacy",
+            "bad gzip",
+            "wrong manifest",
+            "wrong index",
+            "oversized index",
+            "wrong commit",
+            "missing part",
+            "bad download",
+            "wrong file",
+            "incomplete",
+            "oversized",
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let prior = temp.path().join("prior");
+            fs::create_dir_all(prior.join("rust/bin/radarcan-dbc")).unwrap();
+            let checkout_dbc = prior.join("opendbc_repo/opendbc/dbc/hyundai.dbc");
+            if matches!(case, "mixed" | "tracked") {
+                fs::create_dir_all(checkout_dbc.parent().unwrap()).unwrap();
+                let bytes = if case == "tracked" {
+                    &dbc_data[..]
+                } else {
+                    b"wrong"
+                };
+                fs::write(&checkout_dbc, bytes).unwrap();
+            } else {
+                fs::write(prior.join(dbc), &dbc_data).unwrap();
+            }
+            let mut subset = files.clone();
+            if case == "wrong file" {
+                subset[5].1[0] ^= 1;
+            }
+            if case == "incomplete" {
+                subset.pop();
+            }
+            let (mut body, unpacked) = build_tar_gz(&subset, &[]);
+            let mut index = serde_json::json!({
+                "schema": 1, "source_commit": sha, "bases": [],
+                "panda": {"name": "runtime-patch-panda.tar.gz", "release_tag": format!("runtime-{sha}"),
+                          "bytes": body.len(), "sha256": hash(&body), "unpacked_bytes": unpacked},
+            });
+            if case == "wrong commit" {
+                index["panda"]["release_tag"] = "runtime-other".into();
+            }
+            if case == "wrong index" {
+                index["source_commit"] = "b".repeat(40).into();
+            }
+            if case == "oversized" {
+                index["panda"]["unpacked_bytes"] = (5_u64 * 1024 * 1024).into();
+            }
+            if case == "bad download" {
+                body[0] ^= 1;
+            }
+            dl.assets.remove(&panda_url);
+            if case != "missing part" {
+                dl.put(&panda_url, body);
+            }
+            let mut info = raw.clone();
+            if case == "wrong manifest" {
+                info[0] ^= 1;
+            }
+            info.extend(serde_json::to_vec(&index).unwrap());
+            if case == "oversized index" {
+                info.resize(raw.len() + identity::MAX_JSON_BYTES as usize + 1, b' ');
+            }
+            let mut compressed = gzip_bytes(&info);
+            if case == "bad gzip" {
+                compressed.pop();
+            }
+            dl.assets.remove(&compact_url);
+            if case != "legacy" {
+                dl.put(&compact_url, compressed);
+            }
+            let stage = temp.path().canonicalize().unwrap().join("stage");
+            fs::create_dir(&stage).unwrap();
+            fs::write(
+                stage.join(".runtime-release.json"),
+                serde_json::to_vec(&descriptor).unwrap(),
+            )
+            .unwrap();
+            crate::install_v3(
+                temp.path(),
+                temp.path(),
+                &stage,
+                &base,
+                &sha,
+                &descriptor,
+                &[prior],
+                0,
+                &dl,
+            )
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+            if case == "tracked" {
+                fs::write(checkout_dbc, b"local edit").unwrap();
+            }
+            identity::verify_generation(&stage, &identity::Descriptor::V3(descriptor.clone()))
+                .unwrap();
+            let requests = dl.take_requested();
+            let fallback = matches!(
+                case,
+                "legacy" | "bad gzip" | "wrong manifest" | "wrong index" | "oversized index"
+            );
+            assert_eq!(requests.contains(&manifest_url), fallback, "{case}");
+            assert_eq!(requests.contains(&index_url), fallback, "{case}");
+            assert_eq!(
+                requests.contains(&full_url),
+                !matches!(case, "valid" | "tracked"),
+                "{case}"
+            );
+            assert_eq!(
+                requests.contains(&panda_url),
+                !fallback && !matches!(case, "mixed" | "wrong commit" | "oversized"),
+                "{case}"
+            );
+        }
     }
 
     #[test]

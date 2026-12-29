@@ -334,11 +334,34 @@ fn install_incremental(
 ) -> Result<()> {
     archive::real_directory(staging, Path::new("rust"))?;
     let manifest_path = staging.join("rust/runtime-manifest.json");
-    download.download(
-        &format!("{base}/runtime-manifest.json"),
-        &manifest_path,
-        manifest_bytes,
-    )?;
+    let compact = if binaries_bundle.is_none() && manifest_bytes >= 64 * 1024 {
+        match patches::compact_manifest(
+            base,
+            sha,
+            &manifest_path,
+            manifest_bytes,
+            manifest_sha256,
+            download,
+        ) {
+            Ok(result) => Some(result),
+            Err(error) => {
+                println!("Compact update info unavailable, using standalone manifest: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let (compact_index, info_bytes) = if let Some((index, bytes)) = compact {
+        (Some(index), bytes)
+    } else {
+        download.download(
+            &format!("{base}/runtime-manifest.json"),
+            &manifest_path,
+            manifest_bytes,
+        )?;
+        (None, manifest_bytes)
+    };
     if fs::metadata(&manifest_path)?.len() != manifest_bytes
         || identity::digest(&manifest_path)? != manifest_sha256
     {
@@ -418,10 +441,31 @@ fn install_incremental(
         }
     };
 
-    // Releases without a binaries bundle may publish patches against the
-    // executables already installed here. This is only a smaller download path.
-    let patch_plan = if use_delta && binaries_bundle.is_none() {
-        patches::plan(base, sha, staging, reuse_roots, &missing_delta, download)
+    // The legacy and new service names can point to the very same executable.
+    // Count that payload only once when comparing patch and full-file costs.
+    let aliases = if use_delta && binaries_bundle.is_none() {
+        separate_aliases(&mut missing_delta)
+    } else {
+        Vec::new()
+    };
+    let panda_only = need_metadata_bundle
+        && missing_metadata.iter().all(|a| {
+            !a.executable
+                && identity::PANDA_FIRMWARE_ASSETS
+                    .iter()
+                    .any(|p| a.path == Path::new(p))
+        });
+    let patch_plan = if (use_delta || panda_only) && binaries_bundle.is_none() {
+        patches::plan(
+            base,
+            sha,
+            staging,
+            reuse_roots,
+            &missing_delta,
+            panda_only,
+            compact_index,
+            download,
+        )
     } else {
         patches::Plan::default()
     };
@@ -476,10 +520,11 @@ fn install_incremental(
     let dl_dir = tempfile::Builder::new()
         .prefix(".pending-")
         .tempdir_in(staging)?;
-    let mut downloaded_bytes = manifest_bytes;
-    let mut downloaded_assets = 1_usize;
+    let mut downloaded_bytes = info_bytes + patch_plan.index_bytes;
+    let mut downloaded_assets = 1 + usize::from(patch_plan.index_bytes != 0);
 
     let download_bundle = |bundle: &BundleArchive,
+                           destination: &Path,
                            downloaded_bytes: &mut u64,
                            downloaded_assets: &mut usize|
      -> Result<()> {
@@ -494,7 +539,7 @@ fn install_incremental(
             )));
         }
         web_transfer::applying();
-        archive::extract_bundle(&dl_file, staging, bundle.unpacked_bytes, true)?;
+        archive::extract_bundle(&dl_file, destination, bundle.unpacked_bytes, true)?;
         fs::remove_file(&dl_file)?;
         *downloaded_bytes = downloaded_bytes.saturating_add(bundle.bytes);
         *downloaded_assets += 1;
@@ -514,7 +559,12 @@ fn install_incremental(
     if need_binaries_bundle {
         let bundle =
             binaries_bundle.ok_or_else(|| invalid("missing binaries bundle descriptor"))?;
-        download_bundle(bundle, &mut downloaded_bytes, &mut downloaded_assets)?;
+        download_bundle(
+            bundle,
+            staging,
+            &mut downloaded_bytes,
+            &mut downloaded_assets,
+        )?;
     } else {
         if use_delta {
             let patched = patches::apply(
@@ -537,11 +587,40 @@ fn install_incremental(
                 &mut downloaded_bytes,
                 &mut downloaded_assets,
             )?;
+            for (source, alias) in aliases {
+                install_alias(staging, source, alias)?;
+            }
         }
         if need_metadata_bundle {
             let bundle =
                 metadata_bundle.ok_or_else(|| invalid("missing metadata bundle descriptor"))?;
-            download_bundle(bundle, &mut downloaded_bytes, &mut downloaded_assets)?;
+            let mut installed = false;
+            if let Some(panda) = patch_plan
+                .panda
+                .filter(|p| p.bytes < bundle.bytes && p.unpacked_bytes <= bundle.unpacked_bytes)
+            {
+                // Never extract optional patch contents over verified runtime files.
+                let isolated = tempfile::tempdir_in(dl_dir.path())?;
+                let result = download_bundle(
+                    &panda,
+                    isolated.path(),
+                    &mut downloaded_bytes,
+                    &mut downloaded_assets,
+                )
+                .and_then(|()| install_panda(isolated.path(), staging, &missing_metadata));
+                match result {
+                    Ok(()) => installed = true,
+                    Err(error) => println!("Panda patch rejected, using full metadata: {error}"),
+                }
+            }
+            if !installed {
+                download_bundle(
+                    bundle,
+                    staging,
+                    &mut downloaded_bytes,
+                    &mut downloaded_assets,
+                )?;
+            }
         }
     }
     println!(
@@ -551,6 +630,69 @@ fn install_incremental(
         downloaded_bytes,
         downloaded_assets
     );
+    Ok(())
+}
+
+fn install_panda(source: &Path, staging: &Path, missing: &[&Artifact]) -> Result<()> {
+    // Check the entire subset against the target manifest before placing any
+    // file. The optional patch index is not an authority for firmware identity.
+    for artifact in missing {
+        let file = source.join(&artifact.path);
+        let meta = fs::symlink_metadata(&file)?;
+        if !meta.is_file()
+            || meta.permissions().mode() & 0o777 != 0o644
+            || identity::digest(&file)? != artifact.sha256
+        {
+            return Err(invalid("Panda file does not match manifest"));
+        }
+    }
+    archive::real_directory(staging, Path::new("panda/board/obj"))?;
+    for artifact in missing {
+        fs::hard_link(source.join(&artifact.path), staging.join(&artifact.path))?;
+    }
+    Ok(())
+}
+
+fn separate_aliases<'a>(
+    missing: &mut Vec<(&'a Artifact, &'a DeltaAssetV3)>,
+) -> Vec<(&'a Artifact, &'a Artifact)> {
+    let mut primary = BTreeMap::new();
+    let mut aliases = Vec::new();
+    missing.retain(|&(artifact, delta)| {
+        let key = (
+            &delta.sha256,
+            delta.bytes,
+            delta.executable,
+            &delta.gz_sha256,
+            delta.gz_bytes,
+        );
+        match primary.entry(key) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(artifact);
+                true
+            }
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                aliases.push((*entry.get(), artifact));
+                false
+            }
+        }
+    });
+    aliases
+}
+
+fn install_alias(staging: &Path, source: &Artifact, alias: &Artifact) -> Result<()> {
+    let parent = alias
+        .path
+        .parent()
+        .ok_or_else(|| invalid("alias has no parent"))?;
+    archive::real_directory(staging, parent)?;
+    let file = staging.join(&source.path);
+    let target = staging.join(&alias.path);
+    if fs::hard_link(&file, &target).is_err() {
+        let mut input = File::open(&file)?;
+        let size = input.metadata()?.len();
+        archive::write_verified(&mut input, &target, size, &alias.sha256, alias.executable)?;
+    }
     Ok(())
 }
 
@@ -686,8 +828,28 @@ fn reuse_matching_files(
     // Pass 1: reuse verified regular files (preferring same-filesystem hard links).
     for artifact in &manifest.files {
         let expected_size = delta_files.get(&artifact.path).map(|d| d.bytes);
-        for reuse_root in &roots {
-            let src = reuse_root.join(&artifact.path);
+        let candidates = roots
+            .iter()
+            .map(|root| (root, root.join(&artifact.path), false));
+        // The packer copies tracked DBCs to the radar overlay. Try the target
+        // checkout (appended last) before requesting the full metadata archive.
+        let tracked = roots.last().and_then(|root| {
+            let path = &artifact.path;
+            if !artifact.executable
+                && path.parent() == Some(Path::new("rust/bin/radarcan-dbc"))
+                && path.extension().is_some_and(|ext| ext == "dbc")
+            {
+                Some((
+                    root,
+                    root.join("opendbc_repo/opendbc/dbc")
+                        .join(path.file_name()?),
+                    true,
+                ))
+            } else {
+                None
+            }
+        });
+        for (reuse_root, src, from_checkout) in candidates.chain(tracked) {
             let Ok(meta) = fs::symlink_metadata(&src) else {
                 continue;
             };
@@ -735,7 +897,8 @@ fn reuse_matching_files(
             } else {
                 &src
             };
-            if !mode_matches || fs::hard_link(source, &dst).is_err() {
+            // A later Git edit must never modify the runtime DBC through a hard link.
+            if from_checkout || !mode_matches || fs::hard_link(source, &dst).is_err() {
                 copy_bounded(&src, &dst, meta.len())?;
                 fs::set_permissions(
                     &dst,
