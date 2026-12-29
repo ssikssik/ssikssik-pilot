@@ -122,6 +122,13 @@ impl Draw for Canvas {
     ) -> Result<Box<dyn crate::draw::TextureResource>, Error> {
         Ok(Box::new(self.renderer.dynamic_image(pixels)?))
     }
+    fn update_image(
+        &mut self,
+        texture: u32,
+        pixels: crate::draw::PixelBuffer<'_>,
+    ) -> Result<(), Error> {
+        self.renderer.update_image(texture, pixels)
+    }
 
     fn rounded_outline(
         &mut self,
@@ -159,6 +166,9 @@ impl Draw for Canvas {
         paint: crate::draw::PolygonPaint<'_>,
     ) -> Result<(), Error> {
         self.renderer.shaded_strip(points, paint)
+    }
+    fn colored_strip(&mut self, points: &[Point], colors: &[u32]) -> Result<(), Error> {
+        self.renderer.colored_strip(points, colors)
     }
 
     fn rounded_segments(

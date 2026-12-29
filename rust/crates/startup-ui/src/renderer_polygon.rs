@@ -57,6 +57,36 @@ impl Renderer {
             .pin_mut()
             .triangle_strip(&points, color, 0, false)?)
     }
+    pub fn colored_strip(&mut self, points: &[Point], colors: &[u32]) -> Result<(), Error> {
+        if points.len() != colors.len() {
+            return Err(Error::Contract("colored strip length mismatch"));
+        }
+        if points.len() < 3 {
+            return Ok(());
+        }
+        self.surface.pin_mut().render_flush();
+        self.surface.pin_mut().culling(false);
+        self.surface.pin_mut().vertices_begin(4); // RL_TRIANGLES
+        for i in 0..points.len() - 2 {
+            let tri = if i % 2 == 0 {
+                [i, i + 1, i + 2]
+            } else {
+                [i + 1, i, i + 2]
+            };
+            for k in tri {
+                self.surface.pin_mut().color4(colors[k]);
+                self.surface.pin_mut().vertex3(ffi::Vector3 {
+                    x: points[k].x,
+                    y: points[k].y,
+                    z: 0.0,
+                });
+            }
+        }
+        self.surface.pin_mut().vertices_end();
+        self.surface.pin_mut().render_flush();
+        self.surface.pin_mut().culling(true);
+        Ok(())
+    }
     pub fn shaded_strip(&mut self, points: &[Point], paint: PolygonPaint<'_>) -> Result<(), Error> {
         let id = if let Some(id) = self.polygon_shader {
             id

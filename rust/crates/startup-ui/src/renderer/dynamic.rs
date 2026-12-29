@@ -83,6 +83,13 @@ impl Renderer {
         self.surface.pin_mut().smooth_texture(texture.id)?;
         Ok(texture)
     }
+    pub fn update_image(
+        &mut self,
+        texture: u32,
+        pixels: crate::draw::PixelBuffer<'_>,
+    ) -> Result<(), Error> {
+        Ok(self.surface.pin_mut().pixel_update(texture, pixels.rgba)?)
+    }
     pub fn ring(&mut self, ring: crate::draw::Ring) {
         self.surface.pin_mut().ring(ffi::Ring {
             center: ffi::Point {

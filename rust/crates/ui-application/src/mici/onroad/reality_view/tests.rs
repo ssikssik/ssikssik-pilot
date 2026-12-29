@@ -1,6 +1,7 @@
 use super::*;
+use openpilot_reality_view::pose::{axes, project, swung};
 use openpilot_ui_framework::{
-    draw::{PolygonPaint, TextDraw},
+    draw::TextDraw,
     text::{Font, Measure},
 };
 use std::rc::Rc;
@@ -93,17 +94,6 @@ impl Test {
 fn close(a: f64, b: f64, within: f64) {
     assert!((a - b).abs() <= within, "{a} {b}");
 }
-fn seen(angle: f64, height: f64) -> Option<Newest> {
-    Some(Newest {
-        number: 1,
-        angle,
-        height,
-        rows: HEIGHT,
-        columns: WIDTH,
-        frame: 0,
-        age: 0.,
-    })
-}
 
 #[test]
 fn the_view_goes_with_the_finger_and_back() {
@@ -160,43 +150,59 @@ fn a_flick_goes_on_slower_and_slower_and_a_touch_stops_it() {
 }
 
 #[test]
-fn it_goes_back_in_steps_that_wait_for_their_pictures() {
+fn it_glides_back_smoothly_and_leads_its_wishes() {
     let mut t = test(10.);
-    t.view.newest = seen(0., 3.7);
     for _ in 0..4 {
         t.swipe(&[60., 60. + WIDTH as f64 * 0.8], 20.);
     }
     let start = (t.view.angle(), t.view.height());
-    t.view.newest = seen(start.0, start.1);
-    t.wait(5.);
-    let first = (t.view.angle(), t.view.height());
-    assert!(0. < first.0.abs() && first.0.abs() < start.0.abs());
-    assert!(3.7 < first.1 && first.1 < start.1);
-    t.wait(10.);
-    assert_eq!((t.view.angle(), t.view.height()), first, "not there yet");
-    let mut angles = vec![start.0.abs()];
-    while t.view.glide.is_some() {
-        angles.push(t.view.angle().abs());
-        t.view.newest = seen(t.view.angle(), t.view.height());
+    t.wait(RETURN_SECONDS - 0.1);
+    assert_eq!((t.view.angle(), t.view.height()), start);
+    close(t.view.wish().angle, start.0, 1e-6);
+
+    let mut angles = Vec::new();
+    let mut asked = Vec::new();
+    for _ in 0..(4. * FPS) as usize {
         t.wait(1. / FPS);
+        angles.push(t.view.angle());
+        asked.push(t.view.wish().angle);
     }
-    angles.push(t.view.angle().abs());
-    let turns: Vec<f64> = angles.windows(2).map(|a| a[0] - a[1]).collect();
-    let most = turns.iter().copied().fold(0., f64::max);
-    assert!(
-        turns.len() > 2 && most <= glide_most()[0] + 1e-6,
-        "{turns:?}"
-    );
-    assert!(turns[0] < most && turns[turns.len() - 1] < most);
+    assert!(angles.windows(2).all(|a| a[1].abs() - a[0].abs() <= 1e-9));
     close(t.view.angle(), 0., 1e-9);
     close(t.view.height(), 3.7, 1e-6);
+    let speeds: Vec<f64> = angles
+        .windows(2)
+        .map(|a| (a[1] - a[0]).abs() * FPS)
+        .collect();
+    let max_speed = speeds.iter().copied().fold(0., f64::max);
+    assert!(max_speed < 1.05 * glide_angle(), "{max_speed}");
+    let max_accel = speeds
+        .windows(2)
+        .map(|s| (s[1] - s[0]).abs())
+        .fold(0., f64::max);
+    assert!(max_accel < 0.1 * max_speed, "{max_accel} {max_speed}");
+
+    // The pictures are asked for where the view will be when the screen shows them.
+    let later = (LEAD_SECONDS * FPS).round() as usize;
+    let lead_err = asked[..asked.len() - later]
+        .iter()
+        .zip(&angles[later..])
+        .map(|(a, b)| (a - b).abs())
+        .fold(0., f64::max);
+    let raw_err = angles[..angles.len() - later]
+        .iter()
+        .zip(&angles[later..])
+        .map(|(a, b)| (a - b).abs())
+        .fold(0., f64::max);
+    assert!(lead_err < 0.4 * raw_err, "{lead_err} vs {raw_err}");
+    close(*asked.last().unwrap(), 0., 1e-9);
 
     // A new touch ends it.
     for _ in 0..3 {
         t.swipe(&[60., 450.], 0.);
     }
     t.wait(4.);
-    assert!(t.view.glide.is_some());
+    assert!(t.view.glide.is_some() && t.view.angle() != 0.);
     let held = t.view.angle();
     t.touch(&[200., 200.], 0.);
     t.wait(10.);
@@ -272,12 +278,11 @@ fn paths_slopes_and_accels() {
     assert!(path_of(&[0., f64::NAN], &[0.; 2], &[0.; 2]).is_none());
 
     // A bump: 1 degree up and down 1.5 times a second.
-    let new = || Slopes {
+    let mut slopes = Slopes {
         slopes: [0.; SLOPES],
         known: 0,
         last: f64::NEG_INFINITY,
     };
-    let mut slopes = new();
     for i in 0..80 {
         let t = 0.05 * f64::from(i);
         let nod = 1_f64.to_radians() * (2. * PI * 1.5 * t).sin();
@@ -296,6 +301,282 @@ fn paths_slopes_and_accels() {
         close(seen[i], -slopes_at()[i] / 40., 1e-9);
     }
     assert_eq!(accels_of(&[], &line(80., 0.)), [0.; SLOPES]);
+}
+
+#[test]
+fn clear_at_matches_straight_road_and_keeps_u_turns_visible() {
+    let meters: Vec<f64> = (0..60)
+        .map(|i| PATH_START + (PATH_END - PATH_START) * f64::from(i) / 59.)
+        .collect();
+    let (eye, at) = swung(0., EYE[2]);
+    let look = axes(eye, at);
+    let rows: Vec<f64> = meters
+        .iter()
+        .map(|&m| project([m, 0., 0.], eye, look).0[1])
+        .collect();
+    for (&m, &r) in meters.iter().zip(&rows) {
+        let up_the_screen = (r - rows[0]) / (rows[rows.len() - 1] - rows[0]);
+        let expected = interp(up_the_screen, &PATH_STOPS, &PATH_ALPHAS);
+        close(clear_at(m, meters[0], PATH_END), expected, 0.02);
+    }
+
+    // U-turn path stays visible beside and behind the car from every angle.
+    let u_turn: Path = (0..60)
+        .map(|i| {
+            let bow = 1.3 * PI * f64::from(i) / 59.;
+            [9. * bow.sin(), 9. * (1. - bow.cos()), 0.]
+        })
+        .collect();
+    let now = Now {
+        status: Status::Engaged,
+        longitudinal: false,
+        ..Now::default()
+    };
+    let moment = Moment {
+        path: Some(u_turn),
+        strength: 1.,
+        ..Moment::now(&now)
+    };
+    for seen_from in [(0., 3.7), (0.6, 3.7), (PI / 2., 3.7), (0., 18.)] {
+        let strip = path_strip(&moment, seen_from, &now).unwrap();
+        assert!(strip.points.len() >= 12);
+        // Far half of the U-turn remains well above minimum alpha.
+        let far_colors = &strip.colors[strip.colors.len() / 2..];
+        assert!(
+            far_colors.iter().all(|&c| (c >> 24) > 80),
+            "{seen_from:?}: {:?}",
+            far_colors.iter().map(|c| c >> 24).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn camera_matches_pose_project() {
+    for (angle, height) in [(0., 3.7), (0.7, 0.5), (-3., 30.), (2., 9.)] {
+        let (eye, at) = swung(angle, height);
+        let look = axes(eye, at);
+        for i in -5..5 {
+            let p = [
+                f64::from(i) * 5. + 3.,
+                f64::from(i) * -2.5,
+                f64::from(i) * 0.4,
+            ];
+            let (ours_px, ours_d) = on_screen(p, (angle, height));
+            let (theirs_px, theirs_d) = project(p, eye, look);
+            close(ours_px[0], theirs_px[0], 1e-6);
+            close(ours_px[1], theirs_px[1], 1e-6);
+            close(ours_d, theirs_d, 1e-6);
+        }
+    }
+}
+
+#[test]
+fn picture_goes_with_the_car_and_the_finger() {
+    let seen_from = (0., 3.7);
+    let mover = Mover::new();
+    let mut out = vec![0u32; WIDTH * HEIGHT];
+    let pattern: Vec<u32> = (0..WIDTH * HEIGHT)
+        .map(|i| (i as u32).wrapping_mul(2654435761) | 0xff00_0000)
+        .collect();
+    mover.move_street(&pattern, seen_from, seen_from, [0.; 3], &mut out);
+    assert_eq!(out, pattern);
+
+    let mut points = Vec::new();
+    for x in [9., 15., 30., 60.] {
+        for y in [-3.5, 0., 4.] {
+            points.push([x, y, 0.]);
+        }
+    }
+    let before: Vec<[f64; 2]> = points.iter().map(|&p| on_screen(p, seen_from).0).collect();
+    let mut street = vec![0u32; WIDTH * HEIGHT];
+    let mut checked = 0;
+    for (place, way) in [
+        ((0., 3.7), [7.0_f64, 0., 0.]),
+        ((0.35, 3.7), [0., 0., 0.]),
+        ((-0.6, 5.), [0., 0., 0.]),
+        ((0.35, 4.2), [6., 0.3, 0.03]),
+    ] {
+        let (s, c) = way[2].sin_cos();
+        for (&p, &[u, v]) in points.iter().zip(&before) {
+            let (dx, dy) = (p[0] - way[0], p[1] - way[1]);
+            let ([u_now, v_now], depth) = on_screen([c * dx + s * dy, c * dy - s * dx, 0.], place);
+            if u.min(v).min(u_now).min(v_now) < 5.
+                || u.max(u_now) > (WIDTH - 6) as f64
+                || v.max(v_now) > (HEIGHT - 6) as f64
+                || depth < 1.
+            {
+                continue;
+            }
+            street.fill(0);
+            for r in (v as usize - 1)..=(v as usize + 1) {
+                for col in (u as usize - 1)..=(u as usize + 1) {
+                    street[r * WIDTH + col] = 1;
+                }
+            }
+            mover.move_street(&street, seen_from, place, way, &mut out);
+            let (mut sum_r, mut sum_c, mut count) = (0., 0., 0usize);
+            for (idx, &val) in out.iter().enumerate() {
+                if val != 0 {
+                    sum_r += (idx / WIDTH) as f64;
+                    sum_c += (idx % WIDTH) as f64;
+                    count += 1;
+                }
+            }
+            assert!(count > 0);
+            let found_v = sum_r / count as f64 + 0.5;
+            let found_u = sum_c / count as f64 + 0.5;
+            assert!(
+                (found_v - v_now).abs().max((found_u - u_now).abs()) < 2.5,
+                "{place:?} {way:?} ({u_now}, {v_now}) vs ({found_u}, {found_v})"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 25);
+}
+
+#[test]
+fn mix_blends_channels_accurately() {
+    let a: Vec<u32> = (0..WIDTH * HEIGHT)
+        .map(|i| u32::from_le_bytes([(i % 256) as u8, ((i * 3) % 256) as u8, 40, 255]))
+        .collect();
+    let b: Vec<u32> = (0..WIDTH * HEIGHT)
+        .map(|i| u32::from_le_bytes([((i * 7) % 256) as u8, 200, ((i * 5) % 256) as u8, 255]))
+        .collect();
+    let mut out = vec![0u32; WIDTH * HEIGHT];
+    for part in [0., 0.3, 0.5, 1.] {
+        Mover::mix(&a, &b, part, &mut out);
+        for ((&pa, &pb), &pm) in a.iter().zip(&b).zip(&out) {
+            let (ba, bb, bm) = (pa.to_le_bytes(), pb.to_le_bytes(), pm.to_le_bytes());
+            for k in 0..4 {
+                let expected = f64::from(ba[k]) * (1. - part) + f64::from(bb[k]) * part;
+                assert!((f64::from(bm[k]) - expected).abs() < 1.6);
+            }
+        }
+    }
+}
+
+#[test]
+fn street_without_our_car_and_car_box() {
+    let shade = |x: usize| (200 * x / (WIDTH - 1)) as u8;
+    let mut picture: Vec<u8> = (0..WIDTH * HEIGHT)
+        .flat_map(|i| [shade(i % WIDTH), 0, 0, 0])
+        .collect();
+    for y in 150..200 {
+        for x in 200..300 {
+            picture[(y * WIDTH + x) * 4..][..4].copy_from_slice(&[7, 7, 7, 200]);
+        }
+    }
+    let box_ = car_box(&picture);
+    assert!(box_.rows.start <= 150 && (200..=208).contains(&box_.rows.end));
+    assert!(box_.cols.start <= 200 && (300..=308).contains(&box_.cols.end));
+    let bare = without_car(&picture, &box_);
+    for r in 0..HEIGHT {
+        for c in WIDE..WIDTH - WIDE {
+            let px = bare[r * WIDTH + c].to_le_bytes();
+            assert!(px[0].abs_diff(shade(c)) <= 2);
+            assert_eq!(&px[1..], &[0, 0, 255]);
+        }
+    }
+    let car = own_car_of(&picture, &box_);
+    assert_eq!(car.len(), box_.rows.len() * box_.cols.len() * 4);
+    let inner_r = 160 - box_.rows.start;
+    let inner_c = 250 - box_.cols.start;
+    assert_eq!(
+        &car[(inner_r * box_.cols.len() + inner_c) * 4..][..4],
+        &[7, 7, 7, 200]
+    );
+
+    // No car in picture (looking past it).
+    for px in picture.chunks_exact_mut(4) {
+        px[3] = 0;
+    }
+    let empty_box = car_box(&picture);
+    assert!(own_car_of(&picture, &empty_box).is_empty());
+    let bare_empty = without_car(&picture, &empty_box);
+    for r in 0..HEIGHT {
+        for c in WIDE..WIDTH - WIDE {
+            assert_eq!(
+                &bare_empty[r * WIDTH + c].to_le_bytes()[..3],
+                &picture[(r * WIDTH + c) * 4..][..3]
+            );
+        }
+    }
+}
+
+#[test]
+fn way_tracks_odometry_and_resets() {
+    let mut way = Way::new();
+    assert!(way.frame(1.).is_none());
+    assert_eq!(way.between(3., 8.), [0.; 3]);
+    let mut shown = Vec::new();
+    for frame in 100..200 {
+        if frame != 150 {
+            let jitter = ((frame * 17) % 20) as f64 * 0.001;
+            let now = 50. + frame as f64 / 20. + jitter;
+            way.update(frame, [20., 0., 0.], [0., 0., -0.2], now);
+            shown.push(way.frame(50. + frame as f64 / 20.).unwrap() - frame as f64);
+        }
+    }
+    let tail = &shown[60..];
+    let min_s = tail.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_s = tail.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(max_s - min_s < 0.15 && min_s > -0.5, "{min_s}..{max_s}");
+    let [ahead, left, turn] = way.between(145.5, 155.5);
+    close(ahead.hypot(left), 10., 0.01);
+    close(turn, 0.1, 1e-6);
+    close(left, 10. * 0.05, 0.07);
+
+    // modeld began anew.
+    way.update(3, [20., 0., 0.], [0., 0., 0.], 70.);
+    close(way.frame(70.).unwrap(), 3., 0.01);
+    close(way.between(2., 3.)[0], 1., 1e-6);
+}
+
+#[test]
+fn finger_turns_back_skips_farther_picture_until_old() {
+    let mut t = test(20.);
+    let now = t.view.now.time;
+    for frame in 1..60 {
+        t.view.way.update(
+            frame,
+            [20., 0., 0.],
+            [0., 0., 0.],
+            now + (frame - 59) as f64 / 20.,
+        );
+    }
+    let shown_frame = 59 - (SHOWN_BEHIND * 20.).round() as i64;
+    let empty_pic = vec![0u8; WIDTH * HEIGHT * 4];
+    let mut takes = |shown_angle: f64, new_angle: f64, frame: i64| -> bool {
+        let shown_meta = Newest {
+            number: 1,
+            angle: shown_angle,
+            height: 3.7,
+            rows: HEIGHT,
+            columns: WIDTH,
+            frame,
+            age: 0.,
+        };
+        t.view.shown = Some(RealityView::scene_from(&shown_meta, &empty_pic));
+        t.view.taking = None;
+        t.view.number = 1;
+        t.view.swiped = 0.3;
+        let new_meta = Newest {
+            number: 2,
+            angle: new_angle,
+            height: 3.7,
+            rows: HEIGHT,
+            columns: WIDTH,
+            frame: frame + 5,
+            age: 0.,
+        };
+        !t.view.nearer(&new_meta)
+    };
+    assert!(takes(0., 0.3, shown_frame));
+    assert!(takes(0.3, 0.35, shown_frame));
+    assert!(takes(0., 0.5, shown_frame));
+    assert!(!takes(0.4, 0.9, shown_frame));
+    assert!(takes(0.4, 0.9, shown_frame - MOST_AHEAD as i64 - 1));
 }
 
 #[test]
@@ -374,67 +655,19 @@ fn a_standing_cars_short_plan_fades() {
     assert!(strengths.windows(2).all(|s| (s[1] - s[0]).abs() < 0.2));
 }
 
-#[test]
-fn the_shown_picture_goes_with_the_finger() {
-    let (seen_from, angle) = ((0.3_f64, 3.7), 8_f64.to_radians());
-    // White points on the ground, some at our car and some far ahead of it.
-    let points = [0., 8., 40.].map(|d| [d * seen_from.0.cos(), d * seen_from.0.sin(), 0.]);
-    let look = |angle: f64| {
-        let (eye, at) = swung(angle, seen_from.1);
-        points.map(|p| project(p, eye, axes(eye, at)).0)
-    };
-    let (before, after) = (look(seen_from.0), look(seen_from.0 + angle));
-    let mut street = [0, 0, 0, 255].repeat(WIDTH * HEIGHT);
-    for [x, y] in before {
-        for row in y as usize - 1..y as usize + 2 {
-            let at = (row * WIDTH + x as usize - 1) * 4;
-            street[at..at + 12].fill(255);
-        }
-    }
-    assert_eq!(turned(&street, seen_from, 0.), street);
-    let shown = turned(&street, seen_from, angle);
-    for ([x, _], [x_before, row]) in after.into_iter().zip(before) {
-        let row = &shown[row as usize * WIDTH * 4..][..WIDTH * 4];
-        let white = (0..WIDTH).filter(|x| row[x * 4] > 0);
-        let white: Vec<f64> = white.map(|x| x as f64).collect();
-        let found = white.iter().sum::<f64>() / white.len() as f64;
-        assert!((found - x).abs() < 0.1 * (x - x_before).abs() + 2.);
-    }
-    assert!(after[2][0] - before[2][0] > 40. && (after[0][0] - before[0][0]).abs() < 1.);
-}
-
-#[test]
-fn our_own_cars_place_is_filled() {
-    let shade = |x: usize| (200 * x / (WIDTH - 1)) as u8;
-    let mut picture: Vec<u8> = (0..WIDTH * HEIGHT)
-        .flat_map(|i| [shade(i % WIDTH), 0, 0, 0])
-        .collect();
-    for y in 150..200 {
-        for x in 200..300 {
-            picture[(y * WIDTH + x) * 4..][..4].copy_from_slice(&[7, 7, 7, 200]);
-        }
-    }
-    for (i, pixel) in without_car(&picture).chunks(4).enumerate() {
-        assert!(pixel[0].abs_diff(shade(i % WIDTH)) <= 2);
-        assert_eq!(pixel[1..], [0, 0, 255]);
-    }
-}
-
-struct Texture(u32, #[allow(dead_code)] Rc<()>);
+struct Texture(u32, (i32, i32), #[allow(dead_code)] Rc<()>);
 impl TextureResource for Texture {
     fn id(&self) -> u32 {
         self.0
     }
     fn dimensions(&self) -> (i32, i32) {
-        (WIDTH as i32, HEIGHT as i32)
+        self.1
     }
 }
 #[derive(Debug)]
 enum Op {
-    /// The uploaded picture, and how much of it is seen.
-    Image(u32, u32),
-    /// Its colours, from the far end to the near one.
-    Path(Vec<u32>, Vec<f32>),
+    Image(u32),
+    Path(Vec<u32>),
 }
 #[derive(Default)]
 struct Recorder {
@@ -449,21 +682,26 @@ impl Measure for Recorder {
 }
 impl Draw for Recorder {
     fn upload_image(&mut self, pixels: PixelBuffer<'_>) -> Result<Box<dyn TextureResource>, Error> {
-        assert_eq!(pixels.rgba.len(), WIDTH * HEIGHT * 4);
+        let (w, h) = pixels.dimensions;
+        assert_eq!(pixels.rgba.len(), (w * h * 4) as usize);
         self.images.push(pixels.rgba.to_vec());
         let id = self.images.len() as u32 - 1;
-        Ok(Box::new(Texture(id, self.alive.clone())))
+        Ok(Box::new(Texture(id, (w, h), self.alive.clone())))
     }
-    fn image(&mut self, image: ImageDraw) -> Result<(), Error> {
-        self.ops.push(Op::Image(image.id, image.tint >> 24));
+    fn update_image(&mut self, texture: u32, pixels: PixelBuffer<'_>) -> Result<(), Error> {
+        let dst = &mut self.images[texture as usize];
+        assert_eq!(dst.len(), pixels.rgba.len());
+        dst.copy_from_slice(pixels.rgba);
         Ok(())
     }
-    fn shaded_strip(&mut self, _: &[Point], paint: PolygonPaint<'_>) -> Result<(), Error> {
-        let PolygonPaint::Gradient { colors, stops, .. } = paint else {
-            unreachable!()
-        };
-        assert!(colors.len() <= 20 && stops.windows(2).all(|s| s[0] <= s[1]));
-        self.ops.push(Op::Path(colors.to_vec(), stops.to_vec()));
+    fn image(&mut self, image: ImageDraw) -> Result<(), Error> {
+        self.ops.push(Op::Image(image.id));
+        Ok(())
+    }
+    fn colored_strip(&mut self, points: &[Point], colors: &[u32]) -> Result<(), Error> {
+        assert_eq!(points.len(), colors.len());
+        assert!(points.len() >= 6);
+        self.ops.push(Op::Path(colors.to_vec()));
         Ok(())
     }
     fn text(&mut self, _: TextDraw<'_>) -> Result<(), Error> {
@@ -484,7 +722,7 @@ impl Draw for Recorder {
 }
 
 #[test]
-fn draws_the_street_the_path_and_our_car() {
+fn draws_the_street_fades_in_steps_and_draws_path_and_car() {
     let mut t = test(10.);
     let net = Pictures::open(t._folder.path()).unwrap();
     assert!(
@@ -493,39 +731,52 @@ fn draws_the_street_the_path_and_our_car() {
     );
     assert!(net.wished().unwrap().is_some());
     let wish = t.view.wish();
-    let picture = |shade: u8| [shade, shade, shade, 0].repeat(WIDTH * HEIGHT);
+    let make_picture = |shade: u8| {
+        let mut pic = [shade, shade, shade, 0].repeat(WIDTH * HEIGHT);
+        for y in 150..200 {
+            for x in 250..290 {
+                pic[(y * WIDTH + x) * 4..][..4].copy_from_slice(&[30, 60, 200, 255]);
+            }
+        }
+        pic
+    };
     let mut draw = Recorder::default();
-    let frame = |t: &mut Test, draw: &mut Recorder| {
-        assert!(t.view.look_for_picture());
-        t.view.draw(RECT, 1. / FPS, draw).unwrap();
-        std::mem::take(&mut draw.ops)
+    let step_cycle = |t: &mut Test, draw: &mut Recorder| {
+        let mut last = Vec::new();
+        for _ in AT_REST {
+            assert!(t.view.look_for_picture());
+            t.view.draw(RECT, 1. / FPS, draw).unwrap();
+            last = std::mem::take(&mut draw.ops);
+        }
+        last
     };
 
-    net.write(&picture(30), &wish, 0).unwrap();
-    let ops = frame(&mut t, &mut draw);
-    assert!(matches!(ops[..], [Op::Image(0, 255), Op::Image(1, 255)]));
-    assert_eq!(draw.images[0][..4], [30, 30, 30, 255]);
-    assert_eq!(draw.images[1][..4], [30, 30, 30, 0]);
-    // The one before fades out.
-    net.write(&picture(90), &wish, 0).unwrap();
-    for (part, car) in [(0, 1), (128, 3)] {
-        let ops = frame(&mut t, &mut draw);
-        let [Op::Image(0, 255), Op::Image(2, seen), Op::Image(own, 255)] = ops[..] else {
-            panic!("{ops:?}")
-        };
-        assert_eq!((seen, own), (part, car));
-        t.view.now.time += FADE_SECONDS / 2.;
-    }
-    let ops = frame(&mut t, &mut draw);
-    assert!(matches!(ops[..], [Op::Image(2, 255), Op::Image(3, 255)]));
+    net.write(&make_picture(30), &wish, 0).unwrap();
+    let ops = step_cycle(&mut t, &mut draw);
+    assert!(matches!(ops[..], [Op::Image(0), Op::Image(1)]));
     assert_eq!(
-        Rc::strong_count(&draw.alive),
-        3,
-        "only the shown one is kept"
+        draw.images[0][(5 * WIDTH + 5) * 4..][..4],
+        [30, 30, 30, 255]
     );
 
-    // Each picture has the path of its own moment. It slows down there: green
-    // at the car, red further on. A car whose speed is not ours has it all green.
+    // Fades from 30 -> 50 -> 70 -> 90 across cycles, reusing texture 0.
+    net.write(&make_picture(90), &wish, 0).unwrap();
+    let mut shades = Vec::new();
+    for _ in 0..7 {
+        step_cycle(&mut t, &mut draw);
+        shades.push(draw.images[0][(5 * WIDTH + 5) * 4]);
+    }
+    assert!(shades.windows(2).all(|w| w[1] >= w[0]), "{shades:?}");
+    assert_eq!(*shades.last().unwrap(), 90);
+    let mut unique = shades.clone();
+    unique.dedup();
+    assert_eq!(unique.len(), 4, "{unique:?}");
+    for (got, expected) in unique.iter().zip([30u8, 50, 70, 90]) {
+        assert!(got.abs_diff(expected) <= 2, "{unique:?}");
+    }
+
+    // Each picture has the path of its own moment: green near the car, red
+    // further on when longitudinal control is ours.
     let slowing = slopes_at().map(|x| interp(x, &[6., 12.], &[0., -3.]));
     for (frame, end) in [(7, 33.), (8, 33.), (30, 3.)] {
         t.view.past.push_back(Moment {
@@ -536,30 +787,25 @@ fn draws_the_street_the_path_and_our_car() {
             ..Moment::now(&t.view.now)
         });
     }
-    net.write(&picture(90), &wish, 8).unwrap();
-    frame(&mut t, &mut draw);
-    t.view.now.time += 1.;
+    net.write(&make_picture(90), &wish, 8).unwrap();
     t.view.now.status = Status::Engaged;
     for ours in [true, false] {
         t.view.now.longitudinal = ours;
-        let ops = frame(&mut t, &mut draw);
-        let [Op::Image(4, 255), Op::Path(colors, stops), Op::Image(5, 255)] = &ops[..] else {
+        t.view.shown = None;
+        assert!(t.view.look_for_picture());
+        t.view.draw(RECT, 1. / FPS, &mut draw).unwrap();
+        let ops = std::mem::take(&mut draw.ops);
+        let [Op::Image(0), Op::Path(colors), Op::Image(_)] = &ops[..] else {
             panic!("{ops:?}")
         };
-        let rgb = |color: u32| [color & 255, color >> 8 & 255];
-        let ([far_red, far_green], [red, green]) = (rgb(colors[0]), rgb(colors[colors.len() - 1]));
-        assert!(green > red && (far_red > far_green + 40) == ours);
-        assert_eq!(colors[colors.len() - 1] >> 24, 0, "not seen at the car");
-        assert!(stops[0] < 0.1 && stops[stops.len() - 1] == 1.);
+        let rgb = |c: u32| [c & 255, (c >> 8) & 255];
+        let [near_r, near_g] = rgb(colors[0]);
+        let [far_r, far_g] = rgb(*colors.last().unwrap());
+        assert!(near_g > near_r && (far_r > far_g + 40) == ours);
+        assert_eq!(colors[0] >> 24, 0, "not seen at the car");
+        assert!((*colors.last().unwrap() >> 24) > 100);
     }
 
-    // Under a finger the shown picture turns until the next one is there.
-    t.touch(&[200., 300.], 0.);
-    let ops = frame(&mut t, &mut draw);
-    assert!(matches!(
-        ops[..],
-        [Op::Image(6, 255), Op::Path(..), Op::Image(5, 255)]
-    ));
     t.view.leave();
     assert_eq!(Rc::strong_count(&draw.alive), 1);
 }

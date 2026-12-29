@@ -36,7 +36,7 @@ fn down(height: f64, point: [f64; 3]) -> f64 {
 
 /// The point that the camera looks at. Higher than usual: nearer to our car, so
 /// that its back stays inside the picture.
-fn aim(height: f64) -> [f64; 3] {
+pub fn aim(height: f64) -> [f64; 3] {
     if height <= EYE[2] {
         return AT;
     }

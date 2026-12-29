@@ -126,6 +126,9 @@ pub trait Draw: Measure {
     ) -> Result<Box<dyn TextureResource>, Error> {
         Err(Error::Contract("filtered image upload unavailable"))
     }
+    fn update_image(&mut self, _texture: u32, _pixels: PixelBuffer<'_>) -> Result<(), Error> {
+        Err(Error::Contract("dynamic image update unavailable"))
+    }
 
     fn rounded_outline(&mut self, _rect: Rect, _style: RoundedOutline) -> Result<(), Error> {
         Err(Error::Contract("rounded outline drawing unavailable"))
@@ -150,6 +153,9 @@ pub trait Draw: Measure {
     }
     fn shaded_strip(&mut self, _points: &[Point], _paint: PolygonPaint<'_>) -> Result<(), Error> {
         Err(Error::Contract("polygon shader unavailable"))
+    }
+    fn colored_strip(&mut self, _points: &[Point], _colors: &[u32]) -> Result<(), Error> {
+        Err(Error::Contract("colored strip drawing unavailable"))
     }
 
     fn rounded_segments(

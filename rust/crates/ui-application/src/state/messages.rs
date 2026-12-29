@@ -2,7 +2,7 @@
 use super::{ControlState, Input, Panda};
 use crate::Error;
 use openpilot_messaging::state::State;
-pub const COMMON_SERVICES: [&str; 21] = [
+pub const COMMON_SERVICES: [&str; 22] = [
     "modelV2",
     "controlsState",
     "onroadEvents",
@@ -19,6 +19,7 @@ pub const COMMON_SERVICES: [&str; 21] = [
     "selfdriveState",
     "longitudinalPlan",
     "carOutput",
+    "cameraOdometry",
     "carControl",
     "liveParameters",
     "carrotMan",
@@ -36,7 +37,7 @@ const BIG_ONLY_SERVICES: [&str; 9] = [
     "customReservedRawData0",
     "customReservedRawData1",
 ];
-pub const SERVICES: [&str; 30] = [
+pub const SERVICES: [&str; 31] = [
     "modelV2",
     "controlsState",
     "onroadEvents",
@@ -53,6 +54,7 @@ pub const SERVICES: [&str; 30] = [
     "selfdriveState",
     "longitudinalPlan",
     "carOutput",
+    "cameraOdometry",
     "carControl",
     "liveParameters",
     "carrotMan",
@@ -68,8 +70,8 @@ pub const SERVICES: [&str; 30] = [
     "customReservedRawData0",
     "customReservedRawData1",
 ];
-/// `ui_state.py`: big UI subscribes to 30 services; compact C4 UI subscribes to
-/// 22 (the 21 common services plus `navInstructionCarrot`).
+/// `ui_state.py`: big UI subscribes to 31 services; compact C4 UI subscribes to
+/// 23 (the 22 common services plus `navInstructionCarrot`).
 pub fn services(big: bool) -> Vec<&'static str> {
     let mut services = COMMON_SERVICES.to_vec();
     if big {
@@ -222,6 +224,12 @@ reader!(
     "carOutput",
     CarOutput,
     openpilot_cereal::car_capnp::car_output::Reader<'_>
+);
+reader!(
+    camera_odometry,
+    "cameraOdometry",
+    CameraOdometry,
+    openpilot_cereal::log_capnp::camera_odometry::Reader<'_>
 );
 reader!(
     live_parameters,

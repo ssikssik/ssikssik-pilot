@@ -295,8 +295,8 @@ fn only_the_compact_ui_subscribes_to_guidance() {
     let big = messages::services(true);
     assert!(compact.contains(&"navInstructionCarrot") && compact.contains(&"obdData"));
     assert!(!big.contains(&"navInstructionCarrot") && big.contains(&"obdData"));
-    assert_eq!(compact.len(), 22);
-    assert_eq!(big.len(), 30);
+    assert_eq!(compact.len(), 23);
+    assert_eq!(big.len(), 31);
     for big_only in [
         "liveTracks",
         "managerState",
