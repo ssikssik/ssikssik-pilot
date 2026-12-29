@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import types
@@ -989,6 +990,186 @@ def test_periodic_status_never_materializes_a_promisor_commit(web_dispatcher, mo
   assert result["state"] == "ok" and not result["counts_known"], result
   assert git(device, "count-objects", "-v") == before
   assert not (device / ".git/FETCH_HEAD").exists()
+
+
+def prebuilt_source(tmp_path, *, filtering=True):
+  seed, remote, device = checkout(tmp_path, "ssikssik-rust")
+  if filtering:
+    git(remote, "config", "uploadpack.allowFilter", "true")
+    git(remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+  (device / "rust/bin").mkdir(parents=True)
+  (device / "rust/bin/openpilot-runtime-install").touch()
+  (device / "rust/runtime-manifest.json").touch()
+  commits = []
+  for step in ("intermediate", "applicable", "building"):
+    (seed / "model.bin").write_bytes(os.urandom(270_000))
+    (seed / "another.bin").write_bytes(os.urandom(270_000))
+    git(seed, "add", "model.bin", "another.bin")
+    git(seed, "commit", "-qm", step)
+    commits.append(git(seed, "rev-parse", "HEAD"))
+  git(seed, "push", str(remote), "ssikssik-rust")
+  return seed, remote, device, commits
+
+
+def source_command(device, *args, ok=True):
+  script = Path(__file__).resolve().parents[5] / "scripts/ssikssik_git_download.sh"
+  proc = subprocess.run(["bash", str(script), *args], cwd=device, capture_output=True, text=True, timeout=30)
+  assert (proc.returncode == 0) == ok, proc.stdout + proc.stderr
+  return (proc.stdout if ok else proc.stderr).strip()
+
+
+def missing_source(repo, sha):
+  return {line[1:] for line in git(repo, "rev-list", "--objects", "--missing=print", "--no-object-names", f"{sha}^{{tree}}", "--").splitlines()
+          if line.startswith("?")}
+
+
+def test_partial_prebuilt_cache_only_downloads_selected_files_and_imports_offline(tmp_path):
+  seed, remote, device, (old, ready, tip) = prebuilt_source(tmp_path)
+  base = git(device, "rev-parse", "HEAD")
+  before = git(device, "count-objects", "-v")
+  cache = tmp_path / ".ssikssik-git-download/objects.git"
+  assert source_command(device, "get", "", "prebuilt") == f"{tip} 4"
+  assert len(missing_source(cache, ready)) == 2
+  source_command(device, "status", tip, ok=False)
+  assert "사전빌드" in source_command(device, "import", tip, ok=False)
+  assert git(device, "rev-parse", "origin/ssikssik-rust") == base
+  source_command(device, "applicable", tip, ready)
+  assert source_command(device, "status", tip) == f"{ready} {tip}"
+  assert not missing_source(cache, ready)
+  assert len(missing_source(cache, tip)) == len(missing_source(cache, old)) == 2
+  assert git(device, "count-objects", "-v") == before
+  assert git(device, "config", "--get", "remote.origin.promisor", check=False).returncode == 1
+  source_command(device, "import", old, ok=False)
+  source_command(device, "import", ready)
+  assert git(device, "rev-parse", "HEAD") == base
+  assert git(device, "rev-parse", "origin/ssikssik-rust") == ready
+  assert git(device, "remote", "get-url", "origin") == remote.as_uri()
+  assert not missing_source(device, ready)
+  assert missing_source(device, old)
+  assert git(device, "ls-tree", "-rl", ready) == git(seed, "ls-tree", "-rl", ready)
+  assert git(device, "rev-list", "--count", f"{base}..{ready}") == "3"
+  git(device, "fsck", "--connectivity-only")
+  # A manual pull requests the advertised tip first and resolves it again.
+  source_command(device, "import", tip, "origin", "refs/heads/ssikssik-rust")
+  assert git(device, "rev-parse", "origin/ssikssik-rust") == tip
+  assert missing_source(device, tip) and not missing_source(device, ready)
+  source_command(device, "materialize", tip)
+  assert not missing_source(device, tip) and missing_source(device, old)
+
+
+@pytest.mark.parametrize("mode", ["rust", "shared", "python", "no_native", "device_build", "other_branch"])
+def test_rust_prebuilt_skips_only_python_reality_inputs(tmp_path, monkeypatch, mode):
+  seed, remote, device, _ = prebuilt_source(tmp_path)
+  folder = Path("openpilot/selfdrive/modeld/parallax/reality")
+  (seed / folder).mkdir(parents=True)
+  optional = [folder / "view.npz", folder / "programs_3b989fece30d5def.pkl.zst"]
+  targets = [*optional, folder / "programs_keep.pkl.zst", Path("view.npz"), folder / "programs_3b989fece30d5deZ.pkl.zst"]
+  if mode != "no_native":
+    targets.append(folder / "view.bin")
+  for path in targets:
+    (seed / path).write_bytes(os.urandom(270_000))
+  if mode == "shared":
+    # One object may occur at an excluded path and an essential path.
+    (seed / "view.npz").write_bytes((seed / optional[0]).read_bytes())
+  if mode == "device_build":
+    monkeypatch.setenv("SSIKSSIK_DEVICE_BUILD", "1")
+  git(seed, "add", "-f", "--", *map(str, targets))
+  git(seed, "commit", "-qm", "native runtime files")
+  tip = git(seed, "rev-parse", "HEAD")
+  git(seed, "push", str(remote), "ssikssik-rust")
+  if mode == "other_branch":
+    git(device, "branch", "-m", "development")
+  if mode == "python":
+    (device / "rust/runtime-manifest.json").unlink()
+  source_command(device, "get", "", "prebuilt")
+  source_command(device, "applicable", tip, tip)
+  cache = tmp_path / ".ssikssik-git-download/objects.git"
+  omitted = optional if mode == "rust" else optional[1:] if mode == "shared" else []
+  expected = {git(seed, "rev-parse", f"HEAD:{path}") for path in omitted}
+  assert missing_source(cache, tip) == expected
+  source_command(device, "import", tip)
+  source_command(device, "materialize", tip)
+  assert missing_source(device, tip) == expected
+  assert git(device, "ls-tree", "-r", tip) == git(seed, "ls-tree", "-r", tip)
+  assert git(device, "rev-parse", "origin/ssikssik-rust") == tip
+
+
+def test_prebuilt_batch_retry_replays_exact_object_list(tmp_path, monkeypatch):
+  _, _, device, (_, ready, tip) = prebuilt_source(tmp_path)
+  source_command(device, "get", "", "prebuilt")
+  cache = tmp_path / ".ssikssik-git-download/objects.git"
+  needed = missing_source(cache, ready)
+  assert len(needed) == 2
+  wrapper = tmp_path / "git"
+  wrapper.write_text("""#!/bin/bash
+set -eu
+if [[ " $* " == *" fetch --progress --stdin "* ]]; then
+  if [[ ! -f "$RETRY_LIST" ]]; then
+    cat > "$RETRY_LIST"
+    echo 'fatal: early EOF' >&2
+    exit 1
+  fi
+  cat > "$RETRY_LIST.again"
+  exec "$REAL_GIT" "$@" < "$RETRY_LIST.again"
+fi
+exec "$REAL_GIT" "$@"
+""")
+  wrapper.chmod(0o755)
+  requests = tmp_path / "requests"
+  monkeypatch.setenv("RETRY_LIST", str(requests))
+  real = shutil.which("git")
+  assert real
+  monkeypatch.setenv("REAL_GIT", real)
+  monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+  source_command(device, "applicable", tip, ready)
+  assert set(requests.read_text().splitlines()) == needed
+  assert requests.read_bytes() == (tmp_path / "requests.again").read_bytes()
+  assert not missing_source(cache, ready)
+
+
+def test_partial_prebuilt_retries_and_refuses_unavailable_or_stale_tree(tmp_path):
+  seed, remote, device, (_, ready, tip) = prebuilt_source(tmp_path)
+  source_command(device, "get", "", "prebuilt")
+  moved = tmp_path / "unavailable.git"
+  remote.rename(moved)
+  source_command(device, "applicable", tip, ready, ok=False)
+  source_command(device, "status", tip, ok=False)
+  moved.rename(remote)
+  source_command(device, "get", "", "prebuilt")
+  source_command(device, "applicable", tip, ready)
+  git(seed, "commit", "--allow-empty", "-qm", "newer")
+  git(seed, "push", str(remote), "ssikssik-rust")
+  source_command(device, "import", ready, ok=False)
+  assert git(device, "rev-parse", "origin/ssikssik-rust") == git(device, "rev-parse", "HEAD")
+
+
+def test_prebuilt_pull_fetches_missing_blobs_in_one_request_without_moving_refs(tmp_path, monkeypatch):
+  seed, _, device, (old, ready, tip) = prebuilt_source(tmp_path)
+  git(device, "fetch", "--no-tags", "--filter=blob:limit=256k", "--", "origin", "ssikssik-rust")
+  head = git(device, "rev-parse", "HEAD")
+  fetch_head = (device / ".git/FETCH_HEAD").read_bytes()
+  source_command(device, "materialize", "HEAD", ok=False)
+  trace = tmp_path / "calls.json"
+  monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+  for _ in range(2):
+    source_command(device, "materialize", ready)
+  calls = [json.loads(line) for line in trace.read_text().splitlines()]
+  assert len([c for c in calls if c.get("event") == "start" and "fetch" in c.get("argv", [])]) == 1
+  assert git(device, "rev-parse", "origin/ssikssik-rust") == tip
+  assert git(device, "rev-parse", "HEAD") == head
+  assert (device / ".git/FETCH_HEAD").read_bytes() == fetch_head
+  assert missing_source(device, old) and missing_source(device, tip)
+  assert not missing_source(device, ready)
+  assert git(device, "ls-tree", "-rl", ready) == git(seed, "ls-tree", "-rl", ready)
+
+
+def test_prebuilt_unfiltered_remote_retains_compatibility(tmp_path):
+  _, _, device, (_, _, tip) = prebuilt_source(tmp_path, filtering=False)
+  source_command(device, "get", "", "prebuilt")
+  source_command(device, "applicable", tip, tip)
+  source_command(device, "import", tip)
+  assert git(device, "rev-parse", "origin/ssikssik-rust") == tip
+  assert not missing_source(device, tip)
 
 
 def onroad_checkout(web_dispatcher, tmp_path, monkeypatch):

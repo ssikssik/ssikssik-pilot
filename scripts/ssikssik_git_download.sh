@@ -48,6 +48,10 @@ fetch_progress() {
   echo "$kind"
 }
 
+# Reopen the exact object list for each retry. Never let an empty stdin
+# turn into a wildcard fetch of every configured branch.
+fetch_oids=
+cache_url=
 transfer() {
   local status_file=$1 operation=$2 attempt result reason
   shift 2
@@ -66,7 +70,17 @@ transfer() {
       if [[ -n "${GIT_DIR:-}" ]]; then
         config+=(-c core.hooksPath=/dev/null -c gc.auto=0 -c pack.threads=1)
       fi
-      if reason=$(git "${config[@]}" fetch --progress "$@" 2>&1 | fetch_progress); then
+      if [[ -n "$cache_url" ]]; then
+        # Git can also repack existing local objects on the first filtered
+        # fetch. Bound those local packs below the per-file transfer limit.
+        config+=(-c "remote.source.url=$cache_url" -c pack.packSizeLimit=128m)
+      fi
+      if [[ -n "$fetch_oids" ]]; then
+        config+=(-c fetch.negotiationAlgorithm=noop -c core.hooksPath=/dev/null -c gc.auto=0)
+        if reason=$(git "${config[@]}" fetch --progress --stdin "$@" <<< "$fetch_oids" 2>&1 | fetch_progress); then
+          return 0
+        fi
+      elif reason=$(git "${config[@]}" fetch --progress "$@" 2>&1 | fetch_progress); then
         return 0
       fi
     fi
@@ -103,6 +117,11 @@ ref=$(git_local config --get-all "branch.$branch.merge")
 [[ "$remote" =~ ^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*$ && "$remote" != . && "$ref" == refs/heads/* ]] || fail 'Check upstream'
 git_local check-ref-format "$ref"
 url=$(git_local remote get-url "$remote")
+if [[ "$1" == materialize ]]; then
+  # Leave ordinary and custom/SSH checkouts to their existing fetch path.
+  [[ "$url" == https://github.com/* || "$url" == file:///* ]] || exit 0
+  [[ $(git_local config --bool "remote.$remote.promisor" || true) == true ]] || exit 0
+fi
 case "$url" in
   https://*) protocol=https ;;
   file:///*) protocol=file ;; # Offline mirrors
@@ -110,6 +129,66 @@ case "$url" in
 esac
 key=$(printf '%s\0' "$base" "$branch" "$remote" "$url" "$ref" | git_local hash-object --stdin)
 cached() { git_local --git-dir="$bare" "$@"; }
+
+# Do not walk intermediate revisions. rev-list can report missing objects
+# without triggering one implicit network request per file like ls-tree -l.
+missing_blobs() {
+  local dir=openpilot/selfdrive/modeld/parallax/reality row entries name
+  local -a paths=(.)
+  # Only the prebuilt Rust checkout uses view.bin. Keep the official Python
+  # inputs in Git, and never exclude an object needed at another path.
+  if [[ "$branch" == ssikssik-rust && "$ref" == refs/heads/ssikssik-rust
+        && -f rust/runtime-manifest.json && -f rust/bin/openpilot-runtime-install
+        && ${SSIKSSIK_DEVICE_BUILD:-0} != 1 && ${SSIKSSIK_ALLOW_DEVICE_BUILD_FALLBACK:-0} != 1 ]]; then
+    entries=$(git_local ls-tree "$1" -- "$dir/")
+    local native=false
+    while IFS=$'\t' read -r row name; do
+      [[ "$row" == "100644 blob "* ]] || continue
+      if [[ "$name" == "$dir/view.bin" ]]; then
+        native=true
+      elif [[ "$name" == "$dir/view.npz" || "$name" =~ ^$dir/programs_[0-9a-f]{16}\.pkl\.zst$ ]]; then
+        paths+=(":(top,exclude,literal)$name")
+      fi
+    done <<< "$entries"
+    [[ "$native" == true ]] || paths=(.)
+  fi
+  git_local rev-list --objects --no-object-names --missing=print "$1^{tree}" -- "${paths[@]}" | sed -n 's/^?//p'
+}
+
+fetch_tree() {
+  local sha=$1 status=$2 source=$3 fetch_oids
+  fetch_oids=$(missing_blobs "$sha")
+  [[ -n "$fetch_oids" ]] || return 0
+  GIT_ALLOW_PROTOCOL=$protocol transfer "$status" fetch --no-tags --no-auto-maintenance --no-recurse-submodules \
+    --no-write-fetch-head --refmap= --filter=blob:none -- "$source"
+  fetch_oids=$(missing_blobs "$sha")
+  [[ -z "$fetch_oids" ]] || fail 'Git 파일 일부를 받지 못했습니다. 다시 시도해 주세요.'
+}
+
+# Import a partial cache without asking the server for older file versions.
+# The URL override lives for this command only. Reject any other rewrite.
+import_partial() {
+  local import_url="file://$bare" objects sha
+  local -a cfg=(-c "url.$import_url.insteadOf=$url" -c fetch.fsckObjects=true)
+  local -a flags=(-q --no-tags --no-auto-maintenance --no-recurse-submodules --no-write-fetch-head --refmap= --filter=blob:none)
+  [[ $(git_local "${cfg[@]}" remote get-url "$remote") == "$import_url" ]] || fail 'Download again'
+  sha=$(cached rev-parse --verify --quiet 'refs/heads/applicable^{commit}') || fail '이 버전의 사전빌드가 아직 준비되지 않았습니다.'
+  # A request for the still-building tip can resolve to its prebuilt
+  # ancestor after import. Import tip history and only the selected tree.
+  [[ "$sha" == "$requested" || "$requested" == "$tip" ]] || fail 'Download again'
+  cached merge-base --is-ancestor "$base" "$sha" || fail 'Download again'
+  cached merge-base --is-ancestor "$sha" "$requested" || fail 'Download again'
+  objects=$(GIT_DIR="$bare" missing_blobs "$sha")
+  [[ -z "$objects" ]] || fail 'Download again'
+  GIT_ALLOW_PROTOCOL=file git_local "${cfg[@]}" fetch "${flags[@]}" -- "$remote" "$import_ref"
+  objects=$(missing_blobs "$sha")
+  if [[ -n "$objects" ]]; then
+    GIT_ALLOW_PROTOCOL=file git_local "${cfg[@]}" -c fetch.negotiationAlgorithm=noop fetch "${flags[@]}" --stdin -- "$remote" <<< "$objects"
+    objects=$(missing_blobs "$sha")
+    [[ -z "$objects" ]] || fail 'Import failed'
+  fi
+  git_local update-ref "$tracking" "$requested"
+}
 
 read_ready() {
   [[ ! -e "$cache/incomplete" && -f "$cache/ready" && -f "$cache/source" && $(cat "$cache/source") == "$key" ]] || fail 'Download again'
@@ -130,6 +209,13 @@ read_selected() {
 }
 
 case "$1" in
+  materialize)
+    # Explicit native pull, after the exact prebuilt commit has been resolved.
+    [[ "$2" =~ ^[0-9a-f]{40}$ ]] || fail 'Invalid revision'
+    git_local merge-base --is-ancestor "$base" "$2" || fail 'Not a fast-forward'
+    git_local merge-base --is-ancestor "$2" "refs/remotes/$remote/${ref#refs/heads/}" || fail 'Upstream changed'
+    fetch_tree "$2" "${3:-}" "$remote"
+    ;;
   get)
     # Keep a single private cache. Shallow clones need the same boundary, so
     # negotiation starts from the installed commit instead of the entire fork.
@@ -154,8 +240,17 @@ case "$1" in
     cached update-ref -d refs/heads/applicable
     (
       ulimit -f 524288
-      GIT_ALLOW_PROTOCOL=$protocol GIT_DIR="$bare" transfer "${2:-}" fetch --no-tags --no-auto-maintenance --no-recurse-submodules \
-        --no-write-fetch-head -- "$url" "+$ref:refs/heads/download"
+      if [[ "${3:-}" == prebuilt && -s .git/shallow && -f rust/runtime-manifest.json && -f rust/bin/openpilot-runtime-install
+            && ( "$url" == https://github.com/* || "$protocol" == file ) ]]; then
+        # Keep the history and small deltas. Fetch large blobs only for the
+        # chosen prebuilt tree, even when the upstream tip is still building.
+        cached config uploadpack.allowFilter true
+        cache_url=$url GIT_ALLOW_PROTOCOL=$protocol GIT_DIR="$bare" transfer "${2:-}" fetch --no-tags --no-auto-maintenance \
+          --no-recurse-submodules --no-write-fetch-head --filter=blob:limit=256k -- source "+$ref:refs/heads/download"
+      else
+        GIT_ALLOW_PROTOCOL=$protocol GIT_DIR="$bare" transfer "${2:-}" fetch --no-tags --no-auto-maintenance --no-recurse-submodules \
+          --no-write-fetch-head -- "$url" "+$ref:refs/heads/download"
+      fi
     )
     tip=$(cached rev-parse --verify 'refs/heads/download^{commit}')
     cached merge-base --is-ancestor "$base" "$tip" || fail 'Not a fast-forward'
@@ -171,6 +266,14 @@ case "$1" in
     [[ "$2" == "$tip" && "$3" =~ ^[0-9a-f]{40}$ && "$3" != "$base" ]] || fail 'Download again'
     cached merge-base --is-ancestor "$base" "$3"
     cached merge-base --is-ancestor "$3" "$tip"
+    if [[ $(cached config --bool remote.source.promisor || true) == true ]]; then
+      : > "$cache/incomplete"
+      (
+        ulimit -f 524288
+        cache_url=$url GIT_DIR="$bare" fetch_tree "$3" "${4:-}" source
+      )
+      rm -f "$cache/incomplete"
+    fi
     cached update-ref refs/heads/applicable "$3"
     ;;
   status|preview)
@@ -225,8 +328,12 @@ case "$1" in
       cached update-ref refs/heads/import "$requested"
       import_ref="refs/heads/import"
     fi
-    GIT_ALLOW_PROTOCOL=file git_local -c fetch.fsckObjects=true fetch -q --no-tags --no-auto-maintenance \
-      --no-recurse-submodules --no-write-fetch-head -- "$bare" "+$import_ref:$tracking"
+    if [[ $(cached config --bool remote.source.promisor || true) == true ]]; then
+      import_partial
+    else
+      GIT_ALLOW_PROTOCOL=file git_local -c fetch.fsckObjects=true fetch -q --no-tags --no-auto-maintenance \
+        --no-recurse-submodules --no-write-fetch-head -- "$bare" "+$import_ref:$tracking"
+    fi
     [[ $(git_local rev-parse --verify "$tracking") == "$requested" ]] || fail 'Import failed'
     ;;
   *) exit 2 ;;
