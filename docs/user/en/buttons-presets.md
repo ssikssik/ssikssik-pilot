@@ -28,6 +28,8 @@ This applies to Hyundai, Kia and Genesis cars when openpilot controls accelerati
 - Turning MAIN on again enables steering and leaves cruise on standby. Press + or − to start acceleration and braking control.
 - To turn steering off as well, hold CANCEL, or short-press LFA with LFA button mode 0.
 
+The EV4 requires confirmed Drive for acceleration, braking and steering assistance, even with `AlwaysLateral` on. On EV4s with ALT2 buttons, pressing CANCEL or MAIN together with LFA gives CANCEL or MAIN priority. Releasing the buttons one at a time does not count as another LFA press. To use LFA, release both buttons and press LFA separately.
+
 ### Engaging cruise with the pedals
 
 This applies to Hyundai, Kia and Genesis cars when openpilot controls acceleration and braking. The EV4 works the same way. Cruise main must be on and `AutoCruiseControl` must be 1 or higher.

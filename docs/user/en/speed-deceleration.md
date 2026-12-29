@@ -278,11 +278,15 @@ At 36 km/h (10 m/s), 1 second aims to reach target about 10 m before the bump; 3
 
 The speed-bump limit is released when remaining distance is at or below this setting. The stored and displayed unit is cm, so the default `200` releases the limit 2 m before the received bump position. `0` preserves the former behavior through the received point.
 
-This does not move the bump or change its approach curve. Normal longitudinal control restores speed after the bump limit is removed, and the countdown may continue to the received position. Raise the value in 10–50 cm steps when a mapped bump lies behind the physical bump and recovery starts late. Lower it if the vehicle begins accelerating before the actual bump.
+This does not move the bump or change its approach curve. The countdown may continue to the received position after the speed limit is removed.
+
+**On the EV4, check the next slowdown first.** If factory navigation calls for slowing down again for another nearby bump or a left or right turn just after the bump limit ends, the system may accelerate less between the two. Increasing the release distance may have little effect in this case.
+
+Raise the value in 10–50 cm steps only if there is no next limit and the mapped bump lies beyond the physical bump. Lower it if the vehicle begins accelerating before the actual bump.
 
 As with a camera event, a new accelerator press after a bump signal has begun actual deceleration is treated as a request to ignore that bump. The highest speed reached while accelerating becomes the floor for the rest of the event, and the floor is cleared when the bump event ends. An accelerator held from before deceleration began does not start the override.
 
-If there is no slowing, check mode 2+, event type 22, remaining distance, road category, and the stock-navigation route mode. For late slowing, lower `DecelRate` or raise `BumpTime`; for an incorrect crossing speed, adjust only `BumpSpeed`. If recovery starts late after passing the bump, raise `BumpEndDistance`; if it starts before the bump, lower it.
+If there is no slowing, check mode 2+, event type 22, remaining distance, road category, and the stock-navigation route mode. For late slowing, lower `DecelRate` or raise `BumpTime`. For an incorrect crossing speed, adjust only `BumpSpeed`. If recovery starts late, check for a second bump or turn and verify the mapped position before changing `BumpEndDistance`.
 
 <a id="curve-turn"></a>
 ## 4. Curves and turns

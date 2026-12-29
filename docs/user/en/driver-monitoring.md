@@ -89,6 +89,10 @@ Vehicle speed buttons are excluded where stock ACC uses automatic speed-button i
 
 ## Terminal warnings and web video
 
+**Take control of speed and steering immediately if a terminal warning appears.** When driver monitoring is on, a level 3 warning triggers a deceleration request. A gradual disengagement also triggers this request, regardless of the monitoring setting.
+
+When ssikssik controls acceleration and braking, this request takes priority over the cruise set speed. While the request is active, the planner suppresses reacceleration and automatic restart from a stop. It retains stronger braking requests for a lead vehicle or a stop ahead. Factory cruise control may respond differently. A complete stop is not guaranteed.
+
 While driver monitoring is on, ordinary input, forward attention, and context changes alone cannot clear a terminal alert. Existing deceleration requests and lockout remain while driving. Turning monitoring off with the three-CANCEL sequence blocks the normal-driving model, alerts, monitoring-triggered force deceleration, and lockout together. The Driver View face-preview exception does not change this neutral enforcement state. This feature does not introduce guaranteed emergency stopping, and stock ACC cannot be assumed to execute equivalent deceleration.
 
 **One continuous second of valid Park, standstill and disengaged status** resets accumulated warnings and the usage restriction. This exception to stock comma behavior applies in both modes with or without a camera. Engagement remains manual after parking, and monitoring continues.
