@@ -1,6 +1,7 @@
 """Passive EV4 captures. Build independent payloads without packing from the DBC under test."""
 import re
 import struct
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -331,6 +332,28 @@ def test_wrapped_records_are_independent():
   assert (r['SEGMENT_SPC'], r['SEGMENT_FOW'], r['SEGMENT_SPC_2'], r['SEGMENT_FOW_2']) == (11, 3, 23, 7)
   r = decode(0, 0x09A, ((0xC0 << 168) | (4 << 176)).to_bytes(24, 'little'))
   assert (r['STUB_TURN_ANGLE_2'], r['STUB_FOW_2']) == (-90, 4)
+
+
+@pytest.mark.parametrize('bus', [0, 1, 2])
+def test_declared_ranges_fit_the_raw_encoding(bus):
+  # OpenDBC does not retain DBC bounds. Check them in the source as well as testing the decoded values.
+  name = f'kia_ev4_rx_bus{bus}'
+  dbc = DBC(name)
+  checked = 0
+  for line in (Path(DBC_PATH) / f'{name}.dbc').read_text().splitlines():
+    if not line.lstrip().startswith('SG_ '):
+      continue
+    field = re.search(r'\|(\d+)@[01]([+-])\s+\(([^,]+),([^)]+)\)\s+\[([^|]+)\|([^\]]+)\]', line)
+    assert field, line
+    width, sign, *values = field.groups()
+    factor, offset, low, high = map(Decimal, values)
+    count = 1 << int(width)
+    first = -(count // 2) if sign == '-' else 0
+    # A negative scale reverses which endpoint is the physical minimum.
+    limits = sorted((first * factor + offset, (first + count - 1) * factor + offset))
+    assert factor and limits[0] <= low <= high <= limits[1], line
+    checked += 1
+  assert checked == sum(len(msg.sigs) for msg in dbc.addr_to_msg.values())
 
 
 @pytest.mark.parametrize('bus', [0, 1, 2])
