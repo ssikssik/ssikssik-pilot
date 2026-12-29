@@ -316,6 +316,61 @@ class TestMandoRadar:
     assert 79 in track_ids
     assert 77 not in track_ids
 
+  @pytest.mark.parametrize("bad_size", [7, 9])
+  def test_malformed_upper_tail_does_not_enable_upper_bank(self, monkeypatch, bad_size):
+    radar = self.make_interface(monkeypatch)
+    lower = self.build_bank(0x500, 0x520)
+    upper = self.build_bank(0x520, 0x53F)
+    packer = CANPacker("hyundai_kia_mando_front_radar_generated")
+    _, data, bus = self.pack_mando_track(packer, 0x53F)
+    malformed_tail = (0x53F, (data + bytes(1))[:bad_size], bus)
+
+    result = radar.update([1_000_000_000, lower + upper + [malformed_tail]])
+    assert result is not None and not result.errors.canError
+    assert not radar.optional_tracks_active
+    assert not result.points
+    assert radar.update([1_050_000_000, lower]) is not None
+
+  def test_old_tail_in_same_delivery_cannot_complete_new_scan(self, monkeypatch):
+    radar = self.make_interface(monkeypatch)
+    packer = CANPacker("hyundai_kia_mando_front_radar_generated")
+    lower = self.build_bank(0x500, 0x520)
+    upper = self.build_bank(0x520, 0x540)
+    stale = self.pack_mando_track(packer, 0x53F)
+    assert radar.update([1_000_000_000, lower + upper]) is not None
+
+    assert radar.update([(1_010_000_000, [stale]), (1_050_000_000, lower)]) is None
+    result = radar.update([1_060_000_000, upper])
+    assert result is not None and not result.errors.canError
+    assert not result.points
+
+  def test_missing_lower_slot_does_not_republish_old_target(self, monkeypatch):
+    radar = self.make_interface(monkeypatch)
+    packer = CANPacker("hyundai_kia_mando_front_radar_generated")
+    active = self.pack_mando_track(packer, 0x505)
+    lower = self.build_bank(0x500, 0x520, {0x505: active})
+    result = radar.update([1_000_000_000, lower])
+    assert [point.trackId for point in result.points] == [37]
+
+    result = radar.update([1_050_000_000, [msg for msg in lower if msg[0] != 0x505]])
+    assert result is not None and not result.errors.canError
+    assert not result.points
+
+  def test_delayed_delivery_flushes_upper_bank_loss_in_one_call(self, monkeypatch):
+    radar = self.make_interface(monkeypatch)
+    packer = CANPacker("hyundai_kia_mando_front_radar_generated")
+    active = self.pack_mando_track(packer, 0x52F)
+    lower = self.build_bank(0x500, 0x520)
+    upper = self.build_bank(0x520, 0x540, {0x52F: active})
+    assert radar.update([1_000_000_000, lower + upper]) is not None
+    assert radar.update([1_050_000_000, lower]) is None
+
+    result = radar.update([1_080_000_000, []])
+    assert result is not None and not result.errors.canError
+    assert not radar.optional_tracks_active
+    assert not result.points
+    assert radar.update([1_100_000_000, lower]) is not None
+
   def test_single_upper_slot_disappearance_expires_immediately(self, monkeypatch):
     radar_interface = self.make_interface(monkeypatch)
     packer = CANPacker("hyundai_kia_mando_front_radar_generated")

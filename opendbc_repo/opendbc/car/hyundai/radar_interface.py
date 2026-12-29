@@ -25,6 +25,7 @@ RADAR_START_ADDR = 0x500
 RADAR_MSG_COUNT = 64
 RADAR_REQUIRED_MSG_COUNT = 32
 OPTIONAL_TRACK_WAIT_FRAMES = 3
+MANDO_UPPER_WAIT_NS = 25_000_000  # Half of the nominal 20 Hz scan period.
 RADAR_MSG_COUNT4 = 8
 RADAR_GROUP4_MAX_LONG_DIST = 325.0
 RADAR_GROUP4_MAX_YREL = 6.0
@@ -211,7 +212,11 @@ def get_radar_can_parser(CP, radar_tracks, msg_start_addr, msg_count, required_m
                 for index, addr in enumerate(range(msg_start_addr, msg_start_addr + msg_count))]
   #return CANParser(DBC[CP.carFingerprint][Bus.radar], messages, 1)
     dbc_name = 'hyundai_kia_denso_front_radar_generated' if radar_group4 else 'hyundai_kia_mando_front_radar_generated'
-    return CANParser(dbc_name, messages, 1)
+    parser = CANParser(dbc_name, messages, 1)
+    if not radar_group4:
+      for state in parser.message_states.values():
+        state.enforce_size = True
+    return parser
 
 def get_corner_object_can_parser(CP, enabled):
   if not enabled or not (CP.flags & HyundaiFlags.CANFD):
@@ -822,7 +827,10 @@ class RadarInterface(RadarInterfaceBase):
     if self.radar_tracks and self.rcp_tracks is not None:
       vls_t = self.rcp_tracks.update(can_strings)
       if self.has_optional_tracks:
-        track_ready = self._update_optional_track_trigger(vls_t)
+        now_ns = None
+        if can_strings:
+          now_ns = can_strings[-1][0] if isinstance(can_strings[0], (list, tuple)) else can_strings[0]
+        track_ready = self._update_optional_track_trigger(vls_t, now_ns)
       else:
         self.updated_tracks.update(vls_t)
         track_ready = self.trigger_msg_tracks in self.updated_tracks
@@ -926,10 +934,16 @@ class RadarInterface(RadarInterfaceBase):
     ret.points = [point for point in self.pts.values() if point.measured]
     return ret
 
-  def _update_optional_track_trigger(self, vls_t) -> bool:
+  def _update_optional_track_trigger(self, vls_t, now_ns: int | None) -> bool:
     lower_trigger = self.trigger_msg_tracks
     upper_start = self.radar_start_addr + self.radar_required_msg_count
     upper_trigger = self.radar_start_addr + self.radar_msg_count - 1
+    states = self.rcp_tracks.message_states
+    if self.radar_start_addr in vls_t:
+      scan_start_ns = states[self.radar_start_addr].timestamps[-1]
+      self.updated_tracks.clear()
+      # One delivery can contain the previous scan's tail and the next scan's start.
+      vls_t = {addr for addr in vls_t if states[addr].timestamps[-1] >= scan_start_ns}
     already_waiting = self.optional_tracks_wait > 0
     if lower_trigger in vls_t and (already_waiting or self.optional_tracks_active):
       self.updated_tracks.difference_update([addr for addr in self.updated_tracks if addr >= upper_start])
@@ -954,7 +968,9 @@ class RadarInterface(RadarInterfaceBase):
       self.optional_tracks_active = False
       return True
     self.optional_tracks_wait += 1
-    if self.optional_tracks_wait > OPTIONAL_TRACK_WAIT_FRAMES:
+    lower_end_ns = states[lower_trigger].timestamps[-1]
+    timed_out = now_ns is not None and now_ns - lower_end_ns >= MANDO_UPPER_WAIT_NS
+    if timed_out or self.optional_tracks_wait > OPTIONAL_TRACK_WAIT_FRAMES:
       self.optional_tracks_wait = 0
       if not any(addr >= upper_start for addr in self.updated_tracks):
         self.optional_tracks_active = False
@@ -987,9 +1003,6 @@ class RadarInterface(RadarInterfaceBase):
 
       msg = self.rcp_tracks.vl[f"RADAR_TRACK_{addr:x}"]
       track_state = 0
-      optional_track_stale = (addr >= self.radar_start_addr + self.radar_required_msg_count and
-                              addr not in updated_messages)
-
       if self.radar_group1:
         valid = msg['VALID_CNT1'] > 10
       elif self.canfd:
@@ -1011,12 +1024,7 @@ class RadarInterface(RadarInterfaceBase):
         valid = (msg['OBJECT_STATE'] == 3 and 0.2 < msg['LONG_DIST'] < RADAR_GROUP4_MAX_LONG_DIST and
                  abs(msg['LAT_DIST']) <= RADAR_GROUP4_MAX_YREL)
       else:
-        valid = msg['STATE'] in (3, 4)
-
-      # Optional slots do not participate in CAN validity. Therefore explicitly
-      # require a fresh frame in each radar cycle instead of retaining a valid
-      # object from the last cycle if the upper bank stops transmitting.
-      valid = valid and not optional_track_stale
+        valid = addr in updated_messages and msg['STATE'] in (3, 4)
 
       self.pts[t_id].measured = bool(valid)
       if not valid:
