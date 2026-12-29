@@ -42,6 +42,10 @@ pub trait Backend: Send + 'static {
     fn last_timings(&self) -> Option<[f64; 3]> {
         None
     }
+    /// USB request write and matching response wait for the last answered frame.
+    fn last_usb_io(&self) -> Option<[Duration; 2]> {
+        None
+    }
     fn session_contract(&self) -> &crate::session_contract::SessionContract {
         crate::session_contract::SessionContract::native_default()
     }
@@ -169,6 +173,7 @@ struct FrameTimes {
     loop_ms: f64,
     cpu_ms: f64,
     peer: Option<[f64; 3]>,
+    usb_io: Option<[Duration; 2]>,
 }
 impl FrameTimes {
     fn metrics(&self) -> Vec<(String, Number)> {
@@ -189,6 +194,15 @@ impl FrameTimes {
                 ("server_gpu_ms", Number::Float(gpu)),
                 ("server_queue_ms", Number::Float(queue)),
                 ("server_total_ms", Number::Float(total)),
+            ]);
+        }
+        if let Some([send, receive_wait]) = self.usb_io {
+            metrics.extend([
+                ("usb_send_ms", Number::Float(send.as_secs_f64() * 1000.0)),
+                (
+                    "usb_receive_wait_ms",
+                    Number::Float(receive_wait.as_secs_f64() * 1000.0),
+                ),
             ]);
         }
         metrics
@@ -459,6 +473,7 @@ fn serve(
                             loop_ms: ms(loop_started, finished),
                             cpu_ms: thread_cpu_ms() - cpu_started,
                             peer: backend.last_timings(),
+                            usb_io: backend.last_usb_io(),
                         };
                         // Observability must not interrupt the link.
                         let _ = diagnostics.record(
@@ -494,6 +509,7 @@ mod frame_times_tests {
             loop_ms: 54.0,
             cpu_ms: 3.0,
             peer: None,
+            usb_io: None,
         };
         let names = |times: &FrameTimes| -> Vec<String> {
             times.metrics().into_iter().map(|(name, _)| name).collect()
@@ -515,6 +531,12 @@ mod frame_times_tests {
             names(&times)[7..],
             ["server_gpu_ms", "server_queue_ms", "server_total_ms"]
         );
+        times.usb_io = Some([Duration::from_micros(1250), Duration::from_micros(28750)]);
+        assert!(matches!(
+            &times.metrics()[10..],
+            [(send, Number::Float(1.25)), (receive, Number::Float(28.75))]
+                if send == "usb_send_ms" && receive == "usb_receive_wait_ms"
+        ));
         assert_eq!(times.context().len(), 1);
     }
 }

@@ -9,7 +9,11 @@ use crate::{
 };
 use openpilot_ssikssik::jetson_version::known as known_server_version;
 use serde_json::{json, Value};
-use std::{fs::File, io::Read, time::Duration};
+use std::{
+    fs::File,
+    io::Read,
+    time::{Duration, Instant},
+};
 mod boot;
 pub mod jetpack;
 mod model_cache;
@@ -62,6 +66,7 @@ pub struct Client<T: Transport> {
     sequence: u32,
     tx_frame: Vec<u8>,
     last_frame: Option<u32>,
+    last_usb_io: Option<[Duration; 2]>,
     ready: bool,
     dead: bool,
     session: Option<crate::session_contract::SessionContract>,
@@ -223,6 +228,7 @@ impl<T: Transport> Client<T> {
             sequence: 0,
             tx_frame: Vec::new(),
             last_frame: None,
+            last_usb_io: None,
             ready: false,
             dead: false,
             session: None,
@@ -910,15 +916,16 @@ impl<T: Transport> Client<T> {
         Ok(())
     }
     fn send(&mut self, kind: u16, payload: &[u8], deadline: Deadline) -> Result<u32, Error> {
-        self.send_with(kind, payload.len(), deadline, |bytes| {
+        let sequence = self.frame_with(kind, payload.len(), |bytes| {
             bytes.extend_from_slice(payload);
-        })
+        })?;
+        self.transport.send(&self.tx_frame, deadline)?;
+        Ok(sequence)
     }
-    fn send_with(
+    fn frame_with(
         &mut self,
         kind: u16,
         payload_len: usize,
-        deadline: Deadline,
         append: impl FnOnce(&mut Vec<u8>),
     ) -> Result<u32, Error> {
         self.sequence = self
@@ -934,7 +941,6 @@ impl<T: Transport> Client<T> {
             self.transport.version(),
             append,
         )?;
-        self.transport.send(&self.tx_frame, deadline)?;
         Ok(self.sequence)
     }
     fn expect(&mut self, kind: u16, sequence: u32, deadline: Deadline) -> Result<Message, Error> {
@@ -1650,7 +1656,7 @@ impl<T: Transport> Client<T> {
             (wire_packed, &wire_packed[..0])
         };
         let size = 8 + warped.len() + std::mem::size_of_val(wire_packed) + image.len();
-        let seq = self.send_with(8, size, deadline, |bytes| {
+        let seq = self.frame_with(8, size, |bytes| {
             bytes.extend(frame.to_le_bytes());
             bytes.extend(flags.to_le_bytes());
             bytes.extend_from_slice(warped);
@@ -1662,10 +1668,14 @@ impl<T: Transport> Client<T> {
                 bytes.extend(value.to_le_bytes());
             }
         })?;
+        let is_usb = self.transport.gadget();
+        let send_started = is_usb.then(Instant::now);
+        self.transport.send(&self.tx_frame, deadline)?;
+        let send_elapsed = send_started.map(|start| start.elapsed());
         if self.ssikssik_n16 {
             self.last_n16_map = map;
         }
-        let sent_at = std::time::Instant::now();
+        let sent_at = Instant::now();
         if self.phase_enabled {
             self.phase.sent(self.source_sof);
         }
@@ -1684,7 +1694,11 @@ impl<T: Transport> Client<T> {
                 host.prepare(&packed[12..crate::noo_v8::SPEED]);
             }
         }
+        // This wait includes any remaining peer inference and may consume
+        // interleaved messages before the matching reply arrives.
+        let receive_started = is_usb.then(Instant::now);
         let response = self.expect(9, seq, deadline)?;
+        let receive_elapsed = receive_started.map(|start| start.elapsed());
         let wire_output_count = if orin_noo {
             crate::parallax::FULL_OUTPUTS + crate::noo_v8::V3_LATERAL
         } else if self.parallax_v2 {
@@ -1792,6 +1806,9 @@ impl<T: Transport> Client<T> {
         };
         deadline.remaining()?;
         self.last_frame = Some(frame);
+        self.last_usb_io = send_elapsed
+            .zip(receive_elapsed)
+            .map(|(send, receive)| [send, receive]);
         Ok(output)
     }
 
@@ -1897,6 +1914,9 @@ impl<T: Transport> Backend for Client<T> {
     fn source_sof(&mut self, source_sof: u64) {
         self.set_source_sof(source_sof);
     }
+    fn last_usb_io(&self) -> Option<[Duration; 2]> {
+        self.last_usb_io
+    }
     fn last_timings(&self) -> Option<[f64; 3]> {
         // The peer reports microseconds; the status file keeps them as sent.
         let status = self.status.lock().ok()?;
@@ -1927,6 +1947,7 @@ impl<T: Transport> Backend for Client<T> {
         deadline: Deadline,
         reset: bool,
     ) -> Result<Vec<f32>, Error> {
+        self.last_usb_io = None;
         let result = self.infer_inner(frame, warped, packed, deadline, reset);
         if result.is_err() {
             self.close();
@@ -2188,6 +2209,19 @@ mod tests {
             values
         );
         assert_eq!(client.last_frame, Some(42));
+        assert!(client.last_usb_io().is_some());
+
+        // The successful frame must not supply timing for the next failed request.
+        assert!(client
+            .infer(
+                43,
+                &vec![0; contract::WARPED_BYTES],
+                &[0.0; 12],
+                Deadline::after(Duration::from_millis(50)).unwrap(),
+                false
+            )
+            .is_err());
+        assert!(client.last_usb_io().is_none());
     }
     #[test]
     fn nonfinite_input_is_rejected_before_usb_send() {
