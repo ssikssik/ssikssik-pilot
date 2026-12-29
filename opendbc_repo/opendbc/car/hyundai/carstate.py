@@ -21,6 +21,7 @@ from opendbc.car.hyundai.navi_turn import NaviTurn
 from opendbc.car.hyundai.stock_can import DISPLAY_RECEIVERS, StockCan
 from opendbc.car.hyundai.section_average import SectionAverage
 from opendbc.car.hyundai.steering_touch import HyundaiSteeringTouch
+from opendbc.car.hyundai.ev4_driving_signals import Ev4DrivingSignals, ev4_virtual_gear_override
 from opendbc.car.hyundai.ev4_rear_objects import Ev4RearObjects
 from opendbc.car.hyundai.rear_gap import _fresh as rear_input_fresh, ev4_rear_display_active, ev4_rear_targets, tbt_bsd_inputs
 from opendbc.car.hyundai.canfd_signals import (
@@ -452,6 +453,7 @@ class CarState(CarStateBase):
     self.lfa_alt = None
     self.lfahda_cluster = None
     self.ev4_rear_objects = Ev4RearObjects()
+    self.ev4_driving = Ev4DrivingSignals()
     self.adrv_0x161 = None
     self.adrv_0x200 = None
     self.adrv_0x1ea = None
@@ -3656,7 +3658,14 @@ class CarState(CarStateBase):
   def _update_vehicle_navi_events(self, cp, ret, speed_limit_cam, cp_alt=None):
     # Preserve the current 0x364 limit before 0x093 supplies a camera target.
     if self.canfd_ev4_navi:
-      ret.vehicleNaviRoadLimit = ret.speedLimit if self._vehicle_navi_hda_state(cp)[2] else 0.
+      hda_fresh = self._vehicle_navi_hda_state(cp)[2]
+      ret.vehicleNaviRoadLimit = ret.speedLimit if hda_fresh else 0.
+      ev4_driving = getattr(self, "ev4_driving", None)
+      if (self.CP.carFingerprint == CAR.KIA_EV4 and self.is_metric and
+          hda_fresh and ret.vehicleNaviRoadLimit <= 0 and ev4_driving is not None):
+        road = ev4_driving.map_road_state(getattr(cp, "_last_update_nanos", 0))
+        if road is not None and road[2] > 0:
+          ret.vehicleNaviRoadLimit = float(road[2])
     camera_active = self._update_vehicle_navi_events_and_speed(cp, ret, speed_limit_cam, cp_alt)
     # Geometry-derived turns are an ATC input only. Publish after existing
     # section/bump/ramp decisions, which require their original explicit TBT.
@@ -4020,15 +4029,25 @@ class CarState(CarStateBase):
 
     self._sync_vehicle_navi_segment_road_class()
     segment_age = now_ns - self.vehicleNaviSegmentTimestamp
+    segment_fresh = self.vehicleNaviSegmentTimestamp > 0 and 0 <= segment_age <= VEHICLE_NAVI_HDA_TIMEOUT_NS
+    ev4_driving = getattr(self, "ev4_driving", None)
+    ev4_map_road = (ev4_driving.map_road_state(now_ns)
+                    if (ev4_driving is not None and hasattr(self, "CP") and
+                        self.CP.carFingerprint == CAR.KIA_EV4 and position_recent) else None)
+    ev4_pos_controlled_access = (
+      ev4_map_road is not None and not segment_fresh
+      and ev4_map_road[0] in VEHICLE_NAVI_CONTROLLED_ACCESS_ROAD_CLASSES
+      and ev4_map_road[1] != 0
+    )
     ret.vehicleNaviControlledAccessRoad = hda_fresh and (
       link_class == 1 or
-      (position_recent and self.vehicleNaviSegmentTimestamp > 0
-       and 0 <= segment_age <= VEHICLE_NAVI_HDA_TIMEOUT_NS
+      (position_recent and segment_fresh
        and self.vehicleNaviRouteState in (0, 1) and self.navi_segment_4b9 is not None
        and self.vehicleNaviRoadClass in VEHICLE_NAVI_CONTROLLED_ACCESS_ROAD_CLASSES)
+      or ev4_pos_controlled_access
     )
     ret.vehicleNaviExpresswayMainline = ret.vehicleNaviControlledAccessRoad and link_class == 5
-    on_controlled_access_road = self._vehicle_navi_is_controlled_access_road()
+    on_controlled_access_road = self._vehicle_navi_is_controlled_access_road() or (hda_fresh and ev4_pos_controlled_access)
     if on_controlled_access_road:
       self._clear_vehicle_navi_school_zone()
     if not (self.vehicleNaviCanControl or self.vehicleNaviSchoolZoneControl):
@@ -4342,6 +4361,9 @@ class CarState(CarStateBase):
       ret.seatbeltUnlatched = self.doors_seatbelts["DRIVER_SEATBELT"] == 0
 
     gear = cp.vl[self.gear_msg_canfd]["GEAR"] if not self.use_accelerator else 0 if self.accelerator is None else self.accelerator["GEAR"]
+    ev4_vgear_step = 0
+    if self.CP.carFingerprint == CAR.KIA_EV4 and self.use_accelerator and self.accelerator is not None:
+      gear, ev4_vgear_step = ev4_virtual_gear_override(cp.dat.get(0x35, b""), int(gear))
     ret.gearShifter = self.parse_gear_shifter(self.shifter_values.get(gear))
 
     if self.TPMS:
@@ -4372,6 +4394,10 @@ class CarState(CarStateBase):
       if drive_power is not None:
         ret.evDrivePowerEstimateKw = drive_power
         ret.evDrivePowerEstimateValid = True
+      ev4_now = max(now, cp_alt._last_update_nanos if cp_alt is not None else 0)
+      ret.espDisabled = self.ev4_driving.esp_disabled(ev4_now)
+      ret.parkingBrake = ret.parkingBrake or self.ev4_driving.epb_engaged(ev4_now)
+      self.ev4_driving.publish(ev4_now, ret, ret.vEgoRaw)
 
     lamp = fresh_values(cp, "BRAKE_LIGHT_412", 0x412, 8, now, 300_000_000)
     brake_light_412 = lamp is not None and lamp["STOP_LAMP"] == 1
@@ -4623,6 +4649,8 @@ class CarState(CarStateBase):
       ret.gearStep = gear_step_alt
       if self.CP.carFingerprint in (CAR.GENESIS_GV80, CAR.GENESIS_GV80_PE) and not (ret.gearShifter == GearShifter.drive and 1 <= gear_step_alt <= 8):
         ret.gearStep = 0
+    if self.CP.carFingerprint == CAR.KIA_EV4:
+      ret.gearStep = ev4_vgear_step
 
     lane_info = self.cam_0x2a4 if self.cam_0x2a4 is not None else self.cam_0x362
     ret.laneLineInfoMonoTime = lane_line_time((self.cp_cam, self.cp_alt), lane_info)

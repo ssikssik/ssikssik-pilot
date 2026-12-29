@@ -478,6 +478,98 @@ struct CarState {
   }
   teslaWheelLaneEvent @194 :Int64; # signed boot ns: negative left, positive right; 0 absent
 
+  # EV4 passive CRC-validated driving telemetry (bus 0 & bus 1). Missing or stale fields stay invalid.
+  ev4Telemetry @195 :Ev4Telemetry;
+
+  struct Ev4Telemetry {
+    # Battery & pack energy (0x235, 0x2FA, 0x360 bus 0, 0x4FA)
+    displaySocValid @0 :Bool;
+    displaySocPct @1 :Float32;
+    bmsSocValid @2 :Bool;
+    bmsSocPct @3 :Float32;
+    packVoltageValid @4 :Bool;
+    packVoltageV @5 :Float32;
+    packCurrentValid @6 :Bool;
+    packCurrentA @7 :Float32; # positive discharge, negative charge/regen
+    packPowerValid @8 :Bool;
+    packPowerKw @9 :Float32; # V * I / 1000 when both 0x235 and 0x2FA are fresh
+    batteryTempValid @10 :Bool;
+    batteryTempMinC @11 :Float32;
+    batteryTempMaxC @12 :Float32;
+    cellVoltageValid @13 :Bool;
+    cellVoltageMinV @14 :Float32;
+    cellVoltageMaxV @15 :Float32;
+    packThroughputValid @16 :Bool;
+    packThroughputKwh @17 :Float32; # cumulative 10 kWh steps (charge+discharge+regen abs integral)
+
+    # Efficiency, range, cluster & illumination (0x2B5, 0x1FA, 0x41C)
+    dteRangeValid @18 :Bool;
+    dteRangeKm @19 :UInt16;
+    consumptionValid @20 :Bool;
+    consumptionKwhPer100km @21 :Float32;
+    consumptionClipped @22 :Bool;
+    efficiencyValid @23 :Bool;
+    efficiencyKmPerKwh @24 :Float32;
+    efficiencyClipped @25 :Bool;
+    powerIndicatorMode @26 :UInt8; # 0 unknown, 1 zero, 4 propulsion, 8 regen
+    clusterOverspeedActive @27 :Bool;
+    illuminationValid @28 :Bool;
+    illuminationLevelRaw @29 :UInt16; # 0x41C 50..1000
+
+    # Environment & 12V supply (0x2B0, 0x357, 0x2FA)
+    outdoorTempValid @30 :Bool;
+    outdoorTempC @31 :Float32;
+    lowVoltageValid @32 :Bool;
+    lowVoltageV @33 :Float32; # auxiliary supply voltage (observe ~0.55V offset vs comma input)
+
+    # Charging (0x235, 0x33A, 0x1F5)
+    chargePhase @34 :UInt8; # 0 none, 1..2 active stationary charging
+    chargingState @35 :UInt8; # 0x33A state code
+    chargingMetricsValid @36 :Bool;
+    chargingVoltageV @37 :Float32;
+    chargingCurrentA @38 :Float32;
+    chargingPowerKw @39 :Float32;
+    chargingCurrentLimitA @40 :Float32;
+    chargeTimeRemainingValid @41 :Bool;
+    chargeTimeRemainingMin @42 :UInt16;
+
+    # Powertrain, dynamics & EPB (0x035, 0x04A, 0x1F0)
+    virtualGear @43 :UInt8; # 0 off, 1..6 EV4 GT virtual gear shift stage
+    shiftPositionValid @44 :Bool;
+    shiftPosition @45 :UInt8; # 0 P, 5 D, 6 N, 7 R
+    motorTorqueValid @46 :Bool;
+    motorFrontTorqueEstNm @47 :Float32;
+    motorRearTorqueEstNm @48 :Float32;
+    powertrainRpm @49 :Int16;
+    imuAuxValid @50 :Bool;
+    rollRateDegS @51 :Float32;
+    verticalAccelG @52 :Float32;
+    epbStateValid @53 :Bool;
+    epbState @54 :UInt8; # 1 released, 2 applied, 3 applying, 4 releasing
+
+    # Current map attributes (0x363 bus 0) & bus 1 camera lane/edge geometry (0x361..0x364)
+    mapRoadValid @55 :Bool;
+    mapFunctionalRoadClass @56 :UInt8;
+    mapFormOfWay @57 :UInt8;
+    mapSpeedLimitKph @58 :UInt8;
+    leftLaneRangeValid @59 :Bool;
+    leftLaneStartM @60 :Float32;
+    leftLaneEndM @61 :Float32;
+    rightLaneRangeValid @62 :Bool;
+    rightLaneStartM @63 :Float32;
+    rightLaneEndM @64 :Float32;
+    leftBoundaryValid @65 :Bool;
+    leftBoundaryOffsetM @66 :Float32;
+    rightBoundaryValid @67 :Bool;
+    rightBoundaryOffsetM @68 :Float32;
+    leftRoadEdgeValid @69 :Bool;
+    leftRoadEdgeOffsetM @70 :Float32;
+    leftRoadEdgeEndM @71 :Float32;
+    rightRoadEdgeValid @72 :Bool;
+    rightRoadEdgeOffsetM @73 :Float32;
+    rightRoadEdgeEndM @74 :Float32;
+  }
+
   struct VehicleNaviExitPoint {
     source @0 :UInt8; # 1 stub (0x09A/0x4B5 branch point), 2 taper (0x094 ptype 16 lane zone start)
     side @1 :UInt8; # stubs: 0 unknown, 1 left, 2 right; tapers: 0

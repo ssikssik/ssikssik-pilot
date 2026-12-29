@@ -58,6 +58,9 @@ jobs:
           python tools/signal_validation/run.py \
             opendbc_repo/opendbc/car/hyundai/tests/test_ev4_alt2_safety.py \
             opendbc_repo/opendbc/car/hyundai/tests/test_ev4_safety_boundaries.py \
+            opendbc_repo/opendbc/car/hyundai/tests/test_ev4_driving_signals.py \
+            opendbc_repo/opendbc/car/hyundai/tests/test_ev4_corner.py \
+            opendbc_repo/opendbc/car/hyundai/tests/test_ev4_rear_objects.py \
             opendbc_repo/opendbc/car/hyundai/tests/test_pass_recovery.py
       - name: Panda CAN reset, SPI recovery and safety transitions
         run: |

@@ -395,3 +395,62 @@ def test_far_safe_mask_for_hda_saturation(side, bit):
     p = _scan_with_objs(i, [(-570 + i * 3, side * 33)])
     o3.update(p)
   assert bool(o3.far_safe_mask(p[-1][0]) & bit)
+
+
+def _scan_with_objs_vx(i, objs):
+  t = (100 + i) * 100_000_000
+  bsd = bytearray.fromhex("aaef3903800000880300000000000000000100000000000f")
+  packets = []
+  for k in (0, 1):
+    bsd[2] = (250 + 2 * i + k) % 256
+    c = bytes([0, 0, bsd[2], 2]) + bytes(12)
+    packets.append((t - (1 - k) * 50_000_000, [frame(442, bytes(bsd), 2), frame(0x36A, c, 0)]))
+  rem = list(objs)
+  frames = []
+  for addr in range(475, 479):
+    z = ((250 + i) % 256) << 16
+    for bit, vx_bit in ((31, 64), (92, 115), (145, 168), (199, 222)):
+      if rem:
+        x, y, vx = rem.pop(0)
+        z |= (42 << (bit - 7)) | ((x & 4095) << bit) | ((y & 2047) << (bit + 12)) | ((vx & 2047) << vx_bit)
+      else:
+        z |= 2047 << bit
+    frames.append(frame(addr, z.to_bytes(32, "little"), 0))
+  packets.append((t, frames))
+  return packets
+
+
+@pytest.mark.parametrize("side,bit", [(1, 1), (-1, 2)])
+@pytest.mark.parametrize("slot_idx", [0, 1, 2, 3])
+def test_rel_vx_estimate_vetoes_fast_closing_immediately_across_all_slots(side, bit, slot_idx):
+  # Establish far_safe clearance first with an empty road, then inject a fast-closing car
+  # at -45 m in the chosen slot (testing slot 1's 10-bit gap at bit 64 and slots 2-4).
+  o = Ev4RearObjects()
+  for i in range(6):
+    p = _scan_with_objs_vx(i, [])
+    o.update(p)
+  assert o.far_safe_mask(p[-1][0]) == 3
+
+  filler = [(400, 80, 0)] * slot_idx
+  # Fast-closing +8.0 m/s (vx_raw=80) at -45 m -> immediate frame-1 veto on affected side only.
+  p = _scan_with_objs_vx(6, filler + [(-450, side * 34, 80)])
+  o.update(p)
+  assert not (o.far_safe_mask(p[-1][0]) & bit)
+  assert bool(o.far_safe_mask(p[-1][0]) & (3 ^ bit))
+
+  # Saturated sentinel vx_raw=1023 or -1024 must be ignored (not false-veto).
+  o2 = Ev4RearObjects()
+  for i in range(9):
+    p2 = _scan_with_objs_vx(i, [(-450, side * 34, 1023 if i % 2 == 0 else -1024)])
+    o2.update(p2)
+  assert bool(o2.far_safe_mask(p2[-1][0]) & bit)
+
+
+@pytest.mark.parametrize("side,bit", [(1, 1), (-1, 2)])
+def test_rel_vx_estimate_blocks_spurious_opening_confirmation(side, bit):
+  o = Ev4RearObjects()
+  # Position drifts slightly back, but REL_VX_ESTIMATE reports +4.0 m/s closing -> never confirm opening.
+  for i in range(22):
+    p = _scan_with_objs_vx(i, [(-280 - 2 * i, side * 35, 40)])
+    o.update(p)
+    assert not (o.mask(p[-1][0]) & bit)

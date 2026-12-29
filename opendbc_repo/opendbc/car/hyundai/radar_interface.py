@@ -18,6 +18,7 @@ from opendbc.car.radar_lead_filter import RadarLeadFilter
 from opendbc.car.hyundai.values import CAR, DBC, HyundaiFlags, HyundaiExtFlags
 from openpilot.common.params import Params
 from opendbc.car.hyundai.hyundaicanfd import CanBus
+from opendbc.car.hyundai.ev4_driving_signals import ev4_corner_track_id
 from opendbc.car.hyundai.radar_group3 import Group3Object, Group3TrackIds
 
 SCC_TID = 0
@@ -1131,7 +1132,13 @@ class RadarInterface(RadarInterfaceBase):
 
       if not valid:
         continue
-      candidates.append((t_id, int(msg["OBJ_OBJECT_ID"]), int(msg["OBJ_AGE"]), int(msg["OBJ_QUAL_LEVEL"]),
+      if self.ev4_corner:
+        obj_id = ev4_corner_track_id(parser.dat.get(addr, b""))
+        if obj_id is None:
+          continue
+      else:
+        obj_id = int(msg["OBJ_OBJECT_ID"])
+      candidates.append((t_id, obj_id, int(msg["OBJ_AGE"]), int(msg["OBJ_QUAL_LEVEL"]),
                          d_rel, y_rel, v_rel, yv_rel, a_rel))
 
     if track_only:

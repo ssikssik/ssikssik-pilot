@@ -702,7 +702,11 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *to_push) {
         }
       }
       if (addr == 0x35) {
-        hyundai_ev4.drive = (GET_BYTE(to_push, 24) & 7U) == 5U;
+        const uint8_t b24 = GET_BYTE(to_push, 24);
+        const uint8_t shift = GET_BYTE(to_push, 4) & 7U;
+        const uint8_t vgear = GET_BYTE(to_push, 31) & 7U;
+        hyundai_ev4.drive = ((b24 & 7U) == 5U) ||
+          ((b24 == 12U) && (shift == 5U) && (vgear >= 1U) && (vgear <= 6U));
       }
       if (addr == 0x10B) {
         hyundai_ev4_buttons(to_push);
