@@ -113,6 +113,8 @@ This sound policy applies to modes 0 and 1 with camera or interaction monitoring
 
 Tesla's turn-signal blind-spot advisory has its own setting. Enabling it preserves the driver-monitoring state and alert stages described here. [Tesla settings](tesla.md#ring-speed-and-factory-controls)
 
+Driver monitoring alerts alone do not trigger the EV4's [acceleration adjustment after a communications fault](cruise-gap.md). Driver monitoring alert timing and dismissal rules stay the same.
+
 ## Confirmed stationary holds
 
 SoftHold pauses driver assessment. The same pause applies during a fresh, confirmed signal stop or stop behind a stationary lead with active longitudinal control, standstill, raw and filtered speed below 0.1 m/s, and no accelerator input. A lead stop additionally requires a valid stationary lead within 40 m.

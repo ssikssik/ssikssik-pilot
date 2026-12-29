@@ -286,6 +286,8 @@ This does not move the bump or change its approach curve. The countdown may cont
 
 **On the EV4, check the next slowdown first.** If factory navigation calls for slowing down again for another nearby bump or a left or right turn just after the bump limit ends, the system may accelerate less between the two. Increasing the release distance may have little effect in this case.
 
+When the acceleration request falls on approach to that next slowdown, the controller can hold the existing speed adjustment for up to 0.2 seconds before easing it out. This helps prevent a brief surge. The adjustment ends when a lead vehicle or a traffic signal takes priority. The saved bump speed and release distance stay the same.
+
 Raise the value in 10–50 cm steps only if there is no next limit and the mapped bump lies beyond the physical bump. Lower it if the vehicle begins accelerating before the actual bump.
 
 As with a camera event, a new accelerator press after a bump signal has begun actual deceleration is treated as a request to ignore that bump. The highest speed reached while accelerating becomes the floor for the rest of the event, and the floor is cleared when the bump event ends. An accelerator held from before deceleration began does not start the override.

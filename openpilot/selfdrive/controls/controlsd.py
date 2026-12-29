@@ -36,6 +36,7 @@ from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, S
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.ssikssik.lead_entry import CRAWL_LIMIT, LeadEntryPreview, fresh as entry_fresh, preview_vehicle
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl, ev4_transition_inputs_fresh
+from openpilot.selfdrive.controls.lib.brake_recovery import communication_sample
 from openpilot.selfdrive.controls.lib.turn_decel import city_turn
 from openpilot.selfdrive.controls.lib.carrot_cruise import candidate as carrot_cruise_candidate, decel_only
 from openpilot.selfdrive.controls.lib.parallax_steering import ParallaxSteering
@@ -304,11 +305,15 @@ class Controls:
     nav = get_ssikssik_man(self.sm)
     turn_cue = (city_turn(CS, nav, transition_ns, self.sm.logMonoTime['carrotMan'], self.sm.logMonoTime['carState'])
                 if response_valid and nav is not None and profile.turn_brake_guard else None)
+    recovery_sample = None
+    if (long_active and profile.accel_transitions and transition_ns and
+        (self.sm['selfdriveState'].state == State.softDisabling or self.LoC.brake_recovery.last)):
+      recovery_sample = communication_sample(self.sm, transition_ns)
     accel, aTarget, jerk = self.LoC.update(
       long_active, CS, long_plan, pid_accel_limits, t_since_plan, self.sm['radarState'],
       lane_changing=model_v2.meta.laneChangeState != log.LaneChangeState.off,
       curve_kph=curve_speed_kph(nav), turn_cue=turn_cue,
-      plan_valid=response_valid,
+      plan_valid=response_valid, recovery_sample=recovery_sample,
       parallax=parallax, entry_accel=entry,
       radar_valid=self.sm.all_checks(['radarState']),
       radar_age=(self.sm.frame - self.sm.recv_frame['radarState']) * DT_CTRL,

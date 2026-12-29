@@ -35,7 +35,8 @@ def apply_accel_jerk_limit(a_raw: float, a_value_last: float, jerk_u: float, jer
   return clip_float(a_raw, a_value_last - lower_step, a_value_last + upper_step)
 
 
-def apply_canfd_stopping(values, CS, controller, accel, previous_value, jerk_u, jerk_l, smooth_lead_stop=False, *, allow_ev4_release=False):
+def apply_canfd_stopping(values, CS, controller, accel, previous_value, jerk_u, jerk_l, smooth_lead_stop=False, *,
+                         allow_ev4_release=False, ev4_alt2=False):
   """Apply the stopping sequence after the normal SCC interlocks."""
   if controller is None:
     return
@@ -54,9 +55,9 @@ def apply_canfd_stopping(values, CS, controller, accel, previous_value, jerk_u, 
   ev4_motion = None if soft_hold else getattr(CS, "ev4_stop_motion", None)
   # A new rolling brake request needs uninterrupted driver and CAN inputs
   # on both SCC layouts. Leave near-stop hold and rollback handling intact.
-  if (ev4_motion is not None and speed > EV4_BRAKE_HANDOVER_SPEED
-      and (getattr(CS.out, "canTimeout", False) or getattr(CS.out, "regenBraking", False)
-           or getattr(CS, "paddle_button_prev", 0) or getattr(CS, "paddle_hold_frames", 0))):
+  interrupted = (getattr(CS.out, "canTimeout", False) or getattr(CS.out, "regenBraking", False)
+                 or getattr(CS, "paddle_button_prev", 0) or getattr(CS, "paddle_hold_frames", 0))
+  if ev4_motion is not None and speed > EV4_BRAKE_HANDOVER_SPEED and interrupted:
     ev4_motion = None
   command = controller.update(
     active=values["ACCMode"] == 1 and not blocked, requested=bool(values["StopReq"]), speed=speed,
@@ -66,6 +67,9 @@ def apply_canfd_stopping(values, CS, controller, accel, previous_value, jerk_u, 
     a_ego=CS.out.aEgo,
     ev4_motion=ev4_motion,
     allow_ev4_release=allow_ev4_release,
+    # A single high wheel or filter tail is not proof of continued motion.
+    allow_feedback=(ev4_alt2 and allow_ev4_release and ev4_motion is not None and not interrupted
+                    and min(speeds) > 0. and speed - min(speeds) <= MOVING_SPEED),
   )
   if blocked or values["ACCMode"] != 1:
     values.update(StopReq=0, aReqRaw=0.0, aReqValue=0.0, AccelLimitBandLower=0.0)
@@ -720,7 +724,7 @@ def create_acc_control_scc2(packer, CAN, enabled, accel_value_last, accel, stopp
 
   values["ZEROS_7"] = 0 if stop_controller is not None else 1
   apply_canfd_stopping(values, CS, stop_controller, accel, previous_value, jerk_u, jerk_l, smooth_lead_stop,
-                       allow_ev4_release=hyundai_jerk.ssikssik_cruise == 0)
+                       allow_ev4_release=hyundai_jerk.ssikssik_cruise == 0, ev4_alt2=ev4_alt2)
 
   # OEM SCC_ObjSta=2 denotes an object controllable longitudinally. During a
   # final stop request, also promote a receding real lead from state 1. Keep

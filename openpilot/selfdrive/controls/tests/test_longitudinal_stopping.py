@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from openpilot.cereal import log
+from openpilot.selfdrive.controls.lib.brake_recovery import communication_sample
 from openpilot.selfdrive.ssikssik.ssikssik_man_input import curve_speed_kph
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan
 
@@ -45,7 +46,8 @@ def test_planner_uses_current_mpc_or_model_stop_without_early_override(mode, mpc
   assert state.output_should_stop == (mpc_stop if mode == 'acc' else mpc_stop or model_stop)
 
 
-def test_controlsd_publishes_new_longitudinal_state_in_same_cycle():
+@pytest.mark.parametrize('configured,warning,history', [(False, True, 0), (True, True, 0), (True, False, 0), (True, False, 1)])
+def test_controlsd_publishes_new_longitudinal_state_in_same_cycle(configured, warning, history):
   path = Path(__file__).resolve().parents[1] / 'controlsd.py'
   tree = ast.parse(path.read_text(encoding='utf-8'))
   method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
@@ -56,11 +58,13 @@ def test_controlsd_publishes_new_longitudinal_state_in_same_cycle():
                and any(ast.unparse(t) == 'nav' for t in n.targets))
   end = next(i for i in range(start, len(method.body)) if isinstance(method.body[i], ast.Assign)
              and any(ast.unparse(t) == 'actuators.accel' for t in method.body[i].targets))
-  control = SimpleNamespace(long_control_state='pid')
+  control = SimpleNamespace(long_control_state='pid', brake_recovery=SimpleNamespace(last=history))
   def update(*args, **kwargs):
     assert args[0] and kwargs['lane_changing'] and kwargs['curve_kph'] == 90
     assert kwargs['entry_accel'] is None and kwargs['parallax'] is None and kwargs['turn_cue'] is None
     assert kwargs['radar_valid'] and kwargs['radar_age'] == .01
+    expected = (10, 9, 8, warning) if configured and (warning or history) else None
+    assert kwargs['recovery_sample'] == expected
     control.long_control_state = 'stopping'
     return -.5, -.5, 0.
   control.update = update
@@ -68,13 +72,19 @@ def test_controlsd_publishes_new_longitudinal_state_in_same_cycle():
   class Inputs(dict):
     frame = 50
     recv_frame = {'radarState': 49}
+    logMonoTime = {'carState': 9, 'selfdriveState': 8}
+    valid = {'carState': True, 'selfdriveState': True}
 
     def all_checks(self, services):
       return True
 
   nav = SimpleNamespace(desiredSpeed=90, desiredSource='route')
   model = SimpleNamespace(meta=SimpleNamespace(laneChangeState=log.LaneChangeState.laneChangeStarting))
-  ns = {'self': SimpleNamespace(LoC=control, sm=Inputs(radarState=None)), 'long_active': True,
+  state = log.SelfdriveState.new_message(active=True, enabled=True, state='softDisabling' if warning else 'enabled',
+                                         alertType='commIssue/softDisable')
+  ns = {'self': SimpleNamespace(LoC=control, sm=Inputs(radarState=None, selfdriveState=state)), 'long_active': True,
+        'profile': SimpleNamespace(accel_transitions=configured), 'State': log.SelfdriveState.OpenpilotState,
+        'transition_ns': 10, 'communication_sample': communication_sample,
         'log': log, 'model_v2': model, 'DT_CTRL': .01, 'curve_speed_kph': curve_speed_kph, 'get_ssikssik_man': lambda sm: nav,
         'entry': None, 'parallax': None, 'decel_only': lambda _: False, 'CS': None, 'long_plan': None, 'pid_accel_limits': None, 't_since_plan': 0., 'response_valid': False, 'actuators': actuators}
   exec(compile(ast.Module(body=method.body[start:end+1], type_ignores=[]), str(path), 'exec'), ns)

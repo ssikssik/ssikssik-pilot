@@ -81,6 +81,7 @@ static uint32_t last_reset[CANS_ARRAY_SIZE] = {0U};
 typedef struct {
   uint32_t count;
   uint32_t id;
+  uint16_t history;
   uint8_t tec;
   uint8_t lec;
   uint8_t dlec;
@@ -90,7 +91,7 @@ typedef struct {
 
 static volatile fdcan_reset_info_t fdcan_resets[CANS_ARRAY_SIZE];
 
-// Report only the latest automatic reset per controller. Never print in the CAN IRQ.
+// One snapshot per controller, plus up to six prior causes. Never print in the CAN IRQ.
 static void fdcan_log_resets(void) {
   static uint32_t last_log = 0U;
   const uint32_t now = microsecond_timer_get();
@@ -109,6 +110,9 @@ static void fdcan_log_resets(void) {
         print(" tec="); puth2(info.tec);
         print(" lec="); puth2(info.lec);
         print(" dlec="); puth2(info.dlec);
+        if (info.history != 0U) {
+          print(" h"); puthx(info.history, 3U);
+        }
         print("\n");
       }
     }
@@ -134,8 +138,16 @@ static void fdcan_reset(FDCAN_GlobalTypeDef *FDCANx, uint8_t can_number, uint32_
         const uint32_t header = fifo->header[0];
         id = ((header & (1UL << 30)) != 0U) ? (header & 0x1FFFFFFFU) : ((header >> 18) & 0x7FFU);
       }
+      // Low pair is count-1, then count-2, etc. 1=ACK, 2=BO, 0=unknown.
+      // A manual clear also increments count. Never bridge it or rollover.
+      const uint32_t count = can_health[can_number].can_core_reset_cnt;
+      uint16_t history = 0U;
+      if ((count > 1U) && (fdcan_resets[can_number].count == (count - 1U))) {
+        const uint32_t cause = fdcan_resets[can_number].bus_off_irq ? 2U : 1U;
+        history = (uint16_t)((((uint32_t)fdcan_resets[can_number].history << 2U) | cause) & 0xFFFU);
+      }
       fdcan_resets[can_number] = (fdcan_reset_info_t) {
-        .count = can_health[can_number].can_core_reset_cnt, .id = id,
+        .count = count, .id = id, .history = history,
         .tec = can_health[can_number].transmit_error_cnt, .lec = can_health[can_number].last_error,
         .dlec = can_health[can_number].last_data_error, .bus_off_irq = (ir_reg & FDCAN_IR_BO) != 0U, .pending = true,
       };

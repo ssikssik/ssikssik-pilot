@@ -85,6 +85,13 @@ def main():
         sm.logMonoTime['radarState'],
         sm.valid['radarState'] and sm.alive['radarState'],
       )
+      profile = drive_profile(CP.carFingerprint)
+      if profile.accel_transitions and profile.propulsion_guard:
+        cs = sm['carState']
+        usable = cs.canValid and not cs.canTimeout and not cs.vehicleSensorsInvalid and sm.all_checks(['carState', 'radarState'])
+        longitudinal_planner.mpc.fcw_boundary.receive(
+          round(loop_start * 1e9), sm.logMonoTime['modelV2'], sm.logMonoTime['radarState'], sm['radarState'], cs.vEgo, usable,
+        )
 
     # For a stably selected physical lead in normal radar ACC, liveTracks is
     # the longitudinal clock. Vision-only, experimental, ssikssik blended, and

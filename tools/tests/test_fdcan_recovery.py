@@ -12,6 +12,8 @@ BOARD = Path(__file__).resolve().parents[2] / "panda/board"
 @pytest.mark.parametrize("jungle", [False, True])
 def test_fdcan_recovery(tmp_path, jungle):
   driver = (BOARD / "drivers/fdcan.h").read_text()
+  uart = (BOARD / "drivers/uart.h").read_text()
+  formatting = uart[uart.index("void print(const char"):uart.index("#if defined(ENABLE_SPI)", uart.index("void puth2("))]
   chip = (BOARD / "stm32h7/inc/stm32h725xx.h").read_text()
   constants = "\n".join(line for line in chip.splitlines() if line.startswith(
     ("#define FDCAN_IR_", "#define FDCAN_PSR_", "#define FDCAN_ECR_", "#define FDCAN_TXFQS_")))
@@ -52,10 +54,14 @@ unsigned now = 200000U, resets, lines, locked;
 unsigned microsecond_timer_get(void) { return now; }
 unsigned get_ts_elapsed(unsigned a, unsigned b) { return a-b; }
 void llcan_clear_send(FDCAN_GlobalTypeDef *can) { (void)can; resets++; }
-void print(const char *s) { assert(!locked); lines += !strcmp(s, "\n"); }
-void puth(unsigned n) { (void)n; assert(!locked); }
-void puth2(unsigned n) { puth(n); }
-""" + recovery + tx + " (void)bus_number; EXIT_CRITICAL(); }}\n" + rx + r"""
+char reports[12][65];
+unsigned pos;
+void putch(char c) {
+  assert(!locked && lines < 12 && pos < 64);
+  reports[lines][pos++] = c;
+  if (c == '\n') { ++lines; pos = 0; }
+}
+""" + formatting + recovery + tx + " (void)bus_number; EXIT_CRITICAL(); }}\n" + rx + r"""
   (void)bus_number;
 }
 int main(void) {
@@ -111,6 +117,8 @@ int main(void) {
   now = 1000000;
   fdcan_log_resets();
   assert(lines==2);
+  assert(!strcmp(reports[0], "fdcan 00 ACK n=00000002 id=01234567 tec=80 lec=00 dlec=03 h001\r\n"));
+  assert(!strcmp(reports[1], "fdcan 01 BO n=00000001 id=ffffffff tec=00 lec=00 dlec=00\r\n"));
   controls_allowed = false;
   regs[0].TXBRP = 0;
   update_can_health_pkt(0, FDCAN_IR_PED);
@@ -128,6 +136,31 @@ int main(void) {
   assert(lines==3 && !fdcan_resets[0].pending);
   can_clear_send(&regs[1], 1);
   assert(resets==6 && !fdcan_resets[1].pending);
+  controls_allowed = true;
+  // The reset counter includes manual clears, but their cause is not an IRQ.
+  now += 100001;
+  update_can_health_pkt(1, FDCAN_IR_BO);
+  assert(fdcan_resets[1].count==3 && !fdcan_resets[1].history);
+  // Six preceding causes fit in a single unchanged report interval.
+  regs[2].PSR = CAN_ACK_ERROR;
+  regs[2].ECR = 128;
+  for (unsigned i=0; i<8; i++) {
+    now += 100001;
+    update_can_health_pkt(2, (i % 2) ? FDCAN_IR_PEA : FDCAN_IR_BO);
+  }
+  assert(fdcan_resets[2].count==8 && fdcan_resets[2].history==0x666 && lines==3);
+  now = 3000000;
+  fdcan_log_resets();
+  assert(lines==5 && strlen(reports[4])==64);
+  assert(!strcmp(reports[4], "fdcan 02 ACK n=00000008 id=ffffffff tec=80 lec=03 dlec=00 h666\r\n"));
+  // No history may bridge a reset counter rollover.
+  can_health[2].can_core_reset_cnt = UINT32_MAX;
+  now += 100001;
+  update_can_health_pkt(2, FDCAN_IR_BO);
+  assert(!fdcan_resets[2].count && !fdcan_resets[2].history);
+  now += 100001;
+  update_can_health_pkt(2, FDCAN_IR_PEA);
+  assert(fdcan_resets[2].count==1 && !fdcan_resets[2].history);
 #endif
 }
 """)

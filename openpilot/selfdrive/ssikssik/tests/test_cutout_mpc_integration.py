@@ -27,13 +27,14 @@ def run_update(*, confidence=0., mode="acc", reset=False, enabled=True, second_d
   mpc = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "LongitudinalMpc")
   methods = [node for node in mpc.body if isinstance(node, ast.FunctionDef)
              and node.name in ("update", "update_predicted_danger_margin", "process_lead", "extrapolate_lead", "set_weights")]
+  fcw = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name in ("_FcwLead", "FcwBoundary")]
   helpers = [node for node in tree.body if isinstance(node, ast.FunctionDef)
              and node.name in ("get_stopped_equivalence_factor", "get_safe_obstacle_distance", "desired_follow_distance", "get_a_change_cost",
                                "_navi_cruise_boundary")]
   times = np.array([10.*(i/12)**2 for i in range(13)])
   namespace = {"np": np, "math": math, "log": NS(LongitudinalPersonality=NS(standard=1)),
                    "COMFORT_BRAKE": 2.5, "STOP_DISTANCE": 6., "ACCEL_MIN": -3.5, "N": 12,
-                   "T_IDXS": times, "T_DIFFS": np.diff(times, prepend=0.),
+                   "T_IDXS": times, "T_IDXS_LST": times.tolist(), "T_DIFFS": np.diff(times, prepend=0.),
                    "FCW_IDXS": times<5., "PRED_DANGER_IDXS": (times>.2)&(times<3.),
                    "SOURCES": ["lead0", "lead1", "cruise", "e2e"], "LEAD_DANGER_FACTOR": .8,
                    "A_CHANGE_COST_STARTING": 10., "COST_E_DIM": 5, "CRASH_DISTANCE": .25,
@@ -55,7 +56,7 @@ def run_update(*, confidence=0., mode="acc", reset=False, enabled=True, second_d
                    and any(isinstance(target, ast.Name) and target.id == 'J_EGO_COST' for target in node.targets))
   lc_boost_constants = [node for node in tree.body if isinstance(node, ast.Assign)
                         and any(isinstance(target, ast.Name) and target.id.startswith(('LC_BOOST_', 'NAVI_DECEL_')) for target in node.targets)]
-  exec(compile(ast.Module(body=[jerk_cost]+lc_boost_constants+helpers+methods, type_ignores=[]), str(path), "exec"), namespace)
+  exec(compile(ast.Module(body=[jerk_cost]+lc_boost_constants+fcw+helpers+methods, type_ignores=[]), str(path), "exec"), namespace)
   lead = NS(status=selected_status, radar=True, radarTrackId=50, dRel=25., vRel=-1., vLead=14.,
             aLeadK=-.5 if lead_tau is None else -2., aLeadTau=1.5 if lead_tau is None else lead_tau,
             modelProb=.99, cutOutTime=1., cutOutConfidence=confidence)
@@ -78,6 +79,7 @@ def run_update(*, confidence=0., mode="acc", reset=False, enabled=True, second_d
     ssikssik.lane_change_gap = lane_change
     ssikssik.dynamicTFollowLC = .9
   self = NS(dt=.05, lead_response_state=LeadAccelResponseState(), x0=np.array([0., 15., 0.]), source="lead0", mode=mode, max_a=1.5, cruise_min_a=-1.2,
+            fcw_boundary=namespace["FcwBoundary"](),
             lead_gap_states=(LeadGapState(), LeadGapState()), lead_gap_margins=np.zeros((13,2)),
             lead_comfort_states=(LeadComfortState(), LeadComfortState()),
             params=np.zeros((13,8)), prev_a=np.zeros(13), yref=np.zeros((13,6)),

@@ -26,6 +26,7 @@ from openpilot.selfdrive.controls.lib.hipass_guide import hipass_target
 from openpilot.selfdrive.controls.lib.turn_guide import guide_target
 from openpilot.selfdrive.controls.lib.longcontrol import ev4_transition_inputs_fresh
 from openpilot.selfdrive.controls.lib.accel_transitions import TransitionClock
+from openpilot.selfdrive.controls.lib.brake_recovery import BrakeRecovery, communication_sample
 from openpilot.selfdrive.controls.lib.turn_decel import city_turn
 from openpilot.selfdrive.controls.lib.latcontrol import MIN_LATERAL_CONTROL_SPEED
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
@@ -47,7 +48,8 @@ def control_fixture(*, clock=None):
         'math': math, 'np': np, 'Number': Number, 'car': car, 'log': log, 'DT_CTRL': DT_CTRL, 'CV': CV,
         'MIN_LATERAL_CONTROL_SPEED': MIN_LATERAL_CONTROL_SPEED, 'LaneChangeState': log.LaneChangeState,
         'LaneChangeDirection': log.LaneChangeDirection, 'ACTUATOR_FIELDS': tuple(car.CarControl.Actuators.schema.fields),
-        'carrot_cruise_candidate': carrot_cruise_candidate,
+        'carrot_cruise_candidate': carrot_cruise_candidate, 'State': log.SelfdriveState.OpenpilotState,
+        'communication_sample': communication_sample,
         'guide_target': guide_target, 'hipass_target': hipass_target,
         'ev4_transition_inputs_fresh': ev4_transition_inputs_fresh, 'drive_profile': drive_profile,
         'clip_curvature': clip_curvature, 'read_lat_accel_limits': read_lat_accel_limits,
@@ -88,7 +90,7 @@ def control_fixture(*, clock=None):
   control = NS(CP=cp, CI=ci, sm=sm, params=params, VM=VehicleModel(cp), LaC=LatControlTorque(cp, ci),
                lead_entry=None, transition_clock=TransitionClock(),
                LoC=NS(reset=lambda: None, update=lambda *args, **kwargs: (0.0, 0.0, 0.0), long_control_state='off',
-                      smooth_lead_stop=False),
+                      smooth_lead_stop=False, brake_recovery=BrakeRecovery()),
                ssikssik_controls=NS(lat_suspend_control=lambda cs, active: active), is_vw_meb=False,
                desired_curvature=0.0, ev4_recovery=None, lateral_startup=LateralStartupGate(), model_restart=ModelRestart(), lateral_started=False,
                parallax_lat_active=False, px_steering=ParallaxSteering(),

@@ -58,6 +58,67 @@ def test_turn_after_bump_limits_release_and_speed_feedback_but_keeps_stronger_br
   assert step(limiter, 35, -1.5, goal=turn)[0] == -1.5
 
 
+def released_bump():
+  limiter = AccelTransitions()
+  for i in range(8):
+    step(limiter, i, 0., goal=(25., 5.), bump=True, want=25.)
+  return limiter
+
+
+def test_declining_bump_approach_defers_existing_speed_trim_release_for_200_ms():
+  limiter = released_bump()
+  goal = (25., 120.)
+  assert step(limiter, 8, .6, goal=goal)[0] == pytest.approx(.35)
+  for i in range(9, 13):
+    request = .1 - .01 * (i - 9)
+    assert step(limiter, i, request, goal=goal) == pytest.approx((request, 8.2))
+    assert limiter.speed_trim == pytest.approx(max(0., .05 - (i - 8) * .0175))
+    assert limiter.positive_error == pytest.approx(.25 - limiter.speed_trim)
+  assert step(limiter, 13, .06, goal=goal) == pytest.approx((.06, 8.2175))
+  assert step(limiter, 14, -1.5, goal=goal)[0] == -1.5
+
+
+def test_same_bump_cap_returning_after_200_ms_unwinds_only_one_radar_tick():
+  limiter = released_bump()
+  stamp = limiter.stamp
+  for ms, request in [(70, .4), (50, .349), (50, .348), (50, .347), (50, .346), (25, .36)]:
+    stamp += ms * 1_000_000
+    _, speed = limiter.step(stamp, request, 8.25, 8., 0., .9, .8, (stamp, False, 40., (25., 120.)))
+    if ms == 50:
+      assert speed == pytest.approx(8.18)
+  assert limiter.recovering
+  assert speed == pytest.approx(8.18 + .35 * .025)
+
+
+def test_deferred_bump_feedback_does_not_keep_lead_handoff_or_reverse_braking():
+  limiter = released_bump()
+  samples = [(.4, .25), (.3, .25), (.25, .25), (.2, .25), (.15, .25),
+             (.16, .08), (-.18, .04), (.015, .02), (.06, .09)]
+  outputs = []
+  for i, (request, error) in enumerate(samples, 8):
+    now = 1_000_000_000 + i * 50_000_000
+    approach = (now, False, 40., (25., 125. - .4 * i))
+    a, _ = limiter.step(now, request, 8. + error, 8., 0., .9, .8, approach, takeover=i == 13)
+    outputs.append(a)
+  assert outputs[-3:] == pytest.approx([-.18, -.105, -.03])
+  assert not limiter.handoff
+
+
+@pytest.mark.parametrize('accel', [-.4, -.5, -.9, -2., -4.])
+def test_post_bump_speed_drift_changes_only_current_positive_feedback(accel):
+  limiter = released_bump()
+  now = 1_400_000_000
+  approach = (now, True, 38., (25., 40.))
+  a, v = limiter.step(now, .2, 8.25, 8., accel, .9, .8, approach)
+  assert 0. < a < .1
+  assert v == pytest.approx(8.2 - min(.25 * a, .025 * max(0., min(1.5, -accel - .5))))
+  assert limiter.speed_trim == pytest.approx(.05)
+  assert limiter.positive_error == pytest.approx(.2)
+  # No new trim follows a lost route or turns a brake request into propulsion.
+  assert step(limiter, 9, -.7) == pytest.approx((-.7, 8.2175))
+  assert not limiter.active
+
+
 def test_wait_for_selected_next_bump_and_keep_cap_across_turn_handoff():
   limiter = approaching()
   for i in range(8, 29):

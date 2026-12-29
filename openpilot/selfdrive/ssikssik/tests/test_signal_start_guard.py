@@ -231,8 +231,10 @@ def test_production_output_veto_after_mpc_and_coasting(hold, accel):
   update = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == 'update')
   ns = {}
   exec(compile(ast.Module([method], type_ignores=[]), str(path), 'exec'), ns)
+  boundary_history = ['previous_lane_change']
   p = NS(output_should_stop=False, output_v_target_now=2., output_a_target=accel, _transitions=AccelTransitions(),
-         CP=NS(carFingerprint='KIA_EV4', openpilotLongitudinalControl=True), mpc=NS(mode='acc', source='cruise', solution_status=0),
+         CP=NS(carFingerprint='KIA_EV4', openpilotLongitudinalControl=True), is_vw_meb=False,
+         mpc=NS(mode='acc', source='cruise', solution_status=0, fcw_boundary=NS(clear=boundary_history.clear)),
          tesla_traffic_decision=None, lead2_predecel_decision=NS(accel_limit=None), coasting_target=0.)
   p.apply_signal_start_guard = lambda ssikssik, speed: ns['apply_signal_start_guard'](p, ssikssik, speed)
   # Execute the real tail output operations, from coasting through post-guard hooks.
@@ -248,13 +250,15 @@ def test_production_output_veto_after_mpc_and_coasting(hold, accel):
   p.apply_closing_merge_coast = lambda *a: None
   p._model_course_active = False
   radar = NS(closingMerge=False, leadCutInRisk=NS(status=False), leadsCutIn=[])
-  ns.update(self=p, ssikssik=NS(start_decision=NS(hold=hold), prepare_control_active=False),
+  ssikssik = NS(start_decision=NS(hold=hold), prepare_control_active=False, lane_change_ignore_lead_active=False, lane_change_active=False)
+  ns.update(self=p, ssikssik=ssikssik,
             sm={'carState': NS(), 'carControl': NS(longActive=False), 'radarState': radar},
             drive_profile=drive_profile, time=NS(monotonic=lambda: 1.), boottime_ns=lambda: 1_000_000_000,
             paint_target=None, v_cruise_kph=80., v_ego=0.,
             v_cruise=20., reset_state=False, force_slow_decel=False, invalid_cruise=False, coasting_turn_blocked=False,
             cutin_predecel_limit=None, accel_limits_turns=(0., 1.), lead_track_frames=0, previous_a_target=0.)
   exec(compile(ast.Module(update.body[start_idx:], type_ignores=[]), str(path), 'exec'), ns)
+  assert not boundary_history
   assert p.output_should_stop == hold
   assert p.output_v_target_now == (0. if hold else 2.)
   assert p.output_a_target == (min(accel, 0.) if hold else accel)

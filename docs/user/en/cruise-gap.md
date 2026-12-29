@@ -164,6 +164,8 @@ This experimental sequence applies to Hyundai/Kia CANFD openpilot longitudinal c
 > [!CAUTION]
 > This trial adopts part of an observed stock sequence; complete stopping and prevention of rolling have not been validated on the vehicle.
 
+On EV4 vehicles with the ALT2 layout and **Ease off the brake before stopping** enabled, braking can increase gradually if the car keeps creeping forward. The wheel and vehicle speeds must agree and show little slowing for 0.4 seconds under a gentle braking request. The observation period starts again at the first stop request. The correction ends when the vehicle confirms the hold. Actual stopping distance can vary with the slope.
+
 ### `VEgoStopping`
 
 Range 10–100, step 5, default 50. A value of 10 is 0.10 m/s; 50 is 0.50 m/s (about 1.8 km/h). `shouldStop` becomes true when both the planner's target speeds at the control-delay horizon and one second later are below this threshold.
@@ -177,6 +179,12 @@ Lowering it delays stop recognition and may release stop state sooner on departu
 Range 0–200, step 10, catalog default 10. Zero permits the quickest acceleration change; a larger value produces a smoother but potentially slower launch. It mainly matters while stopped or immediately after planner reset and does not behave identically in blended mode.
 
 <a id="longitudinal-tuning"></a>
+### EV4 response to warnings
+
+When closing rapidly on the same lead during a lane change, consecutive radar and model predictions can trigger a forward collision warning one cycle earlier. This limits additional acceleration. A warning does not guarantee that the car will stop.
+
+If both measured deceleration and requested braking persist for at least 0.3 seconds during a communications warning, the controller reduces excessive catch-up acceleration for up to six seconds after valid inputs return. Pressing either pedal or disengaging ends the correction. Resume conditions and saved acceleration settings stay the same.
+
 ## 4. Longitudinal tuning
 
 > [!IMPORTANT]
