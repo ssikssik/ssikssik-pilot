@@ -328,7 +328,7 @@ The target scales with the square root of the radius relative to 25 m. The calcu
 
 The default [ssikssik Cruise Mode](cruise-gap.md#carrot-cruise) is 0 for standard cruise. When ready, mode 3 uses Parallax for speed and steering during a planned traffic light stop or near a guided turn or fork while cruise is already active. Mode 3 starts off at every boot. Set LFA button mode to 2 and tap LFA to toggle PX READY. Engage regular cruise separately.
 
-V4.3.1 highway lane centering requires eligible Parallax steering. Mode 1 and deceleration-only sections exclude it. Review the version and cautions in the [model dialog](ssikssik-web.md).
+V4.4.4 highway lane centering requires eligible Parallax steering. Mode 1 and deceleration-only sections exclude it. Review the version and cautions in the [model dialog](ssikssik-web.md).
 
 **Steering research (Jetson)** is off by default. It supports left-hand-drive vehicles with comma four, a USB-connected Jetson running Springbock NOO v8, Carrot Cruise Mode 1–3 and logging enabled. While parked, open Carrot Web on the same trusted network, go to **Driving → Cruise & Gap → Carrot Cruise**, enable the option and restart both devices with internet access.
 
@@ -486,7 +486,7 @@ At startup, the system tries to build a compatible library when Modern is select
 
 C4 starts in the full-width Wayon view (1). In Display settings, **Driving screen** offers Wayon (1), Clock (2), and Robot (3). Changes apply while the UI is running. Turning off **Lead relative speed and distance** keeps the lead bar in Wayon mode.
 
-V4.3.1 uses front and side views together. Highway centering requires eligible Parallax steering and stays off in mode 1 and in deceleration-only sections. V4.3.1 does not predict horn use. The display preference is retained for compatible data.
+V4.4.4 uses front and side views together. Highway centering requires eligible Parallax steering and stays off in mode 1 and in deceleration-only sections. V4.4.4 does not predict horn use. The display preference is retained for compatible data.
 
 For RAV4 2022 with the ARS display stream, `ShowRadarInfo=3` on the standard device
 driving screen also shows adjacent-lane objects separately from control leads. Modes 1/2
