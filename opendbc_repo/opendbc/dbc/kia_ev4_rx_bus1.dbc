@@ -9,15 +9,24 @@ BS_:
 BU_: XXX
 
 BO_ 256 EV4_RX_100: 24 XXX
+ SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
+ SG_ RX_SEQUENCE : 16|8@1+ (1,0) [0|255] "" XXX
  SG_ YAW_RATE : 32|16@1- (0.01,0) [-327.68|327.67] "deg/s" XXX
  SG_ STEERING_ANGLE : 48|16@1- (-0.1,0) [-3276.7|3276.7] "deg" XXX
+ SG_ EGO_SPEED_SIGNED : 64|32@1- (0.01,0) [-21474836.48|21474836.47] "m/s" XXX
+ SG_ TURN_RADIUS_RELATED_RAW : 96|14@1- (1,0) [-8192|8191] "" XXX
  SG_ GEAR : 132|3@1+ (1,0) [0|7] "" XXX
 
 BO_ 272 EV4_RX_110: 32 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
  SG_ RX_SEQUENCE : 16|8@1+ (1,0) [0|255] "" XXX
+ SG_ LANE_ICON_RAW : 38|2@1+ (1,0) [0|3] "" XXX
+ SG_ LANE_STATUS_RELATED_RAW : 72|2@1+ (1,0) [0|3] "" XXX
+ SG_ STEERING_ANGLE_LIMITED_ESTIMATE : 82|14@1- (-0.1,0) [819.2|-819.1] "deg" XXX
  SG_ YAW_RATE : 128|16@1- (0.01,0) [-327.68|327.67] "deg/s" XXX
  SG_ STEERING_ANGLE : 144|16@1- (-0.1,0) [-3276.6|3276.8] "deg" XXX
+ SG_ EGO_SPEED_SIGNED : 160|32@1- (0.01,0) [-21474836.48|21474836.47] "m/s" XXX
+ SG_ TURN_RADIUS_ESTIMATE : 192|14@1- (1,0) [-8192|8191] "m" XXX
  SG_ GEAR : 228|3@1+ (1,0) [0|7] "" XXX
 
 BO_ 357 EV4_RX_165: 16 XXX
@@ -27,6 +36,238 @@ BO_ 357 EV4_RX_165: 16 XXX
 BO_ 560 EV4_RX_230: 16 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
  SG_ RX_SEQUENCE : 16|8@1+ (1,0) [0|255] "" XXX
+ SG_ OBJECT_COUNT : 24|8@1+ (1,0) [0|20] "" XXX
+
+BO_ 565 EV4_RX_235: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_DIRECTION_CODE_RAW : 60|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 566 EV4_RX_236: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_DIRECTION_CODE_RAW : 60|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 567 EV4_RX_237: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_DIRECTION_CODE_RAW : 60|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 568 EV4_RX_238: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_DIRECTION_CODE_RAW : 60|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 569 EV4_RX_239: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_DIRECTION_CODE_RAW : 60|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 570 EV4_RX_23A: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_DIRECTION_CODE_RAW : 60|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 571 EV4_RX_23B: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_DIRECTION_CODE_RAW : 60|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 572 EV4_RX_23C: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_DIRECTION_CODE_RAW : 60|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 573 EV4_RX_23D: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_DIRECTION_CODE_RAW : 60|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 574 EV4_RX_23E: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_DIRECTION_CODE_RAW : 60|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 575 EV4_RX_23F: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_DIRECTION_CODE_RAW : 60|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 576 EV4_RX_240: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 577 EV4_RX_241: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 578 EV4_RX_242: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 579 EV4_RX_243: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 580 EV4_RX_244: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 581 EV4_RX_245: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 582 EV4_RX_246: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 583 EV4_RX_247: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
+
+BO_ 584 EV4_RX_248: 32 XXX
+ SG_ TRACK_ID : 40|8@1+ (1,0) [0|255] "" XXX
+ SG_ MOTION_STATE_RELATED_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_CLASS_RELATED_RAW : 52|4@1+ (1,0) [0|15] "" XXX
+ SG_ REFERENCE_CODE_RAW : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ OBJECT_VELOCITY_X_ESTIMATE : 125|12@1+ (0.05,-100) [-100|104.75] "m/s" XXX
+ SG_ BEARING_RATE_RELATED_RAW : 138|12@1+ (1,0) [0|4095] "" XXX
+ SG_ OBJECT_AXIS_ESTIMATE : 151|10@1+ (0.01,-3.14) [-3.14|7.09] "rad" XXX
+ SG_ OBJECT_LENGTH_ESTIMATE : 168|8@1+ (0.05,0) [0|12.75] "m" XXX
+ SG_ BEARING_ESTIMATE : 176|14@1+ (0.02,-163.84) [-163.84|163.82] "deg" XXX
 
 BO_ 752 EV4_RX_2F0: 8 XXX
  SG_ MainMode_ACC : 7|1@1+ (1,0) [0|1] "" XXX
@@ -35,21 +276,67 @@ BO_ 752 EV4_RX_2F0: 8 XXX
  SG_ DriverAlert : 15|2@1+ (1,0) [0|3] "" XXX
  SG_ VSetDis : 17|8@1+ (1,0) [0|255] "km/h or mph" XXX
  SG_ HUD_LEAD_INFO : 25|3@1+ (1,0) [0|7] "" XXX
+ SG_ aReqValue : 28|11@1+ (0.01,-10.23) [-10.23|10.24] "m/s^2" XXX
+ SG_ DISPLAY_STATE_RELATED_RAW : 51|4@1+ (1,0) [0|15] "" XXX
 
 BO_ 864 EV4_RX_360: 32 XXX
  SG_ RX_SEQUENCE : 16|8@1+ (1,0) [0|255] "" XXX
+ SG_ LEFT_LANE_OFFSET : 24|13@1+ (0.01,-30) [-30|51.91] "m" XXX
+ SG_ RIGHT_LANE_OFFSET : 40|13@1+ (0.01,-30) [-30|51.91] "m" XXX
+ SG_ LEFT_LANE_HEADING : 64|12@1+ (0.000977,-2) [-2|2.000815] "rad" XXX
+ SG_ RIGHT_LANE_HEADING : 96|12@1+ (0.000977,-2) [-2|2.000815] "rad" XXX
+ SG_ LEFT_LANE_CURVATURE : 128|18@1+ (0.000000977,-0.125) [-0.125|0.131113711] "1/m" XXX
+ SG_ RIGHT_LANE_CURVATURE : 160|18@1+ (0.000000977,-0.125) [-0.125|0.131113711] "1/m" XXX
+ SG_ LEFT_LANE_CURVATURE_DERIV : 192|22@1+ (0.00000000373,-0.004) [-0.004|0.01164475019] "1/m2" XXX
+ SG_ RIGHT_LANE_CURVATURE_DERIV : 224|22@1+ (0.00000000373,-0.004) [-0.004|0.01164475019] "1/m2" XXX
 
 BO_ 865 EV4_RX_361: 32 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
  SG_ RX_SEQUENCE : 16|8@1+ (1,0) [0|255] "" XXX
+ SG_ LEFT_BOUNDARY_OFFSET : 24|13@1+ (0.01,-30) [-30|51.91] "m" XXX
+ SG_ RIGHT_BOUNDARY_OFFSET : 40|13@1+ (0.01,-30) [-30|51.91] "m" XXX
+ SG_ LEFT_BOUNDARY_HEADING : 64|12@1+ (0.000977,-2) [-2|2.000815] "rad" XXX
+ SG_ RIGHT_BOUNDARY_HEADING : 96|12@1+ (0.000977,-2) [-2|2.000815] "rad" XXX
+ SG_ LEFT_BOUNDARY_CURVATURE : 128|18@1+ (0.000000977,-0.125) [-0.125|0.131113711] "1/m" XXX
+ SG_ RIGHT_BOUNDARY_CURVATURE : 160|18@1+ (0.000000977,-0.125) [-0.125|0.131113711] "1/m" XXX
+ SG_ LEFT_BOUNDARY_CURVATURE_DERIV : 192|22@1+ (0.00000000373,-0.004) [-0.004|0.01164475019] "1/m2" XXX
+ SG_ RIGHT_BOUNDARY_CURVATURE_DERIV : 224|22@1+ (0.00000000373,-0.004) [-0.004|0.01164475019] "1/m2" XXX
+
+BO_ 866 EV4_RX_362: 32 XXX
+ SG_ LEFT_LANE_END_ESTIMATE : 80|11@1+ (0.1,0) [0|204.7] "m" XXX
+ SG_ RIGHT_LANE_END_ESTIMATE : 96|11@1+ (0.1,0) [0|204.7] "m" XXX
+ SG_ LEFT_LANE_START_ESTIMATE : 112|11@1+ (0.1,0) [0|204.7] "m" XXX
+ SG_ RIGHT_LANE_START_ESTIMATE : 128|11@1+ (0.1,0) [0|204.7] "m" XXX
+ SG_ LEFT_BOUNDARY_END_ESTIMATE : 144|11@1+ (0.1,0) [0|204.7] "m" XXX
+ SG_ RIGHT_BOUNDARY_END_ESTIMATE : 160|11@1+ (0.1,0) [0|204.7] "m" XXX
+ SG_ LEFT_BOUNDARY_START_ESTIMATE : 176|11@1+ (0.1,0) [0|204.7] "m" XXX
+ SG_ RIGHT_BOUNDARY_START_ESTIMATE : 192|11@1+ (0.1,0) [0|204.7] "m" XXX
 
 BO_ 867 EV4_RX_363: 32 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
  SG_ RX_SEQUENCE : 16|8@1+ (1,0) [0|255] "" XXX
+ SG_ EDGE_TRACK_CODE_RAW : 24|8@1+ (1,0) [0|255] "" XXX
+ SG_ EDGE_SIDE : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ EDGE_START_ESTIMATE : 80|16@1+ (0.005,0) [0|327.675] "m" XXX
+ SG_ EDGE_END_ESTIMATE : 96|16@1+ (0.005,0) [0|327.675] "m" XXX
+ SG_ EDGE_END_COPY_ESTIMATE : 112|16@1+ (0.005,0) [0|327.675] "m" XXX
+ SG_ EDGE_CURVATURE_DERIVATIVE_RAW : 128|22@1+ (1,0) [0|4194303] "" XXX
+ SG_ EDGE_CURVATURE_RAW : 160|18@1+ (1,0) [0|262143] "" XXX
+ SG_ EDGE_HEADING_RAW : 192|12@1+ (1,0) [0|4095] "" XXX
+ SG_ EDGE_OFFSET : 224|13@1+ (0.01,-30) [-30|51.91] "m" XXX
 
 BO_ 868 EV4_RX_364: 32 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
  SG_ RX_SEQUENCE : 16|8@1+ (1,0) [0|255] "" XXX
+ SG_ EDGE_TRACK_CODE_RAW : 24|8@1+ (1,0) [0|255] "" XXX
+ SG_ EDGE_SIDE : 56|4@1+ (1,0) [0|15] "" XXX
+ SG_ EDGE_START_ESTIMATE : 80|16@1+ (0.005,0) [0|327.675] "m" XXX
+ SG_ EDGE_END_ESTIMATE : 96|16@1+ (0.005,0) [0|327.675] "m" XXX
+ SG_ EDGE_END_COPY_ESTIMATE : 112|16@1+ (0.005,0) [0|327.675] "m" XXX
+ SG_ EDGE_CURVATURE_DERIVATIVE_RAW : 128|22@1+ (1,0) [0|4194303] "" XXX
+ SG_ EDGE_CURVATURE_RAW : 160|18@1+ (1,0) [0|262143] "" XXX
+ SG_ EDGE_HEADING_RAW : 192|12@1+ (1,0) [0|4095] "" XXX
+ SG_ EDGE_OFFSET : 224|13@1+ (0.01,-30) [-30|51.91] "m" XXX
 
 BO_ 896 EV4_RX_380: 24 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
@@ -57,11 +344,223 @@ BO_ 896 EV4_RX_380: 24 XXX
  SG_ ADDITIONAL_SIGN_CODE_RAW : 80|8@1+ (1,0) [0|255] "" XXX
 
 BO_ 917 EV4_RX_395: 32 XXX
+ SG_ FORWARD_SPEED : 48|10@1+ (0.0625,0) [0|63.9375] "m/s" XXX
+ SG_ TURN_RADIUS_RELATED_RAW : 64|14@1- (1,0) [-8192|8191] "" XXX
  SG_ YAW_RATE_LIMITED : 78|14@1- (0.01,0) [-40.96|40.96] "deg/s" XXX
 
 BO_ 928 EV4_RX_3A0: 32 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
  SG_ RX_SEQUENCE : 16|8@1+ (1,0) [0|255] "" XXX
+ SG_ SECTOR_1_DISTANCE_ESTIMATE : 24|9@1+ (0.05,0) [0|25.55] "m" XXX
+ SG_ SECTOR_2_DISTANCE_ESTIMATE : 33|9@1+ (0.05,0) [0|25.55] "m" XXX
+ SG_ SECTOR_3_DISTANCE_ESTIMATE : 42|9@1+ (0.05,0) [0|25.55] "m" XXX
+ SG_ SECTOR_4_DISTANCE_ESTIMATE : 51|9@1+ (0.05,0) [0|25.55] "m" XXX
+ SG_ SECTOR_5_DISTANCE_ESTIMATE : 64|9@1+ (0.05,0) [0|25.55] "m" XXX
+ SG_ SECTOR_6_DISTANCE_ESTIMATE : 73|9@1+ (0.05,0) [0|25.55] "m" XXX
+ SG_ SECTOR_1_LATERAL_ESTIMATE : 82|8@1- (0.05,0) [-6.4|6.35] "m" XXX
+ SG_ SECTOR_2_LATERAL_ESTIMATE : 90|8@1- (0.05,0) [-6.4|6.35] "m" XXX
+ SG_ SECTOR_3_LATERAL_ESTIMATE : 98|8@1- (0.05,0) [-6.4|6.35] "m" XXX
+ SG_ SECTOR_4_LATERAL_ESTIMATE : 106|8@1- (0.05,0) [-6.4|6.35] "m" XXX
+ SG_ SECTOR_5_LATERAL_ESTIMATE : 114|8@1- (0.05,0) [-6.4|6.35] "m" XXX
+ SG_ SECTOR_6_LATERAL_ESTIMATE : 128|8@1- (0.05,0) [-6.4|6.35] "m" XXX
+ SG_ SECTOR_1_REL_SPEED_ESTIMATE : 136|16@1- (0.01,0) [-327.68|327.67] "m/s" XXX
+ SG_ SECTOR_2_REL_SPEED_ESTIMATE : 152|16@1- (0.01,0) [-327.68|327.67] "m/s" XXX
+ SG_ SECTOR_3_REL_SPEED_ESTIMATE : 168|16@1- (0.01,0) [-327.68|327.67] "m/s" XXX
+ SG_ SECTOR_4_REL_SPEED_ESTIMATE : 192|16@1- (0.01,0) [-327.68|327.67] "m/s" XXX
+ SG_ SECTOR_5_REL_SPEED_ESTIMATE : 208|16@1- (0.01,0) [-327.68|327.67] "m/s" XXX
+ SG_ SECTOR_6_REL_SPEED_ESTIMATE : 224|16@1- (0.01,0) [-327.68|327.67] "m/s" XXX
+
+BO_ 933 EV4_RX_3A5: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 934 EV4_RX_3A6: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 935 EV4_RX_3A7: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 936 EV4_RX_3A8: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 937 EV4_RX_3A9: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 938 EV4_RX_3AA: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 939 EV4_RX_3AB: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 940 EV4_RX_3AC: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 941 EV4_RX_3AD: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 942 EV4_RX_3AE: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 943 EV4_RX_3AF: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 944 EV4_RX_3B0: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 945 EV4_RX_3B1: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 946 EV4_RX_3B2: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 947 EV4_RX_3B3: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 948 EV4_RX_3B4: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 949 EV4_RX_3B5: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 950 EV4_RX_3B6: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 951 EV4_RX_3B7: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 952 EV4_RX_3B8: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 953 EV4_RX_3B9: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 954 EV4_RX_3BA: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 955 EV4_RX_3BB: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 956 EV4_RX_3BC: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 957 EV4_RX_3BD: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 958 EV4_RX_3BE: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 959 EV4_RX_3BF: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 960 EV4_RX_3C0: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 961 EV4_RX_3C1: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 962 EV4_RX_3C2: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 963 EV4_RX_3C3: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
+
+BO_ 964 EV4_RX_3C4: 24 XXX
+ SG_ VALID3_COUNT_RAW : 48|4@1+ (1,0) [0|15] "" XXX
+ SG_ VALID_NONZERO : 128|1@1+ (1,0) [0|1] "" XXX
+ SG_ OBJECT_FORWARD_SPEED_ESTIMATE : 152|10@1+ (0.1,0) [0|102.3] "m/s" XXX
+ SG_ OBJECT_DIRECTION_RELATED_RAW : 162|9@1- (1,0) [-256|255] "" XXX
 
 BO_ 976 EV4_RX_3D0: 32 XXX
  SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
@@ -179,6 +678,11 @@ BO_ 980 EV4_RX_3D4: 32 XXX
  SG_ SLOT4_META_BYTE_2 : 144|8@1+ (1,0) [0|255] "" XXX
  SG_ SLOT4_CLASS_RAW : 152|8@1+ (1,0) [0|255] "" XXX
 
+BO_ 1280 EV4_RX_500: 16 XXX
+ SG_ CRC16 : 0|16@1+ (1,0) [0|65535] "" XXX
+ SG_ RX_SEQUENCE : 16|8@1+ (1,0) [0|255] "" XXX
+ SG_ EGO_SPEED_COARSE : 24|7@1- (1,0) [-64|63] "m/s" XXX
+
 CM_ "EV4 physical bus 1: receive-side observations from driving logs. CRC16 is the observed Hyundai CAN FD checksum. RX_SEQUENCE is the observed modulo sequence. For 7-bit sequences, bit 0 of payload byte 2 is outside the field.";
 CM_ SG_ 256 STEERING_ANGLE "Matches 0x125 STEERING_ANGLE with about 30 ms delay. Raw 0x8000 is an observed outlier and must be excluded from angle measurements.";
 CM_ SG_ 272 STEERING_ANGLE "Matches 0x125 STEERING_ANGLE with about 10 ms delay. Raw 0x7FFF is an observed outlier and must be excluded from angle measurements.";
@@ -187,7 +691,7 @@ CM_ SG_ 752 VSetDis "Cluster speed units. Raw 255 is not a speed.";
 CM_ SG_ 752 HUD_LEAD_INFO "Observed codes 0, 1 and 2. Width inferred from SCC_CONTROL.";
 
 CM_ SG_ 896 ADDITIONAL_SIGN_CODE_RAW "Byte 10 matches the bus 0 0x1FA additional sign code. Bit 4 is set in multiple codes. Individual sign meanings are unverified.";
-CM_ BO_ 976 "Observational only, NOT rear radar (did not track overtaking vehicle in 00000442--27). Part of 32-slot forward/roadside distance bin list across 0x3D0..0x3D4 (20 Hz). Byte 7 is always 0x00. Empty sentinel is raw 0x2EE0 (120.00 m) with META_BYTE_2=0 and CLASS_RAW=0. Occupied slots use META_BYTE_2=100 (0x64) and 0.50 m quantized distances observed in 4.00..119.50 m; CLASS_RAW=1 is mostly stationary roadside (73.9% v<-15 m/s) and CLASS_RAW=2 is mostly forward moving (87.7% within 2.5 m of frontRadar/corner235).";
+CM_ BO_ 976 "Forward or roadside distance bins across 0x3D0 through 0x3D4. Compare all three slot values. Occupied codes have META_BYTE_2=100, class 1 or 2 and 0 to 119.5 m in 0.5 m steps. Empty codes have META_BYTE_2=0, class 0 and either 120 m or 0 m. Byte 7 is padding. Class alone cannot establish motion. Not a rear radar list.";
 CM_ BO_ 977 "Observational only, NOT rear radar. Slots 8..14 of 0x3D0..0x3D4 forward/roadside distance bin list (same format and byte-7 0x00 pad as EV4_RX_3D0).";
 CM_ BO_ 978 "Observational only, NOT rear radar. Slots 15..21 of 0x3D0..0x3D4 forward/roadside distance bin list (same format and byte-7 0x00 pad as EV4_RX_3D0).";
 CM_ BO_ 979 "Observational only, NOT rear radar. Slots 22..28 of 0x3D0..0x3D4 forward/roadside distance bin list (same format and byte-7 0x00 pad as EV4_RX_3D0).";
@@ -198,3 +702,62 @@ VAL_ 256 GEAR 0 "P" 5 "D" 6 "N" 7 "R";
 VAL_ 272 STEERING_ANGLE 32767 "Out of range";
 VAL_ 272 GEAR 0 "P" 5 "D" 6 "N" 7 "R";
 VAL_ 752 VSetDis 255 "No speed value";
+
+CM_ BO_ 256 "Reverse speed is negative. Speed and gear may disagree in transitions. Startup checksum 0xFFFF and counter repeats or gaps can occur. The turn-related code also appears in 0x395. It has different sign and saturation behavior from the radius estimate on 0x110.";
+CM_ SG_ 272 TURN_RADIUS_ESTIMATE "Approximate radius in metres with sign opposite to yaw. Exclude the endpoints -8192 and 8191, speed below 1 m/s and absolute yaw below 1 deg/s. Sign can be unreliable near saturation.";
+CM_ SG_ 272 STEERING_ANGLE_LIMITED_ESTIMATE "Secondary angle generally follows bus 0 MDPS STEERING_ANGLE_2 with delay and clips at 120 degrees in either direction. Compare with the distinct angle at bit 144. This observation is neither a steering limit nor proof of a steering request.";
+CM_ SG_ 272 LANE_ICON_RAW "Icon and status codes closely match bits 38 and 72 of bus 2 LFA. Do not copy the whole LFA layout here. The activity and angle fields differ.";
+CM_ BO_ 560 "Number of occupied slots in the sequence-matched 0x235 through 0x248 group. An incomplete scan cannot establish an empty scene.";
+CM_ BO_ 565 "Supplement to the 20 bus 1 corner radar slots 0x235 through 0x248. Match the header sequence and require positive quality. TRACK_ID occupies byte 5 on EV4 and can move between slots. It overlaps the common OBJ_OBJECT_ID. Zero denotes an empty slot. Do not reuse across resets.";
+CM_ SG_ 565 OBJECT_DIRECTION_CODE_RAW "Direction field applies through 0x23F. State 2 usually accompanies motion. Class-related codes correlate with length, without verified labels. With state 2 and stable tracks above 3 m/s, direction codes 8,1,2,3,4,5,6,7 roughly follow 0,-45,-90,-135,180,135,90,45 degrees. Ignore 0. Bearing-rate trend follows raw minus 2048. Scale unverified.";
+CM_ SG_ 565 OBJECT_AXIS_ESTIMATE "The longitudinal estimate includes ego motion. Orientation is an axis with a 180 degree ambiguity, not a reliable heading. Bearing uses a shifted origin. Length scale is supported by code 12 geometry only. Exclude raw length 255 and uncertain slot associations. ID 255 can be valid.";
+CM_ BO_ 576 "Slots from 0x240 to 0x248 share the earlier layout by inference. Fewer motion and class codes were observed here. Bits 60 to 63 remained zero here, so the direction field is omitted. Do not assume every field is populated.";
+CM_ SG_ 752 aReqValue "Follows bus 2 SCC_CONTROL aReqValue more closely than aReqRaw. Timing differs between buses. Ignore raw zero. An acceleration request does not measure actual acceleration.";
+CM_ SG_ 752 DISPLAY_STATE_RELATED_RAW "Codes 5 and 11 accompanied InfoDisplay 4. Codes 2 through 4 also occurred while moving. Bit grouping is observational. Do not infer standstill.";
+CM_ BO_ 864 "Ego lane lines, typically negative on the left and positive on the right. Estimated scales checked against raw 0x1B5 codes and model offsets. Discard raw heading 4094. The observed empty tuple is (3000, 4094, 255885, 2144772). A zero offset alone can be a crossing.";
+CM_ BO_ 865 "Outer boundaries use the observed lane geometry format. A boundary can follow an adjacent line or road edge. Discard raw heading 4094. The observed empty tuple is (3000, 4094, 255885, 2144772). A zero offset alone can be a crossing.";
+CM_ BO_ 866 "Start and end ranges of the reported lines. Estimated common 11-bit layout. Upper start bits did not vary. Check 0x360 and 0x361 geometry for availability. Ignore empty and reversed spans. A valid 0x361 geometry need not match this boundary.";
+CM_ BO_ 867 "Road boundary estimate. Ignore side zero or raw heading 4094. The side can persist with empty geometry. The three raw coefficients have different scaling from 0x361.";
+CM_ SG_ 867 EDGE_START_ESTIMATE "Compare positions with 0x362 only for matching geometry. Raw ranges were even. Ignore absent side, unavailable heading and spans with end at or before start. The track code can repeat on the opposite side.";
+CM_ BO_ 868 "Road boundary estimate. Ignore side zero or raw heading 4094. The three raw coefficients have different scaling from 0x361.";
+CM_ SG_ 868 EDGE_START_ESTIMATE "Compare positions with 0x362 only for matching geometry. Raw ranges were even. Ignore absent side, unavailable heading and spans with end at or before start. The track code can repeat on the opposite side.";
+CM_ BO_ 917 "Observed forward speed generally floors the positive 0x100 speed to steps of 1/16 m/s and clamps reverse to zero. Only the lower ten bits varied.";
+CM_ BO_ 928 "Six near-range sectors ordered from positive to negative lateral offset. Ignore raw distance 422 (empty) and 0 (startup). The target can change between samples. The longitudinal origin differs from 0x3A5. On buses 0 and 2 the 16-byte format is TPMS.";
+CM_ BO_ 933 "Applies to 0x3A5 through 0x3C4. Supplement for group 2 front radar. VALID3_COUNT_RAW can saturate at 15 or stay zero. VALID_NONZERO indicates a nonzero native state only. Compare forward speed on occupied VALID2=2 slots. Reverse motion can map to zero. No quality or motion decision follows from these fields alone.";
+CM_ SG_ 933 OBJECT_DIRECTION_RELATED_RAW "Applies through 0x3C4. Nonzero signed codes on moving, stable VALID2=2 slots generally follow approximate degrees of travel direction. Zero is ambiguous. Do not treat as a heading on other slots or across track changes.";
+CM_ BO_ 1280 "Delayed signed speed in whole m/s with truncation toward zero. Startup checksum 0xFFFF and repeated counters can occur.";
+
+VAL_ 867 EDGE_SIDE 1 "Left" 2 "Right";
+VAL_ 868 EDGE_SIDE 1 "Left" 2 "Right";
+VAL_ 976 SLOT1_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 976 SLOT2_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 976 SLOT3_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 976 SLOT4_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 976 SLOT5_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 976 SLOT6_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 976 SLOT7_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 977 SLOT1_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 977 SLOT2_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 977 SLOT3_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 977 SLOT4_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 977 SLOT5_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 977 SLOT6_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 977 SLOT7_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 978 SLOT1_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 978 SLOT2_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 978 SLOT3_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 978 SLOT4_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 978 SLOT5_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 978 SLOT6_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 978 SLOT7_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 979 SLOT1_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 979 SLOT2_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 979 SLOT3_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 979 SLOT4_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 979 SLOT5_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 979 SLOT6_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 979 SLOT7_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 980 SLOT1_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 980 SLOT2_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 980 SLOT3_META_BYTE_2 0 "No bin" 100 "Reported bin";
+VAL_ 980 SLOT4_META_BYTE_2 0 "No bin" 100 "Reported bin";
