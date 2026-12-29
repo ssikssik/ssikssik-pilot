@@ -611,7 +611,15 @@ pub fn update(
                 .last_update
                 .checked_sub(input.hda_timestamp)
                 .is_some_and(|age| i128::from(age) <= HDA_TIMEOUT_NS);
-        ret.set_vehicle_navi_road_limit(if fresh { float32(output.speed_limit)? } else { 0. });
+        let mut road_limit = if fresh { output.speed_limit } else { 0. };
+        if state.config.candidate == "KIA_EV4" && state.metric && fresh && road_limit <= 0. {
+            if let Some((_, _, speed_kph)) = state.ev4_driving.map_road_state(input.last_update) {
+                if speed_kph > 0 {
+                    road_limit = f64::from(speed_kph);
+                }
+            }
+        }
+        ret.set_vehicle_navi_road_limit(float32(road_limit)?);
     }
     let warning = (camera, output.speed_limit);
     let camera = if canfd {
@@ -672,13 +680,23 @@ pub fn update(
                     .checked_sub(stamp)
                     .is_some_and(|v| v <= age)
         };
-        recent(input.position_timestamp, 1_000_000_000)
-            && recent(state.navigation.segment_timestamp, 2_000_000_000)
+        let pos_recent = recent(input.position_timestamp, 1_000_000_000);
+        let seg_recent = recent(state.navigation.segment_timestamp, 2_000_000_000);
+        let seg_controlled = pos_recent
+            && seg_recent
             && state.navigation.route_state <= 1
             && matches!(
                 state.navigation.ev4_guidance.road_class(odometer),
                 Some(1 | 2)
-            )
+            );
+        let pos_controlled = state.config.candidate == "KIA_EV4"
+            && pos_recent
+            && !seg_recent
+            && state
+                .ev4_driving
+                .map_road_state(input.last_update)
+                .is_some_and(|(frc, fow, _)| matches!(frc, 1 | 2) && fow != 0);
+        seg_controlled || pos_controlled
     } else {
         false
     };

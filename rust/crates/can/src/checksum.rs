@@ -178,24 +178,7 @@ impl Kind {
                     },
                 )
             }
-            Self::HyundaiFd => {
-                let mut crc = 0;
-                for byte in data
-                    .iter()
-                    .skip(2)
-                    .copied()
-                    .chain(address.to_le_bytes().into_iter().take(2))
-                {
-                    crc = crc16(crc, byte);
-                }
-                crc ^ match data.len() {
-                    8 => 0x5f29,
-                    16 => 0x041d,
-                    24 => 0x819d,
-                    32 => 0x9f5b,
-                    _ => 0,
-                }
-            }
+            Self::HyundaiFd => hyundai_canfd_checksum(address, data),
             Self::Xor => u16::from(
                 data.iter()
                     .enumerate()
@@ -215,6 +198,28 @@ pub(crate) fn crc8(mut value: u8, polynomial: u8) -> u8 {
         value = value.wrapping_shl(1) ^ if value & 128 != 0 { polynomial } else { 0 };
     }
     value
+}
+
+pub fn hyundai_canfd_checksum(address: u32, data: &[u8]) -> u16 {
+    if data.len() < 2 {
+        return 0;
+    }
+    let mut crc = 0u16;
+    for byte in data
+        .iter()
+        .skip(2)
+        .copied()
+        .chain(address.to_le_bytes().into_iter().take(2))
+    {
+        crc = crc16(crc, byte);
+    }
+    crc ^ match data.len() {
+        8 => 0x5f29,
+        16 => 0x041d,
+        24 => 0x819d,
+        32 => 0x9f5b,
+        _ => 0,
+    }
 }
 
 fn crc16(mut value: u16, byte: u8) -> u16 {

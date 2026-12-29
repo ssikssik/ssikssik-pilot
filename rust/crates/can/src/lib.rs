@@ -1,6 +1,7 @@
 //! Native port of opendbc CAN signal, checksum, packer and parser policies.
 pub mod checksum;
 pub mod dbc;
+pub mod ev4_driving;
 pub mod packer;
 pub mod parser;
 pub mod rear_opening;

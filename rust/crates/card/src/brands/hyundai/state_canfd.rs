@@ -56,6 +56,20 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
             ret.set_vehicle_drive_mode(mode);
             ret.set_vehicle_drive_mode_fresh(true);
         }
+        let ev4_now = latest.max(
+            state
+                .inputs
+                .alt
+                .as_ref()
+                .map_or(0, |alt| alt.last_update),
+        );
+        ret.set_esp_disabled(state.ev4_driving.esp_disabled(ev4_now));
+        let epb =
+            ret.reborrow_as_reader().get_parking_brake() || state.ev4_driving.epb_engaged(ev4_now);
+        ret.set_parking_brake(epb);
+        let v_ego_raw = f64::from(ret.reborrow_as_reader().get_v_ego_raw());
+        let snapshot = state.ev4_driving.snapshot(ev4_now, v_ego_raw);
+        publish_ev4_driving(&snapshot, ret.reborrow());
     }
     let lamp_412 = super::canfd_signals::fresh_values(
         &state.inputs,
@@ -353,6 +367,9 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
         let drive = ret.reborrow_as_reader().get_gear_shifter()? == GearShifter::Drive;
         ret.set_gear_step(mask_alt_gear_step(&state.config.candidate, drive, step));
     }
+    if state.config.candidate == "KIA_EV4" {
+        ret.set_gear_step(state.ev4_vgear_step);
+    }
     let lanes = state
         .inputs
         .captured("cam_0x2a4")?
@@ -409,6 +426,115 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
         .navigation_policy
         .filter_buttons(events, state.navigation_long_press);
     state_fields::button_list(ret, &events)
+}
+
+fn publish_ev4_driving(
+    out: &openpilot_can::ev4_driving::Ev4DrivingOutput,
+    mut ret: car_state::Builder<'_>,
+) {
+    if let Some(fg) = out.fuel_gauge {
+        ret.set_fuel_gauge(fg);
+    }
+    if out.charging {
+        ret.set_charging(true);
+    }
+    if let Some(g) = out.lane_geometry {
+        let mut geom = ret.reborrow().init_stock_lane_geometry();
+        geom.set_received_mono_time(g.received_mono_time);
+        if g.left_valid {
+            geom.set_left_valid(true);
+            geom.set_left_quality(g.left_quality);
+            geom.set_left_position_m(g.left_position_m);
+            geom.set_left_shape_valid(g.left_shape_valid);
+            geom.set_left_heading_rad(g.left_heading_rad);
+            geom.set_left_curvature_inv_m(g.left_curvature_inv_m);
+        }
+        if g.right_valid {
+            geom.set_right_valid(true);
+            geom.set_right_quality(g.right_quality);
+            geom.set_right_position_m(g.right_position_m);
+            geom.set_right_shape_valid(g.right_shape_valid);
+            geom.set_right_heading_rad(g.right_heading_rad);
+            geom.set_right_curvature_inv_m(g.right_curvature_inv_m);
+        }
+    }
+    let src = &out.telemetry;
+    let mut t = ret.reborrow().init_ev4_telemetry();
+    t.set_display_soc_valid(src.display_soc_valid);
+    t.set_display_soc_pct(src.display_soc_pct);
+    t.set_bms_soc_valid(src.bms_soc_valid);
+    t.set_bms_soc_pct(src.bms_soc_pct);
+    t.set_pack_voltage_valid(src.pack_voltage_valid);
+    t.set_pack_voltage_v(src.pack_voltage_v);
+    t.set_pack_current_valid(src.pack_current_valid);
+    t.set_pack_current_a(src.pack_current_a);
+    t.set_pack_power_valid(src.pack_power_valid);
+    t.set_pack_power_kw(src.pack_power_kw);
+    t.set_battery_temp_valid(src.battery_temp_valid);
+    t.set_battery_temp_min_c(src.battery_temp_min_c);
+    t.set_battery_temp_max_c(src.battery_temp_max_c);
+    t.set_cell_voltage_valid(src.cell_voltage_valid);
+    t.set_cell_voltage_min_v(src.cell_voltage_min_v);
+    t.set_cell_voltage_max_v(src.cell_voltage_max_v);
+    t.set_pack_throughput_valid(src.pack_throughput_valid);
+    t.set_pack_throughput_kwh(src.pack_throughput_kwh);
+    t.set_dte_range_valid(src.dte_range_valid);
+    t.set_dte_range_km(src.dte_range_km);
+    t.set_consumption_valid(src.consumption_valid);
+    t.set_consumption_kwh_per100km(src.consumption_kwh_per100km);
+    t.set_consumption_clipped(src.consumption_clipped);
+    t.set_efficiency_valid(src.efficiency_valid);
+    t.set_efficiency_km_per_kwh(src.efficiency_km_per_kwh);
+    t.set_efficiency_clipped(src.efficiency_clipped);
+    t.set_power_indicator_mode(src.power_indicator_mode);
+    t.set_cluster_overspeed_active(src.cluster_overspeed_active);
+    t.set_illumination_valid(src.illumination_valid);
+    t.set_illumination_level_raw(src.illumination_level_raw);
+    t.set_outdoor_temp_valid(src.outdoor_temp_valid);
+    t.set_outdoor_temp_c(src.outdoor_temp_c);
+    t.set_low_voltage_valid(src.low_voltage_valid);
+    t.set_low_voltage_v(src.low_voltage_v);
+    t.set_charge_phase(src.charge_phase);
+    t.set_charging_state(src.charging_state);
+    t.set_charging_metrics_valid(src.charging_metrics_valid);
+    t.set_charging_voltage_v(src.charging_voltage_v);
+    t.set_charging_current_a(src.charging_current_a);
+    t.set_charging_power_kw(src.charging_power_kw);
+    t.set_charging_current_limit_a(src.charging_current_limit_a);
+    t.set_charge_time_remaining_valid(src.charge_time_remaining_valid);
+    t.set_charge_time_remaining_min(src.charge_time_remaining_min);
+    t.set_virtual_gear(src.virtual_gear);
+    t.set_shift_position_valid(src.shift_position_valid);
+    t.set_shift_position(src.shift_position);
+    t.set_motor_torque_valid(src.motor_torque_valid);
+    t.set_motor_front_torque_est_nm(src.motor_front_torque_est_nm);
+    t.set_motor_rear_torque_est_nm(src.motor_rear_torque_est_nm);
+    t.set_powertrain_rpm(src.powertrain_rpm);
+    t.set_imu_aux_valid(src.imu_aux_valid);
+    t.set_roll_rate_deg_s(src.roll_rate_deg_s);
+    t.set_vertical_accel_g(src.vertical_accel_g);
+    t.set_epb_state_valid(src.epb_state_valid);
+    t.set_epb_state(src.epb_state);
+    t.set_map_road_valid(src.map_road_valid);
+    t.set_map_functional_road_class(src.map_functional_road_class);
+    t.set_map_form_of_way(src.map_form_of_way);
+    t.set_map_speed_limit_kph(src.map_speed_limit_kph);
+    t.set_left_lane_range_valid(src.left_lane_range_valid);
+    t.set_left_lane_start_m(src.left_lane_start_m);
+    t.set_left_lane_end_m(src.left_lane_end_m);
+    t.set_right_lane_range_valid(src.right_lane_range_valid);
+    t.set_right_lane_start_m(src.right_lane_start_m);
+    t.set_right_lane_end_m(src.right_lane_end_m);
+    t.set_left_boundary_valid(src.left_boundary_valid);
+    t.set_left_boundary_offset_m(src.left_boundary_offset_m);
+    t.set_right_boundary_valid(src.right_boundary_valid);
+    t.set_right_boundary_offset_m(src.right_boundary_offset_m);
+    t.set_left_road_edge_valid(src.left_road_edge_valid);
+    t.set_left_road_edge_offset_m(src.left_road_edge_offset_m);
+    t.set_left_road_edge_end_m(src.left_road_edge_end_m);
+    t.set_right_road_edge_valid(src.right_road_edge_valid);
+    t.set_right_road_edge_offset_m(src.right_road_edge_offset_m);
+    t.set_right_road_edge_end_m(src.right_road_edge_end_m);
 }
 
 fn mask_alt_gear_step(candidate: &str, drive: bool, step: i16) -> i16 {

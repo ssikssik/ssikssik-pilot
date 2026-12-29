@@ -81,7 +81,7 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
         ret.set_door_open(get(&data, "DRIVER_DOOR")? == 1.);
         ret.set_seatbelt_unlatched(get(&data, "DRIVER_SEATBELT")? == 0.);
     }
-    let selected = if !use_accelerator {
+    let mut selected = if !use_accelerator {
         pt(state, (state.config.gear_message(), "GEAR"), now)?
     } else {
         match &accelerator {
@@ -89,6 +89,20 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
             None => 0.,
         }
     };
+    state.ev4_vgear_step = 0;
+    if state.config.candidate == "KIA_EV4" && use_accelerator && accelerator.is_some() {
+        let raw = state
+            .inputs
+            .pt
+            .raw
+            .get(&0x35)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let (resolved, step) =
+            openpilot_can::ev4_driving::ev4_virtual_gear_override(raw, selected as i32);
+        selected = f64::from(resolved);
+        state.ev4_vgear_step = step;
+    }
     ret.set_gear_shifter(gear(state, selected)?);
     if state.capabilities.tpms {
         let unit = pt(state, ("TPMS", "UNIT"), now)?;

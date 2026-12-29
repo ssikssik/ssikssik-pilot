@@ -116,9 +116,22 @@ impl Hyundai {
                 let acceleration = reader.signal(address, &format!("{prefix}REL_ACCEL_X"))?;
                 let quality = reader.signal(address, &format!("{prefix}QUAL_LEVEL"))?;
                 if quality > 0. && position_valid(distance, lateral) && velocity > -99. {
+                    let object_id = if scan.is_some() {
+                        let Some(track_id) = reader
+                            .parser
+                            .raw
+                            .get(&address)
+                            .and_then(|raw| openpilot_can::ev4_driving::ev4_corner_track_id(raw))
+                        else {
+                            continue;
+                        };
+                        i64::from(track_id)
+                    } else {
+                        reader.signal(address, &format!("{prefix}OBJECT_ID"))? as i64
+                    };
                     candidates.push(Candidate {
                         slot: layout.offset + u64::from(index * layout.slots + slot),
-                        object_id: reader.signal(address, &format!("{prefix}OBJECT_ID"))? as i64,
+                        object_id,
                         age: reader.signal(address, &format!("{prefix}AGE"))? as i64,
                         quality: quality as i64,
                         distance,

@@ -1,6 +1,9 @@
 //! EV4 ECAN object list. Treat the radar as alive while 0x1DB..0x1DE, 0x1BA, and 0x36A stay fresh,
 //! CRC/counter-valid, and free of status faults; require empty scans or a single consistently receding vehicle.
-use openpilot_can::Packet;
+use openpilot_can::{
+    ev4_driving::{ev4_rear_rel_vx_far_veto, ev4_rear_rel_vx_opening_veto},
+    Packet,
+};
 use openpilot_control_policy::math::clip;
 
 /// Nearest adjacent-lane rear/alongside object for display-only `ADRV_0x1ea` `LR`/`RR`.
@@ -215,11 +218,12 @@ impl RearObjects {
         let mut targets = [None; 2];
         let mut ambiguous = 0u8;
         let mut near_blocked = 0u8;
+        let mut far_vel_blocked = 0u8;
         let mut far_nearest: [Option<i32>; 2] = [None, None];
         let mut max_sq: i64 = 0;
         let mut nearest: [Option<(i32, i32)>; 2] = [None, None];
         for d in &self.data {
-            for bit in [31, 92, 145, 199] {
+            for (bit, vx_bit) in [(31, 64), (92, 115), (145, 168), (199, 222)] {
                 let kind = bits(d, bit - 7, 7);
                 let x = (bits(d, bit, 12) ^ 2048) - 2048;
                 let y = (bits(d, bit + 12, 11) ^ 1024) - 1024;
@@ -230,6 +234,7 @@ impl RearObjects {
                     *self = Self::default();
                     return;
                 }
+                let vx_raw = (bits(d, vx_bit, 11) ^ 1024) - 1024;
                 used += 1;
                 let sq = i64::from(x) * i64::from(x) + i64::from(y) * i64::from(y);
                 if sq > max_sq {
@@ -243,6 +248,10 @@ impl RearObjects {
                 if (-500..=120).contains(&x) && (5..=55).contains(&y.abs()) {
                     let idx = usize::from(y < 0);
                     if targets[idx].is_some() || x > -200 || !(20..=50).contains(&y.abs()) {
+                        ambiguous |= side;
+                    }
+                    // Conservative fast-closing veto: never let a closing target confirm receding.
+                    if ev4_rear_rel_vx_opening_veto(vx_raw) {
                         ambiguous |= side;
                     }
                     targets[idx] = Some((-x, y.abs()));
@@ -267,6 +276,9 @@ impl RearObjects {
                         let gap = -x;
                         if far_nearest[idx].is_none_or(|best| gap < best) {
                             far_nearest[idx] = Some(gap);
+                        }
+                        if ev4_rear_rel_vx_far_veto(vx_raw, gap) {
+                            far_vel_blocked |= side;
                         }
                     }
                 }
@@ -317,7 +329,7 @@ impl RearObjects {
             } else {
                 0
             };
-            if !healthy || (near_blocked & bit) != 0 {
+            if !healthy || ((near_blocked | far_vel_blocked) & bit) != 0 {
                 self.far_hist_len[s] = 0;
                 self.far_safe[s] = 0;
             } else if let Some(gap) = far_nearest[s] {
