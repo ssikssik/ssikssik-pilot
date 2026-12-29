@@ -59,9 +59,9 @@ impl Notify {
         if commits.is_empty() {
             return Ok(());
         }
-        let (_, diff) = commands
-            .run(&["diff", "--shortstat", old, head], INFO_TIMEOUT)
-            .await?;
+        let args = git_status::update_stat_args(&self.service.repository().directory, old, head);
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        let (_, diff) = commands.run(&args, INFO_TIMEOUT).await?;
         let hostname = nix::unistd::gethostname()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();

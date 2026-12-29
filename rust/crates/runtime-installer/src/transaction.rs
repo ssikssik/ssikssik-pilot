@@ -1,4 +1,7 @@
 //! Stage source and its matching native package together; switch only at startup.
+#[path = "prebuilt_source.rs"]
+mod prebuilt_source;
+
 use crate::{activation::sync_directory, checkout_sha, identity, invalid, Options, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -514,8 +517,16 @@ fn fast_clone_local_objects(common: &Path, candidate: &Path, target: &str) -> Re
                     continue;
                 }
                 let pname = pack_entry.file_name();
-                if pname.to_str().is_some_and(|s| s.ends_with(".promisor")) {
-                    return Err(invalid("source uses promisor packs"));
+                // A filtered fetch keeps historical blobs at the remote. Copy
+                // its sidecar independently, but still hard-link immutable packs.
+                // The selected source tree is already complete at this point.
+                if pname.to_str().is_some_and(|s| {
+                    s.strip_prefix("pack-")
+                        .and_then(|name| name.strip_suffix(".promisor"))
+                        .is_some_and(|sha| identity::hex(sha, 40))
+                }) {
+                    fs::copy(pack_entry.path(), dst_pack.join(&pname))?;
+                    continue;
                 }
                 let keep = pname.to_str().is_some_and(|s| {
                     s.starts_with("pack-")
@@ -786,6 +797,58 @@ fn ensure_ready_excluded(checkout: &Path) -> Result<()> {
     Ok(())
 }
 
+// ls-tree -l may lazily download every missing object, including the two
+// Python-only inputs. Ask for sizes only for files going into the checkout.
+// A temporary list avoids a pipe deadlock for large trees and preserves
+// duplicate objects (each path still consumes space in the worktree).
+fn selected_source_bytes(
+    source: &Path,
+    target: &str,
+    excluded: &[String],
+    staging: &Path,
+) -> Result<u64> {
+    use std::io::Seek;
+    let tree = git(source, &["ls-tree", "-r", target])?;
+    let mut list = tempfile::tempfile_in(staging)?;
+    let mut count = 0;
+    {
+        let mut writer = std::io::BufWriter::new(&mut list);
+        for line in tree.lines() {
+            let (row, path) = line
+                .split_once('\t')
+                .ok_or_else(|| invalid("invalid source tree"))?;
+            if row.starts_with("160000 commit ") || excluded.iter().any(|name| name == path) {
+                continue;
+            }
+            let oid = row
+                .split_whitespace()
+                .nth(2)
+                .filter(|s| identity::hex(s, 40))
+                .ok_or_else(|| invalid("invalid source object"))?;
+            writeln!(writer, "{oid}")?;
+            count += 1;
+        }
+        writer.flush()?;
+    }
+    list.rewind()?;
+    let sizes = output(
+        git_command(source)
+            .args(["cat-file", "--batch-check=%(objectsize)", "--buffer"])
+            .stdin(list),
+    )?;
+    if sizes.lines().count() != count {
+        return Err(invalid("incomplete source size inventory"));
+    }
+    sizes.lines().try_fold(0_u64, |total, row| {
+        let size = row
+            .parse::<u64>()
+            .map_err(|_| invalid("missing required source object"))?;
+        total
+            .checked_add(size)
+            .ok_or_else(|| invalid("source size overflow"))
+    })
+}
+
 /// Prepare an immutable source/package pair without changing active HEAD or bins.
 pub fn prepare(options: StageOptions, download: &impl super::Download) -> Result<String> {
     let root = options.root.canonicalize()?;
@@ -811,7 +874,7 @@ pub fn prepare(options: StageOptions, download: &impl super::Download) -> Result
     if options.ff_only {
         git(&source, &["merge-base", "--is-ancestor", &previous, &target])?;
     }
-    let remotes = config_values(&root, "^(remote|url)\\.")?;
+    let mut remotes = config_values(&root, "^(remote|url)\\.")?;
     let branch = if options.detach {
         None
     } else {
@@ -863,6 +926,46 @@ pub fn prepare(options: StageOptions, download: &impl super::Download) -> Result
             .unwrap_or_else(|| format!("refs/heads/{branch}"));
         Some((remote, merge))
     });
+    // The automatic updater filters its overlay, not the active checkout.
+    // Carry only the two Git partial-clone settings across the first update.
+    // Never take URLs, credentials, refspecs or rewrites from the overlay.
+    let native_source = !options.device_build
+        && branch.as_deref().is_some_and(prebuilt_source::enabled)
+        && root.join("rust/runtime-manifest.json").is_file()
+        && root.join("rust/bin/openpilot-runtime-install").is_file();
+    if native_source
+        && root != source
+        && !remotes.iter().any(|(k, _)| {
+            matches!(
+                k.as_str(),
+                "remote.origin.promisor" | "remote.origin.partialclonefilter"
+            )
+        })
+    {
+        let origin = remotes.iter().find(|(k, _)| k == "remote.origin.url");
+        let overlay = config_values(
+            &source,
+            "^remote\\.origin\\.(url|promisor|partialclonefilter)$",
+        )?;
+        if origin.is_some()
+            && origin == overlay.iter().find(|(k, _)| k == "remote.origin.url")
+            && overlay
+                .iter()
+                .any(|(k, v)| k == "remote.origin.promisor" && v == "true")
+        {
+            if let Some(filter) = overlay.iter().find(|(k, v)| {
+                k == "remote.origin.partialclonefilter"
+                    && matches!(v.as_str(), "blob:none" | "blob:limit=262144")
+            }) {
+                let index = remotes
+                    .iter()
+                    .rposition(|(k, _)| k.starts_with("remote.origin."))
+                    .unwrap();
+                remotes.insert(index + 1, ("remote.origin.promisor".into(), "true".into()));
+                remotes.insert(index + 2, filter.clone());
+            }
+        }
+    }
     let staging = resolve_staging(options.staging, &root);
     fs::create_dir_all(&staging)?;
     let staging = staging.canonicalize()?;
@@ -929,18 +1032,31 @@ pub fn prepare(options: StageOptions, download: &impl super::Download) -> Result
         )?
         .trim(),
     );
-    let source_bytes = git(&source, &["ls-tree", "-r", "-l", &target])?
-        .lines()
-        .try_fold(0_u64, |bytes, line| {
-            let size = line
-                .split_whitespace()
-                .nth(3)
-                .and_then(|size| size.parse::<u64>().ok())
-                .unwrap_or(0);
-            bytes
-                .checked_add(size)
-                .ok_or_else(|| invalid("source size overflow"))
-        })?;
+    let excluded = if native_source {
+        let entries = git(
+            &source,
+            &["ls-tree", &target, "--", prebuilt_source::REALITY],
+        )?;
+        prebuilt_source::exclusions(&entries)
+    } else {
+        Vec::new()
+    };
+    let source_bytes = if !excluded.is_empty() {
+        selected_source_bytes(&source, &target, &excluded, &staging)?
+    } else {
+        git(&source, &["ls-tree", "-r", "-l", &target])?
+            .lines()
+            .try_fold(0_u64, |bytes, line| {
+                let size = line
+                    .split_whitespace()
+                    .nth(3)
+                    .and_then(|size| size.parse::<u64>().ok())
+                    .unwrap_or(0);
+                bytes
+                    .checked_add(size)
+                    .ok_or_else(|| invalid("source size overflow"))
+            })?
+    };
     let hardlink_objects = !common.join("objects/info/alternates").exists()
         && fs::metadata(&common).is_ok_and(|m| m.dev() == fs::metadata(&staging).map(|s| s.dev()).unwrap_or(u64::MAX));
     let git_growth = if hardlink_objects {
@@ -1036,6 +1152,25 @@ pub fn prepare(options: StageOptions, download: &impl super::Download) -> Result
 
     // The durable selection stamp is generated state, not a local source edit.
     ensure_ready_excluded(&candidate)?;
+    if !excluded.is_empty() {
+        // This is a newly created independent candidate. Never change the
+        // running checkout, its index, or a developer's sparse configuration.
+        let mut patterns = String::from("/*\n");
+        for path in &excluded {
+            patterns.push_str(&format!("!/{path}\n"));
+        }
+        let mut rules = File::create_new(candidate.join(".git/info/sparse-checkout"))?;
+        rules.write_all(patterns.as_bytes())?;
+        rules.sync_all()?;
+        git(
+            &candidate,
+            &["config", "--local", "core.sparseCheckoutCone", "false"],
+        )?;
+        git(
+            &candidate,
+            &["config", "--local", "core.sparseCheckout", "true"],
+        )?;
+    }
     if let Some(branch) = &branch {
         git(&candidate, &["check-ref-format", "--branch", branch])?;
         git(&candidate, &["checkout", "-B", branch, &target])?;
@@ -2843,6 +2978,266 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("SHA-256 mismatch"), "got {err}");
         assert_eq!(checkout_sha(&root).unwrap(), v1);
+    }
+
+    #[test]
+    fn prebuilt_reality_stage_keeps_view_bin_and_skips_python_files_offline() {
+        let temp = tempfile::tempdir().unwrap();
+        let origin = temp.path().join("origin");
+        let root = temp.path().join("device");
+        let staging = temp.path().join("staging");
+        let packages = temp.path().join("packages");
+        fs::create_dir_all(&packages).unwrap();
+        let base = init_repo(&origin);
+        let branch = "ssikssik-rust";
+        git(&origin, &["checkout", "-b", branch]).unwrap();
+        git(&origin, &["config", "uploadpack.allowFilter", "true"]).unwrap();
+        output(
+            git_command(temp.path())
+                .args(["clone", "--depth=1", "--branch", branch, "--"])
+                .arg(format!("file://{}", origin.display()))
+                .arg(&root),
+        )
+        .unwrap();
+        let overlay = temp.path().join("overlay");
+        output(
+            git_command(temp.path())
+                .args(["clone", "--depth=1", "--branch", branch, "--"])
+                .arg(format!("file://{}", origin.display()))
+                .arg(&overlay),
+        )
+        .unwrap();
+        let initial_config = fs::read(root.join(".git/config")).unwrap();
+        fs::create_dir_all(root.join("rust/bin")).unwrap();
+        fs::write(root.join("rust/runtime-manifest.json"), b"{}").unwrap();
+        fs::write(root.join("rust/bin/openpilot-runtime-install"), b"test").unwrap();
+        let dir = prebuilt_source::REALITY;
+        let python = ["view.npz", "programs_3b989fece30d5def.pkl.zst"];
+        fs::create_dir_all(origin.join(dir)).unwrap();
+        for (i, name) in python.iter().enumerate() {
+            fs::write(origin.join(dir).join(name), vec![i as u8; 300_000]).unwrap();
+        }
+        fs::write(origin.join(dir).join("view.bin"), b"native").unwrap();
+        fs::write(origin.join("view.npz"), b"other").unwrap();
+        git(&origin, &["add", "-f", "--", dir, "view.npz"]).unwrap();
+        git(&origin, &["commit", "-m", "next native version"]).unwrap();
+        let target = checkout_sha(&origin).unwrap();
+        git(
+            &overlay,
+            &[
+                "fetch",
+                "--no-tags",
+                "--filter=blob:limit=256k",
+                "origin",
+                branch,
+            ],
+        )
+        .unwrap();
+        fs::rename(&origin, temp.path().join("disconnected")).unwrap();
+        let pkg = build_offline_package(&packages, &target, "v3");
+        prepare(
+            StageOptions {
+                root: root.clone(),
+                source: Some(overlay),
+                target: target.clone(),
+                staging: Some(staging.clone()),
+                _params: None,
+                branch: Some(branch.into()),
+                detach: false,
+                ff_only: true,
+                offline: Some(pkg),
+                reuse_roots: Vec::new(),
+                reserve: 0,
+                device_build: false,
+            },
+            &NoDownload,
+        )
+        .unwrap();
+        let staged = staging.join("finalized");
+        assert_eq!(checkout_sha(&root).unwrap(), base);
+        assert!(!root.join(".git/info/sparse-checkout").exists());
+        assert_eq!(fs::read(root.join(".git/config")).unwrap(), initial_config);
+        assert_eq!(
+            git(&staged, &["config", "remote.origin.promisor"])
+                .unwrap()
+                .trim(),
+            "true"
+        );
+        assert_eq!(
+            git(&staged, &["config", "remote.origin.partialclonefilter"])
+                .unwrap()
+                .trim(),
+            "blob:limit=262144"
+        );
+        git(&staged, &["fsck", "--connectivity-only"]).unwrap();
+        assert_eq!(checkout_sha(&staged).unwrap(), target);
+        assert_eq!(
+            fs::read(staged.join(dir).join("view.bin")).unwrap(),
+            b"native"
+        );
+        assert_eq!(fs::read(staged.join("view.npz")).unwrap(), b"other");
+        for name in python {
+            assert!(!staged.join(dir).join(name).exists());
+            assert!(
+                git(&staged, &["ls-files", "-t", "--", &format!("{dir}{name}")])
+                    .unwrap()
+                    .starts_with("S ")
+            );
+        }
+        let missing = git(
+            &staged,
+            &[
+                "rev-list",
+                "--objects",
+                "--missing=print",
+                "--no-object-names",
+                "HEAD^{tree}",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            missing.lines().filter(|line| line.starts_with('?')).count(),
+            2
+        );
+        assert_eq!(
+            git(&staged, &["diff", "--name-only", "HEAD", "--"]).unwrap(),
+            ""
+        );
+        verify(&staged, &read_ready(&staged).unwrap()).unwrap();
+        // A later full-source checkout can still recover the deferred inputs.
+        fs::rename(temp.path().join("disconnected"), &origin).unwrap();
+        git(&staged, &["sparse-checkout", "disable"]).unwrap();
+        for name in python {
+            assert_eq!(
+                fs::read(staged.join(dir).join(name)).unwrap(),
+                fs::read(origin.join(dir).join(name)).unwrap()
+            );
+        }
+        fs::write(staged.join(dir).join("view.bin"), b"changed").unwrap();
+        assert!(verify(&staged, &read_ready(&staged).unwrap()).is_err());
+    }
+
+    #[test]
+    fn prebuilt_stage_keeps_partial_history_and_complete_target_offline() {
+        let temp = tempfile::tempdir().unwrap();
+        let origin = temp.path().join("origin");
+        let root = temp.path().join("device");
+        let staging = temp.path().join("staging");
+        let packages = temp.path().join("packages");
+        fs::create_dir_all(&packages).unwrap();
+        let base = init_repo(&origin);
+        git(&origin, &["config", "uploadpack.allowFilter", "true"]).unwrap();
+        git(
+            &origin,
+            &["config", "uploadpack.allowReachableSHA1InWant", "true"],
+        )
+        .unwrap();
+        output(
+            git_command(temp.path())
+                .args(["clone", "--depth=1", "--branch", "main", "--"])
+                .arg(format!("file://{}", origin.display()))
+                .arg(&root),
+        )
+        .unwrap();
+        let previous = commit_file(&origin, "weights", &"old".repeat(100_000), "unreleased");
+        let expected = "new".repeat(100_000);
+        let target = commit_file(&origin, "weights", &expected, "ready");
+        git(
+            &root,
+            &[
+                "fetch",
+                "--no-tags",
+                "--filter=blob:limit=256k",
+                "origin",
+                "main",
+            ],
+        )
+        .unwrap();
+        let hash = git(&origin, &["rev-parse", "HEAD:weights"]).unwrap();
+        git(
+            &root,
+            &[
+                "-c",
+                "fetch.negotiationAlgorithm=noop",
+                "fetch",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "--filter=blob:none",
+                "--refmap=",
+                "origin",
+                hash.trim(),
+            ],
+        )
+        .unwrap();
+        let missing = |path: &Path, rev: &str| {
+            git(
+                path,
+                &[
+                    "rev-list",
+                    "--objects",
+                    "--missing=print",
+                    "--no-object-names",
+                    &format!("{rev}^{{tree}}"),
+                ],
+            )
+            .unwrap()
+            .lines()
+            .any(|line| line.starts_with('?'))
+        };
+        assert!(missing(&root, &previous));
+        assert!(!missing(&root, &target));
+        fs::rename(&origin, temp.path().join("disconnected")).unwrap();
+        let pkg = build_offline_package(&packages, &target, "v3");
+        prepare(
+            StageOptions {
+                root: root.clone(),
+                source: None,
+                target: target.clone(),
+                staging: Some(staging.clone()),
+                _params: None,
+                branch: Some("main".into()),
+                detach: false,
+                ff_only: true,
+                offline: Some(pkg),
+                reuse_roots: Vec::new(),
+                reserve: 0,
+                device_build: false,
+            },
+            &NoDownload,
+        )
+        .unwrap();
+        let finalized = staging.join("finalized");
+        assert_eq!(checkout_sha(&root).unwrap(), base);
+        assert_eq!(checkout_sha(&finalized).unwrap(), target);
+        assert_eq!(
+            fs::read_to_string(finalized.join("weights")).unwrap(),
+            expected
+        );
+        assert!(missing(&finalized, &previous));
+        assert!(!missing(&finalized, &target));
+        assert_eq!(
+            git(&finalized, &["config", "remote.origin.promisor"])
+                .unwrap()
+                .trim(),
+            "true"
+        );
+        let pack = ".git/objects/pack";
+        let marker = fs::read_dir(root.join(pack))
+            .unwrap()
+            .map(|item| item.unwrap().path())
+            .find(|p| p.extension().is_some_and(|ext| ext == "promisor"))
+            .unwrap();
+        let staged = finalized.join(pack).join(marker.file_name().unwrap());
+        assert_eq!(fs::read(&marker).unwrap(), fs::read(&staged).unwrap());
+        assert_ne!(
+            fs::metadata(&marker).unwrap().ino(),
+            fs::metadata(&staged).unwrap().ino()
+        );
+        assert_eq!(
+            fs::metadata(marker.with_extension("pack")).unwrap().ino(),
+            fs::metadata(staged.with_extension("pack")).unwrap().ino()
+        );
+        git(&finalized, &["fsck", "--connectivity-only"]).unwrap();
     }
 
     #[test]

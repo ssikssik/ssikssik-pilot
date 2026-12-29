@@ -222,18 +222,24 @@ pub(super) fn run(
     let output = if cached {
         "Using previously downloaded Git objects.".into()
     } else {
-        transfer(
-            &[
-                "git",
-                "fetch",
-                "--no-tags",
-                "--no-recurse-submodules",
-                "--",
-                selected,
-                &reference,
-            ],
-            crate::tools::download::GIT_DOWNLOAD_SECONDS,
-        )?
+        let mut args = vec!["git", "fetch", "--no-tags", "--no-recurse-submodules"];
+        // A shallow checkout may otherwise download the merged branch's entire
+        // model history. Keep small source deltas in this same request.
+        if options.allow_onroad
+            && repository.directory.join(".git/shallow").is_file()
+            && crate::git_status::is_prebuilt_runtime_repo(repository.directory)
+        {
+            let url = git(
+                repository,
+                &["remote", "get-url", selected],
+                Options::default(),
+            )?;
+            if url.starts_with("https://github.com/") || url.starts_with("file:///") {
+                args.push("--filter=blob:limit=256k");
+            }
+        }
+        args.extend(["--", selected, &reference]);
+        transfer(&args, crate::tools::download::GIT_DOWNLOAD_SECONDS)?
     };
     if !output.is_empty() {
         messages.push(output);

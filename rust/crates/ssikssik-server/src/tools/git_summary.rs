@@ -59,18 +59,10 @@ pub(super) async fn build(
             ]));
         }
     }
-    let stat = context
-        .bounded(
-            &[
-                "git".into(),
-                "diff".into(),
-                "--shortstat".into(),
-                before.into(),
-                after.into(),
-            ],
-            20,
-        )
-        .await?;
+    let mut args =
+        crate::git_status::update_stat_args(&context.config.paths.repository, before, after);
+    args.insert(0, "git".into());
+    let stat = context.bounded(&args, 20).await?;
     let counts = if stat.code == 0 {
         shortstat(&stat.output)
     } else {

@@ -94,8 +94,10 @@ pub(crate) async fn run_with_mode(
     } else if !offroad(params) {
         return Ok(blocked());
     }
-    let fetch = argv.first().is_some_and(|arg| arg == "git")
-        && argv.get(1).is_some_and(|arg| arg == "fetch");
+    let fetch = matches!(argv, [git, op, ..] if git == "git" && op == "fetch")
+        || matches!(argv, [bash, script, op, ..]
+            if bash == "bash" && script == "scripts/ssikssik_git_download.sh"
+                && matches!(op.as_str(), "import" | "materialize"));
     let packs = fetch
         .then(|| Packs::snapshot(&runner.repository).ok())
         .flatten();

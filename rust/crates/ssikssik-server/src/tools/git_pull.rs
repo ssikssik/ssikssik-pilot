@@ -624,6 +624,8 @@ mod tests {
         fs::create_dir(&source).unwrap();
         let git = |args: &[&str]| run_git(&source, args);
         git(&["init", "-b", "ssikssik-rust"]);
+        git(&["config", "uploadpack.allowFilter", "true"]);
+        git(&["config", "uploadpack.allowReachableSHA1InWant", "true"]);
         git(&["config", "user.name", "Test"]);
         git(&["config", "user.email", "test@example.com"]);
         git(&["config", "commit.gpgsign", "false"]);
@@ -638,16 +640,23 @@ mod tests {
         let base = git(&["rev-parse", "HEAD"]);
         let url = format!("file://{}", source.display());
         run_git(temp.path(), &["clone", "--depth=1", &url, "device"]);
-        git(&[
-            "commit",
-            "--allow-empty",
-            "-m",
-            "ready",
-            "-m",
-            "Ready changes",
-        ]);
+        fs::write(source.join("model.bin"), vec![1u8; 300_000]).unwrap();
+        let dir = "openpilot/selfdrive/modeld/parallax/reality";
+        let reality = source.join(dir);
+        fs::create_dir_all(&reality).unwrap();
+        fs::write(reality.join("view.bin"), b"native").unwrap();
+        fs::write(reality.join("view.npz"), vec![3u8; 300_000]).unwrap();
+        fs::write(
+            reality.join("programs_3b989fece30d5def.pkl.zst"),
+            vec![4u8; 300_000],
+        )
+        .unwrap();
+        git(&["add", "-f", "--", "model.bin", dir]);
+        git(&["commit", "-m", "ready", "-m", "Ready changes"]);
         let ready = git(&["rev-parse", "HEAD"]);
-        git(&["commit", "--allow-empty", "-m", "building"]);
+        fs::write(source.join("model.bin"), vec![2u8; 300_000]).unwrap();
+        git(&["add", "model.bin"]);
+        git(&["commit", "-m", "building"]);
         let tip = git(&["rev-parse", "HEAD"]);
 
         let bin = device.join("rust/bin");
@@ -796,6 +805,27 @@ mod tests {
         assert_eq!(applied.value.get("staged_commit"), &Value::text(&ready));
         assert!(params.get_bool("DoReboot").unwrap());
 
+        let missing = |sha: &str| {
+            run_git(
+                &device,
+                &[
+                    "rev-list",
+                    "--objects",
+                    "--missing=print",
+                    "--no-object-names",
+                    &format!("{sha}^{{tree}}"),
+                ],
+            )
+            .lines()
+            .filter(|line| line.starts_with('?'))
+            .count()
+        };
+        assert_eq!(missing(&ready), 2);
+        assert_eq!(
+            run_git(&device, &["cat-file", "-s", &format!("{ready}:model.bin")]),
+            "300000"
+        );
+
         // 3b. git_apply_reboot given unbuilt tip also falls back to latest prebuilt ancestor `ready`.
         params.put_bool("DoReboot", false).unwrap();
         let applied_fallback = run_action(
@@ -819,6 +849,9 @@ mod tests {
         );
         assert!(params.get_bool("DoReboot").unwrap());
 
+        assert_eq!(missing(&ready), 2);
+        assert_eq!(missing(&tip), 3);
+
         // 4. Direct manual git_pull also succeeds while confirmed onroad.
         params.put_bool("DoReboot", false).unwrap();
         let pull_reply = run_action(
@@ -830,6 +863,9 @@ mod tests {
         assert_eq!(pull_reply.status, 200);
         assert_eq!(pull_reply.value.get("staged"), &Value::Bool(true));
         assert_eq!(pull_reply.value.get("reboot_required"), &Value::Bool(true));
+
+        assert_eq!(missing(&tip), 3);
+        assert_eq!(run_git(&device, &["rev-parse", "HEAD"]), base);
 
         // 5. Unknown/contradictory flags still block git_pull, git_apply_reboot, and reboot(after_git_pull).
         for body in [

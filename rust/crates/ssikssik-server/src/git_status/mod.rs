@@ -31,6 +31,31 @@ pub(crate) fn is_prebuilt_runtime_repo(directory: &std::path::Path) -> bool {
             .is_file()
 }
 
+// A shortstat reads blob contents, which can silently fetch deferred model
+// inputs again. Both summaries describe the files used by this runtime.
+pub(crate) fn update_stat_args(
+    directory: &std::path::Path,
+    before: &str,
+    after: &str,
+) -> Vec<String> {
+    let mut args = ["diff", "--shortstat", before, after]
+        .map(str::to_owned)
+        .to_vec();
+    if is_prebuilt_runtime_repo(directory) {
+        let dir = "openpilot/selfdrive/modeld/parallax/reality";
+        args.extend([
+            "--".into(),
+            ".".into(),
+            format!(":(top,exclude,literal){dir}/view.npz"),
+            format!(
+                ":(top,exclude,glob){dir}/programs_{}.pkl.zst",
+                "[0-9a-f]".repeat(16)
+            ),
+        ]);
+    }
+    args
+}
+
 pub(crate) fn parse_prebuilt_resolution(code: i32, output: &str) -> Result<Option<String>, String> {
     if code != 0 {
         let message = output.trim();

@@ -69,7 +69,8 @@ pub(super) async fn get(context: &Context) -> Result<Reply, Failure> {
     context.progress("Downloading update", 0, 0)?;
     let result = context
         .watch_git_transfer(|path| async move {
-            let args = ["nice", "-n", "15", "bash", SCRIPT, "get", &path].map(str::to_owned);
+            let args =
+                ["nice", "-n", "15", "bash", SCRIPT, "get", &path, "prebuilt"].map(str::to_owned);
             context
                 .bounded(&args, super::download::GIT_DOWNLOAD_SECONDS)
                 .await
@@ -183,8 +184,34 @@ pub(super) async fn get(context: &Context) -> Result<Reply, Failure> {
     // A fetch can contain commits whose runtime is still building. Only mark
     // the revision the installer actually resolved, and never the raw tip.
     if effective_count > 0 && git_status::is_prebuilt_runtime_repo(root) {
-        let args = ["bash", SCRIPT, "applicable", sha, &effective_sha].map(str::to_owned);
-        let saved = context.bounded(&args, 15).await?;
+        // The Git cache is isolated until Apply. Finish only the resolved
+        // tree here and do not publish its receipt until the batch succeeds.
+        let selected = effective_sha.as_str();
+        let saved = context
+            .watch_git_transfer(|path| async move {
+                let args = [
+                    "nice",
+                    "-n",
+                    "15",
+                    "bash",
+                    SCRIPT,
+                    "applicable",
+                    sha,
+                    selected,
+                    &path,
+                ]
+                .map(str::to_owned);
+                context
+                    .bounded(&args, super::download::GIT_DOWNLOAD_SECONDS)
+                    .await
+            })
+            .await;
+        let saved = match saved {
+            Err(Failure::Timeout) => {
+                return Ok(Reply::error(409, super::download::DOWNLOAD_TIMEOUT))
+            }
+            other => other?,
+        };
         if saved.code != 0 {
             return Ok(Reply::error(409, &saved.output));
         }

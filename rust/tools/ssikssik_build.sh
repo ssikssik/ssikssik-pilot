@@ -305,6 +305,10 @@ if [[ -n ${SSIKSSIK_UPDATE_OUT:-} ]]; then
   exit 0
 fi
 ssikssik_cargo "$command" "${args[@]}"
+if [[ $mode == release-test ]]; then
+  # Exercise resumable model downloads with loopback HTTP before publishing.
+  ssikssik_cargo test "${args[@]}" -p openpilot-jetlink client::model_cache::
+fi
 if [[ $mode == test || $mode == release-test || $mode == modeld-test || $mode == peripherals-test ]]; then exit 0; fi
 if [[ $mode == offline ]]; then
   cleanup_x264

@@ -1,3 +1,6 @@
+#[path = "../../runtime-installer/src/prebuilt_source.rs"]
+mod prebuilt_source;
+
 use crate::{
     agnos::Agnos,
     params::Params,
@@ -348,6 +351,31 @@ impl<'a> Updater<'a> {
         } else {
             "FETCH_HEAD".into()
         };
+        if self.is_prebuilt_runtime() && prebuilt_source::enabled(&branch) {
+            // Do this only in the throwaway overlay, before checkout can
+            // request missing blobs. Keep the previous program key excluded
+            // while changing patterns, so it is never fetched just to delete it.
+            let mut patterns = args(&["git", "sparse-checkout", "set", "--no-cone", "/*"]);
+            for revision in [&checkout_target[..], "HEAD"] {
+                let entries = self.context.commands.run(
+                    &args(&["git", "ls-tree", revision, "--", prebuilt_source::REALITY]),
+                    Some(&merged),
+                )?;
+                let excluded = prebuilt_source::exclusions(&entries);
+                if revision == checkout_target && excluded.is_empty() {
+                    break;
+                }
+                for name in excluded {
+                    let pattern = format!("!/{name}");
+                    if !patterns.contains(&pattern) {
+                        patterns.push(pattern);
+                    }
+                }
+            }
+            if patterns.len() > 5 {
+                self.context.commands.run(&patterns, Some(&merged))?;
+            }
+        }
         report::info(self.context.logger, "git reset in progress")?;
         let commands = [
             args(&[
@@ -595,6 +623,18 @@ mod tests {
             let resolved_clone = resolved.clone();
             let merged_path = paths.merged();
             let mut commands = FakeCommands::new(move |argv, cwd| {
+                if argv.get(1).is_some_and(|op| op == "ls-tree") {
+                    assert_eq!(cwd, Some(merged_path.as_path()));
+                    let key = if argv[2] == "HEAD" {
+                        "0123456789abcdef"
+                    } else {
+                        "3b989fece30d5def"
+                    };
+                    let dir = prebuilt_source::REALITY;
+                    return Ok(format!(
+                        "100644 blob abc\t{dir}view.bin\n100644 blob abc\t{dir}view.npz\n100644 blob abc\t{dir}programs_{key}.pkl.zst\n"
+                    ));
+                }
                 if argv.iter().any(|a| a == "--resolve-prebuilt") {
                     return Ok(if resolved_clone.is_empty() {
                         String::new()
@@ -647,6 +687,32 @@ mod tests {
                 .iter()
                 .find(|(argv, _)| argv.iter().any(|arg| arg == "--stage-update"));
             assert_eq!(stage_call.is_some(), expect_finalize);
+            let sparse = commands
+                .calls
+                .iter()
+                .position(|(argv, _)| argv.get(1).is_some_and(|op| op == "sparse-checkout"));
+            assert_eq!(sparse.is_some(), expect_finalize);
+            if let Some(index) = sparse {
+                let (cmd, cwd) = &commands.calls[index];
+                assert_eq!(cwd.as_deref(), Some(paths.merged().as_path()));
+                let dir = prebuilt_source::REALITY;
+                assert_eq!(
+                    cmd,
+                    &args(&[
+                        "git",
+                        "sparse-checkout",
+                        "set",
+                        "--no-cone",
+                        "/*",
+                        &format!("!/{dir}view.npz"),
+                        &format!("!/{dir}programs_3b989fece30d5def.pkl.zst"),
+                        &format!("!/{dir}programs_0123456789abcdef.pkl.zst"),
+                    ])
+                );
+                assert!(commands.calls[index + 1..]
+                    .iter()
+                    .any(|(argv, _)| argv.get(1).is_some_and(|op| op == "checkout")));
+            }
             if let Some(expected) = expected_checkout {
                 assert_eq!(branch_val.as_deref(), Some(expected.as_str()));
                 let checkout_call = commands

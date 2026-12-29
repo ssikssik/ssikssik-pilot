@@ -1,11 +1,14 @@
 //! Verified Jetlink model provisioning (N16/Cinque/ETCW/Behavior/HF/LFS); no graph execution occurs here.
 use crate::{model_spec::ModelSpec, Error};
-use openpilot_ssikssik::catalog::{ModelEntry, BEHAVIOR_OFFSET, BEHAVIOR_SHA, BEHAVIOR_SOURCE};
+use openpilot_ssikssik::catalog::{
+    ModelEntry, BEHAVIOR_OFFSET, BEHAVIOR_SHA, BEHAVIOR_SOURCE, MAX_SIZE,
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Cursor, Read, Seek, SeekFrom, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -99,102 +102,52 @@ pub(super) fn model_file_from(
     check: impl FnMut() -> Result<(), Error>,
     progress: impl FnMut(&str, f64),
 ) -> Result<PathBuf, Error> {
-    ensure(cache, spec, check, progress, || {
-        let response = agent()
-            .get(url)
-            .call()
-            .map_err(|error| Error::Native(error.to_string()))?;
-        if response.status() != 200 {
-            return Err(Error::Contract(
-                "Jetlink model download HTTP status/redirect",
-            ));
+    ensure(cache, spec, check, progress, |range| {
+        // Direct catalog URLs never follow redirects, including when resuming.
+        let mut request = agent().get(url).header("Accept-Encoding", "identity");
+        if let Some(range) = range {
+            request = request.header("Range", range);
         }
-        Ok(response.into_parts().1.into_reader())
+        request
+            .call()
+            .map_err(|error| Error::Native(error.to_string()))
     })
 }
 
-fn ensure<R: Read>(
+type ModelResponse = ureq::http::Response<ureq::Body>;
+
+fn ensure(
     cache: &Path,
     spec: &ModelSpec,
     mut check: impl FnMut() -> Result<(), Error>,
     mut progress: impl FnMut(&str, f64),
-    open: impl FnOnce() -> Result<R, Error>,
+    open: impl FnMut(Option<&str>) -> Result<ModelResponse, Error>,
 ) -> Result<PathBuf, Error> {
     check()?;
-    let deadline = Instant::now() + Duration::from_secs(1800);
-    fs::create_dir_all(cache)?;
+    if !(1..=MAX_SIZE).contains(&spec.nbytes)
+        || spec.sha256.len() != 64
+        || !spec.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(Error::Contract("invalid Jetlink model metadata"));
+    }
     let target = cache.join(format!("{}.onnx", spec.sha256));
-    if target.is_file() && target.metadata()?.len() == spec.nbytes {
-        let mut input = File::open(&target)?;
-        let mut hash = Sha256::new();
-        let mut block = vec![0; 4 << 20];
-        loop {
-            let count = input.read(&mut block)?;
-            if count == 0 {
-                break;
-            }
-            check()?;
-            hash.update(&block[..count]);
-            progress("verify", 0.0);
-        }
-        if format!("{:x}", hash.finalize()) == spec.sha256 {
-            return Ok(target);
-        }
+    if verified_cached(
+        &target,
+        &spec.sha256,
+        spec.nbytes,
+        &mut check,
+        &mut progress,
+    )? {
+        return Ok(target);
     }
-    let space = rustix::fs::statvfs(cache).map_err(std::io::Error::from)?;
-    if space.f_bavail.saturating_mul(space.f_frsize) < spec.nbytes.saturating_add(64 << 20) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::StorageFull,
-            "not enough space for Jetlink model",
-        )
-        .into());
-    }
-    let mut temporary = tempfile::Builder::new()
-        .prefix("download-")
-        .suffix(".part")
-        .tempfile_in(cache)?;
-    progress("download", 0.0);
-    let mut input = open()?;
-    let mut hash = Sha256::new();
-    let mut total = 0u64;
-    let mut block = vec![0; 1 << 20];
-    loop {
-        check()?;
-        if Instant::now() >= deadline {
-            return Err(Error::Deadline);
-        }
-        let mut count = 0;
-        while count < block.len() {
-            check()?;
-            if Instant::now() >= deadline {
-                return Err(Error::Deadline);
-            }
-            match input.read(&mut block[count..]) {
-                Ok(0) => break,
-                Ok(read) => count += read,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error.into()),
-            }
-        }
-        if count == 0 {
-            break;
-        }
-        total = total.saturating_add(count as u64);
-        if total > spec.nbytes {
-            return Err(Error::Contract("oversized Jetlink model download"));
-        }
-        temporary.write_all(&block[..count])?;
-        hash.update(&block[..count]);
-        progress("download", total as f64 / spec.nbytes as f64);
-    }
-    if total != spec.nbytes || format!("{:x}", hash.finalize()) != spec.sha256 {
-        return Err(Error::Contract("Jetlink model checksum/size mismatch"));
-    }
-    check()?;
-    temporary.flush()?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(&target).map_err(|error| error.error)?;
-    Ok(target)
+    receive_model(
+        &target,
+        &spec.sha256,
+        spec.nbytes,
+        &mut check,
+        &mut progress,
+        open,
+    )
 }
 
 fn lfs_agent() -> ureq::Agent {
@@ -254,7 +207,7 @@ pub(super) fn get_following_redirects(
     }
     let mut current = url.to_owned();
     for _ in 0..=10 {
-        let mut req = agent.get(&current);
+        let mut req = agent.get(&current).header("Accept-Encoding", "identity");
         if let Some(range) = range {
             req = req.header("Range", range);
         }
@@ -389,37 +342,6 @@ fn lfs_resolve(
     None
 }
 
-fn resume_part(part: &Path, expected_size: u64, digest: &mut Sha256) -> u64 {
-    let Ok(meta) = part.metadata() else {
-        return 0;
-    };
-    let have = meta.len();
-    if !meta.is_file() || have > expected_size {
-        let _ = fs::remove_file(part);
-        return 0;
-    }
-    let Ok(mut file) = File::open(part) else {
-        return 0;
-    };
-    let mut buf = vec![0u8; 4 << 20];
-    let mut read_total = 0u64;
-    loop {
-        match file.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                digest.update(&buf[..n]);
-                read_total += n as u64;
-            }
-            Err(_) => {
-                let _ = fs::remove_file(part);
-                *digest = Sha256::new();
-                return 0;
-            }
-        }
-    }
-    read_total
-}
-
 fn lfs_download_resumable(
     agent: &ureq::Agent,
     href: &str,
@@ -430,88 +352,187 @@ fn lfs_download_resumable(
     check: &mut impl FnMut() -> Result<(), Error>,
     progress: &mut impl FnMut(&str, f64),
 ) -> Result<PathBuf, Error> {
+    receive_model(dest, oid, expected_size, check, progress, |range| {
+        get_following_redirects(agent, href, range, require_https)
+    })
+}
+
+/// A server may ignore Range and return the full object. Only append a 206
+/// whose interval and total describe the exact, still missing suffix.
+fn response_offset(response: &ModelResponse, offset: u64, size: u64) -> Result<u64, Error> {
+    let headers = response.headers();
+    let start = match response.status().as_u16() {
+        200 if !headers.contains_key("content-range") => 0,
+        206 if offset > 0 && offset < size => {
+            let expected = format!("bytes {offset}-{}/{size}", size - 1);
+            if headers.get("content-range").and_then(|v| v.to_str().ok()) != Some(expected.as_str())
+            {
+                return Err(Error::Contract("invalid Jetlink model Content-Range"));
+            }
+            offset
+        }
+        _ => {
+            return Err(Error::Contract(
+                "Jetlink model download HTTP status/redirect",
+            ))
+        }
+    };
+    if headers
+        .get("content-length")
+        .is_some_and(|v| v.to_str().ok().and_then(|s| s.parse::<u64>().ok()) != Some(size - start))
+        || headers
+            .get("content-encoding")
+            .is_some_and(|v| v != "identity")
+    {
+        return Err(Error::Contract(
+            "invalid Jetlink model response length or encoding",
+        ));
+    }
+    Ok(start)
+}
+
+fn receive_model(
+    dest: &Path,
+    oid: &str,
+    expected_size: u64,
+    check: &mut impl FnMut() -> Result<(), Error>,
+    progress: &mut impl FnMut(&str, f64),
+    mut open: impl FnMut(Option<&str>) -> Result<ModelResponse, Error>,
+) -> Result<PathBuf, Error> {
     check()?;
     let parent = dest
         .parent()
         .ok_or(Error::Contract("Jetlink download target has no parent"))?;
     fs::create_dir_all(parent)?;
-    let mut part_os = dest.as_os_str().to_os_string();
-    part_os.push(".part");
-    let part = PathBuf::from(part_os);
-
-    let mut digest = Sha256::new();
-    let mut written = resume_part(&part, expected_size, &mut digest);
-    let space = rustix::fs::statvfs(parent).map_err(std::io::Error::from)?;
-    let needed = expected_size
-        .saturating_sub(written)
-        .saturating_add(64 << 20);
-    if space.f_bavail.saturating_mul(space.f_frsize) < needed {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::StorageFull,
-            "not enough space for Jetlink model",
-        )
-        .into());
+    let mut part = dest.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let mut file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&part)?;
+    file.try_lock().map_err(std::io::Error::from)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(Error::Contract("unsafe Jetlink model partial file"));
     }
-
-    let deadline = Instant::now() + Duration::from_secs(1800);
-    let mut reported: i32 = -1;
-    if written < expected_size {
-        let range = (written > 0).then(|| format!("bytes={written}-"));
-        let response = get_following_redirects(agent, href, range.as_deref(), require_https)?;
-        let status = response.status().as_u16();
-        if status != 200 && status != 206 {
-            return Err(Error::Contract("Jetlink model download HTTP status"));
+    let owns_part = || {
+        fs::symlink_metadata(&part).is_ok_and(|current| {
+            current.is_file()
+                && current.nlink() == 1
+                && current.dev() == meta.dev()
+                && current.ino() == meta.ino()
+        })
+    };
+    // A cancelled transfer keeps only its prefix. The published model stays
+    // untouched until the complete bytes have passed the catalog hash check.
+    let result = (|| {
+        let mut digest = Sha256::new();
+        let mut written = 0u64;
+        let mut block = vec![0u8; 1 << 20];
+        if meta.len() <= expected_size {
+            while written < meta.len() {
+                check()?;
+                let n = file.read(&mut block)?;
+                if n == 0 || n as u64 > meta.len() - written {
+                    return Err(Error::Contract("Jetlink partial file changed"));
+                }
+                digest.update(&block[..n]);
+                written += n as u64;
+            }
         }
-        if written > 0 && status != 206 {
+        if meta.len() > expected_size
+            || (written == expected_size && format!("{:x}", digest.clone().finalize()) != oid)
+        {
+            file.set_len(0)?;
+            file.rewind()?;
             digest = Sha256::new();
             written = 0;
         }
-        let mut out = if written > 0 {
-            OpenOptions::new().create(true).append(true).open(&part)?
-        } else {
-            File::create(&part)?
-        };
-        let mut reader = response.into_parts().1.into_reader();
-        let mut block = vec![0u8; 1 << 20];
-        loop {
+        if written < expected_size {
+            let space = rustix::fs::statvfs(parent).map_err(std::io::Error::from)?;
+            if space.f_bavail.saturating_mul(space.f_frsize)
+                < (expected_size - written).saturating_add(64 << 20)
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "not enough space for Jetlink model",
+                )
+                .into());
+            }
             check()?;
-            if Instant::now() >= deadline {
-                return Err(Error::Deadline);
+            let deadline = Instant::now() + Duration::from_secs(1800);
+            let range = (written > 0).then(|| format!("bytes={written}-"));
+            let mut response = open(range.as_deref())?;
+            if range.is_some() && response.status().as_u16() == 416 {
+                // An endpoint may reject byte ranges. Keep the prefix until
+                // a complete replacement response has passed header checks.
+                drop(response);
+                check()?;
+                response = open(None)?;
             }
-            let count = match reader.read(&mut block) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error.into()),
-            };
-            written = written.saturating_add(count as u64);
-            if written > expected_size {
-                let _ = fs::remove_file(&part);
-                return Err(Error::Contract("oversized Jetlink model download"));
+            let start = response_offset(&response, written, expected_size)?;
+            check()?;
+            if start != written {
+                file.set_len(0)?;
+                file.rewind()?;
+                written = 0;
+                digest = Sha256::new();
             }
-            out.write_all(&block[..count])?;
-            digest.update(&block[..count]);
-            if expected_size > 0 {
-                let frac = (written as f64 / expected_size as f64).min(1.0);
-                let pct = (frac * 100.0) as i32;
-                if pct != reported {
-                    reported = pct;
-                    progress("download", frac);
+            let mut reported = 100 * written / expected_size;
+            progress("download", written as f64 / expected_size as f64);
+            let mut reader = response.into_parts().1.into_reader();
+            loop {
+                check()?;
+                if Instant::now() >= deadline {
+                    return Err(Error::Deadline);
+                }
+                let n = match reader.read(&mut block) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e.into()),
+                };
+                if n as u64 > expected_size - written {
+                    file.set_len(0)?;
+                    return Err(Error::Contract("oversized Jetlink model download"));
+                }
+                file.write_all(&block[..n])?;
+                digest.update(&block[..n]);
+                written += n as u64;
+                let percent = 100 * written / expected_size;
+                if percent != reported && written < expected_size {
+                    progress("download", written as f64 / expected_size as f64);
+                    reported = percent;
                 }
             }
         }
-        out.flush()?;
-        out.sync_all()?;
+        if written != expected_size {
+            return Err(Error::Contract("incomplete Jetlink model download"));
+        }
+        if format!("{:x}", digest.finalize()) != oid {
+            file.set_len(0)?;
+            return Err(Error::Contract("Jetlink model checksum mismatch"));
+        }
+        file.sync_all()?;
+        check()?;
+        if !owns_part() || file.metadata()?.len() != expected_size {
+            return Err(Error::Contract(
+                "Jetlink partial file changed before publication",
+            ));
+        }
+        fs::rename(&part, dest)?;
+        progress("download", 1.0);
+        Ok(dest.to_path_buf())
+    })();
+    if result.is_err() && file.metadata().is_ok_and(|m| m.len() == 0) && owns_part() {
+        let _ = fs::remove_file(part);
     }
-
-    if written != expected_size || format!("{:x}", digest.finalize()) != oid {
-        let _ = fs::remove_file(&part);
-        return Err(Error::Contract("Jetlink model checksum/size mismatch"));
-    }
-    check()?;
-    fs::rename(&part, dest)?;
-    progress("download", 1.0);
-    Ok(dest.to_path_buf())
+    result
 }
 
 /// Exact port of `openpilot/jetlink_models.py:_bind_behavior`: patch the single
@@ -657,8 +678,11 @@ pub(super) fn download_orin_model(
     mut check: impl FnMut() -> Result<(), Error>,
     mut progress: impl FnMut(&str, f64),
 ) -> Result<PathBuf, Error> {
-    if entry.sha.len() != 64 {
-        return Err(Error::Contract("invalid Orin model sha"));
+    if !(1..=MAX_SIZE).contains(&entry.size)
+        || entry.sha.len() != 64
+        || !entry.sha.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(Error::Contract("invalid Orin model metadata"));
     }
     fs::create_dir_all(cache)?;
     let dest = cache.join(format!("{}.onnx", &entry.sha[..16]));
@@ -709,6 +733,12 @@ mod tests {
         spec.nbytes = data.len() as u64;
         spec
     }
+    fn reply(body: &[u8]) -> Result<ModelResponse, Error> {
+        Ok(ureq::http::Response::builder()
+            .header("Content-Length", body.len())
+            .body(ureq::Body::builder().data(body))
+            .unwrap())
+    }
     #[test]
     fn verified_cache_skips_download_and_bad_content_is_replaced_atomically() {
         let root = tempfile::tempdir().unwrap();
@@ -722,20 +752,13 @@ mod tests {
                 &spec,
                 || Ok(()),
                 |_, _| {},
-                || -> Result<Cursor<Vec<u8>>, Error> { panic!("valid cache downloaded again") }
+                |_| panic!("valid cache downloaded again")
             )
             .unwrap(),
             target
         );
         fs::write(&target, vec![0; data.len()]).unwrap();
-        ensure(
-            root.path(),
-            &spec,
-            || Ok(()),
-            |_, _| {},
-            || Ok(Cursor::new(data)),
-        )
-        .unwrap();
+        ensure(root.path(), &spec, || Ok(()), |_, _| {}, |_| reply(data)).unwrap();
         assert_eq!(fs::read(&target).unwrap(), data);
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     }
@@ -751,14 +774,7 @@ mod tests {
             b"short".as_slice(),
             b"a much longer invalid model fixture".as_slice(),
         ] {
-            assert!(ensure(
-                root.path(),
-                &spec,
-                || Ok(()),
-                |_, _| {},
-                || Ok(Cursor::new(wrong))
-            )
-            .is_err());
+            assert!(ensure(root.path(), &spec, || Ok(()), |_, _| {}, |_| reply(wrong)).is_err());
             assert_eq!(fs::read(&target).unwrap(), old);
             assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
         }
@@ -775,12 +791,252 @@ mod tests {
                 }
             },
             |_, _| {},
-            || Ok(Cursor::new(data))
+            |_| reply(data)
         )
         .is_err());
         assert_eq!(fs::read(&target).unwrap(), old);
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     }
+
+    #[test]
+    fn direct_model_resumes_after_http_disconnect_without_resending_the_prefix() {
+        use std::{net::TcpListener, thread};
+        let root = tempfile::tempdir().unwrap();
+        let data: Vec<u8> = (0..4 << 20).map(|n| (n % 251) as u8).collect();
+        let spec = spec(&data);
+        let target = root.path().join(format!("{}.onnx", spec.sha256));
+        let part = target.with_extension("onnx.part");
+        let cut = 3 << 20;
+        fs::write(&target, b"previous").unwrap();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/model.onnx", server.local_addr().unwrap());
+        let payload = data.clone();
+        let worker = thread::spawn(move || {
+            let size = payload.len();
+            for start in [0, cut] {
+                let (mut stream, _) = server.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0];
+                while !request.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                }
+                let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                assert!(request.contains("accept-encoding: identity"));
+                if start == 0 {
+                    assert!(!request.contains("range:"));
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                    stream.write_all(&payload[..cut]).unwrap();
+                } else {
+                    assert!(request.contains(&format!("range: bytes={cut}-")));
+                    write!(stream, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {cut}-{}/{size}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", size - 1, size - cut).unwrap();
+                    stream.write_all(&payload[cut..]).unwrap();
+                }
+            }
+        });
+        assert!(model_file_from(root.path(), &spec, &url, || Ok(()), |_, _| {}).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"previous");
+        assert_eq!(fs::metadata(&part).unwrap().len(), cut as u64);
+        let mut progress = Vec::new();
+        let out =
+            model_file_from(root.path(), &spec, &url, || Ok(()), |_, p| progress.push(p)).unwrap();
+        worker.join().unwrap();
+        assert_eq!(out, target);
+        assert_eq!(fs::read(&target).unwrap(), data);
+        assert!(!part.exists());
+        assert_eq!(progress.first(), Some(&0.75));
+        assert_eq!(progress.last(), Some(&1.0));
+    }
+
+    #[test]
+    fn bad_resume_reply_preserves_old_model_and_prefix_and_full_reply_restarts_once() {
+        let root = tempfile::tempdir().unwrap();
+        let data = b"0123456789";
+        let spec = spec(data);
+        let target = root.path().join(format!("{}.onnx", spec.sha256));
+        let part = target.with_extension("onnx.part");
+        fs::write(&target, b"old").unwrap();
+        fs::write(&part, &data[..4]).unwrap();
+        for (status, range, length, encoding) in [
+            (206, "bytes 3-9/10", 6, "identity"),
+            (206, "bytes 4-8/10", 6, "identity"),
+            (206, "bytes 4-9/11", 6, "identity"),
+            (206, "bytes 4-9/10", 5, "identity"),
+            (206, "bytes 4-9/10", 6, "gzip"),
+            (302, "", 0, "identity"),
+            (200, "bytes 4-9/10", 6, "identity"),
+        ] {
+            assert!(ensure(
+                root.path(),
+                &spec,
+                || Ok(()),
+                |_, _| {},
+                |request| {
+                    assert_eq!(request, Some("bytes=4-"));
+                    Ok(ureq::http::Response::builder()
+                        .status(status)
+                        .header("Content-Range", range)
+                        .header("Content-Length", length.to_string())
+                        .header("Content-Encoding", encoding)
+                        .body(ureq::Body::builder().data(&data[4..]))
+                        .unwrap())
+                }
+            )
+            .is_err());
+            assert_eq!(fs::read(&target).unwrap(), b"old");
+            assert_eq!(fs::read(&part).unwrap(), &data[..4]);
+        }
+        ensure(
+            root.path(),
+            &spec,
+            || Ok(()),
+            |_, _| {},
+            |range| {
+                assert_eq!(range, Some("bytes=4-"));
+                reply(data)
+            },
+        )
+        .unwrap();
+        assert_eq!(fs::read(&target).unwrap(), data);
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn complete_part_is_verified_offline_and_invalid_content_cannot_replace_the_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let data = b"valid bytes";
+        let spec = spec(data);
+        let target = root.path().join(format!("{}.onnx", spec.sha256));
+        let part = target.with_extension("onnx.part");
+        fs::write(&target, b"old").unwrap();
+        fs::write(&part, b"wrong bytes").unwrap();
+        assert!(ensure(
+            root.path(),
+            &spec,
+            || Ok(()),
+            |_, _| {},
+            |range| {
+                assert_eq!(range, None);
+                reply(b"wrong bytes")
+            }
+        )
+        .is_err());
+        assert!(!part.exists());
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        fs::write(&part, data).unwrap();
+        ensure(
+            root.path(),
+            &spec,
+            || Ok(()),
+            |_, _| {},
+            |_| panic!("valid part downloaded again"),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&target).unwrap(), data);
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn explicit_range_rejection_retries_once_without_a_range() {
+        let root = tempfile::tempdir().unwrap();
+        let data = b"valid bytes";
+        let spec = spec(data);
+        let target = root.path().join(format!("{}.onnx", spec.sha256));
+        let part = target.with_extension("onnx.part");
+        fs::write(&part, &data[..4]).unwrap();
+        let mut requests = Vec::new();
+        ensure(
+            root.path(),
+            &spec,
+            || Ok(()),
+            |_, _| {},
+            |range| {
+                requests.push(range.map(str::to_owned));
+                if range.is_some() {
+                    Ok(ureq::http::Response::builder()
+                        .status(416)
+                        .body(ureq::Body::builder().data(b""))
+                        .unwrap())
+                } else {
+                    assert_eq!(fs::read(&part).unwrap(), &data[..4]);
+                    reply(data)
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(requests, [Some("bytes=4-".into()), None]);
+        assert_eq!(fs::read(target).unwrap(), data);
+    }
+
+    #[test]
+    fn cancellation_retains_prefix_without_publishing_it() {
+        use std::cell::Cell;
+        let root = tempfile::tempdir().unwrap();
+        let data = vec![41; 2 << 20];
+        let spec = spec(&data);
+        let target = root.path().join(format!("{}.onnx", spec.sha256));
+        let part = target.with_extension("onnx.part");
+        fs::write(&target, b"old").unwrap();
+        let cancel = Cell::new(false);
+        let result = ensure(
+            root.path(),
+            &spec,
+            || {
+                if cancel.get() {
+                    Err(Error::Closed)
+                } else {
+                    Ok(())
+                }
+            },
+            |_, fraction| cancel.set(fraction > 0.0),
+            |_| reply(&data),
+        );
+        assert!(matches!(result, Err(Error::Closed)));
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        let prefix = fs::read(&part).unwrap();
+        assert!(!prefix.is_empty() && prefix.len() < data.len());
+        assert_eq!(prefix, &data[..prefix.len()]);
+    }
+
+    #[test]
+    fn locked_or_linked_part_is_never_written() {
+        let root = tempfile::tempdir().unwrap();
+        let spec = spec(b"new model");
+        let target = root.path().join(format!("{}.onnx", spec.sha256));
+        let part = target.with_extension("onnx.part");
+        fs::write(&target, b"old").unwrap();
+        let rejected = || {
+            assert!(ensure(
+                root.path(),
+                &spec,
+                || Ok(()),
+                |_, _| {},
+                |_| panic!("unsafe part")
+            )
+            .is_err());
+            assert_eq!(fs::read(&target).unwrap(), b"old");
+        };
+        std::os::unix::fs::symlink(&target, &part).unwrap();
+        rejected();
+        fs::remove_file(&part).unwrap();
+        fs::hard_link(&target, &part).unwrap();
+        rejected();
+        fs::remove_file(&part).unwrap();
+        let held = File::create(&part).unwrap();
+        held.try_lock().unwrap();
+        rejected();
+    }
+
     #[test]
     fn download_identity_matches_signed_public_release_and_source_contract() {
         let release: serde_json::Value =
@@ -940,8 +1196,8 @@ mod http_tests {
             let tail = &payload[10..];
             s3.write_all(
                 format!(
-                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    tail.len()
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 10-{}/{size}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    size - 1, tail.len()
                 )
                 .as_bytes(),
             )

@@ -146,6 +146,41 @@ impl Context {
     ) -> Result<Completed, Failure> {
         self.progress("prepare verified native source and package", 0, 0)?;
         let root = &self.config.paths.repository;
+        if allow_onroad
+            && ff_only
+            && root.join(".git/shallow").is_file()
+            && crate::git_status::is_prebuilt_runtime_repo(root)
+        {
+            // Resolve the prebuilt revision first. This also covers a cached
+            // tip that finished building between Get and Apply.
+            let result = self
+                .watch_git_transfer(|path| async move {
+                    let args = [
+                        "bash",
+                        "scripts/ssikssik_git_download.sh",
+                        "materialize",
+                        target,
+                        &path,
+                    ]
+                    .map(str::to_owned);
+                    self.download_manual_pull(&args, super::download::GIT_DOWNLOAD_SECONDS)
+                        .await
+                })
+                .await;
+            let files = match result {
+                Err(Failure::Timeout) => {
+                    return Ok(Completed {
+                        code: 1,
+                        output: super::download::DOWNLOAD_TIMEOUT.into(),
+                        streams: None,
+                    })
+                }
+                other => other?,
+            };
+            if files.code != 0 {
+                return Ok(files);
+            }
+        }
         let mut args = vec![
             root.join("rust/bin/openpilot-runtime-install")
                 .to_string_lossy()

@@ -71,7 +71,7 @@ impl Commands for NativeCommands {
         let guard_transfer = match argv {
             [program, op, ..] if program == "git" => matches!(
                 op.as_str(),
-                "fetch" | "ls-remote" | "checkout" | "submodule" | "reset"
+                "fetch" | "ls-remote" | "checkout" | "submodule" | "reset" | "sparse-checkout"
             ),
             [program, op, ..] if Path::new(program).ends_with("openpilot-runtime-install") => {
                 matches!(
@@ -181,6 +181,7 @@ mod tests {
             }
             for cmd in [
                 ["git", "fetch"],
+                ["git", "sparse-checkout"],
                 [installer, "--stage-update"],
                 [installer, "--resolve-prebuilt"],
                 [installer, "--check-prebuilt"],
