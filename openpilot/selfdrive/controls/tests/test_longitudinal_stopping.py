@@ -52,13 +52,14 @@ def test_controlsd_publishes_new_longitudinal_state_in_same_cycle():
                 and any(isinstance(x, ast.Assign) and isinstance(x.value, ast.Call)
                         and ast.unparse(x.value.func) == 'self.LoC.update' for x in n.body))
   start = next(i for i, n in enumerate(method.body) if isinstance(n, ast.Assign)
-               and isinstance(n.value, ast.Call) and ast.unparse(n.value.func) == 'self.LoC.update')
+               and isinstance(n.value, ast.Call) and ast.unparse(n.value.func) == 'get_ssikssik_man'
+               and any(ast.unparse(t) == 'nav' for t in n.targets))
   end = next(i for i in range(start, len(method.body)) if isinstance(method.body[i], ast.Assign)
              and any(ast.unparse(t) == 'actuators.accel' for t in method.body[i].targets))
   control = SimpleNamespace(long_control_state='pid')
   def update(*args, **kwargs):
     assert args[0] and kwargs['lane_changing'] and kwargs['curve_kph'] == 90
-    assert kwargs['entry_accel'] is None and kwargs['parallax'] is None
+    assert kwargs['entry_accel'] is None and kwargs['parallax'] is None and kwargs['turn_cue'] is None
     assert kwargs['radar_valid'] and kwargs['radar_age'] == .01
     control.long_control_state = 'stopping'
     return -.5, -.5, 0.

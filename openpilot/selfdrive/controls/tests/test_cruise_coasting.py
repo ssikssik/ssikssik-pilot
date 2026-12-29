@@ -236,7 +236,7 @@ def planner_gate():
              if isinstance(n, ast.ClassDef) and n.name == 'LongitudinalPlanner')
   method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == 'update_coasting')
   ns = {'CV': SimpleNamespace(KPH_TO_MS=1 / 3.6), 'get_ssikssik_man': lambda sm: sm.nav,
-        'no_coasting_lead': no_coasting_lead}
+        'no_coasting_lead': no_coasting_lead, 'np': np}
   exec(compile(ast.Module(body=[method], type_ignores=[]), str(path), 'exec'), ns)
   state = SimpleNamespace(coasting_percent=5, coasting=CruiseCoastingPlan(), dt=.05,
                           CP=SimpleNamespace(openpilotLongitudinalControl=True), reset_decel_timer=0,

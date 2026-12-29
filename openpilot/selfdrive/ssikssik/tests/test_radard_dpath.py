@@ -2,6 +2,7 @@ import pytest
 import math
 from types import SimpleNamespace
 
+from opendbc.car.drive_profiles import drive_profile
 from openpilot.selfdrive.ssikssik.radar import (
   effective_radar_track_mode,
 )
@@ -93,7 +94,7 @@ def _load_polling_functions():
   assert {n.name for n in nodes} == names
   module = ModuleType('radard_polling_under_test')
   module.__dict__.update(
-    car=car, time=time, HyundaiExtFlags=HyundaiExtFlags,
+    car=car, time=time, HyundaiExtFlags=HyundaiExtFlags, drive_profile=drive_profile,
     effective_radar_track_mode=effective_radar_track_mode,
     RuntimeDiagnostics=RuntimeDiagnostics, MOTION_BACKEND='test',
     Priority=SimpleNamespace(CTRL_LOW=0), config_realtime_process=None,
@@ -111,8 +112,8 @@ bosch_radar_tracks_active = radard_dpath.bosch_radar_tracks_active
 BOSCH = int(HyundaiExtFlags.BOSCH_RADAR)
 
 
-def _cp(brand="hyundai", ext_flags=BOSCH, radar_unavailable=False):
-  return SimpleNamespace(brand=brand, extFlags=ext_flags, radarUnavailable=radar_unavailable)
+def _cp(brand="hyundai", ext_flags=BOSCH, radar_unavailable=False, fingerprint=""):
+  return SimpleNamespace(brand=brand, extFlags=ext_flags, radarUnavailable=radar_unavailable, carFingerprint=fingerprint)
 
 
 @pytest.mark.parametrize("mode", (1, 2, 3))
@@ -183,7 +184,8 @@ def _run_main(monkeypatch, cp, mode, script):
     made["sm"] = sm
     return sm
 
-  def make_radar(CP):
+  def make_radar(CP, controller_mode):
+    assert controller_mode == radard_dpath.effective_radar_track_mode(cp.brand, cp.radarUnavailable, mode)
     made["radar"] = _SpyRadar(CP)
     return made["radar"]
 
@@ -224,6 +226,17 @@ def test_bosch_radar_tracks_also_polls_live_tracks(monkeypatch, mode: int) -> No
 def test_non_bosch_cars_keep_the_single_model_poll(monkeypatch, cp, mode: int) -> None:
   sm, _ = _run_main(monkeypatch, cp, mode, [])
   assert sm.poll == "modelV2"
+
+
+@pytest.mark.parametrize("mode,unavailable,dual", [(3, False, True), (1, False, True), (0, False, False), (3, True, False)])
+def test_ev4_tracks_wake_without_extra_publication(monkeypatch, mode, unavailable, dual):
+  cp = _cp(ext_flags=0, radar_unavailable=unavailable, fingerprint="KIA_EV4")
+  sm, radar = _run_main(monkeypatch, cp, mode, [
+    {"modelV2": False, "liveTracks": True}, {"modelV2": True, "liveTracks": False},
+    {"modelV2": True, "liveTracks": True}, {"modelV2": False, "liveTracks": True},
+  ])
+  assert sm.poll == (["modelV2", "liveTracks"] if dual else "modelV2")
+  assert radar.updates == radar.publishes == 2
 
 
 def test_live_tracks_only_wake_does_not_touch_radar_state(monkeypatch) -> None:

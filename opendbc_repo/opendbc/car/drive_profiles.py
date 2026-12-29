@@ -7,6 +7,10 @@ from pathlib import Path
 
 @dataclass(frozen=True, slots=True)
 class DriveProfile:
+  require_drive_gear: bool = False
+  turn_brake_guard: bool = False
+  accel_transitions: bool = False
+  poll_live_tracks: bool = False
   early_route_turn: bool = False
   narrow_curve: bool = False
   lead_margin: bool = False

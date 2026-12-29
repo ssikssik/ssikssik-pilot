@@ -20,6 +20,7 @@ from opendbc.car.carlog import carlog
 from opendbc.car.fw_versions import ObdCallback
 from opendbc.car.car_helpers import get_car
 from opendbc.car.interfaces import CarInterfaceBase
+from opendbc.car.hyundai.canfd_signals import ev4_park_clock
 from opendbc.car.hyundai.ev4_lead_restart import restart_plan
 from opendbc.car.hyundai.values import HyundaiSafetyFlags
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
@@ -588,6 +589,12 @@ class Car:
         self.remote_blinker_update(time.monotonic())
       if getattr(self.CI, "CS", None) is not None:
         self.CI.CS.panda_controls_allowed = panda_controls_allowed(self.sm, self._panda_safety_index)
+        if getattr(getattr(self.CI, 'CC', None), 'ev4_park_dtc_clear_enabled', False):
+          self.CI.CS.ev4_park_clock_ns = 0
+          if CS.standstill and CS.gearShifter == structs.CarState.GearShifter.park:
+            # Replay keeps its own first-packet time. No live clock substitution.
+            can_now = now_nanos if REPLAY else time.clock_gettime_ns(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
+            self.CI.CS.ev4_park_clock_ns = ev4_park_clock(CS.radarInput, self.CS_prev.radarInput, now_nanos, can_now)
       self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos, model_v2, radar_state)
       self.previous_apply_ns = now_nanos
       self.apply_timing.mark('apply_ci')

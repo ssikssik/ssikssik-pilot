@@ -20,14 +20,16 @@ from openpilot.selfdrive.ssikssik.traffic_stop import get_traffic_stop_distance_
 
 def run_update(*, confidence=0., mode="acc", reset=False, enabled=True, second_distance=100., stop_x=1000., lane_change=None, selected_status=True,
                lead_tau=None, jerk_factor=1., comfort_brake=2.5, t_follow=1.45, lc_boost=False, lc_ignore_lead=False,
-               v_cruise=20., navi_decel=False, restore_follow=False):
+               v_cruise=20., navi_decel=False, restore_follow=False, force_decel=False, tesla_stop=None,
+               lead_fields=None, second_status=None, radar_fields=None, plan_fields=None, boundary_allowed=True, track_frames=0):
   path = Path(__file__).resolve().parents[2] / "controls/lib/longitudinal_mpc_lib/long_mpc.py"
   tree = ast.parse(path.read_text(encoding="utf-8"))
   mpc = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "LongitudinalMpc")
   methods = [node for node in mpc.body if isinstance(node, ast.FunctionDef)
              and node.name in ("update", "update_predicted_danger_margin", "process_lead", "extrapolate_lead", "set_weights")]
   helpers = [node for node in tree.body if isinstance(node, ast.FunctionDef)
-             and node.name in ("get_stopped_equivalence_factor", "get_safe_obstacle_distance", "desired_follow_distance", "get_a_change_cost")]
+             and node.name in ("get_stopped_equivalence_factor", "get_safe_obstacle_distance", "desired_follow_distance", "get_a_change_cost",
+                               "_navi_cruise_boundary")]
   times = np.array([10.*(i/12)**2 for i in range(13)])
   namespace = {"np": np, "math": math, "log": NS(LongitudinalPersonality=NS(standard=1)),
                    "COMFORT_BRAKE": 2.5, "STOP_DISTANCE": 6., "ACCEL_MIN": -3.5, "N": 12,
@@ -58,10 +60,20 @@ def run_update(*, confidence=0., mode="acc", reset=False, enabled=True, second_d
             aLeadK=-.5 if lead_tau is None else -2., aLeadTau=1.5 if lead_tau is None else lead_tau,
             modelProb=.99, cutOutTime=1., cutOutConfidence=confidence)
   second = NS(**(vars(lead) | {"dRel": second_distance, "radarTrackId": 51, "cutOutConfidence": 0.}))
+  if second_status is not None:
+    second.status = second_status
+  vars(lead).update(lead_fields or {})
+  radar = NS(leadOne=lead, leadTwo=second, closingMerge=False, leadCutInRisk=NS(status=False), leadsCutIn=[],
+             radarErrors=NS(canError=False, radarFault=False, wrongConfig=False, radarUnavailableTemporary=False))
+  vars(radar).update(radar_fields or {})
   ssikssik = NS(comfort_brake=comfort_brake, stop_distance=6., v_cruise=v_cruise, stop_dist=stop_x, mode=mode, myDrivingMode=3,
               trafficStopDistanceAdjust=0., trafficStopModelLeadOffset=0., leadAccelResponse=0,
               get_T_FOLLOW=lambda *a, **kw:t_follow, jerk_factor=jerk_factor, lane_change_accel_boost=lc_boost,
               lane_change_ignore_lead_active=lc_ignore_lead, navi_decel_active=navi_decel, lane_change_restore_follow=restore_follow)
+  ssikssik.prepare_control_active = ssikssik.lane_change_active = False
+  ssikssik.signal_observation_color = 0
+  ssikssik.lane_change_gap = LaneChangeGapPlan()
+  vars(ssikssik).update(plan_fields or {})
   if lane_change is not None:
     ssikssik.lane_change_gap = lane_change
     ssikssik.dynamicTFollowLC = .9
@@ -69,7 +81,7 @@ def run_update(*, confidence=0., mode="acc", reset=False, enabled=True, second_d
             lead_gap_states=(LeadGapState(), LeadGapState()), lead_gap_margins=np.zeros((13,2)),
             lead_comfort_states=(LeadComfortState(), LeadComfortState()),
             params=np.zeros((13,8)), prev_a=np.zeros(13), yref=np.zeros((13,6)),
-            solver=NS(set=lambda *a:None), set_weights=lambda *a,**kw:None, crash_cnt=0,
+            solver=NS(set=lambda *a:None), set_weights=lambda *a,**kw:None, crash_cnt=0, solution_status=0,
             x_sol=np.column_stack([15.*times, np.full(13,15.), np.zeros(13)]), run=lambda:None)
   def process_lead(l):
     distance, speed = (l.dRel, l.vLead) if l.status else (50., 25.)
@@ -83,7 +95,9 @@ def run_update(*, confidence=0., mode="acc", reset=False, enabled=True, second_d
     self.process_lead = lambda lead:namespace['process_lead'](self, lead)
   self.update_predicted_danger_margin=lambda *a:namespace["update_predicted_danger_margin"](self,*a)
   arrays=[np.zeros(13) for _ in range(4)]
-  namespace["update"](self, ssikssik, reset, NS(leadOne=lead, leadTwo=second), v_cruise, *arrays, cutout_relief_enabled=enabled)
+  namespace["update"](self, ssikssik, reset, radar, v_cruise, *arrays, cutout_relief_enabled=enabled,
+                      force_decel=force_decel, tesla_stop_distance=tesla_stop, navi_boundary_allowed=boundary_allowed,
+                      lead_track_frames=(track_frames, 0))
   return self, times
 
 
@@ -233,3 +247,44 @@ def test_navi_decel_boost_sharpens_cruise_obstacle_tracking_only_while_slowing(v
     assert weights[5] == pytest.approx(base_weights[5] * 0.35)
   else:
     assert list(weights) == list(base_weights)
+
+
+def _nav_lead(distance=43.35, navi_decel=True, lead_fields=None, second_status=False, track_frames=3, **kwargs):
+  # 15 m/s ego, 1.45 s, 6 m stop. Cruise obstacle 72.75 m, lead adds 30.0 (old) or 28.8 m.
+  return run_update(v_cruise=12., navi_decel=navi_decel, second_status=second_status, track_frames=track_frames,
+                    lead_fields={'dRel': distance, 'vLead': 12., 'vRel': -3.} | (lead_fields or {}), **kwargs)[0]
+
+
+@pytest.mark.parametrize('distance,source,boost', [
+  (42., 'lead0', False), (42.75, 'lead0', False), (42.7501, 'lead0', True),
+  (43.35, 'lead0', True), (43.95, 'lead0', True), (44., 'cruise', True),
+])
+def test_navigation_boundary_changes_cost_only(distance, source, boost):
+  ordinary = _nav_lead(distance, navi_decel=False)
+  actual = _nav_lead(distance)
+  assert actual.source == ordinary.source == source
+  assert actual.navi_decel_boost is boost
+  np.testing.assert_array_equal(actual.params, ordinary.params)
+  np.testing.assert_array_equal(actual.base_desired_distances, ordinary.base_desired_distances)
+  assert actual.base_desired_distances[0] == pytest.approx(72.75 - 28.8)
+  assert actual.weight_calls == _nav_lead(44., navi_decel=boost).weight_calls
+
+
+@pytest.mark.parametrize('kwargs', [
+  {'enabled': False}, {'reset': True}, {'mode': 'blended'}, {'force_decel': True}, {'tesla_stop': 100.},
+  {'boundary_allowed': False}, {'track_frames': 1}, {'track_frames': 2},
+  {'stop_x': 90.}, {'second_status': True}, {'second_status': True, 'second_distance': 15.},
+  {'lead_fields': {'radar': False}}, {'lead_fields': {'radarTrackId': -1}}, {'lead_fields': {'vRel': math.nan}},
+  {'radar_fields': {'radarErrors': NS(canError=True)}}, {'radar_fields': {'closingMerge': True}},
+  {'radar_fields': {'leadsCutIn': [NS()]}}, {'radar_fields': {'leadCutInRisk': NS(status=True)}},
+  {'confidence': .5}, {'lc_boost': True}, {'restore_follow': True}, {'lane_change': LaneChangeGapPlan(active=True)},
+  {'plan_fields': {'prepare_control_active': True}}, {'plan_fields': {'signal_observation_color': 1}},
+  {'plan_fields': {'lane_change_active': True}},
+])
+def test_navigation_boundary_respects_existing_guards(kwargs):
+  actual = _nav_lead(**kwargs)
+  ordinary = _nav_lead(navi_decel=False, **kwargs)
+  assert actual.navi_decel_boost is False
+  assert actual.source == ordinary.source
+  assert actual.weight_calls == ordinary.weight_calls
+  np.testing.assert_array_equal(actual.params, ordinary.params)

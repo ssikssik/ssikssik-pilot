@@ -3,7 +3,8 @@ from types import SimpleNamespace
 import pytest
 
 from opendbc.car.hyundai.carstate import CarState, _get_legacy_button_capabilities
-from opendbc.car.hyundai.values import Buttons, HyundaiFlags
+from opendbc.car.hyundai.values import Buttons, CAR, HyundaiFlags, HyundaiSafetyFlags, is_ev4_alt2
+from opendbc.car.structs import CarParams
 
 
 def make_carstate(*, lfa_button=False, cruise_button_alt=False, lfa_button_alt=False):
@@ -192,3 +193,32 @@ def test_legacy_main_wins_over_simultaneous_and_held_limiter():
   assert carstate.main_enabled
   carstate._update_legacy_main_enabled(clu11(0, 1, 0), 0, 0)
   assert not carstate.main_enabled
+
+
+@pytest.mark.parametrize("off", [Buttons.CANCEL, 8])
+@pytest.mark.parametrize("first", ["together", "lfa", "off"])
+@pytest.mark.parametrize("last", ["together", "lfa", "off"])
+def test_alt2_cancel_and_main_take_priority_until_lfa_is_released(off, first, last):
+  cfg = SimpleNamespace(safetyModel=CarParams.SafetyModel.hyundaiCanfd, safetyParam=HyundaiSafetyFlags.CANFD_EV4_ALT2)
+  cs = make_canfd_main_carstate(camera_scc=True)
+  cs.ev4_alt2 = is_ev4_alt2(SimpleNamespace(carFingerprint=CAR.KIA_EV4, safetyConfigs=[cfg]))
+  cs.alt2_lfa_blocked = False
+  standalone = {"together": [], "lfa": [(0, 1)], "off": [(off, 0)]}
+  sequence = standalone[first] + [(off, 1)] * 3 + standalone[last] * 10 + [(0, 0), (0, 1), (0, 0)]
+  observed = [cs._alt2_cruise_button({"CRUISE_BUTTONS": b, "LFA_BTN": lfa}) for b, lfa in sequence]
+  # MAIN is already handled on its independent channel. Only a fresh LFA may start another tap.
+  expected = [Buttons.CANCEL if b == Buttons.CANCEL else Buttons.NONE for b, _ in sequence]
+  if first == "lfa":
+    expected[0] = Buttons.LFA_BUTTON
+  expected[-2] = Buttons.LFA_BUTTON
+  assert observed == expected
+
+
+@pytest.mark.parametrize("candidate,flag", [(CAR.KIA_EV4, 0), (CAR.KIA_EV6, HyundaiSafetyFlags.CANFD_EV4_ALT2)])
+def test_other_harness_keeps_lfa_priority(candidate, flag):
+  cfg = SimpleNamespace(safetyModel=CarParams.SafetyModel.hyundaiCanfd, safetyParam=flag)
+  cs = make_canfd_main_carstate(camera_scc=True)
+  cs.ev4_alt2 = is_ev4_alt2(SimpleNamespace(carFingerprint=candidate, safetyConfigs=[cfg]))
+  cs.alt2_lfa_blocked = False
+  for button in (Buttons.CANCEL, 8, 0):
+    assert cs._alt2_cruise_button({"CRUISE_BUTTONS": button, "LFA_BTN": 1}) == Buttons.LFA_BUTTON

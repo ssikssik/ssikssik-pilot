@@ -1,12 +1,33 @@
 """Short-lived radar evidence for EV4's automatic lane changes."""
 from bisect import bisect_left
 from collections import deque
+from enum import IntEnum
 from itertools import chain
 import math
 import time
 
 from openpilot.selfdrive.controls.lib.desire_lib.constants import BLINKER_LEFT, BLINKER_RIGHT, BLINKER_NONE
 from openpilot.selfdrive.controls.radar_constants import RADAR_TO_CAMERA
+
+
+class ReturnGate(IntEnum):
+  """Ev4LaneDecision.returnWaitReason, evaluated by the actual admission checks."""
+  CLEAR = 0
+  MINIMUM = 1
+  DWELL = 2
+  ROUTE = 3
+  HOLD = 4
+  LANE = 5
+  LINE = 6
+  BLINDSPOT = 7
+  REAR = 8
+  FRONT = 9
+  CHANGED = 10
+  REPASS = 11
+  LAST = 12
+  INVALID = 13
+  SIDE = 14
+  QUEUED = 15
 
 
 MAX_RADAR_INTERVAL_S = .2

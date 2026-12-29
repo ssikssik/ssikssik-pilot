@@ -151,7 +151,9 @@ def create_maneuvers(kwargs):
       **kwargs,
     ),
     Maneuver(
-      "slow to 5m/s with allow_throttle = False and pitch = +0.1",
+      # Ssikssik cruise does not use the retired model-throttle policy.
+      # Only an explicit forceDecel should override this constant set speed.
+      "low model throttle probability and pitch = +0.1 at constant cruise",
       duration=30.,
       initial_speed=20.,
       lead_relevancy=False,
@@ -159,6 +161,19 @@ def create_maneuvers(kwargs):
       cruise_values=[20., 20., 20.],
       pitch_values=[0., 0.1, 0.1],
       breakpoints=[0.0, 2., 2.01],
+      ensure_slowdown=kwargs["force_decel"],
+      ensure_cruise=not kwargs["force_decel"],
+      **kwargs,
+    ),
+    Maneuver(
+      "slow to a 5m/s set speed with low model throttle probability and pitch = +0.1",
+      duration=30.,
+      initial_speed=20.,
+      lead_relevancy=False,
+      prob_throttle_values=[1., 0., 0.],
+      cruise_values=[20., 20., 5.],
+      pitch_values=[0., 0.1, 0.1],
+      breakpoints=[0., 2., 2.01],
       ensure_slowdown=True,
       **kwargs,
     )]

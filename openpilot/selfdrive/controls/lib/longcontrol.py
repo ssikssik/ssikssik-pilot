@@ -6,6 +6,7 @@ from openpilot.common.realtime import DT_CTRL
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ssikssik.ssikssik_man_input import LANE_CHANGE_BOOST_HOLD_S
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N
+from openpilot.selfdrive.controls.lib.turn_decel import TurnDecel
 from openpilot.selfdrive.ssikssik.lead_entry import MAX_ENTRY_BRAKE
 from openpilot.selfdrive.controls.lib.carrot_cruise import brake_trim, decel_only, longitudinal_targets
 from openpilot.common.pid import PIDController
@@ -204,9 +205,11 @@ class LongControl:
     self.smooth_lead_stop = False
     self.recent_gas_time = 0.0
     self.coasting = CruiseCoastingControl()
-    self.gas_release_lead_guard = (
-      GasReleaseLeadGuard() if drive_profile(getattr(CP, "carFingerprint", "")).propulsion_guard and CP.openpilotLongitudinalControl else None
-    )
+    profile = drive_profile(getattr(CP, "carFingerprint", ""))
+    self.gas_release_lead_guard = GasReleaseLeadGuard() if profile.propulsion_guard and CP.openpilotLongitudinalControl else None
+    self.turn_decel = TurnDecel() if self.gas_release_lead_guard is not None and profile.turn_brake_guard else None
+    self._fcw_rise = profile.lane_change_rise_mps3 if self.gas_release_lead_guard is not None and profile.accel_transitions else 0.
+    self._fcw_cap = math.inf
     self.queue_approach = QueueApproachGuard() if self.gas_release_lead_guard is not None else None
     self.parallax_trim = 0.
 
@@ -273,12 +276,14 @@ class LongControl:
 
   def reset(self):
     self.pid.reset()
+    if self.turn_decel is not None:
+      self.turn_decel.reset()
     self.coasting.reset()
     self._response_clear_frames = 0
     self.parallax_trim = 0.
 
   def update(self, active, CS, long_plan, accel_limits, t_since_plan, radarState, radar_valid=True, radar_age=0.0,
-             *, lane_changing=False, curve_kph=math.inf, plan_valid=False, parallax=None, entry_accel=None):
+             *, lane_changing=False, curve_kph=math.inf, plan_valid=False, parallax=None, entry_accel=None, turn_cue=None):
 
     # On re-entry the reset plan can still contain the driver's positive aEgo.
     # Never add propulsion toward a close, slowing lead during that handover.
@@ -358,6 +363,23 @@ class LongControl:
       self._response_cap, self._response_lead = cap, lead_id
     else:
       self._response_clear_frames = 0
+
+    if self.turn_decel is not None:
+      available = active and response_ready and self.long_control_state == LongCtrlState.pid and parallax is None and not should_stop
+      turn_limit = self.turn_decel.limit(turn_cue if available else None, CS, long_plan, radarState, self.last_output_accel)
+      propulsion_limit = min(propulsion_limit, turn_limit)
+
+    # A collision warning can overlap passing boost even when a clock gap
+    # discarded the planner's limit. Cap the final request, not the PID inputs.
+    if self._fcw_rise:
+      if active and long_plan.fcw:
+        self._fcw_cap = 0.
+      elif math.isfinite(self._fcw_cap):
+        self._fcw_cap += self._fcw_rise * DT_CTRL
+        if (not active or CS.gasPressed or CS.brakePressed or CS.standstill or CS.paddlePause or should_stop
+            or self._fcw_cap >= accel_limits[1]):
+          self._fcw_cap = math.inf
+      propulsion_limit = min(propulsion_limit, self._fcw_cap)
 
     if self.long_control_state == LongCtrlState.off:
       self.reset()
@@ -442,8 +464,10 @@ class LongControl:
                           0. <= t_since_plan <= MAX_PLAN_AGE and decel_only(parallax) else 0.)
     self.last_output_accel = np.clip(output_accel - self.parallax_trim, accel_limits[0], accel_limits[1])
     if math.isfinite(propulsion_limit):
-      if hold_gas_release or max(self.last_output_accel, a_target_ff) > propulsion_limit:
+      if ((hold_gas_release or max(self.last_output_accel, a_target_ff) > propulsion_limit)
+          and (not math.isfinite(self._fcw_cap) or math.isfinite(j_target_now))):
         j_target_now = min(j_target_now, 0.0)
       self.last_output_accel = min(self.last_output_accel, propulsion_limit)
-      a_target_ff = min(a_target_ff, propulsion_limit)
+      if not math.isfinite(self._fcw_cap) or math.isfinite(a_target_ff):
+        a_target_ff = min(a_target_ff, propulsion_limit)
     return self.last_output_accel, a_target_ff, j_target_now

@@ -150,6 +150,7 @@ def main():
   synthesizer = VehicleNaviRouteSynthesizer()
   retry_at = next_render = next_preview = next_turn_probe = 0.
   last_turn_status = last_ramp_status = None
+  turn_write_retry_at = 0.
   map_failures = 0
   was_ready = False
   route_id = 0
@@ -323,10 +324,12 @@ def main():
                            context={'map_valid': valid, 'route_points': rendered_route_points, 'interval': render_interval(cpu),
                                     'parked_position_hold': position.held, 'stock_navi_route': stock_navi_mode,
                                     'synth_failure': synthesizer.last_failure if stock_navi_mode else None})
-      turn_status = synthesizer.turn_status if probe and gps is not None else None
-      if turn_status != last_turn_status:
-        write_turn_status(turn_status)
-        last_turn_status = turn_status
+      turn_status = synthesizer.turn_probe(probe, gps is not None, now < retry_at)
+      if turn_status != last_turn_status and now >= turn_write_retry_at:
+        if write_turn_status(turn_status[0], reason=turn_status[1]):
+          last_turn_status = turn_status
+        else:
+          turn_write_retry_at = now + TURN_PROBE_INTERVAL_S
       ramp_status = synthesizer.ramp_status if stock_navi_mode else None
       if ramp_status != last_ramp_status:
         write_ramp_status(ramp_status)

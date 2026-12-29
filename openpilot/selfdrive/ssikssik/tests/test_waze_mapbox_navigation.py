@@ -90,6 +90,113 @@ def test_no_mid_turn_rejoin_or_relight_after_long_resume(navigation, side, angle
   assert not update()[0].vehicleNaviAtcBlocked
 
 
+@pytest.mark.parametrize("side,angle", [(1, 39.), (2, -0.5)])
+def test_passed_stock_turn_can_continue_but_cannot_restart(sharp_right, side, angle):
+  serv, sm, _, update = sharp_right
+  serv.update_params()
+  cs = sm['carState']
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = side, 0x46 if side == 1 else 0x43, 0.
+  assert not update()[0].vehicleNaviAtcBlocked
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 3 - side, 0x43 if side == 1 else 0x46, 700.
+  sm['selfdriveState'].distanceTraveled += 10.
+  msg, _ = update()
+  assert msg.xTurnInfo == side and msg.xDistToTurn < 0 and not msg.vehicleNaviAtcBlocked
+  sm['carControl'].longActive = False
+  assert update()[0].vehicleNaviAtcBlocked
+  sm['carControl'].longActive = True
+  cs.steeringAngleDeg = angle
+  for _ in range(5):
+    sm['selfdriveState'].distanceTraveled += 4.
+    msg, _ = update()
+    assert msg.xTurnInfo == side and msg.xDistToTurn < 0
+    assert msg.vehicleNaviAtcBlocked and msg.atcType == 'none'
+  sm['selfdriveState'].distanceTraveled += 10.
+  msg, _ = update()
+  assert msg.xTurnInfo == 3 - side and not msg.vehicleNaviAtcBlocked
+
+
+@pytest.mark.parametrize('interrupted,allow', [(True, False), (False, False), (True, True)])
+def test_held_positive_turn_is_not_a_fresh_turn_after_long_resume(sharp_right, interrupted, allow):
+  serv, sm, values, update = sharp_right
+  values['VehicleNaviAllowWithoutLong'] = int(allow)
+  serv.update_params()
+  cs = sm['carState']
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 1, 0x47, 15.
+  assert not update()[0].vehicleNaviAtcBlocked
+  sm['carControl'].longActive = not interrupted
+  update()
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 2, 0x42, 5288.
+  sm['selfdriveState'].distanceTraveled += 12.
+  sm['carControl'].longActive = True
+  for _ in range(3):
+    msg, guide = update()
+    assert msg.xTurnInfo == 1 and msg.xDistToTurn == 3 and guide.valid
+    assert msg.vehicleNaviAtcBlocked == (interrupted and not allow)
+    assert (msg.atcType == 'none') == msg.vehicleNaviAtcBlocked
+  sm['selfdriveState'].distanceTraveled += 40.
+  msg, _ = update()
+  assert msg.xTurnInfo == 2 and not msg.vehicleNaviAtcBlocked
+
+
+@pytest.mark.parametrize('seconds,travel,interrupted,blocked', [
+  (1.5, 9.8, True, True), (1.5, 9.8, False, False), (12., 0., True, False),
+  (1.5, 7., True, False), (.4, 9.8, True, False),
+])
+def test_stale_zero_turn_requires_time_and_forward_motion(sharp_right, monkeypatch, seconds, travel, interrupted, blocked):
+  serv, sm, _, update = sharp_right
+  serv.update_params()
+  now = 100.
+  monkeypatch.setattr(ssikssik_serv.time, 'monotonic', lambda: now)
+  cs = sm['carState']
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 2, 0x42, 0.
+  sm['carControl'].longActive = not interrupted
+  update()
+  for tick in range(1, 31):
+    now = 100. + seconds * tick / 30
+    sm['selfdriveState'].distanceTraveled = travel * tick / 30
+    msg, _ = update()
+  sm['carControl'].longActive = True
+  for _ in range(2):
+    msg, _ = update()
+    assert msg.vehicleNaviAtcBlocked == blocked
+    assert (msg.atcType == 'none') == blocked
+  cs.vehicleNaviTurnDistance = 7.
+  assert not update()[0].vehicleNaviAtcBlocked
+
+
+def test_first_zero_does_not_include_distance_traveled_before_the_zero(sharp_right, monkeypatch):
+  serv, sm, _, update = sharp_right
+  serv.update_params()
+  now = 100.
+  monkeypatch.setattr(ssikssik_serv.time, 'monotonic', lambda: now)
+  cs = sm['carState']
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 2, 0x42, 10.
+  sm['carControl'].longActive = False
+  update()
+  now += 1.5
+  sm['selfdriveState'].distanceTraveled += 10.
+  cs.vehicleNaviTurnDistance = 0.
+  sm['carControl'].longActive = True
+  assert not update()[0].vehicleNaviAtcBlocked
+
+
+def test_ten_oclock_replaces_a_spent_interrupted_turn(sharp_right):
+  serv, sm, _, update = sharp_right
+  serv.update_params()
+  cs = sm['carState']
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnDistance = 1, 0x47, 0.
+  sm['carControl'].longActive = False
+  assert update()[0].xTurnInfo == 1
+  sm['selfdriveState'].distanceTraveled += 12.
+  cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnDisplayType = -1, 0x45
+  assert update()[0].xDistToTurn < 0
+  cs.vehicleNaviTurnNoticeDistance = 568.
+  msg, inst = update()
+  assert inst.navInstructionCarrot.maneuverPrimaryText == '10시 방향 좌회전'
+  assert msg.xTurnInfo == -1 and msg.atcType == 'none' and serv.vehicle_navi_tbt_hold is None
+  assert msg.desiredSource != 'hda_atc'
+
+
 @pytest.mark.parametrize("allow", [False, True])
 def test_steering_only_opt_in_is_stock_only(navigation, allow):
   _, sm, values, update = navigation
@@ -1510,6 +1617,42 @@ def test_ev4_isolated_ic_speed_does_not_leak_to_other_forks(navigation):
   assert speed() == pytest.approx(60.)
   cs.vehicleNaviIsolatedRightFork = False
   assert speed() == pytest.approx(75.)
+
+
+def test_turn_probe_reason_is_observational_and_clears_each_tick(sharp_right, monkeypatch, tmp_path):
+  from openpilot.selfdrive.navigation.vehicle_navi_route import read_turn_probe, write_turn_status
+
+  serv, sm, _, update = sharp_right
+  path = tmp_path / 'turn.json'
+  angle = {'type': 'notification', 'modifier': 'sharp right', 'distance': 22., 'mono': 100., 'angle': 120.}
+  monkeypatch.setattr(ssikssik_serv.time, 'monotonic', lambda: 100.)
+  monkeypatch.setattr(ssikssik_serv, 'read_turn_status', lambda: read_turn_probe(path))
+
+  def check(status, reason, radius=0.):
+    serv.atc_turn_status_read = 0.
+    msg, _ = update()
+    assert (msg.atcCityCurveStatus, msg.atcCityCurveReason, msg.atcCityRadiusM) == (status, reason, radius)
+    if status:
+      candidate, = [v for v in msg.decelerationCandidates if v.source == 'hda_atc']
+      assert candidate.targetKph == pytest.approx(20. if radius else 25.)
+
+  check(1, 1)
+  path.write_text('{}')
+  check(1, 2)
+  path.write_text('{')
+  check(1, 3)
+  write_turn_status(None, path, reason=12)
+  check(1, 12)
+  write_turn_status(angle, path, reason=17)
+  check(3, 17)
+  write_turn_status(angle, path)
+  check(3, 4)
+  write_turn_status(dict(angle, curve=[22.]), path)
+  check(3, 3)
+  write_turn_status(dict(angle, curve=[22., 16.]), path)
+  check(6, 0, 16.)
+  sm['carState'].vehicleNaviTurnDisplayType = 0
+  check(0, 0)
 
 
 @pytest.mark.parametrize('turn,display,kind,modifier', [

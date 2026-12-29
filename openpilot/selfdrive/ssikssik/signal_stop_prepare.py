@@ -10,6 +10,8 @@ import math
 
 import numpy as np
 
+from openpilot.selfdrive.ssikssik.signal_red_stop import valid_index, valid_number, valid_track_numbers
+
 
 LANE_SIGNAL_MARGIN = 3.5  # metres outside EACH ego-lane boundary; experimental
 
@@ -260,6 +262,18 @@ def prepare_lead_blocked(radar_state):
     return True
 
 
+def _core_box(box, diameter):
+  x = box[0]+.125*(box[2]-box[0])
+  y = (box[1]+box[3])/2
+  return [x-diameter/2, y-diameter/2, x+diameter/2, y+diameter/2]
+
+
+def _distinct(a, b):
+  aw, bw = a[2]-a[0], b[2]-b[0]
+  overlaps = min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
+  return not overlaps and max(aw, bw) <= 2*min(aw, bw)
+
+
 class SignalStopPrepare:
   MAX_AGE = .2
   MAX_GAP = .25
@@ -282,6 +296,8 @@ class SignalStopPrepare:
     self.last_sound = -math.inf
     self.easing = False
     self.last_night_support = -math.inf
+    self.strict_pair = None
+    self.release_pair = None
     self.night_anchors = {}
 
   def reset(self, reason):
@@ -294,7 +310,15 @@ class SignalStopPrepare:
     self.active = False
     self.easing = False
     self.last_night_support = -math.inf
+    self.strict_pair = None
+    self.release_pair = None
     return PrepareDecision(reason=reason)
+
+  def _distinct_pair(self, pair):
+    # The inferred housings may overlap. Check the actual red cores even
+    # after the road geometry is lost, before easing a previous constraint.
+    a, b = (self.night_anchors[i] for i in pair)
+    return _distinct(_core_box(a[2], a[1]), _core_box(b[2], b[1]))
 
   def update(self, now, observation, *, enabled, valid, drive, speed, gas, brake,
              lead, turning, model_stopping, entry_allowed, geometry, alignment=None, night_geometry=None, night_follow=None):
@@ -308,17 +332,19 @@ class SignalStopPrepare:
         or not 5/3.6 < speed < 82/3.6 or now < self.cooldown):
       return self.reset('ineligible')
     try:
-      stamp = float(observation['timestamp'])
-      frame = int(observation['frame_id'])
+      stamp, frame = observation['timestamp'], observation['frame_id']
+      if (not valid_number(stamp) or not valid_index(frame)
+          or not all(map(valid_track_numbers, observation['tracks']))):
+        return self.reset('malformed')
       session = observation['session']
       night = night_geometry is not None and (any(t['age'] == 0 and t['evidence']['raw'] == 'red'
                                                   and (t['evidence'].get('source') == 'night_lamp_core'
-                                                       or int(t['id']) in self.night_anchors) for t in observation['tracks'])
+                                                       or t['id'] in self.night_anchors) for t in observation['tracks'])
                                              or self.priority_key == ('night_red_group', (), ()))
       max_age = self.NIGHT_MAX_AGE if night else self.MAX_AGE
-      if (observation.get('version') != 1 or observation.get('stream') != 'road'
+      if (type(observation.get('version')) is not int or observation.get('version') != 1 or observation.get('stream') != 'road'
           or observation.get('size') != [1344, 760] or not isinstance(session, str) or not session
-          or not math.isfinite(stamp) or now < stamp):
+          or stamp < 0 or now < stamp):
         return self.reset('stale')
       if now-stamp > max_age:
         # Planner reads faster than camera inference publishes. An unchanged
@@ -329,6 +355,7 @@ class SignalStopPrepare:
         if (session == self.session and frame == self.last_frame and stamp == self.last_capture
             and now-stamp <= self.MAX_GAP+self.MAX_AGE):
           self.active = self.easing = False
+          self.release_pair = None
           return PrepareDecision(reason='awaiting_fresh')
         return self.reset('stale')
       if session != self.session:
@@ -358,7 +385,7 @@ class SignalStopPrepare:
               and len(b) == 4 and all(math.isfinite(v) for v in b)
               and 0 <= b[0] < b[2] <= 1344 and 0 <= b[1] < b[3] <= 760
               and abs(b[2]-b[0]-4*diameter) <= 2 and abs(b[3]-b[1]-2*diameter) <= 2):
-            self.night_anchors[int(t['id'])] = (stamp, float(e['core_diameter']), list(t['box']))
+            self.night_anchors[t['id']] = (stamp, float(e['core_diameter']), list(t['box']))
       candidates = []
       greens = []
       direct_reds = set()
@@ -379,8 +406,8 @@ class SignalStopPrepare:
           continue
         if (night and t['state'] == 'red' and e.get('source') == 'night_lamp_core'
             and .4 <= float(e.get('red_score', 0)) <= 1 and 0 <= float(e.get('green_score', 1)) < .08
-            and self.night_anchors.get(int(t['id']), (None,))[0] == stamp):
-          direct_reds.add(int(t['id']))
+            and self.night_anchors.get(t['id']) == (stamp, e.get('core_diameter'), t['box'])):
+          direct_reds.add(t['id'])
         distance = (night_geometry if night else geometry)(t['box'])
         if distance is None and following and t['id'] in self.histories and t['id'] in direct_reds:
           distance = night_follow(t['box'])
@@ -388,12 +415,12 @@ class SignalStopPrepare:
         if distance is None:
           continue
         if t['state'] == 'green':
-          greens.append((int(t['id']), distance, t['box']))
+          greens.append((t['id'], distance, t['box']))
         elif (.4 <= float(e.get('red_score', 0)) <= 1
               and 0 <= float(e.get('green_score', 1)) < .08):
           box = t['box']
           if night:
-            anchor = self.night_anchors.get(int(t['id']))
+            anchor = self.night_anchors.get(t['id'])
             if anchor is None:
               continue
             if e.get('source') == 'night_lamp_core':
@@ -412,19 +439,41 @@ class SignalStopPrepare:
                 continue
             else:
               continue
-            x = box[0]+.125*(box[2]-box[0])
-            y = (box[1]+box[3])/2
-            box = [x-diameter/2, y-diameter/2, x+diameter/2, y+diameter/2]
-          candidates.append((int(t['id']), distance, box))
+            box = _core_box(box, diameter)
+          candidates.append((t['id'], distance, box))
+      release, self.release_pair = self.release_pair, None
       if not (2 if night else 1) <= len(candidates) <= 4:
-        if night and len(candidates) < 2 and stamp-self.last_night_support <= self.NIGHT_MAX_AGE:
-          # Release an existing cap only while the same two cores remain visible.
-          self.easing = (self.easing or self.active) and len(self.histories) == 2 and self.histories.keys() == direct_reds
-          self.active = False
-          if self.easing:
-            return PrepareDecision(reason='night_recover', evidence_kind='night_lamp_group',
-                                   track_ids=tuple(sorted(self.histories)), ease_only=True, recovering=True)
-          return PrepareDecision(reason='night_waiting', evidence_kind='night_lamp_group')
+        if night and len(candidates) < 2:
+          same = len(self.histories) == 2 and self.histories.keys() == direct_reds and self._distinct_pair(self.histories)
+          recovering = stamp-self.last_night_support <= self.NIGHT_MAX_AGE
+          # A braking pair may finish its positive ramp after geometry
+          # expires. Arm only at the original handoff, never renew the timer.
+          if recovering and same and self.active and self.strict_pair and self.strict_pair.keys() == direct_reds:
+            release = now + .4, self.strict_pair
+          if release is not None:
+            until, pair = release
+            tracks = observation['tracks']
+            if (now > until + 1e-9 or now-stamp > self.MAX_AGE or not pair.keys() <= direct_reds or len(direct_reds) > 4
+                or len({t['id'] for t in tracks}) != len(tracks) or not self._distinct_pair(pair)
+                or any('green' in (t['state'], t['evidence']['raw']) for t in tracks)
+                or any(max(abs(a-b) for a, b in zip(box, self.night_anchors[i][2], strict=True)) > 32
+                       for i, box in pair.items())):
+              release = None
+            elif not recovering or not same:
+              # No votes, negative cap, stop distance or new entry. Extra reds
+              # cannot substitute for either of the original two direct lamps.
+              self.reset('no_red')
+              self.release_pair = release
+              return PrepareDecision(reason='night_release', evidence_kind='night_lamp_group',
+                                     track_ids=tuple(sorted(pair)), ease_only=True, recovering=True)
+          if recovering:
+            self.easing = (self.easing or self.active) and same
+            self.active = False
+            if self.easing:
+              self.release_pair = release
+              return PrepareDecision(reason='night_recover', evidence_kind='night_lamp_group',
+                                     track_ids=tuple(sorted(self.histories)), ease_only=True, recovering=True)
+            return PrepareDecision(reason='night_waiting', evidence_kind='night_lamp_group')
         return self.reset('no_red' if len(candidates) < (2 if night else 1) else 'too_many_red')
       ids = tuple(sorted(tid for tid, _, _ in candidates))
       distance = (max(d[0] for _, d, _ in candidates), min(d[1] for _, d, _ in candidates))
@@ -435,9 +484,7 @@ class SignalStopPrepare:
       # (duplicate detections), distinct rows and very different apparent scales.
       row_jitter = False
       for (_, _, a), (_, _, b) in combinations(candidates, 2):
-        aw, bw = a[2]-a[0], b[2]-b[0]
-        overlaps = min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
-        if overlaps or max(aw, bw) > 2*min(aw, bw):
+        if not _distinct(a, b):
           return self.reset('incompatible_red_group')
         excess = abs((a[1]+a[3]-b[1]-b[3])/2) - 2*max(a[3]-a[1], b[3]-b[1])
         if excess > 0:
@@ -468,8 +515,14 @@ class SignalStopPrepare:
         self.priority_key = priority
         self.priority_since, self.priority_count = None, 0
       if fresh and not row_jitter:
+        # Freeze the two directly observed boxes on strict road support.
+        # The current night anchors already include the next, weaker frame
+        # by the time recovery starts and cannot validate that first jump.
+        self.strict_pair = None
         if night:
           self.last_night_support = stamp
+          if not greens and len(ids) == 2 and set(ids) == direct_reds:
+            self.strict_pair = {i: tuple(self.night_anchors[i][2]) for i in ids}
         if self.priority_since is None:
           self.priority_since = stamp
         self.priority_count += 1

@@ -11,6 +11,7 @@ from openpilot.common.swaglog import cloudlog
 # WARNING: imports outside of constants will not trigger a rebuild
 from openpilot.selfdrive.modeld.constants import index_function
 from openpilot.selfdrive.controls.radar_constants import LEAD_ACCEL_TAU
+from openpilot.selfdrive.ssikssik.t_follow import FOLLOW_BRAKE
 from openpilot.selfdrive.ssikssik.traffic_stop import get_traffic_stop_distance_adjust, get_traffic_stop_obstacle_distance
 from openpilot.selfdrive.controls.lib.longitudinal_preview import (
   LEAD_ACCEL_MIN_TRACK_FRAMES, LEAD_RELEASE_A_CHANGE_FACTOR, LEAD_RELEASE_JERK_FACTOR, LeadAccelResponseState,
@@ -65,10 +66,12 @@ NAVI_DECEL_A_CHANGE_FACTOR = 0.15
 NAVI_DECEL_JERK_FACTOR = 0.35
 NAVI_DECEL_OBSTACLE_COST_FACTOR = 3.5
 NAVI_DECEL_SPEED_ERROR = 0.25  # m/s (~0.9 km/h) above cruise before boosting decel tracking
+NAVI_DECEL_BOUNDARY_BRAKE = 2.4  # navigation cost only, never the physical lead or safety margins
 DANGER_ZONE_COST = 100.
 CRASH_DISTANCE = .25
 LEAD_DANGER_FACTOR = 0.8 # 0.75
 LIMIT_COST = 1e6
+ACADOS_NAN_DETECTED = 1  # acados/utils/types.h
 ACADOS_SOLVER_TYPE = 'SQP_RTI'
 
 
@@ -83,7 +86,9 @@ FCW_IDXS = T_IDXS < 5.0
 PRED_DANGER_IDXS = (T_IDXS > 0.2) & (T_IDXS < 3.0)
 T_DIFFS = np.diff(T_IDXS, prepend=[0.])
 A_CHANGE_FACTORS = tuple(np.interp(t, [0.0, 1.0, 2.0], [1.0, 1.0, 0.0]) for t in T_IDXS[:N])
-COMFORT_BRAKE = 2.4
+# Match the normal ego assumption. At equal speeds the two v² terms must
+# cancel, leaving the selected time gap plus standstill distance.
+COMFORT_BRAKE = FOLLOW_BRAKE
 STOP_DISTANCE = 6.0
 
 def get_jerk_factor(personality=log.LongitudinalPersonality.standard):
@@ -97,6 +102,28 @@ def get_jerk_factor(personality=log.LongitudinalPersonality.standard):
     return 0.5
   else:
     raise NotImplementedError("Longitudinal personality not supported")
+
+
+def _navi_cruise_boundary(plan, radar, row, lead0):
+  """Keep the former cruise cost only for a single radar lead at the shifted boundary."""
+  errors = getattr(radar, 'radarErrors', None)
+  if errors is None or errors.canError or errors.radarFault or errors.wrongConfig or errors.radarUnavailableTemporary:
+    return False
+  lead = radar.leadOne
+  cruise = row[2]
+  return (
+    plan.stop_dist == 1000. and math.isfinite(plan.v_cruise) and plan.v_cruise > 0.
+    and not plan.prepare_control_active and plan.signal_observation_color not in (1, 3)
+    and not plan.lane_change_active and not plan.lane_change_gap.active
+    and not plan.lane_change_ignore_lead_active and not plan.lane_change_restore_follow and not plan.lane_change_accel_boost
+    and not radar.closingMerge and not radar.leadsCutIn and not radar.leadCutInRisk.status and not radar.leadTwo.status
+    and lead.status and lead.radar and lead.radarTrackId >= 0 and lead.cutOutConfidence == 0.
+    and lead.dRel > 0. and lead.vLead > 0. and lead.aLeadTau >= 0.
+    and all(map(math.isfinite, (lead.dRel, lead.vLead, lead.vRel, lead.aLeadK, lead.aLeadTau)))
+    and all(map(math.isfinite, row)) and cruise < row[1] and cruise < row[3]
+    # An exact tie remains with the lead, as in np.argmin.
+    and cruise < lead0[0] + lead0[1] * lead0[1] / (2. * NAVI_DECEL_BOUNDARY_BRAKE)
+  )
 
 
 def get_a_change_cost(prev_accel_constraint: bool, a_change_cost_starting: float,
@@ -444,7 +471,9 @@ class LongitudinalMpc:
              cutout_relief_enabled=False,
              tesla_stop_distance=None,
              t_follow_offset=0.0,
-             rolling_relief=0.0):
+             rolling_relief=0.0,
+             force_decel=False,
+             navi_boundary_allowed=False):
     tesla_stop_active = (tesla_stop_distance is not None and not reset_state
                          and math.isfinite(tesla_stop_distance) and 0 <= tesla_stop_distance < 255)
     if tesla_stop_active:
@@ -478,6 +507,10 @@ class LongitudinalMpc:
     else:
       v_cruise, stop_x = ssikssik.v_cruise, ssikssik.stop_dist
       mode = 'acc' if tesla_stop_active else ssikssik.mode
+    # Apply the driver-monitoring or soft-disable override last, without
+    # changing navigation or interpreting the forced zero as a paddle stop.
+    if force_decel:
+      v_cruise = 0.
 
     # To estimate a safe distance from a moving lead, we calculate how much stopping
     # distance that lead needs as a minimum. We can add that to the current distance
@@ -534,7 +567,7 @@ class LongitudinalMpc:
       # Entry snapshots and lane-change credit guards never add obstacles.
       self.source = SOURCES[np.argmin(x_obstacles[0])]
 
-      if v_cruise == 0 and self.source == 'cruise':
+      if not force_decel and v_cruise == 0 and self.source == 'cruise':
         self.params[:,0] = - ssikssik.autoNaviSpeedDecelRate
       #elif self.source in ['cruise', 'e2e']:
       #  self.params[:,0] = - COMFORT_BRAKE
@@ -610,8 +643,13 @@ class LongitudinalMpc:
     self.navi_decel_boost = bool(
       mode == 'acc' and not reset_state and not self.lane_change_boost
       and getattr(ssikssik, 'navi_decel_active', False)
-      and self.source == 'cruise'
       and v_ego - v_cruise > NAVI_DECEL_SPEED_ERROR
+      and (self.source == 'cruise' or (
+        self.source == 'lead0' and navi_boundary_allowed and cutout_relief_enabled and not lane_change_credit_active
+        and len(lead_track_frames) > 0 and lead_track_frames[0] >= LEAD_ACCEL_MIN_TRACK_FRAMES
+        and not force_decel and tesla_stop_distance is None
+        and _navi_cruise_boundary(ssikssik, radarstate, x_obstacles[0], lead_xv_0[0])
+      ))
     )
     response_a_change_factor = response_request.a_change_cost_factor
     response_jerk_factor = response_request.jerk_cost_factor
@@ -758,6 +796,8 @@ class LongitudinalMpc:
         self.time_qp_solution += trial_times[1]
         self.time_linearization += trial_times[2]
         self.time_integrator += trial_times[3]
+    if self.solution_status != 0:
+      return
     if mode == 'acc':
       self.update_predicted_danger_margin(radarstate.leadOne, lead_0_obstacle, t_follow, comfort_brake, stop_distance)
 
@@ -776,15 +816,33 @@ class LongitudinalMpc:
          (lead_1_obstacle[0] - lead_0_obstacle[0]):
         self.source = 'lead1'
 
+  def _reset_after_failure(self, status):
+    now = time.monotonic()
+    last_warning = self.last_cloudlog_t
+    if now > last_warning + 5.0:
+      last_warning = now
+      cloudlog.warning(f"Long mpc reset, solution_status: {status}")
+    self.reset()
+    # Recovery must not make a failed plan valid or restart the warning cooldown.
+    self.solution_status = status
+    self.last_cloudlog_t = last_warning
+
   def run(self):
-    # t0 = time.monotonic()
-    # reset = 0
+    # A non-finite solve can contaminate later QPs even after the native reset.
+    # Only finite weights have a cache key. The last stage has no jerk reference.
+    if self._cost_key is None or not (np.isfinite(self.x0).all() and np.isfinite(self.params).all()
+                                     and np.isfinite(self.yref[:N]).all() and np.isfinite(self.yref[N, :COST_E_DIM]).all()):
+      self._reset_after_failure(ACADOS_NAN_DETECTED)
+      return
     for i in range(N+1):
       self.solver.set(i, 'p', self.params[i])
     self.solver.constraints_set(0, "lbx", self.x0)
     self.solver.constraints_set(0, "ubx", self.x0)
 
     self.solution_status = self.solver.solve()
+    if self.solution_status != 0:
+      self._reset_after_failure(self.solution_status)
+      return
     self.solve_time = float(self.solver.get_stats('time_tot')[0])
     self.time_qp_solution = float(self.solver.get_stats('time_qp')[0])
     self.time_linearization = float(self.solver.get_stats('time_lin')[0])
@@ -807,16 +865,6 @@ class LongitudinalMpc:
     self.j_solution = self.u_sol[:,0]
 
     self.prev_a = np.interp(T_IDXS + self.dt, T_IDXS, self.a_solution)
-
-    t = time.monotonic()
-    if self.solution_status != 0:
-      if t > self.last_cloudlog_t + 5.0:
-        self.last_cloudlog_t = t
-        cloudlog.warning(f"Long mpc reset, solution_status: {self.solution_status}")
-      self.reset()
-      # reset = 1
-    # print(f"long_mpc timings: total internal {self.solve_time:.2e}, external: {(time.monotonic() - t0):.2e} qp {self.time_qp_solution:.2e}, \
-    # lin {self.time_linearization:.2e} qp_iter {qp_iter}, reset {reset}")
 
 
 if __name__ == "__main__":

@@ -190,8 +190,9 @@ def test_planner_passes_preview_ceiling_to_mpc_with_existing_slew_limit(previous
     raise StopBeforeSolver
 
   planner = SimpleNamespace(CP=SimpleNamespace(openpilotLongitudinalControl=True),
-                            mpc=SimpleNamespace(set_accel_limits=lambda *args: captured.extend(args), set_cur_state=stop),
-                            a_desired=previous_accel, output_a_target=previous_accel, reset_decel_timer=0, output_should_stop=False,
+                            mpc=SimpleNamespace(set_accel_limits=lambda *args: captured.extend(args), set_cur_state=stop, solution_status=0),
+                            a_desired=previous_accel, output_a_target=previous_accel, _unshaped_target=previous_accel,
+                            reset_decel_timer=0, output_should_stop=False,
                             dt=0.05, coasting_param_time=0., lead2_predecel_enabled=False, lead2_predecel=Lead2PreDecelTracker(),
                             v_desired_filter=SimpleNamespace(update=lambda value: value),
                             parse_model=lambda _: (0., 0., 0., 0., 1.), update_lead_tracks=lambda *_: (0, 0),

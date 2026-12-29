@@ -38,6 +38,7 @@ FINAL_TAPER_TRACKING_MAX = 1.2
 FINAL_TAPER_URGENT_ACCEL = -1.0  # a stronger request (urgent stop) is never tapered
 EV4_STOP_RELEASE_RATE = 0.5  # m/s^3, release the remaining 0.15 over 0.3 s after standstill
 EV4_BRAKE_HANDOVER_SPEED = 0.3  # m/s
+EV4_REBUILD_TIME = 1.0  # s, limit the initial brake request to the remaining speed over this interval
 SCC_ACCEL_RESOLUTION = 0.01  # m/s^2
 SCC_STOP_JERK_UPPER = 2.0  # m/s^3, camera SCC stop and release of residual EV4 braking
 
@@ -89,6 +90,7 @@ class CanfdStopping:
     self.stopped_time = 0.0
     self.unheld_motion = False
     self.scc_held_seen = False
+    self.ev4_rolling_entry = False
     self.taper_value = None
     self.reverse_stamp = None
     self.reverse_confirmed = False
@@ -147,6 +149,9 @@ class CanfdStopping:
       return None
 
     if self.phase == StopPhase.idle:
+      # Only a new stop with little or no braking can rebuild. Keep the
+      # episode across a brief return above the 0.8 m/s taper boundary.
+      self.ev4_rolling_entry = speed < FINAL_TAPER_SPEED and previous_value > FINAL_TAPER_ACCEL
       self.enter(StopPhase.approach if speed > ENTRY_SPEED else StopPhase.request, "stop_requested")
     if self.phase == StopPhase.approach and speed <= ENTRY_SPEED:
       self.enter(StopPhase.request, "entry_speed")
@@ -170,6 +175,8 @@ class CanfdStopping:
 
     if not self.final_taper or smooth_lead_stop or accel < FINAL_TAPER_URGENT_ACCEL or self.scc_held_seen:
       ev4_motion = None
+    self.ev4_rolling_entry = (self.ev4_rolling_entry and ev4_motion is not None and ev4_motion.forward
+                              and not ev4_motion.reversing and not ev4_motion.stationary and speed > EV4_BRAKE_HANDOVER_SPEED)
     if ev4_motion is None:
       self.reverse_stamp = None
       self.reverse_confirmed = False
@@ -194,9 +201,14 @@ class CanfdStopping:
         self.taper_value = min(0.0, previous_value)
         self.taper_tracking = 1.0
         self.taper_min_rate = max(0.0, (FINAL_TAPER_ACCEL - self.taper_value) / FINAL_TAPER_MAX_TIME)
-      if ev4_motion is not None and speed <= EV4_BRAKE_HANDOVER_SPEED and self.taper_value >= FINAL_TAPER_ACCEL:
-        # Count only braking rebuilt after pedal release. The original approach
-        # value must still unwind at the ordinary rate, even at a rolling restart.
+      if self.ev4_rolling_entry:
+        # Follow a fresh negative request within the ordinary approach limit.
+        # Use the existing measured response to ease off as speed falls. Do
+        # not grant accelerated restart or release the taper a second time.
+        target = min(0., max(accel, APPROACH_ACCEL, -speed / (EV4_REBUILD_TIME * self.taper_tracking)))
+        self.taper_value = max(self.taper_value - min(jerk_l, FINAL_TAPER_MAX_RATE) * DT,
+                               min(target, self.taper_value + min(jerk_u, FINAL_TAPER_MAX_RATE) * DT))
+      elif ev4_motion is not None and speed <= EV4_BRAKE_HANDOVER_SPEED and self.taper_value >= FINAL_TAPER_ACCEL:
         before = self.taper_value
         self.taper_value = min(self.taper_value, max(accel, FINAL_TAPER_ACCEL, self.taper_value - jerk_l * DT))
         if can_release:
@@ -204,7 +216,7 @@ class CanfdStopping:
       if a_ego is not None and self.taper_value < -0.05:
         share = min(max(a_ego / self.taper_value, FINAL_TAPER_TRACKING_MIN), FINAL_TAPER_TRACKING_MAX)
         self.taper_tracking += (share - self.taper_tracking) * min(1.0, DT / FINAL_TAPER_TRACKING_TAU)
-      if self.taper_value < FINAL_TAPER_ACCEL:
+      if not self.ev4_rolling_entry and self.taper_value < FINAL_TAPER_ACCEL:
         remaining_dv = max(speed - ENTRY_SPEED, 0.0)
         # A constant-rate release from a to FINAL covers dv = T * k * |a + FINAL| / 2, k = delivered share.
         mean_decel = max(-(self.taper_value + FINAL_TAPER_ACCEL) / 2.0 * self.taper_tracking, 0.03)

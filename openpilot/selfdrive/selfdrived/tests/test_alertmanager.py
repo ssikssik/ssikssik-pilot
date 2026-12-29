@@ -1,4 +1,5 @@
 import random
+from copy import copy
 
 from openpilot.selfdrive.selfdrived.events import Alert, EmptyAlert, EVENTS
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
@@ -16,6 +17,8 @@ class TestAlertManager:
         event = random.choice([e for e in EVENTS.values() if len(e)])
         alert = random.choice(list(event.values()))
 
+      # The catalog owns these alert instances, including the ready chime.
+      alert = copy(alert)
       alert.duration = duration
 
       # check two cases:

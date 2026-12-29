@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import time
 
+from opendbc.car.drive_profiles import drive_profile
 from openpilot.cereal import car
 from openpilot.common.params import Params
 from openpilot.common.realtime import Priority, config_realtime_process
@@ -12,6 +13,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_fast_radar import (
   FastRadarOverlay,
   RadarStateOverride,
 )
+from openpilot.selfdrive.controls.lib.longitudinal_handoff import MIN_LONGITUDINAL_PLAN_INTERVAL_NS, ModelHandoff
 from openpilot.selfdrive.controls.lib.longitudinal_stopping_lead import StoppingLeadFilter
 from openpilot.selfdrive.controls.lib.lateral_planner import LateralPlanner
 import openpilot.cereal.messaging as messaging
@@ -22,7 +24,6 @@ from openpilot.selfdrive.ssikssik.radar_motion.timing import front_radar_distanc
 
 
 LIVE_TRACKS_FALLBACK_TIMEOUT_S = 0.10
-MIN_LONGITUDINAL_PLAN_INTERVAL_NS = 25_000_000
 
 
 def main():
@@ -66,6 +67,10 @@ def main():
   signal_shadow = SignalModelShadow(cloudlog.event)
   model_frame = 0
   last_longitudinal_trigger_mono_ns = 0
+  # Extra model solves are opt-in. Keep the established live clock on
+  # all other Hyundai vehicles, including SCC-only configurations.
+  use_handoff = live_tracks_longitudinal and not CP.radarUnavailable and drive_profile(CP.carFingerprint).poll_live_tracks
+  handoff = ModelHandoff() if use_handoff else None
   diagnostics = RuntimeDiagnostics('plannerd', cloudlog.event, interval=5.)
 
   while True:
@@ -88,15 +93,15 @@ def main():
       sm.seen['liveTracks']
       and time.monotonic() - sm.recv_time['liveTracks'] <= LIVE_TRACKS_FALLBACK_TIMEOUT_S
     )
-    use_live_tracks_trigger = (
+    radar_acc = (
       live_tracks_longitudinal
       and not sm['selfdriveState'].experimentalMode
       and getattr(ssikssik, 'mode', 'acc') == 'acc'
       and live_tracks_recent
       and sm.valid['radarState']
       and sm.alive['radarState']
-      and fast_radar.lead_one_ready(sm['radarState'])
     )
+    use_live_tracks_trigger = radar_acc and fast_radar.lead_one_ready(sm['radarState'])
     planning_trigger = 'liveTracks' if use_live_tracks_trigger else 'modelV2'
     trigger_mono_ns = sm.logMonoTime[planning_trigger]
     trigger_interval_ok = (
@@ -104,6 +109,17 @@ def main():
       or trigger_mono_ns - last_longitudinal_trigger_mono_ns >= MIN_LONGITUDINAL_PLAN_INTERVAL_NS
     )
     run_longitudinal = sm.updated[planning_trigger] and trigger_interval_ok
+
+    # A normal live poll still wins. Only a lost selection may consume
+    # the preceding model, via the existing fused model path.
+    now_ns = round(loop_start * 1e9)
+    if handoff is not None and handoff.update(
+      sm, radar_acc=radar_acc, lead_ready=use_live_tracks_trigger, run=run_longitudinal and sm.seen['modelV2'],
+      last_source=last_longitudinal_trigger_mono_ns, now=now_ns,
+    ):
+      run_longitudinal = True
+      timings['handoff_model_age_ms'] = (now_ns - trigger_mono_ns) * 1e-6
+      trigger_mono_ns = now_ns  # no burst after a delayed solve
 
     if run_longitudinal and sm.seen['modelV2']:
       # Bound unexpected replay/recovery bursts without filtering either

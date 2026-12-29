@@ -1,3 +1,6 @@
+# Normal ego and lead braking distances must cancel at equal speed. Driving
+# modes and red-light stopping can still reduce the ego assumption separately.
+FOLLOW_BRAKE = 2.5  # m/s²
 T_FOLLOW_RISE_RATE = 0.30  # seconds of time gap per second
 T_FOLLOW_DECEL_RISE_RATE = 0.60
 T_FOLLOW_DECEL_EXTRA_THRESHOLD = 0.02

@@ -11,7 +11,7 @@ from openpilot.common.filter_simple import MyMovingAverage
 from openpilot.selfdrive.ssikssik.ssikssik_man_input import LANE_CHANGE_BOOST_HOLD_S, get_ssikssik_man
 from openpilot.selfdrive.ssikssik.t_follow import (
   get_t_follow_mode_factor, get_t_follow_mode_max, get_speed_t_follow_factor, ramp_t_follow,
-  BASE_GAPS_CS, ramp_mode_t_follow_factor, read_gap_times_cs,
+  BASE_GAPS_CS, FOLLOW_BRAKE, ramp_mode_t_follow_factor, read_gap_times_cs,
 )
 from openpilot.selfdrive.ssikssik.radar_motion.lane_change_gap import LaneChangeGapPlan, LaneChangeGapTracker
 from openpilot.selfdrive.ssikssik.driving_mode import DrivingMode, DrivingModeDetector, get_mode_lead_response
@@ -222,6 +222,7 @@ class SsikssikPlanner:
     self.lane_change_accel_boost = False
     self.lane_change_restore_follow = False
     self.lane_change_closing = False
+    self.lane_change_follow_margin = None
     self._lane_change_closing_track = None
     self._lane_change_boost_hold = 0.0
     self._lane_change_accel_scale = 1.0
@@ -454,6 +455,7 @@ class SsikssikPlanner:
     self._lane_change_closing_track = None
     self.lane_change_restore_follow = False
     self.lane_change_closing = False
+    self.lane_change_follow_margin = None
     in_window = self.lane_change_accel_boost or self.lane_change_ignore_lead_active
     if not enabled or (not in_window and previous is None):
       return
@@ -484,6 +486,9 @@ class SsikssikPlanner:
       gap = lead.dRel - max(0.0, closing) * horizon + 0.5 * min(0.0, lead.aLeadK) * horizon**2
       minimum = max(LANE_CHANGE_IGNORE_LEAD_MIN_DREL_M, LANE_CHANGE_IGNORE_LEAD_MIN_HEADWAY_S * v_ego)
       if gap > minimum:
+        if (self.lane_change_accel_boost and self.lane_change_ignore_lead_active
+            and lead.radar and lead.radarTrackId >= 0 and closing > 0.2 and v_ego >= LANE_CHANGE_IGNORE_LEAD_MIN_VEGO_MPS):
+          self.lane_change_follow_margin = gap - minimum
         return
       # Only fresh, selected radar data can request additional deceleration.
       self.lane_change_closing = bool(lead.radar and lead.radarTrackId >= 0 and closing > 0.2
@@ -886,10 +891,8 @@ class SsikssikPlanner:
     #self.soft_hold_active = sm['carControl'].hudControl.softHoldActive # carrot 1
     self.soft_hold_active = sm['carState'].softHoldActive # carrot 2
 
-    # Own braking assumption = the lead's (long_mpc.COMFORT_BRAKE 2.5) so that following at the same speed adds no
-    # v^2 term; 2.4 left 7.5 m extra at 108 km/h (02_logs/measurements.md §38). Only the red-light hold branch below
-    # still caps it at comfortBrake 2.4 * 0.9.
-    comfort_brake = 2.5
+    # Share the lead assumption before applying drive-mode and red-light limits.
+    comfort_brake = FOLLOW_BRAKE
     self.drive_mode_profile = get_drive_mode_profile(
       getattr(carstate, "vehicleDriveMode", 0), enabled=self.vehicle_drive_mode_profile,
     )
@@ -954,7 +957,7 @@ class SsikssikPlanner:
     self.atc_active = atc_active
 
     v_cruise = v_cruise_kph * CV.KPH_TO_MS
-    if vCluRatio > 0.5:
+    if 0.5 < vCluRatio < np.inf:
       v_cruise *= vCluRatio
 
     x = model.position.x
@@ -1074,9 +1077,17 @@ class SsikssikPlanner:
     prep = prepare_context or {}
     # A blinker alone need not discard a confirmed stop before the car turns.
     # Use only the remaining model distance, never the predicted turn endpoint.
+    transition = self.trafficState in (TrafficState.red, TrafficState.off) and self._red_stop.approaching_turn(
+      v_ego, self.actual_stop_distance, x[-1], y[-1], v[0], v[-1], carstate.leftBlinker, carstate.rightBlinker)
+    # Only a stop carried through the narrow indicated bend needs this
+    # direction check. A normal indicator cancellation after 5 m is fine.
+    model_stop = self.trafficState == TrafficState.red and abs(y[-1]) < 5 and v[-1] < max(3., .7*v[0])
+    right = self._red_stop.bridge_right
+    agrees = right is None or ((y[-1] > 0) == right and not (carstate.leftBlinker if right else carstate.rightBlinker))
     retain_stop = self._red_stop.update(
       prepare_observation, prep.get('now', -1),
-      eligible=(self.xState == XState.e2eStop and 0 < self.actual_stop_distance <= 60 and 0.3 <= v_ego < 82/3.6
+      eligible=((model_stop or agrees) and self.xState == XState.e2eStop
+                and 0 < self.actual_stop_distance <= 60 and 0.3 <= v_ego < 82/3.6
                 and prep.get('actuate') and prep.get('enabled') and prep.get('valid') and prep.get('drive')
                 and not prep.get('turning', True) and forward_driving and not suspended and mode == 'acc'
                 and self.myDrivingMode != DrivingMode.High and self.trafficLightDetectMode != 0
@@ -1084,9 +1095,12 @@ class SsikssikPlanner:
                 and not self._paddle_stop and self.soft_hold_active == 0 and self.user_stop_distance < 0
                 and self.traffic_starting_count == 0 and is_traffic_stop_entry_allowed(carstate.steeringAngleDeg)
                 and 0 < x[-1] < 120 and np.isfinite(y[-1]) and np.isfinite(v[-1]) and np.isfinite(v[0])),
-      model_stop=self.trafficState == TrafficState.red and abs(y[-1]) < 5 and v[-1] < max(3., .7*v[0]),
-      turning_path=self.trafficState == TrafficState.off and abs(y[-1]) >= 5 and v[-1] < max(5., .7*v[0]))
+      model_stop=model_stop,
+      turning_path=self.trafficState == TrafficState.off and (transition or (abs(y[-1]) >= 5 and v[-1] < max(5., .7*v[0]))),
+      transition=transition)
     if retain_stop:
+      if transition:
+        self._red_stop.bridge_right = y[-1] > 0
       self.trafficState = TrafficState.red
 
     #self.update_user_control()

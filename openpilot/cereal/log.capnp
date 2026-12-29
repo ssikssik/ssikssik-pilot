@@ -1340,6 +1340,16 @@ struct ModelDataV2 {
       rearDisplayActive @28 :Bool;
       rearDiagnostic @29 :UInt8;
       rearObservationMonoTime @30 :UInt64;
+      # First cause in the return check, separate from lane-change start permission.
+      # 0 idle/newly pending, 1 minimum wait, 2 accumulating clear time, 3 route/junction,
+      # 4 driver/hold, 5 lane unavailable, 6 marking, 7 blind spot, 8 rear gap,
+      # 9 front gap, 10 changed tracks, 11 would repass, 12 last lane,
+      # 13 invalid input, 14 adjacent track, 15 clear/queued.
+      returnWaitReason @31 :UInt8;
+      returnWaitSec @32 :Float32; # policy timer, not wall time. Snapshot before arming.
+      returnClearSec @33 :Float32; # continuous clearance, zeroed on a veto
+      laneChangeEnd @34 :UInt8; # one frame, 0 none, 1 crossed, 2 unconfirmed, 3 interrupted. See cancelReason.
+      manualBsdStart @35 :Bool; # driver signal and matching torque with active/held BSD on the starting frame
     }
 
 

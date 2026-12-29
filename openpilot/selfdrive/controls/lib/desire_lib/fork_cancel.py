@@ -1,6 +1,59 @@
 from openpilot.selfdrive.controls.lib.desire_lib.constants import BLINKER_LEFT, BLINKER_NONE, BLINKER_RIGHT
 
 
+class AtcCrossing:
+  """A brief loss of a lane cue must not rearm the same unconfirmed move."""
+
+  def __init__(self):
+    self.side = self.turn = 0
+    self.distance = self.last = 0.
+    self.empty_since = None
+    self.blocked = False
+
+  @staticmethod
+  def _maneuver(turn, distance):
+    # CarrotMan publishes 1..8 and 11. Stock-only display codes are not new exits.
+    return turn in (1, 2, 3, 4, 5, 6, 7, 8, 11) and 0. < distance <= 2**31 - 1
+
+  def start(self, side, nav, now):
+    self.turn = getattr(nav, 'xTurnInfo', -1)
+    self.distance = getattr(nav, 'xDistToTurn', 0.)
+    self.side = side if self._maneuver(self.turn, self.distance) else 0
+    self.last, self.empty_since, self.blocked = now, None, False
+
+  def observe(self, nav, valid, now):
+    if not self.side:
+      return 0
+    turn, distance = getattr(nav, 'xTurnInfo', None), getattr(nav, 'xDistToTurn', 0.)
+    # An instruction still shown at 0..-50 m is not an empty route. A missing
+    # input cannot count toward the timeout, even if the next sample is blank.
+    empty = ((turn == -1 and -(2**31) <= distance <= 0. or turn == 0 and -50. <= distance <= 2**31 - 1)
+             and getattr(nav, 'atcType', '') in ('', 'none', 'none prepare'))
+    if valid and empty:
+      # Match the navigation freshness window in modeld.
+      if self.empty_since is None or not 0. < now - self.last < .35:
+        self.empty_since = now
+      elif now - self.empty_since > 1. + 1e-6:
+        self.side = 0
+      self.last = now
+    else:
+      self.empty_since = None
+      if valid and self._maneuver(turn, distance):
+        # Same reset distance as ForkCancel. Keep following the original
+        # instruction through prepare/execute and lane-count changes.
+        if turn != self.turn or distance > self.distance + 100:
+          self.side = 0
+        else:
+          self.distance = distance
+    return self.side if self.blocked else 0
+
+  def finish(self, atc, direction, completed, crossed):
+    if atc:
+      self.blocked = completed and not crossed
+    elif completed and crossed and direction == self.side:
+      self.side = 0
+
+
 class ForkCancel:
   """Remember an EV4 driver veto across navigation and lamp requests for the same exit."""
   def __init__(self):

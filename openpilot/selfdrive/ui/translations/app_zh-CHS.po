@@ -325,6 +325,22 @@ msgstr "巡航故障：重启车辆后再接入"
 msgid "Cruise Is Off"
 msgstr "巡航已关闭"
 
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "SCC Controller Fault"
+msgstr "原车智能巡航控制器故障"
+
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "SCC Lead Data Frozen"
+msgstr "原车智能巡航前车数据停止更新"
+
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "SCC Lead Data Unavailable"
+msgstr "原车智能巡航前车数据不可用"
+
+#: openpilot/selfdrive/selfdrived/events.py
+msgid "Forward Collision-Avoidance Fault"
+msgstr "前方防碰撞辅助系统故障"
+
 #: openpilot/selfdrive/ui/layouts/settings/software.py
 msgid "Current Version"
 msgstr "当前版本"

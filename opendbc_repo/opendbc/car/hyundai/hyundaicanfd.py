@@ -9,7 +9,7 @@ from opendbc.car.hyundai.scalar import clip_float, interp_float
 from opendbc.car import CanBusBase, DT_CTRL, structs
 from opendbc.car.carlog import carlog
 from opendbc.car.hyundai.values import CAR, DASHED_LANE_CARS, SMOOTH_LEAD_STOP_CAR, HyundaiFlags, HyundaiExtFlags
-from opendbc.car.hyundai.stopping import MOVING_SPEED, SCC_STOP_JERK_UPPER, STOP_LOWER_BAND
+from opendbc.car.hyundai.stopping import EV4_BRAKE_HANDOVER_SPEED, MOVING_SPEED, SCC_STOP_JERK_UPPER, STOP_LOWER_BAND
 from opendbc.car.hyundai.stop_object import apply_signal_stop_object
 from openpilot.common.params import Params
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -51,13 +51,20 @@ def apply_canfd_stopping(values, CS, controller, accel, previous_value, jerk_u, 
   blocked = (not finite or not CS.out.canValid or brake_blocked or CS.out.gasPressed
              or str(CS.out.gearShifter) != "drive" or longitudinal_interlock_active(CS))
   previous_phase = controller.phase
+  ev4_motion = None if soft_hold else getattr(CS, "ev4_stop_motion", None)
+  # A new rolling brake request needs uninterrupted driver and CAN inputs
+  # on both SCC layouts. Leave near-stop hold and rollback handling intact.
+  if (ev4_motion is not None and speed > EV4_BRAKE_HANDOVER_SPEED
+      and (getattr(CS.out, "canTimeout", False) or getattr(CS.out, "regenBraking", False)
+           or getattr(CS, "paddle_button_prev", 0) or getattr(CS, "paddle_hold_frames", 0))):
+    ev4_motion = None
   command = controller.update(
     active=values["ACCMode"] == 1 and not blocked, requested=bool(values["StopReq"]), speed=speed,
     held=CS.canfdSccHoldActive, accel=accel, previous_value=previous_value,
     jerk_u=max(0.0, min(jerk_u, 5.0)), jerk_l=max(1.0, min(jerk_l, 5.0)),
     smooth_lead_stop=smooth_lead_stop and not soft_hold and CS.CP.carFingerprint in SMOOTH_LEAD_STOP_CAR,
     a_ego=CS.out.aEgo,
-    ev4_motion=None if soft_hold else getattr(CS, "ev4_stop_motion", None),
+    ev4_motion=ev4_motion,
     allow_ev4_release=allow_ev4_release,
   )
   if blocked or values["ACCMode"] != 1:
@@ -620,13 +627,20 @@ def create_acc_control_scc2(packer, CAN, enabled, accel_value_last, accel, stopp
   can_valid = bool(getattr(CS.out, "canValid", True))
   can_timeout = bool(getattr(CS.out, "canTimeout", False))
   in_drive = str(getattr(CS.out, "gearShifter", "drive")) == "drive"
+  # Read the physical ALT2 field before the LFA/event remap. Panda revokes
+  # longitudinal control on MAIN (8) or CANCEL (4) while CC may still be active.
+  buttons = getattr(CS, "cruise_buttons_alt2", None) if ev4_alt2 else None
+  cancel_held = buttons is not None and buttons.get("CRUISE_BUTTONS") in (4, 8)
   ev4_ready = (not ev4_alt2) or (
-    can_valid and not can_timeout and in_drive and not brake_pressed and
+    can_valid and not can_timeout and in_drive and not cancel_held and not brake_pressed and
     not regen_braking and (ev4_keep_on_gas or not gas_pressed)
   )
   soft_hold_active = CS.softHoldActive > 0 and CS.out.cruiseState.available and not gas_pressed
+  # The cancel latch is current even when CarControl still predates the
+  # release. A separately armed SoftHoldOnCancel keeps its existing path.
+  cancelled = ev4_alt2 and getattr(CS.out, "cruiseCancelState", False)
   acc_control_enabled = (
-    (enabled or soft_hold_active) and CS.out.cruiseState.available and
+    ((enabled and not cancelled) or soft_hold_active) and CS.out.cruiseState.available and
     CS.paddle_button_prev == 0 and getattr(CS, "paddle_hold_frames", 0) == 0 and
     not interlock_active and ev4_ready
   )

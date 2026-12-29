@@ -1168,6 +1168,12 @@ def get_pedal_interceptor_params(CP) -> PedalInterceptorParams | None:
   return PEDAL_INTERCEPTOR_PARAMS.get(CP.carFingerprint) if CP.flags & required_flags == required_flags else None
 
 
+def is_ev4_alt2(CP) -> bool:
+  return getattr(CP, "carFingerprint", "") == CAR.KIA_EV4 and any(
+    cfg.safetyModel == CarParams.SafetyModel.hyundaiCanfd and cfg.safetyParam & HyundaiSafetyFlags.CANFD_EV4_ALT2
+    for cfg in getattr(CP, "safetyConfigs", ()))
+
+
 def is_ray_pedal_control(CP) -> bool:
   return (CP.brand == "hyundai" and CP.openpilotLongitudinalControl
           and getattr(CP, "carFingerprint", "") == CAR.KIA_RAY_EV

@@ -103,6 +103,24 @@ def decode_lfa_alt(msgs):
 
 # --- Case A: 0x1A0 (SCC_CONTROL) ---
 
+@pytest.mark.parametrize("button", [4, 8])
+@pytest.mark.parametrize("hold,gas", [(False, False), (True, False), (False, True)])
+def test_physical_alt2_cancel_or_main_preempts_even_stale_control_and_hold(monkeypatch, button, hold, gas):
+  ctrl, cs, cc = make_ev4_controller(monkeypatch)
+  cs.out.gasPressed = gas
+  if hold:
+    cs.softHoldActive = 1
+    cc.enabled = False
+    cs.out.standstill = True
+  cs.cruise_buttons_alt2 = {"CRUISE_BUTTONS": button, "LFA_BTN": 1}
+  for f in (0, 2):
+    ctrl.frame = f
+    _, messages = ctrl.update(cc.as_reader(), cs, (f + 1) * 10_000_000)
+    scc = decode_scc(messages)
+    for key in ("ACCMode", "StopReq", "aReqRaw", "aReqValue"):
+      assert scc[key] == pytest.approx(0.)
+
+
 def test_case_a_scc_gas_pressed_emits_idle_mode2_immediately_even_before_cc_override(monkeypatch):
   ctrl, cs, cc = make_ev4_controller(monkeypatch, alternative_experience=1)
   # Engaged, normal frame 0 emits active ACCMode=1 with accel.
@@ -147,11 +165,28 @@ def test_case_a_scc_engages_without_waiting_for_panda_like_other_cars(monkeypatc
   assert scc["aReqRaw"] == pytest.approx(0.4, abs=0.01)
 
 
-def test_case_a_scc_preserves_ev4_soft_hold_and_clears_on_brake_or_gas(monkeypatch):
+def test_ev4_cancel_release_cannot_restore_stale_scc_before_explicit_rearm(monkeypatch):
+  ctrl, cs, cc = make_ev4_controller(monkeypatch)
+  for f, (button, cancelled) in enumerate(((4, False), (0, True), (0, True), (0, False))):
+    ctrl.frame = f * 2
+    cs.cruise_buttons_alt2 = {"CRUISE_BUTTONS": button, "LFA_BTN": int(f < 2)}
+    cs.out.cruiseCancelState = cancelled
+    _, messages = ctrl.update(cc.as_reader(), cs, (ctrl.frame + 1) * 10_000_000)
+    scc = decode_scc(messages)
+    if button or cancelled:
+      for key in ("ACCMode", "StopReq", "aReqRaw", "aReqValue"):
+        assert scc[key] == pytest.approx(0.)
+    else:
+      assert scc["ACCMode"] == 1 and scc["aReqRaw"] == pytest.approx(.4)
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_case_a_scc_preserves_ev4_soft_hold_and_clears_on_brake_or_gas(monkeypatch, cancelled):
   ctrl, cs, cc = make_ev4_controller(monkeypatch)
   cc.enabled = False
   cc.longActive = False
   cs.softHoldActive = 2
+  cs.out.cruiseCancelState = cancelled
   cs.out.vEgo = cs.out.vEgoRaw = 0.0
   cs.out.standstill = True
   cs.out.wheelSpeeds = structs.CarState.WheelSpeeds(fl=0.0, fr=0.0, rl=0.0, rr=0.0)

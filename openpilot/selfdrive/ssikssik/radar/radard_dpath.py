@@ -106,13 +106,10 @@ def _model_measurement_time_s(sm: messaging.SubMaster) -> float:
 class DPathRadarD:
   """Own and publish radarState without importing controls.radard."""
 
-  def __init__(self, CP: car.CarParams) -> None:
+  def __init__(self, CP: car.CarParams, enable_radar_tracks: int | None = None) -> None:
     params = Params()
-    enable_radar_tracks = effective_radar_track_mode(
-      CP.brand,
-      CP.radarUnavailable,
-      params.get_int("EnableRadarTracks"),
-    )
+    if enable_radar_tracks is None:
+      enable_radar_tracks = effective_radar_track_mode(CP.brand, CP.radarUnavailable, params.get_int("EnableRadarTracks"))
     prefer_corner = corner_radar_enabled(CP, params.get_int("EnableCornerRadar"))
     self.return_tracker = ReturnTracker() if drive_profile(CP.carFingerprint).lane_clear_s else None
     self.ev4_corner = prefer_corner and CP.carFingerprint == CAR.KIA_EV4 and bool(CP.extFlags & HyundaiExtFlags.CORNER_RADAR_OBJECTS_235)
@@ -221,10 +218,12 @@ def main() -> None:
   # drift onto the same boundary, and the conflated queue discards the second
   # record. Waking on liveTracks as well keeps the observed cadence equal to the
   # publication cadence.
-  # Its 11.2 Hz lower bound is unchanged, and every other car keeps the single poll.
+  # The EV4 also has two independent 20 Hz clocks. Consume both, retaining
+  # the 11.2 Hz lower bound and model-only publication.
   poll: str | list[str] = "modelV2"
-  if bosch_radar_tracks_active(CP, effective_radar_track_mode(
-      CP.brand, CP.radarUnavailable, Params().get_int("EnableRadarTracks"))):
+  mode = effective_radar_track_mode(CP.brand, CP.radarUnavailable, Params().get_int("EnableRadarTracks"))
+  if (bosch_radar_tracks_active(CP, mode) or
+      (CP.brand == "hyundai" and mode > 0 and not CP.radarUnavailable and drive_profile(CP.carFingerprint).poll_live_tracks)):
     poll = ["modelV2", "liveTracks"]
 
   sm = messaging.SubMaster(
@@ -234,7 +233,8 @@ def main() -> None:
     ignore_valid=["livePose"],
   )
   pm = messaging.PubMaster(["radarState"])
-  radar = DPathRadarD(CP)
+  # Subscription and processing must agree even if a setting changes at startup.
+  radar = DPathRadarD(CP, mode)
   diagnostics = RuntimeDiagnostics('radard', cloudlog.event, interval=5.)
 
   while True:

@@ -80,6 +80,15 @@ struct CarrotMan @0x81c2f05a394cf4af {
 	atcCityCurveStatus @60 :UInt8;
 	atcCityRadiusM @61 :Float32; # zero unless the city speed calculation used a measured radius
 
+	# Detail for status 1/3 only, zero elsewhere. Never an input to control.
+	# 1 read error, 2 empty, 3 malformed, 4 angle from an older producer.
+	# 10 probe off, 11 no fix, 12 incomplete tiles, 13 no roads, 14 no ego match,
+	# 15 no branch, 16 ambiguous branches, 17 insufficient arc, 18 old fix,
+	# 19 lateral error, 20 heading error, 21 entry mismatch, 22 route conflict,
+	# 23 sharper prior angle, 24 waiting on a locked junction, 25 outside range,
+	# 26 map load failure, 27 no matching instruction.
+	atcCityCurveReason @62 :UInt8;
+
 	struct DecelerationCandidate {
 		source @0 : Text;
 		speedKph @1 : Float32;
