@@ -85,6 +85,35 @@ def test_ev4_disabled_keeps_parser_off(monkeypatch):
   assert radar(monkeypatch, False).rcp_corner_objects is None
 
 
+def test_ev4_corner_uses_8bit_track_id_independent_of_motion_state(monkeypatch):
+  r = radar(monkeypatch)
+  from opendbc.car.hyundai.hyundaicanfd import hkg_can_fd_checksum
+
+  def raw_corner(addr, track_id, motion_state, dist):
+    _, data, bus = frame(addr, obj_id=1, distance=dist)
+    buf = bytearray(data)
+    buf[5] = track_id
+    buf[6] = (buf[6] & 0xF0) | (motion_state & 0x0F)
+    buf[0:2] = hkg_can_fd_checksum(addr, None, buf).to_bytes(2, "little")
+    return addr, bytes(buf), bus
+
+  # Two simultaneous targets sharing upper nibble (0x91 vs 0x9E) must NOT collide.
+  first = publish(r, 100, [raw_corner(0x235, 0x91, 1, 15.0), raw_corner(0x236, 0x9E, 1, 25.0)])
+  assert len(first) == 2
+  by_d = {round(p.dRel): p.trackId for p in first}
+  assert by_d[15] != by_d[25]
+
+  # Changing byte 6 motion_state (previously mixed into 44|7 OBJ_OBJECT_ID) must preserve trackId.
+  second = publish(r, 150, [raw_corner(0x235, 0x91, 7, 15.2), raw_corner(0x236, 0x9E, 4, 25.2)])
+  by_d2 = {round(p.dRel): p.trackId for p in second}
+  assert by_d2[15] == by_d[15]
+  assert by_d2[25] == by_d[25]
+
+  # TRACK_ID 255 with positive quality is valid; TRACK_ID 0 is empty.
+  third = publish(r, 200, [raw_corner(0x237, 255, 2, 18.0), raw_corner(0x238, 0, 2, 22.0)])
+  assert [round(p.dRel) for p in third] == [18]
+
+
 def rear_camera():
   return SimpleNamespace(bus_timeout=False, dat={0x1EA: bytes(32), 0x162: bytes(32)},
                          ts_nanos={name: {"COUNTER": 500_000_000} for name in ("ADRV_0x1ea", "CCNC_0x162")})

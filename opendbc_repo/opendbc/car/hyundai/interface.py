@@ -33,6 +33,7 @@ class CarInterface(CarInterfaceBase):
   def update(self, can_packets):
     if self.CP.carFingerprint == CAR.KIA_EV4:
       self.CS.ev4_rear_objects.update(can_packets)
+      self.CS.ev4_driving.update(can_packets)
     ret = super().update(can_packets)
     # Wait for the base interface to finalize CAN validity and vehicle state.
     if self.CS.fork_receiver is not None:

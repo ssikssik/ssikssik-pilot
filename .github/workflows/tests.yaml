@@ -244,6 +244,9 @@ jobs:
           opendbc_repo/opendbc/car/hyundai/tests/test_ev4_navi.py
           opendbc_repo/opendbc/car/hyundai/tests/test_ev4_rx_dbc.py
           opendbc_repo/opendbc/car/hyundai/tests/test_ev4_rx_observations.py
+          opendbc_repo/opendbc/car/hyundai/tests/test_ev4_driving_signals.py
+          opendbc_repo/opendbc/car/hyundai/tests/test_ev4_corner.py
+          opendbc_repo/opendbc/car/hyundai/tests/test_ev4_rear_objects.py
           opendbc_repo/opendbc/car/hyundai/tests/test_navi_lane_fields.py
           opendbc_repo/opendbc/car/hyundai/tests/test_common_navi_tbt.py
           opendbc_repo/opendbc/car/hyundai/tests/test_canfd_tbt_variant.py

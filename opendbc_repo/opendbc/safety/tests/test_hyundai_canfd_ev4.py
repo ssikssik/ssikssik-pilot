@@ -176,6 +176,36 @@ def test_no_grant_outside_drive(gear):
     assert not tx_angle() and not tx_scc() and not panda.get_controls_allowed()
 
 
+@pytest.mark.parametrize("vgear", [1, 2, 3, 4, 5, 6])
+def test_ev4_vgs_drive_grant_requires_exact_signature(vgear):
+  stream = Inputs()
+  stream.tick()
+  assert tx_angle()
+  # Valid VGS: byte24=12, byte4&7=5 (D), byte31&7 in 1..6 keeps drive grant alive.
+  stream.counters[0x35] += 1
+  data = bytearray(32)
+  data[2] = ((stream.counters[0x35] << 1) | 1) & 255
+  data[4], data[24], data[31] = 5, 12, vgear
+  assert panda.safety_rx_hook(make_CANPacket(0x35, 0, checksum(0x35, data)))
+  assert tx_angle()
+
+  # Any malformed VGS signature (shift != 5, vgear == 0 or 7, or byte24 != 12) drops drive grant.
+  for bad_shift, bad_b24, bad_vg in ((0, 12, vgear), (7, 12, vgear), (5, 12, 0), (5, 12, 7), (5, 4, vgear)):
+    stream.counters[0x35] += 1
+    bad = bytearray(32)
+    bad[2] = ((stream.counters[0x35] << 1) | 1) & 255
+    bad[4], bad[24], bad[31] = bad_shift, bad_b24, bad_vg
+    assert panda.safety_rx_hook(make_CANPacket(0x35, 0, checksum(0x35, bad)))
+    assert not tx_angle() and not tx_scc() and not panda.get_controls_allowed()
+    # Restore valid VGS before next negative case
+    stream.counters[0x35] += 1
+    ok = bytearray(32)
+    ok[2] = ((stream.counters[0x35] << 1) | 1) & 255
+    ok[4], ok[24], ok[31] = 5, 12, vgear
+    assert panda.safety_rx_hook(make_CANPacket(0x35, 0, checksum(0x35, ok)))
+    assert tx_angle()
+
+
 def test_inactive_packet_clears_pending_angles_and_brake_prevents_new_grant():
   stream = Inputs()
   stream.tick()

@@ -122,10 +122,11 @@ class Ev4RearObjects:
     targets = [None, None]
     ambiguous = 0
     near_blocked = 0
+    far_vel_blocked = 0
     far_nearest = [None, None]
     max_sq = 0
     for z in self.pending.values():
-      for bit in (31, 92, 145, 199):
+      for bit, vx_bit in ((31, 64), (92, 115), (145, 168), (199, 222)):
         kind = (z >> (bit - 7)) & 127
         x = ((z >> bit) + 2048) % 4096 - 2048
         y = ((z >> (bit + 12)) + 1024) % 2048 - 1024
@@ -134,6 +135,8 @@ class Ev4RearObjects:
         if not 33 <= kind <= 58 or x in (-2048, 2047) or abs(y) >= 1023:
           self.__init__()
           return
+        vx_raw = ((z >> vx_bit) + 1024) % 2048 - 1024
+        vx_valid = vx_raw not in (-1024, 1023)
         used += 1
         sq = x * x + y * y
         if sq > max_sq:
@@ -143,6 +146,9 @@ class Ev4RearObjects:
         if -500 <= x <= 120 and 5 <= abs(y) <= 55:
           side = int(y < 0)
           if targets[side] is not None or x > -200 or not 20 <= abs(y) <= 50:
+            ambiguous |= 1 << side
+          # Conservative fast-closing veto: never let a closing target confirm receding.
+          if vx_valid and vx_raw >= 30:
             ambiguous |= 1 << side
           targets[side] = (-x, abs(y))
         elif -40 <= x <= 120 and abs(y) < 5:
@@ -164,6 +170,11 @@ class Ev4RearObjects:
             gap = -x
             if far_nearest[side] is None or gap < far_nearest[side]:
               far_nearest[side] = gap
+            if vx_valid and vx_raw > 15:
+              rel_vx = vx_raw * 0.1
+              gap_m = gap * 0.1
+              if rel_vx >= 6.0 or gap_m < 6.5 * rel_vx or gap_m - 3.0 * rel_vx < 25.0:
+                far_vel_blocked |= 1 << side
     if used == 16 and max_sq < SATURATION_CLEAR_RADIUS_DM * SATURATION_CLEAR_RADIUS_DM:
       # Close-range saturated 16-slot scan can hide a 17th vehicle inside 50 m: block clearance.
       for track in self.opening:
@@ -186,7 +197,7 @@ class Ev4RearObjects:
         self.clear[s] = 21 if was_exiting else min(21, self.clear[s] + 1)
       else:
         self.clear[s] = 0
-      if not healthy or (near_blocked & bit):
+      if not healthy or ((near_blocked | far_vel_blocked) & bit):
         self.far_hist[s].clear()
         self.far_safe[s] = 0
       elif far_nearest[s] is None:
