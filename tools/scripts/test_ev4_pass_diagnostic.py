@@ -7,6 +7,26 @@ from openpilot.cereal import log
 from tools.scripts.ev4_pass_diagnostic import live_status, main, recorded, transition_key  # noqa: TID251 - repository tool outside openpilot.tools
 
 
+def test_return_veto_release_and_unconfirmed_finish(tmp_path):
+  data = []
+  for tick, (reason, clear) in enumerate(((2, 1.50), (2, 1.55), (10, 0.), (15, 3.05), (255, 0.))):
+    event = log.Event.new_message(logMonoTime=(tick + 1) * 50_000_000, valid=True)
+    d = event.init("modelV2").init("meta").init("ev4LaneDecision")
+    d.returnWaitReason, d.returnWaitSec, d.returnClearSec = reason, 120 + tick / 20, clear
+    if tick == 3:
+      d.laneChangeEnd = 2
+    if tick == 4:
+      d.manualBsdStart = True
+    data.append(event.to_bytes())
+  path = tmp_path / "trace.zst"
+  path.write_bytes(zstandard.ZstdCompressor().compress(b"".join(data)))
+  rows = [line for _, line in recorded(path)]
+  assert transition_key(rows[0]) == transition_key(rows[1]) != transition_key(rows[2])
+  assert "우측 추적 대상 변화" in rows[2] and "연속 허용 0.00초" in rows[2]
+  assert "복귀 준비" in rows[3] and "복귀 타이머 120.15초" in rows[3] and "횡단 미확인" in rows[3]
+  assert "복귀 판단 기타" in rows[4] and "사각지대" in rows[4]
+
+
 def test_diagnostic_log_roundtrip(tmp_path):
   events = []
   for ms, kind, value in ((0, "carState", 0), (20, "modelV2", 0), (30, "carState", 5), (50, "modelV2", 5),

@@ -107,7 +107,7 @@ def test_stopping_accel_bounds_apply_from_first_frame(monkeypatch, brand, stored
 def stop_inputs(*, soft_hold=0, a_ego=0., nearby=False):
   cs = SimpleNamespace(softHoldActive=soft_hold, vEgo=.1, aEgo=a_ego, brakePressed=False,
                        cruiseState=SimpleNamespace(standstill=False))
-  plan = SimpleNamespace(aTarget=-.5, vTargetNow=.1, jTargetNow=0., shouldStop=True)
+  plan = SimpleNamespace(aTarget=-.5, vTargetNow=.1, jTargetNow=0., shouldStop=True, fcw=False)
   radar = SimpleNamespace(leadOne=SimpleNamespace(status=nearby, dRel=3.))
   return cs, plan, radar
 

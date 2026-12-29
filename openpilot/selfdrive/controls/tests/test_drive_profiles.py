@@ -16,6 +16,8 @@ def test_vehicle_table():
   for name, row in raw.items():
     assert name and profiles.drive_profile(name) == profiles.DriveProfile(**row) != profiles.DriveProfile()
   profile = profiles.drive_profile("KIA_EV4")
+  assert profile.turn_brake_guard and profile.require_drive_gear
+  assert profile.accel_transitions and profile.poll_live_tracks
   assert profile.early_route_turn and profile.narrow_curve and profile.propulsion_guard and profile.lead_margin
   assert profile.hyundai_angle_damping and profile.hyundai_pass_recovery and profile.hyundai_wrapped_nav
   assert profile.hyundai_steering_release_only
@@ -24,6 +26,8 @@ def test_vehicle_table():
   assert profile.prefer_second_lane and profile.lane_clear_s == .8 and profile.route_notice
   assert (profile.lane_change_rise_mps3, profile.ignored_lead_cap_mps2) == (.9, .8)
   gv80 = profiles.drive_profile("GENESIS_GV80")
+  assert not gv80.turn_brake_guard and not gv80.require_drive_gear
+  assert not gv80.accel_transitions and not gv80.poll_live_tracks
   assert gv80.early_route_turn and gv80.narrow_curve and gv80.propulsion_guard and gv80.lead_margin
   assert gv80.closing_merge_coast and gv80.prefer_second_lane and gv80.lane_clear_s == .8 and gv80.jetlink_handback
   assert (gv80.lane_change_rise_mps3, gv80.ignored_lead_cap_mps2) == (.9, .8)

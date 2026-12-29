@@ -1,14 +1,17 @@
 import ast
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from opendbc.car.drive_profiles import drive_profile
 from openpilot.cereal import car, log
 from openpilot.common.runtime_diagnostics import RuntimeDiagnostics
 from openpilot.selfdrive.ssikssik.radar import effective_radar_track_mode
 from openpilot.selfdrive.ssikssik.radar_motion.timing import front_radar_distance_delay_s
 from openpilot.selfdrive.controls.lib.longitudinal_fast_radar import RadarStateOverride
+from openpilot.selfdrive.controls.lib.longitudinal_handoff import MIN_LONGITUDINAL_PLAN_INTERVAL_NS, ModelHandoff
 from openpilot.selfdrive.controls.lib.longitudinal_stopping_lead import StoppingLeadFilter
 
 
@@ -16,11 +19,21 @@ class EndOfInputs(Exception):
   pass
 
 
-def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopping=False, gas_pressed=False, fingerprint=""):
+def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopping=False, gas_pressed=False, fingerprint="",
+                       lose_lead=False, unavailable=False):
   model_times = list(range(0, 1000, 50))
-  radar_times = list(range(20, 1000, radar_period_ms))
+  radar_times = list(range(10 if lose_lead else 20, 1000, radar_period_ms))
   events = iter(sorted(set(model_times + radar_times)))
-  services = ('modelV2', 'radarState', 'liveTracks', 'carState')
+  services = ('modelV2', 'radarState', 'liveTracks', 'carState', 'carControl', 'controlsState', 'selfdriveState')
+  model = log.ModelDataV2.new_message()
+  for name, fields in (('position', 'xyzt'), ('velocity', 'xyz'), ('acceleration', 'x'),
+                       ('orientation', 'xz'), ('orientationRate', 'z')):
+    for axis in fields:
+      setattr(getattr(model, name), axis, list(map(float, range(33))))
+  live_tracks = car.RadarData.new_message()
+  cs = car.CarState.new_message()
+  cs.gearShifter, cs.canValid, cs.gasPressed = 'drive', True, gas_pressed
+  cs.vEgo = 0.05 if stopping else 10.0
   radar_state = log.RadarState.new_message()
   radar_state.leadOne.status = radar_state.leadOne.radar = True
   radar_state.leadOne.radarTrackId = 35
@@ -45,21 +58,29 @@ def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopp
         raise EndOfInputs from None
       self.now = 10.0 + offset_ms / 1000.0
       for service in services:
-        updated = offset_ms in (radar_times if service == 'liveTracks' else model_times)
+        from_radar = service == 'liveTracks' or (lose_lead and service == 'radarState')
+        updated = offset_ms in (radar_times if from_radar else model_times)
         self.updated[service] = updated
         if updated:
           self.seen[service] = True
           self.recv_time[service] = self.now
           self.logMonoTime[service] = 10_000_000_000 + offset_ms * 1_000_000
 
+      model.frameId = offset_ms // 50
+      if lose_lead and self.updated['radarState']:
+        self.logMonoTime['radarState'] -= 1_000_000
+        radar_state.mdMonoTime = self.logMonoTime['modelV2']
+        radar_state.leadOne.status = offset_ms != 110
+
     def __getitem__(self, service):
       return {
         'selfdriveState': SimpleNamespace(experimentalMode=False),
-        'carState': SimpleNamespace(vEgo=0.05 if stopping else 10.0, gasPressed=gas_pressed),
+        'carState': cs,
         'controlsState': SimpleNamespace(longControlState=(
           car.CarControl.Actuators.LongControlState.stopping if stopping else car.CarControl.Actuators.LongControlState.pid)),
         'radarState': radar_state,
-        'modelV2': SimpleNamespace(frameId=round((self.now - 10.0) * 20)),
+        'modelV2': model,
+        'liveTracks': live_tracks,
       }.get(service, SimpleNamespace())
 
     def all_checks(self, _services):
@@ -67,11 +88,11 @@ def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopp
 
   sm = SubMaster()
   sub_master_factory = mocker.Mock(return_value=sm)
-  cp = SimpleNamespace(brand=brand, carFingerprint=fingerprint, flags=0, radarUnavailable=False, radarDelay=0.8, openpilotLongitudinalControl=True)
+  cp = SimpleNamespace(brand=brand, carFingerprint=fingerprint, flags=0, radarUnavailable=unavailable, radarDelay=0.8, openpilotLongitudinalControl=True)
   params = mocker.Mock()
   params.get_int.return_value = configured_mode
   fast_radar = mocker.Mock()
-  fast_radar.lead_one_ready.return_value = True
+  fast_radar.lead_one_ready.side_effect = lambda radar: radar.leadOne.status
   fast_radar.build.return_value = SimpleNamespace(
     radar_state=radar_state, lead_mask=1, lead_one_track_id=35, lead_one_reason='active',
   )
@@ -83,6 +104,9 @@ def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopp
     'time': SimpleNamespace(monotonic=lambda: sm.now, thread_time=lambda: sm.now),
     'car': car,
     'Params': lambda: params,
+    'drive_profile': drive_profile,
+    'ModelHandoff': ModelHandoff,
+    'MIN_LONGITUDINAL_PLAN_INTERVAL_NS': MIN_LONGITUDINAL_PLAN_INTERVAL_NS,
     'Priority': SimpleNamespace(CTRL_LOW=0),
     'config_realtime_process': mocker.Mock(),
     'cloudlog': mocker.Mock(),
@@ -166,3 +190,23 @@ def test_stopping_conditions_final_planner_input_on_model_and_fast_radar_clocks(
 def test_driver_gas_override_bypasses_stopping_input_filter(mocker):
   _, _, _, planner = run_planner_events(mocker, 'hyundai', 1, 50, stopping=True, gas_pressed=True)
   assert all(call.args[0]['radarState'].leadOne.vLead == pytest.approx(0.217) for call in planner.update.call_args_list)
+
+
+@pytest.mark.parametrize('fingerprint,unavailable,recovered', [
+  ('KIA_EV4', False, True), ('KIA_EV4', True, False), ('GENESIS_GV80', False, False),
+  ('KIA_EV6', False, False), ('UNKNOWN', False, False),
+])
+def test_only_registered_available_ev4_fills_a_lost_lead_poll(mocker, fingerprint, unavailable, recovered):
+  calls, poll, fast, _ = run_planner_events(mocker, 'hyundai', 3, 50, fingerprint=fingerprint, lose_lead=True, unavailable=unavailable)
+  assert poll == ['modelV2', 'liveTracks']
+  events = {round((t - 10.) * 1000): meta for t, meta in calls}
+  assert len(events) == len(calls)
+  assert (110 in events) == recovered
+  if recovered:
+    assert events[110]['planning_trigger'] == 'modelV2'
+    assert events[110]['fast_lead_mask'] == 0
+  assert events[60]['planning_trigger'] == 'liveTracks'
+  assert events[150]['planning_trigger'] == 'modelV2'
+  assert events[210]['planning_trigger'] == 'liveTracks'
+  assert fast.build.call_count == sum(m['planning_trigger'] == 'liveTracks' for _, m in calls)
+  assert min(b - a for a, b in pairwise(events)) >= 25

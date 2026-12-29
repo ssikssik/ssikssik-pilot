@@ -1276,3 +1276,28 @@ def test_model_speed_up_raises_only_to_a_live_limit(road, live, car_limit, model
   helper._road_limit_live = live
   helper._speed_up_limit = helper._live_road_limit(car.CarState(speedLimit=car_limit))
   assert helper._auto_speed_up(20) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("off", [ButtonType.cancel, ButtonType.mainCruise])
+@pytest.mark.parametrize("ev4,cancel_mode", [(True, 0), (True, 1), (False, 0)])
+def test_lfa_interrupted_by_cruise_off_does_not_become_a_tap(off, ev4, cancel_mode):
+  helper, CS, CC = make_remote_helper(None, enabled=True)
+  helper.ev4_alt2 = ev4
+  helper._cancel_button_mode = cancel_mode
+  helper._lat_enabled = True
+
+  def tick(*edges):
+    CS.buttonEvents = [car.CarState.ButtonEvent(type=kind, pressed=pressed) for kind, pressed in edges]
+    helper._update_cruise_buttons(CS, CC, 80)
+
+  tick((ButtonType.lfaButton, True))
+  tick((ButtonType.lfaButton, False), (off, True))
+  assert helper._lat_enabled == ev4
+  tick((off, False))
+  assert helper._cruise_cancel_state == (off == ButtonType.cancel)
+  assert helper._lat_enabled == (ev4 and not (cancel_mode and off == ButtonType.cancel))
+  lat = helper._lat_enabled
+  tick((ButtonType.lfaButton, True))
+  tick((ButtonType.lfaButton, False))
+  assert helper._lat_enabled != lat
+  assert helper._cruise_cancel_state == (off == ButtonType.cancel)

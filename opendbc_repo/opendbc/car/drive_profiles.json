@@ -1,5 +1,9 @@
 {
   "KIA_EV4": {
+    "require_drive_gear": true,
+    "turn_brake_guard": true,
+    "accel_transitions": true,
+    "poll_live_tracks": true,
     "early_route_turn": true,
     "narrow_curve": true,
     "lead_margin": true,

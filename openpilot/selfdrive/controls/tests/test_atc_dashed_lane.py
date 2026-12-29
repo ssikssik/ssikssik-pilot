@@ -5,7 +5,7 @@ import pytest
 from opendbc.car.drive_profiles import drive_profile
 from openpilot.cereal import car, log
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper, ShortExitDashes
-from openpilot.selfdrive.controls.lib.desire_lib.fork_cancel import ForkCancel
+from openpilot.selfdrive.controls.lib.desire_lib.fork_cancel import AtcCrossing, ForkCancel
 from openpilot.selfdrive.controls.lib.desire_lib.lane_estimator import atc_lane_change_unneeded, atc_prep_plan
 
 LCS = log.LaneChangeState
@@ -211,6 +211,7 @@ def _finish_right_atc(drive, crossed=True):
       break
   assert drive.h.lane_change_state == LCS.preLaneChange
   assert drive.h.next_lane_change and drive.h.atc_repeat_crossed == crossed
+  assert drive.h.ev4_change_end == (1 if crossed else 2)
   assert not drive.h.atc_lane_change
 
 
@@ -879,6 +880,122 @@ def test_held_torque_cannot_repeat_unconfirmed_atc(drive):
   for _ in range(12):
     assert drive.step() == LCS.preLaneChange
     assert not drive.h.atc_lane_change
+
+
+@pytest.mark.parametrize('gap', ('none', 'invalid'))
+def test_unconfirmed_atc_cannot_restart_after_a_short_cue_gap(drive, gap):
+  d = drive
+  d.h.ev4_lane_checks = True
+  d.nav.xTurnInfo, d.nav.xDistToTurn = 4, 150
+  d.cs.vehicleNaviControlledAccessRoad = True
+  d.cs.rightLaneLine = 10
+  assert d.step(36) == LCS.laneChangeStarting, d.h.lane_change_wait_reason
+  _finish_right_atc(d, crossed=False)
+  d.nav.atcType = 'none'
+  d.valid = gap != 'invalid'
+  d.nav.xTurnInfo, d.nav.xDistToTurn = -1, 0
+  d.step(3)
+  d.valid = True
+  d.nav.xTurnInfo, d.nav.xDistToTurn = 4, 130
+  d.nav.atcType = 'fork right'
+  for _ in range(24):
+    assert d.step() not in (LCS.laneChangeStarting, LCS.laneChangeFinishing)
+  assert d.h.lane_change_wait_reason == Wait.crossing
+  d.nav.atcType = 'none'
+  d.step(3)
+  d.nav.atcType, d.nav.xDistToTurn = 'fork right', 400
+  assert d.step(20) == LCS.laneChangeStarting
+
+
+def test_unconfirmed_atc_uses_published_turn_codes_and_empty_timeout():
+  guard = AtcCrossing()
+  nav = NS(atcType='fork right', xTurnInfo=4, xDistToTurn=150)
+  guard.start(2, nav, 1.)
+  guard.finish(True, 2, True, False)
+  nav.xDistToTurn = 250
+  assert guard.observe(nav, True, 1.05) == 2
+  nav.xTurnInfo, nav.xDistToTurn = -1, 0
+  for i in range(25):  # Contradictory direction still present.
+    assert guard.observe(nav, True, 1.1 + i * .05) == 2
+  nav.atcType = 'none'
+  for i in range(21):  # Exactly a second from the first valid empty sample.
+    assert guard.observe(nav, True, 4. + i * .05) == 2
+  assert guard.observe(nav, True, 5.05) == 0
+  nav.xTurnInfo, nav.xDistToTurn = 4, 150
+  guard.start(2, nav, 6.)
+  guard.finish(True, 2, True, False)
+  for i, turn in enumerate((9, 10, 12, 255, 11)):
+    nav.xTurnInfo = turn
+    assert guard.observe(nav, True, 6.05 + i * .05) == (0 if turn == 11 else 2)
+
+
+@pytest.mark.parametrize('gap', ['invalid', 'clock', 'unsupported', 'contradictory', 'held', 'continuous'])
+def test_unconfirmed_atc_needs_continuous_valid_absence(drive, gap):
+  d = drive
+  d.h.ev4_lane_checks = True
+  d.nav.xTurnInfo, d.nav.xDistToTurn = 4, 150
+  d.cs.vehicleNaviControlledAccessRoad = True
+  d.cs.rightLaneLine = 10
+  assert d.step(36) == LCS.laneChangeStarting
+  _finish_right_atc(d, crossed=False)
+  d.nav.atcType, d.nav.xTurnInfo, d.nav.xDistToTurn = 'none', -1, 0
+  d.step(5)
+  if gap == 'invalid':
+    d.valid = False
+    d.step(22)
+    d.valid = True
+  elif gap == 'clock':
+    d.now += 1.
+  elif gap == 'unsupported':
+    d.nav.xTurnInfo, d.nav.xDistToTurn = 255, 65535
+    d.step(22)
+  elif gap == 'contradictory':
+    d.nav.xDistToTurn = 900
+    d.step(22)
+  elif gap == 'held':
+    d.nav.xTurnInfo, d.nav.xDistToTurn = 4, 0
+    d.step(12)
+    d.nav.xDistToTurn = -50
+    d.step(12)
+  else:
+    d.step(18)
+  d.nav.xTurnInfo, d.nav.xDistToTurn = -1, 0
+  d.step()
+  d.nav.atcType, d.nav.xTurnInfo, d.nav.xDistToTurn = 'fork right', 4, 130
+  if gap == 'continuous':
+    assert d.step(20) == LCS.laneChangeStarting
+  else:
+    for _ in range(24):
+      assert d.step() not in (LCS.laneChangeStarting, LCS.laneChangeFinishing)
+    assert d.h.lane_change_wait_reason == Wait.crossing
+
+
+@pytest.mark.parametrize('bsd_mode,blind,allowed', [(0, False, True), (0, True, True), (1, True, False)])
+def test_new_driver_request_after_unconfirmed_atc_keeps_bsd_policy(drive, bsd_mode, blind, allowed):
+  d = drive
+  d.h.ev4_lane_checks = True
+  d.h.laneChangeBsd = bsd_mode
+  d.nav.xTurnInfo, d.nav.xDistToTurn = 4, 150
+  d.cs.rightLaneLine = 10
+  d.cs.vehicleNaviControlledAccessRoad = True
+  assert d.step(36) == LCS.laneChangeStarting
+  _finish_right_atc(d, crossed=False)
+  d.nav.atcType = 'none'
+  d.step(3)
+  d.nav.atcType = 'fork right'
+  d.cs.rightBlindspot = blind
+  assert d.step(12) == LCS.preLaneChange
+  d.cs.turnSignalDriverValid = d.indicator_valid = True
+  d.cs.blinkerLever = d.cs.turnSignalDriverDirection = 2
+  d.cs.rightBlinker, d.cs.rightBlinkerStalkCount = True, 1
+  d.cs.steeringPressed, d.cs.steeringTorque = True, -300.
+  for _ in range(10):
+    if d.step() == LCS.laneChangeStarting:
+      break
+  assert (d.h.lane_change_state == LCS.laneChangeStarting) == allowed
+  assert d.h.ev4_manual_bsd_start == (blind and allowed)
+  d.step()
+  assert not d.h.ev4_manual_bsd_start
 
 
 def test_new_lane_repeat_needs_crossing(drive):

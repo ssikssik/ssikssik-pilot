@@ -145,6 +145,39 @@ jobs:
             openpilot/selfdrive/controls/tests/test_lateral_startup_control.py \
             openpilot/selfdrive/controls/tests/test_controlsd_publish.py \
             openpilot/common/tests/test_params.py::test_always_lateral_manager_preserves_existing_default_and_saved_choice
+      - name: Check EV4 stop and turn handoffs, following gaps and cruise override recovery
+        run: |
+          python -m pytest -o addopts='' --noconftest -q \
+            opendbc_repo/opendbc/car/hyundai/tests/test_ev4_park_dtc_clear.py \
+            opendbc_repo/opendbc/car/hyundai/tests/test_ev4_stopping.py \
+            opendbc_repo/opendbc/car/hyundai/tests/test_steering_handover.py \
+            openpilot/selfdrive/car/tests/test_drive_gear.py \
+            openpilot/selfdrive/car/tests/test_cruise_speed.py \
+            openpilot/selfdrive/controls/tests/test_accel_transitions.py \
+            openpilot/selfdrive/controls/tests/test_atc_dashed_lane.py \
+            openpilot/selfdrive/controls/tests/test_controlsd.py \
+            openpilot/selfdrive/controls/tests/test_drive_profiles.py \
+            openpilot/selfdrive/controls/tests/test_ev4_auto_overtake.py \
+            openpilot/selfdrive/controls/tests/test_ev4_recovery.py \
+            openpilot/selfdrive/controls/tests/test_ev4_transition.py \
+            openpilot/selfdrive/controls/tests/test_following_distance.py \
+            openpilot/selfdrive/controls/tests/test_longcontrol_hyundai_tuning.py \
+            openpilot/selfdrive/controls/tests/test_long_mpc_failure.py \
+            openpilot/selfdrive/controls/tests/test_longitudinal_handoff.py \
+            openpilot/selfdrive/controls/tests/test_longitudinal_stopping.py \
+            openpilot/selfdrive/controls/tests/test_plannerd_clock.py \
+            openpilot/selfdrive/controls/tests/test_stop_go_override.py \
+            openpilot/selfdrive/controls/tests/test_turn_decel.py \
+            openpilot/selfdrive/ssikssik/tests/test_cutout_mpc_integration.py \
+            openpilot/selfdrive/ssikssik/tests/test_lane_change_fast_accel.py \
+            openpilot/selfdrive/ssikssik/tests/test_radard_dpath.py \
+            openpilot/selfdrive/ssikssik/tests/test_signal_night_prepare.py \
+            openpilot/selfdrive/ssikssik/tests/test_signal_observation_guards.py \
+            openpilot/selfdrive/ssikssik/tests/test_signal_red_stop.py \
+            openpilot/selfdrive/ssikssik/tests/test_signal_start_guard.py \
+            openpilot/selfdrive/test/longitudinal_maneuvers/test_longitudinal.py \
+            openpilot/selfdrive/test/longitudinal_maneuvers/test_planner_overrides.py \
+            tools/scripts/test_ev4_can_diagnostic.py tools/scripts/test_ev4_pass_diagnostic.py
       - name: PR580 startup and longitudinal integration
         run: |
           python -m pytest -o addopts='' -q \

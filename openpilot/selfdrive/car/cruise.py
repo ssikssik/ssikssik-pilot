@@ -14,7 +14,7 @@ from openpilot.selfdrive.ssikssik.signal_road_policy import signal_detection_sus
 from openpilot.selfdrive.car.parallax_auto import ParallaxAuto
 
 from opendbc.car import structs
-from opendbc.car.hyundai.values import HyundaiSafetyFlags
+from opendbc.car.hyundai.values import is_ev4_alt2
 GearShifter = structs.CarState.GearShifter
 
 
@@ -175,9 +175,7 @@ class VCruiseSsikssik:
 
   def __init__(self, CP):
     self.CP = CP
-    self.ev4_alt2 = getattr(CP, "carFingerprint", "") == "KIA_EV4" and any(
-      cfg.safetyModel == car.CarParams.SafetyModel.hyundaiCanfd and cfg.safetyParam & HyundaiSafetyFlags.CANFD_EV4_ALT2
-      for cfg in CP.safetyConfigs)
+    self.ev4_alt2 = is_ev4_alt2(CP)
     self.bluetooth_commands = CommandReader('cruise')
     self.tesla_sync = self.tesla_action = None
     self.assistant_speed = AssistantSpeed()
@@ -520,6 +518,13 @@ class VCruiseSsikssik:
       buttonEvents = [ButtonEvent.new_message(type=remote, pressed=True), ButtonEvent.new_message(type=remote, pressed=False)]
 
     is_metric = self.is_metric
+
+    # When a physical CANCEL or MAIN interrupts LFA, the switch emits an
+    # LFA release first. Discard its pending tap before handling the edges.
+    if (self.ev4_alt2 and self.button_cnt and self.button_prev == ButtonType.lfaButton and
+        any(b.pressed and b.type in (ButtonType.cancel, ButtonType.mainCruise) for b in buttonEvents)):
+      self.button_cnt = 0
+      self.long_pressed = False
 
     # long press tracking
     if self.button_cnt > 0:

@@ -2,6 +2,7 @@ from collections import deque
 from openpilot.cereal import car, log
 import openpilot.cereal.messaging as messaging
 from opendbc.car import DT_CTRL, structs
+from opendbc.car.drive_profiles import drive_profile
 from opendbc.car.interfaces import MAX_CTRL_SPEED
 from opendbc.car.volkswagen.values import CarControllerParams as VWCarControllerParams
 from opendbc.car.hyundai.interface import ENABLE_BUTTONS as HYUNDAI_ENABLE_BUTTONS
@@ -39,6 +40,7 @@ class MockCarState:
 class CarSpecificEvents:
   def __init__(self, CP: structs.CarParams):
     self.CP = CP
+    self.require_drive_gear = drive_profile(getattr(CP, "carFingerprint", "")).require_drive_gear
 
     self.steering_unpressed = 0
     self.low_speed_alert = False
@@ -208,12 +210,10 @@ class CarSpecificEvents:
       events.add(EventName.doorOpen)
     if CS.seatbeltUnlatched and not self.mute_seatbelt:
       events.add(EventName.seatbeltNotLatched)
-    if CS.gearShifter == GearShifter.park:
-      events.add(EventName.wrongGear)
-    if CS.gearShifter == GearShifter.neutral:
-      events.add(EventName.wrongGear)
     if CS.gearShifter == GearShifter.reverse:
       events.add(EventName.reverseGear)
+    elif CS.gearShifter in (GearShifter.park, GearShifter.neutral) or (self.require_drive_gear and CS.gearShifter != GearShifter.drive):
+      events.add(EventName.wrongGear)
     if not CS.cruiseState.available:
       events.add(EventName.wrongCarMode)
     if CS.espDisabled:

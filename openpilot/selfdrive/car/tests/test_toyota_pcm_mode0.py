@@ -105,20 +105,24 @@ def cap_function():
   tree = ast.parse((root / "openpilot/selfdrive/ssikssik/ssikssik_functions.py").read_text(encoding="utf-8"))
   enum_node = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "XState")
   planner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "SsikssikPlanner")
-  method = next(node for node in planner.body if isinstance(node, ast.FunctionDef) and node.name == "_update_ssikssik_man")
+  methods = [node for node in planner.body if isinstance(node, ast.FunctionDef) and node.name in ("_update_ssikssik_man", "_curve_decel")]
+  thresholds = [node for node in tree.body if isinstance(node, ast.Assign) and
+                any(isinstance(t, ast.Name) and t.id.startswith("CURVE_DECEL_") for t in node.targets)]
   realtime = ast.parse((root / "openpilot/common/realtime.py").read_text(encoding="utf-8"))
   dt_node = next(node for node in realtime.body if isinstance(node, ast.Assign)
                  and any(isinstance(target, ast.Name) and target.id == "DT_MDL" for target in node.targets))
   namespace = {"Enum": Enum, "get_ssikssik_man": get_ssikssik_man, "EventName": log.OnroadEvent.EventName,
                "DT_MDL": ast.literal_eval(dt_node.value)}
   # 상한 판단 본문은 그대로 실행하고, 무관한 Events/IPC 모듈을 불러오지 않는다.
-  exec(compile(ast.Module(body=[enum_node, method], type_ignores=[]), "<원형 씩씩 상한 메서드>", "exec"), namespace)
+  exec(compile(ast.Module(body=[enum_node, *thresholds, *methods], type_ignores=[]), "<원형 씩씩 상한 메서드>", "exec"), namespace)
   return namespace
 
 
 def cap(sm, base):
   namespace = cap_function()
   value = SimpleNamespace()
+  if "_curve_decel" in namespace:
+    value._curve_decel = namespace["_curve_decel"].__get__(value)
   value.signal_detection_suspended = False
   value.trafficState_ssikssik = 0
   value.soft_hold_active = 0

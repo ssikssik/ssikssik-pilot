@@ -13,11 +13,12 @@ class StockTurnResumeGuard:
     self.was_active = False
     self.blocked_side = 0
     self.last_seen = -math.inf
+    self.continuing_side = 0
 
-  def blocked(self, now, required, active, side, distance, angle):
+  def blocked(self, now, required, active, side, distance, angle, *, held_only=False):
     if not required:
       self.was_active = False
-      self.blocked_side = 0
+      self.continuing_side = self.blocked_side = 0
       return False
     near = side in (1, 2) and math.isfinite(distance) and 0 <= distance <= self.NEAR_M
     # Brief missing TBT packets and steering returning to center do not create a new maneuver.
@@ -27,9 +28,15 @@ class StockTurnResumeGuard:
     if near and active and not self.was_active and abs(angle) >= self.TURN_ANGLE_DEG:
       self.blocked_side = side
     self.was_active = active
-    if self.blocked_side and side == self.blocked_side:
+    # A held turn may continue through the intersection. A loss of control or a
+    # missing cue ends continuity even if the wheel has already straightened.
+    city = side in (1, 2)
+    continuing = self.continuing_side == side and 0 <= now - self.last_seen <= self.GAP_S
+    blocked = not active or bool(self.blocked_side) or (city and (held_only or distance < 0) and not continuing)
+    self.continuing_side = side if city and not blocked and -35. < distance <= 35. else 0
+    if self.continuing_side or (self.blocked_side and side == self.blocked_side):
       self.last_seen = now
-    return not active or bool(self.blocked_side)
+    return blocked
 
 
 def navigation_allowed(nav, cs, long_active):

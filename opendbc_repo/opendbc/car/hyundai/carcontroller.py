@@ -10,6 +10,7 @@ from opendbc.car import Bus, CanData, DT_CTRL, apply_driver_steer_torque_limits,
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.carstate import CarState
+from opendbc.car.hyundai.canfd_signals import ev4_park_sample
 from opendbc.car.hyundai.ev4_lead_restart import Ev4LeadRestart
 from opendbc.car.hyundai.lane_crossing import LaneCrossing
 from opendbc.car.hyundai.stopping import CanfdStopping
@@ -516,6 +517,7 @@ class CarController(CarControllerBase):
       bool(CP.flags & _HF.CAMERA_SCC)
     )
     self.ev4_park_dtc_dirty = self.ev4_park_dtc_clear_enabled
+    self.ev4_park_sample = None
     self.ev4_park_dtc_start_frame = None
     self._ev4_safety_key = None
     self.refresh_ev4_safety()
@@ -1606,7 +1608,7 @@ class CarController(CarControllerBase):
         can_sends.append(hyundaican.create_frt_radar_opt(self.packer))
 
     if self.CP.flags & _HF.CANFD:
-      can_sends.extend(self._ev4_park_dtc_clear_msgs(CC, CS))
+      can_sends.extend(self._ev4_park_dtc_clear_msgs(CC, CS, getattr(CS, "ev4_park_clock_ns", 0)))
       can_sends = hyundaicanfd.apply_cluster_test_control_msgs(self.packer, can_sends, CS)
     if self.pedal_interceptor is not None:
       pedal_active = (CC.longActive and not CS.pedal_interceptor_cruise_blocked and
@@ -1704,21 +1706,36 @@ class CarController(CarControllerBase):
 
     return can_sends
 
-  def _ev4_park_dtc_clear_msgs(self, CC, CS):
+  def _ev4_park_dtc_clear_msgs(self, CC, CS, now_nanos):
     """Clear EV4 FR_CMR (0x7C4) & ADAS_DRV (0x730) steering-mismatch DTCs once parked so next startup stays warning-free."""
     if not self.ev4_park_dtc_clear_enabled:
       return []
     if CC.latActive:
       self.ev4_park_dtc_dirty = True
+      self.ev4_park_sample = None
       self.ev4_park_dtc_start_frame = None
       return []
+    # CarState.standstill only checks the front left and rear right wheels.
+    # Require the fresh EV4 direction/ESC observation as well as all four
+    # speeds below Panda's ~0.104 m/s threshold throughout the sequence.
+    motion = getattr(CS, "ev4_stop_motion", None)
     parked = (
       CS.out.gearShifter == structs.CarState.GearShifter.park and
       CS.out.standstill and
+      CS.out.canValid and not CS.out.canTimeout and
+      motion is not None and motion.stationary and
       not CC.enabled and
       not CC.latActive
     )
-    if not parked:
+    if parked:
+      wheels = CS.out.wheelSpeeds
+      parked = all(abs(v) <= 0.1 for v in (wheels.fl, wheels.fr, wheels.rl, wheels.rr))
+    sample = ev4_park_sample(getattr(CS, "cp", None), getattr(CS, "accelerator", None), now_nanos) if parked else None
+    previous, self.ev4_park_sample = self.ev4_park_sample, sample
+    # The control loop reads the same 50 Hz sample twice. A new sample must
+    # advance the actual EV4 counter, including its 127 -> 0 rollover.
+    if sample is None or (previous is not None and sample != previous and not (
+        0 < sample[0] - previous[0] <= 40_000_000 and sample[1] == (previous[1] + 1) % 128)):
       self.ev4_park_dtc_start_frame = None
       return []
     if not self.ev4_park_dtc_dirty:

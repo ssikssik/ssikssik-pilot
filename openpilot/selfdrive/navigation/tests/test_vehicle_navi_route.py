@@ -616,13 +616,56 @@ def test_main_road_curves_are_not_ramp_curves():
   assert synth.synthesize(_gps(0, 0, bearing=0.0, speed=25.0), _inst('off ramp', 'right', 600.0), renderer, now=10.0) is not None
   assert synth.ramp_status['curves'] == []
 
-def _city_arc(radius, degrees, side=1, *, road='secondary'):
+def _city_arc(radius, degrees, side=1, *, road='secondary', steps=None):
   # Same junction, independent total heading and radius. No coordinate reaches an external tile service.
-  steps = max(3, round(radius * math.radians(degrees) / 7))
+  steps = steps or max(3, round(radius * math.radians(degrees) / 7))
   angles = np.linspace(0., math.radians(degrees), steps + 1)
   arc = [(side * radius * (1 - math.cos(a)), 80 + radius * math.sin(a)) for a in angles]
   arc.append((arc[-1][0] + side * 130 * math.sin(angles[-1]), arc[-1][1] + 130 * math.cos(angles[-1])))
   return [([(0, -150), (0, 80), (0, 320)], 'primary', 'none', False), (arc, road, 'none', True)]
+
+
+@pytest.mark.parametrize('offset', [-2.5, 2.5])
+def test_short_city_arc_never_skips_an_intermediate_map_vertex(offset):
+  roads = _city_arc(12., 90., steps=2)
+  pts = roads[1][0]
+  a, b = np.asarray(pts[1:3])
+  dx, dy = b - a
+  pts.insert(2, (a + b) / 2 + offset * np.array([-dy, dx]) / math.hypot(dx, dy))
+  synth = VehicleNaviRouteSynthesizer()
+  synth.synthesize(_gps(), _inst('turn', 'right', 80.), MapRenderer(_FakeMapboxArchive(roads)), now=10.)
+  curve = (synth.turn_status or {}).get('curve')
+  if offset < 0:
+    assert curve is None  # the intervening edge reverses the bend
+  else:
+    # The finer 3 m pass found the tighter arc. Joining the two edges would yield 12 m.
+    assert curve is not None and curve[1] == pytest.approx(9.6, abs=.6)
+
+
+@pytest.mark.parametrize('kind,modifier,side,degrees,radius', [
+  ('turn', 'right', 1, 90, 15), ('notification', 'slight left', -1, 60, 16), ('notification', 'sharp right', 1, 120, 12),
+])
+def test_short_city_arc_needs_both_tangents(kind, modifier, side, degrees, radius):
+  for edit in ('full', 'no_exit', 'wrong_exit', 'single_vertex', 'too_wide', 'ambiguous'):
+    roads = _city_arc(32 if edit == 'too_wide' else radius, degrees, side, steps=1 if edit == 'single_vertex' else 2)
+    pts = roads[1][0]
+    if edit == 'no_exit':
+      pts.pop()
+    if edit == 'wrong_exit':
+      pts[-1] = (pts[-2][0] + side * 120., pts[-2][1] - 120.)
+    if edit == 'ambiguous':
+      roads.append(([(0., 80.), (side * 100., 100.)], 'secondary', 'none', True))
+    synth = VehicleNaviRouteSynthesizer()
+    result = synth.synthesize(_gps(), _inst(kind, modifier, 80.), MapRenderer(_FakeMapboxArchive(roads)), now=10.)
+    if kind == 'notification':
+      assert result is None
+    curve = (synth.turn_status or {}).get('curve')
+    reason = synth.turn_probe(True, True, False)[1]
+    assert reason == (0 if edit == 'full' else 16 if edit == 'ambiguous' else 17)
+    if edit == 'full':
+      assert curve == [pytest.approx(80., abs=1.), pytest.approx(radius, rel=.15)]
+    else:
+      assert curve is None, edit
 
 
 @pytest.mark.parametrize('mtype,modifier,side,degrees,radius', [
@@ -649,6 +692,7 @@ def test_city_curve_matches_real_vertices_without_promoting_notices(mtype, modif
   synth.synthesize(_gps(north=37, t=11.), instruction, renderer, now=11.)
   assert synth.turn_status['curve'][0] == pytest.approx(43., abs=1.)
   synth.synthesize(_gps(north=37, t=11.), instruction, renderer, now=15.)
+  assert synth.turn_probe(True, True, False)[1] == 18
   assert 'curve' not in (synth.turn_status or {})
   synth.synthesize(_gps(t=16.), _inst('fork', modifier, 80.), renderer, now=16.)
   assert synth.turn_status is None
@@ -666,6 +710,28 @@ def test_city_curve_rejects_ambiguous_sparse_or_unrelated_geometry(roads, distan
   synth = VehicleNaviRouteSynthesizer()
   synth.synthesize(_gps(), _inst('turn', modifier, distance), MapRenderer(_FakeMapboxArchive(roads)), now=10.)
   assert 'curve' not in (synth.turn_status or {})
+
+
+def test_turn_probe_failure_does_not_publish_a_maneuver(tmp_path):
+  from openpilot.selfdrive.navigation.vehicle_navi_route import read_turn_probe, read_turn_status, write_turn_status
+
+  path = str(tmp_path / 'turn.json')
+  synth = VehicleNaviRouteSynthesizer()
+  for enabled, fix, retry, expected in [(False, True, False, 10), (True, False, False, 11),
+                                         (True, True, True, 26), (True, True, False, 27)]:
+    status, reason = synth.turn_probe(enabled, fix, retry)
+    assert status is None and reason == expected
+    assert write_turn_status(status, path, reason=reason)
+    assert read_turn_status(path) is None and read_turn_probe(path) == {'curveReason': expected}
+  assert not write_turn_status(None, str(tmp_path / 'missing' / 'turn.json'))
+  for roads, distance, expected in [(_city_arc(45., 90., -1), 80., 15), (_city_arc(45., 90.), 108., 21),
+                                    (_cross_roads(), 80., 17)]:
+    synth.reset()
+    synth.synthesize(_gps(), _inst('turn', 'right', distance), MapRenderer(_FakeMapboxArchive(roads)), now=10.)
+    status, reason = synth.turn_probe(True, True, False)
+    assert reason == expected and 'curve' not in (status or {})
+    assert write_turn_status(status, path, reason=reason)
+    assert read_turn_probe(path) == dict(status or {}, curveReason=expected)
 
 
 @pytest.mark.parametrize('info,display,valid', [(12, 0x44, False), (-1, 0x45, True)])

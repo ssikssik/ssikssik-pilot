@@ -222,13 +222,18 @@ def test_confirmed_transition_supplies_normal_departure_with_driver_gates(mode, 
 
 @pytest.mark.parametrize('hold,accel', [(True, 1.2), (True, -1.5), (False, 1.2)])
 def test_production_output_veto_after_mpc_and_coasting(hold, accel):
+  from opendbc.car.drive_profiles import drive_profile
+  from openpilot.selfdrive.controls.lib.accel_transitions import AccelTransitions
+
   path = REPO/'openpilot/selfdrive/controls/lib/longitudinal_planner.py'
   cls = next(n for n in ast.parse(path.read_text()).body if isinstance(n, ast.ClassDef) and n.name == 'LongitudinalPlanner')
   method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == 'apply_signal_start_guard')
   update = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == 'update')
   ns = {}
   exec(compile(ast.Module([method], type_ignores=[]), str(path), 'exec'), ns)
-  p = NS(output_should_stop=False, output_v_target_now=2., output_a_target=accel)
+  p = NS(output_should_stop=False, output_v_target_now=2., output_a_target=accel, _transitions=AccelTransitions(),
+         CP=NS(carFingerprint='KIA_EV4', openpilotLongitudinalControl=True), mpc=NS(mode='acc', source='cruise', solution_status=0),
+         tesla_traffic_decision=None, lead2_predecel_decision=NS(accel_limit=None), coasting_target=0.)
   p.apply_signal_start_guard = lambda ssikssik, speed: ns['apply_signal_start_guard'](p, ssikssik, speed)
   # Execute the real tail output operations, from coasting through post-guard hooks.
   start_idx = next(
@@ -241,8 +246,13 @@ def test_production_output_veto_after_mpc_and_coasting(hold, accel):
   p.apply_signal_stop_prepare = lambda *a: None
   p.limit_lane_change_acceleration = lambda *a: None
   p.apply_closing_merge_coast = lambda *a: None
-  ns.update(self=p, ssikssik=NS(start_decision=NS(hold=hold)), sm={'carState': NS()}, v_cruise_kph=80., v_ego=0.,
-            v_cruise=20., reset_state=False, force_slow_decel=False, coasting_turn_blocked=False,
+  p._model_course_active = False
+  radar = NS(closingMerge=False, leadCutInRisk=NS(status=False), leadsCutIn=[])
+  ns.update(self=p, ssikssik=NS(start_decision=NS(hold=hold), prepare_control_active=False),
+            sm={'carState': NS(), 'carControl': NS(longActive=False), 'radarState': radar},
+            drive_profile=drive_profile, time=NS(monotonic=lambda: 1.), boottime_ns=lambda: 1_000_000_000,
+            paint_target=None, v_cruise_kph=80., v_ego=0.,
+            v_cruise=20., reset_state=False, force_slow_decel=False, invalid_cruise=False, coasting_turn_blocked=False,
             cutin_predecel_limit=None, accel_limits_turns=(0., 1.), lead_track_frames=0, previous_a_target=0.)
   exec(compile(ast.Module(update.body[start_idx:], type_ignores=[]), str(path), 'exec'), ns)
   assert p.output_should_stop == hold

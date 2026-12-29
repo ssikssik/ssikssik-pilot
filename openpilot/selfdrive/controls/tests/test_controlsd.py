@@ -7,6 +7,7 @@ import pytest
 
 from openpilot.cereal import car
 from openpilot.common.cached_params import CachedParams
+from opendbc.car.drive_profiles import drive_profile
 from opendbc.car.hyundai.values import HyundaiSafetyFlags
 from openpilot.selfdrive.controls.lib.model_restart import ModelRestart
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
@@ -22,6 +23,7 @@ def run_lateral_gate(*, brand="tesla", supported=True, speed=0.0, stopped=True, 
   tree.body = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.ClassDef))]
   namespace = {
     "math": math, "car": car, "MIN_LATERAL_CONTROL_SPEED": 0.3,
+    "drive_profile": drive_profile,
     "HyundaiSafetyFlags": HyundaiSafetyFlags, "ALTERNATIVE_EXPERIENCE": ALTERNATIVE_EXPERIENCE,
     "resolve_vehicle_model_steer_ratio": lambda *_args: 15.0,
     "lateral_vehicle_parameters": lambda sm, _cp: sm["liveParameters"],
@@ -30,6 +32,7 @@ def run_lateral_gate(*, brand="tesla", supported=True, speed=0.0, stopped=True, 
   exec(compile(tree, str(path), "exec"), namespace)
   controls = namespace["Controls"].__new__(namespace["Controls"])
   controls.CP = SimpleNamespace(brand=brand, steerAtStandstill=supported, minSteerSpeed=min_speed,
+                               carFingerprint="KIA_EV4" if ev4_param is not None else "MOCK",
                                lateralTuning=SimpleNamespace(which=lambda: "angle"))
   if ev4_param is not None:
     cp = car.CarParams.new_message(carFingerprint="KIA_EV4", alternativeExperience=alternative,

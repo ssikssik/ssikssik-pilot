@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import time
 import numpy as np
 
 from openpilot.cereal import log
@@ -8,25 +7,18 @@ from openpilot.common.realtime import Ratekeeper, DT_MDL
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
-from openpilot.selfdrive.controls.radar_constants import LEAD_ACCEL_TAU
+from openpilot.selfdrive.ssikssik.radar_motion.lead_dynamics import LeadAccelTau
+from openpilot.selfdrive.ssikssik.ssikssik_functions import SsikssikPlanner
 
 
 class Plant:
-  messaging_initialized = False
-
   def __init__(self, lead_relevancy=False, speed=0.0, distance_lead=2.0,
                enabled=True, only_lead2=False, only_radar=False, e2e=False, personality=0, force_decel=False):
     self.rate = 1. / DT_MDL
 
-    if not Plant.messaging_initialized:
-      Plant.radar = messaging.pub_sock('radarState')
-      Plant.controls_state = messaging.pub_sock('controlsState')
-      Plant.selfdrive_state = messaging.pub_sock('selfdriveState')
-      Plant.car_state = messaging.pub_sock('carState')
-      Plant.plan = messaging.sub_sock('longitudinalPlan')
-      Plant.messaging_initialized = True
-
-    self.v_lead_prev = 0.0
+    self.v_lead_prev = None
+    self.a_lead_prev = 0.0
+    self.lead_tau = LeadAccelTau()
 
     self.distance = 0.
     self.speed = speed
@@ -45,8 +37,10 @@ class Plant:
 
     self.rk = Ratekeeper(self.rate, print_delay_threshold=100.0)
     self.ts = 1. / self.rate
-    time.sleep(0.1)
-    self.sm = messaging.SubMaster(['longitudinalPlan'])
+    # Replay the same input bundle as plannerd, with the simulated clock.
+    self.sm = messaging.SubMaster(['radarState', 'carState', 'carControl', 'controlsState', 'selfdriveState', 'liveParameters',
+                                   'modelV2', 'liveTracks', 'carrotMan', 'carrotNavi', 'livePose'], frequency=self.rate)
+    self.driving = SsikssikPlanner()
 
     from opendbc.car.honda.values import CAR
     from opendbc.car.honda.interface import CarInterface
@@ -57,7 +51,7 @@ class Plant:
   def current_time(self):
     return float(self.rk.frame) / self.rate
 
-  def step(self, v_lead=0.0, prob_lead=1.0, v_cruise=50., pitch=0.0, prob_throttle=1.0):
+  def step(self, v_lead=0.0, prob_lead=1.0, v_cruise=50., pitch=0.0, prob_throttle=1.0, *, cluster_ratio=1.):
     # ******** publish a fake model going straight and fake calibration ********
     # note that this is worst case for MPC, since model will delay long mpc by one time step
     radar = messaging.new_message('radarState')
@@ -67,7 +61,10 @@ class Plant:
     lp = messaging.new_message('liveParameters')
     car_control = messaging.new_message('carControl')
     model = messaging.new_message('modelV2')
-    a_lead = (v_lead - self.v_lead_prev)/self.ts
+    # The first observation has no previous sample to differentiate.
+    a_lead = (v_lead - self.v_lead_prev) / self.ts if self.v_lead_prev is not None else 0.0
+    j_lead = (a_lead - self.a_lead_prev) / self.ts
+    self.a_lead_prev = a_lead
     self.v_lead_prev = v_lead
 
     if self.lead_relevancy:
@@ -93,8 +90,8 @@ class Plant:
     lead.vLead = float(v_lead)
     lead.vLeadK = float(v_lead)
     lead.aLeadK = float(a_lead)
-    # TODO use real radard logic for this
-    lead.aLeadTau = float(LEAD_ACCEL_TAU)
+    lead.aLeadTau = float(self.lead_tau.update(a_lead, j_lead, self.current_time, measured=status))
+    lead.radar = bool(self.only_radar and status)
     lead.status = status
     lead.modelProb = float(prob_lead)
     if not self.only_lead2:
@@ -105,7 +102,9 @@ class Plant:
     # this is to ensure lead policy is effective when model
     # does not predict slowdown in e2e mode
     position = log.XYZTData.new_message()
+    position.t = [float(t) for t in ModelConstants.T_IDXS]
     position.x = [float(x) for x in (self.speed + 0.5) * np.array(ModelConstants.T_IDXS)]
+    position.y = position.z = [0.] * len(position.x)
     model.modelV2.position = position
     model.modelV2.action.desiredAcceleration = float(self.acceleration + 0.1)
     velocity = log.XYZTData.new_message()
@@ -119,23 +118,28 @@ class Plant:
 
     control.controlsState.longControlState = LongCtrlState.pid if self.enabled else LongCtrlState.off
     ss.selfdriveState.experimentalMode = self.e2e
+    ss.selfdriveState.enabled = ss.selfdriveState.active = self.enabled
     ss.selfdriveState.personality = self.personality
     control.controlsState.forceDecel = self.force_decel
     car_state.carState.vEgo = float(self.speed)
+    car_state.carState.vEgoRaw = car_state.carState.vEgoCluster = float(self.speed)
+    car_state.carState.vCluRatio = float(cluster_ratio)
+    car_state.carState.aEgo = float(self.acceleration)
+    car_state.carState.gearShifter = 'drive'
+    car_state.carState.canValid = True
+    car_control.carControl.enabled = car_control.carControl.longActive = self.enabled
     car_state.carState.standstill = bool(self.speed < 0.01)
     car_state.carState.vCruise = float(v_cruise * 3.6)
     car_control.carControl.orientationNED = [0., float(pitch), 0.]
 
     # ******** get controlsState messages for plotting ***
-    sm = {'radarState': radar.radarState,
-          'carState': car_state.carState,
-          'carControl': car_control.carControl,
-          'controlsState': control.controlsState,
-          'selfdriveState': ss.selfdriveState,
-          'liveParameters': lp.liveParameters,
-          'modelV2': model.modelV2}
-    self.planner.update(sm)
-    self.acceleration = self.planner.output_a_target
+    inputs = [radar, car_state, car_control, control, ss, lp, model]
+    for msg in inputs:
+      msg.valid = True
+    self.sm.update_msgs(self.current_time, [msg.as_reader() for msg in inputs])
+    self.planner.update(self.sm, self.driving)
+    # Disabled plans are diagnostic only. No longitudinal command reaches the car.
+    self.acceleration = self.planner.output_a_target if self.enabled else 0.
     self.speed = self.speed + self.acceleration * self.ts
     self.should_stop = self.planner.output_should_stop
     fcw = self.planner.fcw

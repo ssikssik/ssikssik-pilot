@@ -9,6 +9,10 @@ REAR = ("후방 진단 없음", "수신 대기 또는 불완전", "왼쪽 0x36A 
 PASS = ("추월 진단 없음", "추월 평가 대기 또는 제한", "앞차 또는 속도 조건 미충족", "차선 또는 주변 차량 조건 미충족",
         "확인 시간 누적 중", "최초 교차 감지만 충족하면 추월 후보", "실제 정책의 추월 후보")
 CANCEL = ("", "주변 위험", "반대 조향", "내비 취소", "횡제어 해제", "시간 초과")
+RETURN_WAIT = ("", "최소 대기 시간", "연속 허용 시간 확인", "경로 또는 분기", "운전자 개입 또는 보류", "차로 이용 불가",
+               "차선 표시", "사각지대", "후방 간격", "전방 간격", "우측 추적 대상 변화", "재추월 예상", "마지막 차로",
+               "입력 유효성 미충족", "측면 근접", "복귀 준비")
+END = ("", "횡단 확인", "횡단 미확인", "중단")
 
 
 def diagnostic_label(car, meta, decision):
@@ -47,6 +51,11 @@ def describe(car, meta):
     return " | ".join(parts)
   if d.crossed:
     parts.append("차선 통과 감지")
+  if d.laneChangeEnd:
+    end = END[d.laneChangeEnd] if d.laneChangeEnd < len(END) else "기타"
+    parts.append(f"차선 변경 종료 {end}")
+  if d.manualBsdStart:
+    parts.append("운전자 신호·토크와 사각지대 경고가 겹친 시작")
   if d.cancelReason:
     reason = CANCEL[d.cancelReason] if d.cancelReason < len(CANCEL) else "기타"
     parts.append(f"취소 {reason}")
@@ -57,6 +66,10 @@ def describe(car, meta):
     parts.append(f"{side} 차선 재확인 중")
   if d.returnPending:
     parts.append("복귀 대기")
+  if d.returnWaitReason:
+    reason = RETURN_WAIT[d.returnWaitReason] if d.returnWaitReason < len(RETURN_WAIT) else "기타"
+    parts.append(f"복귀 판단 {reason}")
+    parts.append(f"복귀 타이머 {d.returnWaitSec:.2f}초 / 연속 허용 {d.returnClearSec:.2f}초")
   if d.wouldRepass:
     parts.append("복귀 후 앞차 접근 예상")
   if d.leadId >= 0 or d.returnLeadId >= 0:
@@ -153,8 +166,8 @@ def live():
 
 
 def transition_key(message):
-  # Keep the measured age in the printed row, but do not print a row for every millisecond of jitter.
-  return tuple(part if not part.startswith("후방 신호 경과 ") else "후방 신호 시간 있음" for part in message.split(" | "))
+  # Show timings on state changes without printing every timer tick.
+  return tuple(part.split()[0] if part.startswith(("후방 신호 경과 ", "복귀 타이머 ")) else part for part in message.split(" | "))
 
 
 def print_changes(rows):

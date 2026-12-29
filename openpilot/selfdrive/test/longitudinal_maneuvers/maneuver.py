@@ -1,5 +1,27 @@
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 import numpy as np
+import pytest
+
+from openpilot.common.params import Params
 from openpilot.selfdrive.test.longitudinal_maneuvers.plant import Plant
+
+
+@contextmanager
+def simulation_params():
+  """Use the manager's defaults without reading or changing a saved driver profile."""
+  with TemporaryDirectory() as root, pytest.MonkeyPatch.context() as env:
+    env.setenv("PARAMS_ROOT", root)
+    params = Params()
+    if not Path(params.get_param_path()).is_relative_to(root):
+      raise RuntimeError("simulation requires an isolated Params directory")
+    for key in params.all_keys():
+      default = params.get_default_value(key)
+      if default is not None and params.get(key) is None:
+        params.put(key, default)
+    yield
 
 
 class Maneuver:
@@ -20,6 +42,7 @@ class Maneuver:
     self.only_radar = kwargs.get("only_radar", False)
     self.ensure_start = kwargs.get("ensure_start", False)
     self.ensure_slowdown = kwargs.get("ensure_slowdown", False)
+    self.ensure_cruise = kwargs.get("ensure_cruise", False)
     self.enabled = kwargs.get("enabled", True)
     self.e2e = kwargs.get("e2e", False)
     self.personality = kwargs.get("personality", 0)
@@ -29,6 +52,10 @@ class Maneuver:
     self.title = title
 
   def evaluate(self):
+    with simulation_params():
+      return self._evaluate()
+
+  def _evaluate(self):
     plant = Plant(
       lead_relevancy=self.lead_relevancy,
       speed=self.speed,
@@ -75,7 +102,15 @@ class Maneuver:
       print('LongitudinalPlanner not slowing down!')
       valid = False
 
-    if self.force_decel and log['speed'] > 1e-1 and log['acceleration'] > -0.04:
+    if not self.enabled and any(row[3] != self.speed or row[5] != 0. for row in logs):
+      print('Disabled controller changed speed')
+      valid = False
+
+    if self.ensure_cruise and abs(log['speed'] - self.cruise_values[-1]) > 0.1:
+      print('Did not hold the requested cruise speed')
+      valid = False
+
+    if self.enabled and self.force_decel and log['speed'] > 1e-1 and log['acceleration'] > -0.04:
       print('Not stopping with force decel')
       valid = False
 

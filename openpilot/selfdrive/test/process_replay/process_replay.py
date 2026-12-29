@@ -253,8 +253,9 @@ class ProcessContainer:
 
   def stop(self):
     with self.prefix:
-      self.process.signal(signal.SIGKILL)
-      self.process.stop()
+      # Let stop send the only signal and reap the child. A second signal can
+      # race its exit and leave the replay's sockets and prefix open.
+      self.process.stop(sig=signal.SIGKILL)
       self.rc.close_context()
       self.prefix.clean_dirs()
       self._clean_env()

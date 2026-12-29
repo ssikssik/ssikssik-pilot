@@ -415,3 +415,116 @@ def test_slow_camera_fifth_vote_still_eases_before_braking():
       assert previous == 0.
   assert previous == pytest.approx(-.0125)
   assert PrepareAccel().apply(-1., .2, .05, True, ease_entry=True) == -1.
+
+
+def release_pair():
+  gate = primed()
+  c = dict(ctx(), night_geometry=lambda _: None)
+  for stamp in (.8, .9):
+    assert gate.update(stamp + .08, night_obs(stamp), **dict(c, night_follow=lambda _: (80., 120.))).active
+  d = gate.update(1.08, night_obs(1.), **c)
+  assert d.recovering and d.ease_only and not d.active
+  return gate, c
+
+
+def test_braking_pair_unwinds_only_positive_accel_after_geometry_history_expires():
+  from openpilot.selfdrive.ssikssik.signal_stop_prepare import PrepareAccel
+  gate, c = release_pair()
+  cap = PrepareAccel()
+  a = 0.
+  for i in range(1, 9):
+    t = 1. + i * .05
+    d = gate.update(t + .08, night_obs(t, ids=(1, 2, 3)), **c)
+    assert d.recovering and d.ease_only and not d.active and not d.entered
+    assert d.track_ids == (1, 2) and d.distance_range is None
+    assert not gate.histories and not gate.active
+    a = cap.apply(.5, a, .05, True, ease_only=True, recovering=True)
+    assert a == pytest.approx(i * .05)
+    assert cap.apply(-1.2, a, .05, True, ease_only=True, recovering=True) == -1.2
+  assert not gate.update(1.53, night_obs(1.45), **c).ease_only
+  # A new strict observation must confirm from scratch.
+  assert not gate.update(1.58, night_obs(1.5), **ctx()).active
+
+
+@pytest.mark.parametrize('veto', ['gas', 'brake', 'lead', 'turning', 'valid', 'new_id', 'green', 'template',
+                                  'weak', 'jump', 'session', 'duplicate', 'reordered', 'mode', 'stale'])
+def test_positive_release_cannot_restart_or_survive_a_veto(veto):
+  gate, c = release_pair()
+  o, now = night_obs(1.10), 1.18
+  t = o['tracks'][1]
+  if veto in c:
+    c[veto] = veto != 'valid'
+  elif veto == 'new_id':
+    t['id'] = 5
+  elif veto == 'green':
+    o['tracks'].append(dict(t, id=3, state='green'))
+  elif veto == 'template':
+    t['evidence']['source'] = 'causal_template'
+  elif veto == 'weak':
+    t['evidence']['quality'] = .1
+  elif veto == 'jump':
+    t['box'] = [740, 297, 752, 303]
+  elif veto == 'session':
+    o['session'] = 'restart'
+  elif veto == 'duplicate':
+    o['tracks'].append(t)
+  elif veto == 'mode':
+    gate.reset('mode_change')
+  elif veto == 'stale':
+    now = 1.46
+  else:
+    o = night_obs(.9)
+  d = gate.update(now, o, **c)
+  assert not (d.active or d.ease_only or d.recovering)
+  assert not gate.update(now + .05, night_obs(now), **dict(ctx(), night_geometry=lambda _: None)).ease_only
+
+
+@pytest.mark.parametrize('extra', [1, 2, 3])
+def test_braking_pair_jitter_never_renews_the_last_strict_row(extra):
+  gate = primed()
+  before = dict(gate.histories)
+  for stamp in (.8, .9, 1.):
+    o = night_obs(stamp)
+    o['tracks'][1]['box'] = [658.5, 303+extra, 670.5, 309+extra]
+    d = gate.update(stamp+.12, o, **ctx())
+    if extra <= 2 and stamp < 1.:
+      assert d.active and not d.entered and d.reason == 'night_follow'
+      assert gate.histories == before and gate.last_night_support == pytest.approx(.7)
+    else:
+      assert not d.active and not d.ease_only and not gate.histories
+
+
+@pytest.mark.parametrize('veto', ['stale', 'mixed', 'duplicate'])
+def test_release_needs_continuity_from_the_first_handoff(veto):
+  gate = primed()
+  o = night_obs(.8)
+  if veto in ('mixed', 'duplicate'):
+    other = deepcopy(o['tracks'][1])
+    if veto == 'mixed':
+      other.update(id=3, state='green', box=[100, 296, 112, 302])
+    o['tracks'].append(other)
+  c = dict(ctx(), night_geometry=lambda _: None)
+  gate.update(1.03 if veto == 'stale' else .88, o, **c)
+  for t in (.95, 1.1, 1.2):
+    d = gate.update(t+.1, night_obs(t), **c)
+  assert not d.active and not d.ease_only
+
+
+@pytest.mark.parametrize('shift,first', [(32, 1.), (33, 1.), (120, .8)])
+def test_release_checks_first_handoff_against_last_strict_pair(shift, first):
+  gate = primed()
+  c = dict(ctx(), night_geometry=lambda _: None)
+  for i in range(8, 14):
+    t = i / 10
+    o = night_obs(t)
+    if t >= first:
+      for track in o['tracks']:
+        track['box'][0] += shift
+        track['box'][2] += shift
+    d = gate.update(t + .08, o, **dict(c, night_follow=lambda _: (80., 120.)))
+    if i < 10:
+      assert d.active
+    elif i >= 11:
+      assert not d.active
+      assert d.ease_only == (shift == 32)
+      assert (d.reason == 'night_release') == (shift == 32)

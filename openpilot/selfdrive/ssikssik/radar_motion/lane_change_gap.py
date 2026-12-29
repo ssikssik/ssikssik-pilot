@@ -16,6 +16,8 @@ from typing import Any
 
 import numpy as np
 
+from openpilot.selfdrive.ssikssik.t_follow import FOLLOW_BRAKE
+
 
 BODY_CLEARANCE_M = 2.5  # combined half widths plus uncertainty; not lane centres
 CLEARANCE_MARGIN_S = 0.35
@@ -28,10 +30,10 @@ CHECK_TIMES = np.linspace(0.0, 3.0, 61)
 # credit never engaged: a clear destination lane has no leadTwo, TF < 0.8 s is
 # rejected, and the old lead kept braking ego for 2.0-3.3 s until radard
 # switched leadOne. Fast mode accepts a clear destination (blind spot still
-# vetoes), checks the side-lane lead with the same follow criterion the MPC
-# applies once it becomes leadOne, and releases the following time (not the
-# collision margin) of the departing lead after measured clearance.
-FAST_COMFORT_BRAKE = 2.4  # m/s^2, stopped-equivalence used by long_mpc
+# vetoes) and checks the side-lane lead against both the previous gap and
+# the normal MPC gap before releasing the departing lead's following time.
+FAST_COMFORT_BRAKE = 2.4
+FAST_OPENING_COMFORT_BRAKE = FOLLOW_BRAKE
 FAST_CONFIDENCE_RISE_S = 0.20
 # Yaw-integrated ego offset lags the real motion and the fixed-frame lead
 # position drifts with heading error x distance (EV4 logs: 0.3-0.8 m at
@@ -113,14 +115,14 @@ class LaneChangeGapPlan:
         if np.any(gap[before_clearance] <= minimum[before_clearance]):
           return empty
       elif self.fast:
-        # The destination lead keeps its full TF: the MPC follow criterion
-        # (stopped-equivalence distances) evaluated along ego's accelerating
-        # path, with the target's own deceleration (never a faster future).
+        # The destination lead keeps its full TF along ego's accelerating path.
         own = min(0.0, obstacle.aLeadK)
         own_t = np.minimum(CHECK_TIMES, max(0.0, obstacle.vLead) / -own) if own < 0.0 else CHECK_TIMES
         own_x = obstacle.dRel + obstacle.vLead * own_t + 0.5 * own * own_t**2
         own_v = np.maximum(0.0, obstacle.vLead + own * CHECK_TIMES)
-        follow_gap = own_x - ego_x + (own_v**2 - ego_v**2) / (2.0 * FAST_COMFORT_BRAKE)
+        # Use the smaller stopping-distance credit at each instant. Ego can catch up mid-transition.
+        divisor = np.where(own_v > ego_v, 2.0 * FAST_OPENING_COMFORT_BRAKE, 2.0 * FAST_COMFORT_BRAKE)
+        follow_gap = own_x - ego_x + (own_v**2 - ego_v**2) / divisor
         if np.any(follow_gap <= stop_distance + t_follow * ego_v) or np.any(own_x - ego_x <= stop_distance):
           return empty
       else:

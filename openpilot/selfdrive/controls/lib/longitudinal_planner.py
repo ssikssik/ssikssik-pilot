@@ -14,8 +14,10 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.time_helpers import boottime_ns
 from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.selfdrive.controls.lib.accel_transitions import AccelTransitions
 from openpilot.selfdrive.controls.lib.lead_margin import LeadMargin
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
+from openpilot.selfdrive.controls.lib.longitudinal_fast_radar import FAST_RADAR_MAX_SELECTION_AGE_S
 from openpilot.selfdrive.controls.lib.longitudinal_stop_profile import stopped_lead_profile
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, N
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
@@ -68,6 +70,31 @@ def get_coast_accel(pitch):
   return np.sin(pitch) * -5.65 - 0.3  # fitted from data using xx/projects/allow_throttle/compute_coast_accel.py
 
 
+def fresh_recovery_sample(stamp_ns, now_ns, speed, accel):
+  # A queued publication may be marked updated even after a scheduling delay.
+  return (stamp_ns > 0 and 0 <= now_ns - stamp_ns < 100_000_000
+          and np.isfinite(speed) and speed > 0. and np.isfinite(accel))
+
+
+class NavigationLeadHistory:
+  """Count radar selections, not repeated planner wakeups, for the navigation cost only."""
+  def __init__(self):
+    self.stamp = 0
+    self.ids = (-1, -1)
+    self.count = 0
+
+  def observe(self, stamp, ids, valid):
+    first, second = ids
+    if (not valid or stamp <= 0 or stamp < self.stamp or (stamp == self.stamp and ids != self.ids)
+        or (first >= 0 and first == second)):
+      self.ids = (-1, -1)
+      self.count = 0
+    elif stamp > self.stamp:
+      continuous = first == self.ids[0] and stamp - self.stamp <= FAST_RADAR_MAX_SELECTION_AGE_S * 1e9
+      self.count = (self.count + 1 if continuous else 1) if first >= 0 else 0
+      self.stamp, self.ids = stamp, ids
+
+
 class LongitudinalPlanner:
   def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL):
     self.CP = CP
@@ -85,6 +112,8 @@ class LongitudinalPlanner:
     self.prev_accel_clip = [ACCEL_MIN, ACCEL_MAX]
     self.output_a_target = 0.0
     self.output_a_target_base = 0.0
+    self._transitions = AccelTransitions()
+    self._unshaped_target = 0.
     self._lane_change_accel_releasing = False
     self.smooth_lead_stop = False
     self.smooth_lead_track_id = -1
@@ -104,6 +133,7 @@ class LongitudinalPlanner:
     self.queue_follow = QueueFollow()
     self.lead_track_ids = [-1, -1]
     self.lead_track_frames = [0, 0]
+    self.navi_history = NavigationLeadHistory()
     self.since_standstill = 1e3
 
     self.v_desired_trajectory = np.zeros(CONTROL_N)
@@ -231,7 +261,7 @@ class LongitudinalPlanner:
     return x, v, a, j, throttle_prob
 
   def update(self, sm, ssikssik):
-    previous_a_target = self.output_a_target
+    previous_a_target = self._unshaped_target
     self.coasting_param_time += self.dt
     if self.coasting_param_time >= 1.0:
       self.coasting_param_time = 0.0
@@ -249,14 +279,19 @@ class LongitudinalPlanner:
       accel_coast = ACCEL_MAX
 
     v_ego = sm['carState'].vEgo
-    v_cruise_kph = min(sm['carState'].vCruise, V_CRUISE_MAX)
+    requested_kph = sm['carState'].vCruise
+    vCluRatio = sm['carState'].vCluRatio
+    invalid_set_speed = not np.isfinite(requested_kph) or requested_kph < 0.
+    invalid_cruise = invalid_set_speed or not np.isfinite(vCluRatio)
+    # Sanitize before any stateful planner sees it. Zero at speed means a
+    # paddle stop, and the 255 initialization sentinel has separate semantics.
+    v_cruise_kph = min(max(0., v_ego) * CV.MS_TO_KPH if invalid_set_speed else requested_kph, V_CRUISE_MAX)
 
     self.v_cruise_kph = ssikssik.update(sm, v_cruise_kph, self.mpc.mode)
     self.mpc.mode = ssikssik.mode
     v_cruise = self.v_cruise_kph * CV.KPH_TO_MS
 
-    vCluRatio = sm['carState'].vCluRatio
-    if vCluRatio > 0.5:
+    if 0.5 < vCluRatio < np.inf:
       self.vCluRatio = vCluRatio
       v_cruise *= vCluRatio
 
@@ -355,6 +390,19 @@ class LongitudinalPlanner:
         min(0.0, ramped_min_accel)
       )
 
+    # A failed plan has zero trajectories. Restart from fresh vehicle motion
+    # so accumulated speed error cannot undo braking on the first good solve.
+    if self.mpc.solution_status and not mpc_reset:
+      cs = sm['carState']
+      if (sm['carControl'].longActive and sm.updated['carState'] and cs.canValid and not cs.canTimeout
+          and not cs.vehicleSensorsInvalid and cs.gearShifter == 'drive' and not cs.standstill
+          and not cs.brakePressed and not cs.gasPressed and not cs.paddlePause and not cs.paddleStopActive
+          and fresh_recovery_sample(sm.logMonoTime['carState'], time.monotonic_ns(), v_ego, cs.aEgo)
+          and sm.all_checks(service_list=['carState', 'carControl', 'selfdriveState', 'controlsState', 'modelV2'])):
+        self.v_desired_filter.x = v_ego
+        self.a_desired = max(ACCEL_MIN, min(cs.aEgo, 0.))
+        self.mpc.prev_a.fill(self.a_desired)
+
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
     x, v, a, j, throttle_prob = self.parse_model(sm['modelV2'])
@@ -424,6 +472,9 @@ class LongitudinalPlanner:
     )
     self.mpc.set_accel_limits(accel_limits_turns[0], accel_limits_turns[1])
     self.mpc.set_cur_state(self.v_desired_filter.x, self.a_desired)
+    cs = sm['carState']
+    self.navi_history.observe(sm.logMonoTime['radarState'], tuple(self.lead_track_ids),
+                              cs.canValid and not cs.vehicleSensorsInvalid and sm.all_checks(service_list=['carState', 'radarState']))
     queue_enabled = (
       ssikssik.leadAccelResponse == 5 and sm['selfdriveState'].personality == log.LongitudinalPersonality.aggressive
       and self.mpc.mode == 'acc' and not reset_state and not force_slow_decel and not ssikssik.lane_change_active
@@ -464,6 +515,16 @@ class LongitudinalPlanner:
         if self.tesla_traffic_decision is not None and self.tesla_traffic_decision.active else paint_target
       ),
       t_follow_offset=self.lead2_predecel_decision.t_follow_offset,
+      force_decel=force_slow_decel,
+      # A substituted speed must never qualify a lead for the extra navigation cost.
+      navi_boundary_allowed=(
+        getattr(ssikssik, 'navi_decel_active', False)
+        and self.navi_history.count >= LEAD_ACCEL_MIN_TRACK_FRAMES
+        and not invalid_cruise and requested_kph > 0. and v_cruise_initialized
+        and sm['carControl'].longActive and not sm['carState'].brakePressed and not sm['carState'].standstill
+        and not sm['carState'].paddlePause and not sm['carState'].paddleStopActive
+        and sm.all_checks(service_list=['modelV2'])
+      ),
     )
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
@@ -568,6 +629,10 @@ class LongitudinalPlanner:
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
     output_v_target_now_e2e = sm['modelV2'].action.desiredVelocity
 
+    # A standstill override must not enter the controller's launch state.
+    if (force_slow_decel or invalid_cruise) and sm['carState'].standstill and v_ego <= .1:
+      output_should_stop_mpc = True
+
     if self.mpc.mode == 'acc' and not getattr(self, 'tesla_traffic_blended', False):
       output_a_target = output_a_target_mpc
       output_v_target_now = output_v_target_mpc
@@ -621,7 +686,8 @@ class LongitudinalPlanner:
 
     self.update_coasting(sm, ssikssik, v_cruise_kph, v_cruise, reset_state,
                          force_slow_decel, coasting_turn_blocked, cutin_predecel_limit)
-    self.apply_stop_go_assist(sm, ssikssik, reset_state, accel_limits_turns[1], lead_track_frames, v_cruise, force_slow_decel)
+    self.apply_stop_go_assist(sm, ssikssik, reset_state, accel_limits_turns[1], lead_track_frames, v_cruise,
+                              force_slow_decel or invalid_cruise)
     self.apply_signal_stop_prepare(sm, ssikssik, reset_state)
     self.apply_signal_start_guard(ssikssik, v_ego)
     if getattr(self, 'tesla_traffic_decision', None) is not None:
@@ -632,6 +698,26 @@ class LongitudinalPlanner:
     paint = getattr(ssikssik, 'paint_stop', None)
     if paint is not None and paint.target is not None:
       self.apply_paint_stop(paint.hold, v_ego)
+
+    if force_slow_decel or invalid_cruise:
+      # Do not restart or use residual positive speed feedback during the
+      # override. Preserve any stronger deceleration for a lead or stop.
+      self.output_a_target = min(0., self.output_a_target)
+      self.output_v_target_now = min(max(0., v_ego), self.output_v_target_now)
+      self.coasting_target = 0.
+
+    # Keep the original plan for next-cycle MPC, merge and braking decisions.
+    self._unshaped_target = self.output_a_target
+    blocked = (reset_state or not self.CP.openpilotLongitudinalControl or paint_target is not None
+               or (self.tesla_traffic_decision and self.tesla_traffic_decision.active))
+    # Preserve a verified limit through a one-frame zero request. Driver,
+    # freshness and stopping overrides still clear it.
+    predecel = (force_slow_decel or invalid_cruise or cutin_predecel_limit is not None
+                or self.lead2_predecel_decision.accel_limit is not None)
+    transition_profile = drive_profile(self.CP.carFingerprint)
+    stamp = self._transitions.clock.read(time.monotonic, boottime_ns) if transition_profile.accel_transitions else 0
+    self.output_a_target, self.output_v_target_now = self._transitions.update(
+      sm, transition_profile, self, ssikssik, blocked, stamp, predecel=predecel)
 
   def apply_paint_stop(self, hold, v_ego):
     self.coasting_target = 0.
@@ -813,7 +899,7 @@ class LongitudinalPlanner:
     if sm.seen['carrotMan'] and ssikssik_man is None:
       self.coasting.reset()
       return
-    ratio = cs.vCluRatio if cs.vCluRatio > 0.5 else 1.0
+    ratio = cs.vCluRatio if 0.5 < cs.vCluRatio < np.inf else 1.0
     external_limit = ssikssik_man.desiredSpeed * CV.KPH_TO_MS * ratio if ssikssik_man is not None else 250 * CV.KPH_TO_MS
     self.coasting_target = self.coasting.update(
       enabled=True, percent=self.coasting_percent, set_speed=v_cruise_kph,
@@ -836,7 +922,7 @@ class LongitudinalPlanner:
   ):
     plan_send = messaging.new_message('longitudinalPlan')
 
-    plan_send.valid = sm.all_checks(service_list=['carState', 'controlsState', 'selfdriveState'])
+    plan_send.valid = self.mpc.solution_status == 0 and sm.all_checks(service_list=['carState', 'controlsState', 'selfdriveState'])
 
     longitudinalPlan = plan_send.longitudinalPlan
     longitudinalPlan.modelMonoTime = sm.logMonoTime['modelV2']

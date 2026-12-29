@@ -33,7 +33,7 @@ from opendbc.car.hyundai.values import HYUNDAI_FLAG_BITS as _HF, CAR, DBC, Butto
                                        EV_MODE_ACTIVE_VALUES, EV_MODE_STATUS_ADDR, EV_MODE_STATUS_DLC, EV_MODE_STATUS_MSG, \
                                        EV_MODE_STATUS_SIGNAL
 from opendbc.car.interfaces import CarStateBase
-from opendbc.car.hyundai.values import get_pedal_interceptor_params
+from opendbc.car.hyundai.values import get_pedal_interceptor_params, is_ev4_alt2
 from opendbc.car.pedal_interceptor import (PEDAL_INTERCEPTOR_BUS,
                                          PEDAL_INTERCEPTOR_RX_FREQUENCY, PedalInterceptorState)
 
@@ -577,6 +577,8 @@ class CarState(CarStateBase):
     self.left_blinker_stalk_count = self.right_blinker_stalk_count = 0
     self.doors_seatbelts = None
     self.cruise_buttons_alt2 = None
+    self.ev4_alt2 = is_ev4_alt2(CP)
+    self.alt2_lfa_blocked = False
     self.blindspots_front_corner_1 = None
     self.brake_light_412 = None
     self.imu_01_10ms = None
@@ -757,6 +759,20 @@ class CarState(CarStateBase):
       self.main_enabled = not self.main_enabled
     elif limiter_pressed:
       self.main_enabled = False
+
+  def _alt2_cruise_button(self, data):
+    lfa = int(data.get("LFA_BTN", 0)) == 1
+    if lfa and not self.ev4_alt2:
+      return Buttons.LFA_BUTTON
+    value = int(data.get("CRUISE_BUTTONS", 0))
+    # CANCEL must generate both edges even under LFA. MAIN has its own
+    # events. Keep a trailing LFA from turning into a new tap on release.
+    self.alt2_lfa_blocked = lfa and (self.alt2_lfa_blocked or value in (Buttons.CANCEL, 8))
+    if self.alt2_lfa_blocked:
+      return Buttons.CANCEL if value == Buttons.CANCEL else Buttons.NONE
+    if lfa:
+      return Buttons.LFA_BUTTON
+    return value if value < 5 else Buttons.NONE
 
   def _update_canfd_main_enabled(self, cruise_button, main_button_released):
     if cruise_button in (Buttons.RES_ACCEL, Buttons.SET_DECEL) and self.CP.openpilotLongitudinalControl:
@@ -4647,11 +4663,7 @@ class CarState(CarStateBase):
     #carrot {{
 
     if self.cruise_buttons_alt2 is not None:
-      if int(self.cruise_buttons_alt2.get("LFA_BTN", 0)) == 1:
-        cruise_button = [Buttons.LFA_BUTTON]
-      else:
-        v = int(self.cruise_buttons_alt2.get("CRUISE_BUTTONS", 0))
-        cruise_button = [v if v < 5 else Buttons.NONE]
+      cruise_button = [self._alt2_cruise_button(self.cruise_buttons_alt2)]
     elif cp.vl[self.cruise_btns_msg_canfd]["LFA_BTN"]:
       cruise_button = [Buttons.LFA_BUTTON]
     else:

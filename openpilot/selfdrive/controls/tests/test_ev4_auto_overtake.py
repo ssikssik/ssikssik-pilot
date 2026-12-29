@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from openpilot.cereal import log
+from openpilot.selfdrive.controls.lib.desire_lib.ev4_overtake import ReturnGate
 from openpilot.selfdrive.controls.tests.test_bus_lane_overtake import _car, _cm, _helper, _model, _radar
 
 State = log.LaneChangeState
@@ -64,12 +65,45 @@ def test_return_waits_when_closing_on_right_lane(distance, relative, source):
   assert h._auto_overtake_return_right_safe(car, _model(), _radar())
 
 
+def test_return_wait_reports_first_live_gate_and_consecutive_clearance():
+  h, car, radar = _helper(), _car(lane=1), _radar()
+  h.auto_overtake_return_pending = True
+  _step(h, car, radar)
+  assert h.ev4_return_progress == (ReturnGate.MINIMUM, .05, .05)
+  h.auto_overtake_return_wait_timer = 8.
+  h.auto_overtake_return_clear_timer = 2.95
+  car.rightBlindspot = True
+  _step(h, car, radar)
+  assert h.ev4_return_progress == (ReturnGate.BLINDSPOT, 8.05, 0.)
+  car.rightBlindspot = False
+  _step(h, car, radar)
+  assert h.ev4_return_progress == pytest.approx((ReturnGate.DWELL, 8.1, .05))
+  h.right.lane_line_info_mod = 1
+  _step(h, car, radar)
+  assert h.ev4_return_progress == pytest.approx((ReturnGate.LINE, 8.15, 0.))
+  h.right.lane_line_info_mod = 0
+  car.tbtRightRearBlocked = True
+  _step(h, car, radar)
+  assert h.ev4_return_progress[0] == ReturnGate.REAR
+  car.tbtRightRearBlocked = False
+  h.ev4_traffic.right_changed = True
+  assert h._auto_overtake_return_gate(car, _model(), radar) == ReturnGate.CHANGED
+  h.ev4_traffic.right_changed = False
+  radar.ev4ReturnLead = SimpleNamespace(radar=True, status=True, radarTrackId=34, dRel=137., vRel=-6., dPath=-3.)
+  assert h._auto_overtake_return_gate(car, _model(), radar) == ReturnGate.REPASS
+  car.cruiseState.enabled = False
+  _step(h, car, radar)
+  assert h.ev4_return_progress == (0, 0., 0.)
+
+
 @pytest.mark.parametrize("direction", ["return", "keep"])
 def test_return_rechecks_right_and_requires_clear_interval(direction):
   h, car, radar = _queue(direction)
   radar.leadsRight = [_track(70., -2.2)]
   _step(h, car, radar)
   assert h.lane_change_state == State.off and not h.ssikssik_lane_change_count
+  if direction == "return":
+    assert h.ev4_return_progress[0] == ReturnGate.FRONT
   radar.leadsRight = [_track(75., 1.5)]
   # Retrying an aborted pass return also restarts its five-second minimum wait.
   for _ in range(99 if direction == "return" else 59):
@@ -827,8 +861,12 @@ def test_ev4_sample_keeps_lamp_sources_settings_and_right_candidate_separate():
   radar.ev4ReturnLead = {"status": True, "radar": True, "radarTrackId": 34, "dRel": 137., "vRel": -5.2, "dPath": -3.}
   sm = Inputs(carState=cs, carControl=ctrl, radarState=radar)
   meta = log.ModelDataV2.new_message().meta
+  h.ev4_return_progress = (int(ReturnGate.DWELL), 12., 1.25)
+  h.ev4_change_end = 2
   h.publish_ev4_lane_decision(meta, sm, 2_000_000_000, True)
   d = meta.ev4LaneDecision
+  assert (d.returnWaitReason, d.returnWaitSec, d.returnClearSec) == (2, 12., 1.25)
+  assert d.laneChangeEnd == 2 and not d.manualBsdStart
   assert d.sampleMonoTime == 2_000_000_000 and d.carStateMonoTime == 123 and d.radarStateMonoTime == 125
   assert d.commandedLamps == 2 and d.driverBlinker == d.remoteLane == 0 and d.rearObjectClear == 2
   assert (d.blinkerLever, d.rearDisplayActive, d.rearDiagnostic, d.rearObservationMonoTime) == (1, False, 4, 80)

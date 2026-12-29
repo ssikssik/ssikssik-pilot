@@ -18,6 +18,7 @@ from collections import deque
 
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.vehicle_model import VehicleModel
+from openpilot.selfdrive.controls.lib.accel_transitions import TransitionClock
 from openpilot.selfdrive.controls.lib.ev4_recovery import Ev4Recovery
 from opendbc.car.hyundai.stop_object import signal_stop_object_requested
 from opendbc.car.hyundai.values import HyundaiExtFlags, HyundaiSafetyFlags
@@ -35,6 +36,7 @@ from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, S
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.ssikssik.lead_entry import CRAWL_LIMIT, LeadEntryPreview, fresh as entry_fresh, preview_vehicle
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl, ev4_transition_inputs_fresh
+from openpilot.selfdrive.controls.lib.turn_decel import city_turn
 from openpilot.selfdrive.controls.lib.carrot_cruise import candidate as carrot_cruise_candidate, decel_only
 from openpilot.selfdrive.controls.lib.parallax_steering import ParallaxSteering
 from openpilot.selfdrive.controls.lib.hipass_guide import hipass_target
@@ -95,6 +97,7 @@ class Controls:
     self.CI = interfaces[self.CP.carFingerprint](self.CP)
     self.ev4_always_lateral = ev4_always_lateral_config(self.CP)
     profile = drive_profile(self.CP.carFingerprint)
+    self.transition_clock = TransitionClock()
     self.early_route_turn = EarlyRouteTurn() if profile.early_route_turn else None
     self.narrow_curve = NarrowCurveEntry() if profile.narrow_curve else None
     self.physical_blinker_hold = HoldReader(self.CP, self.params)
@@ -210,6 +213,10 @@ class Controls:
     # carrot
     gear = car.CarState.GearShifter
     driving_gear = CS.gearShifter not in (gear.neutral, gear.park, gear.reverse, gear.unknown)
+    # The car state can change a cycle before wrongGear reaches selfdriveState.
+    profile = drive_profile(self.CP.carFingerprint)
+    gear_allowed = CS.gearShifter == gear.drive or not profile.require_drive_gear
+    CC.enabled = CC.enabled and gear_allowed
     # Read directly: the Tesla three-finger gesture toggles this from selfdrived,
     # and turning it off must release steering on the next frame.
     lateral_enabled = driving_gear and getattr(self.params, "raw", self.params).get_bool("AlwaysLateral")
@@ -239,7 +246,7 @@ class Controls:
                                            CS.standstill, steer_at_standstill)
     CC.latActive = self.ssikssik_controls.lat_suspend_control(CS, CC.latActive)
     # Wait only for the first readiness confirmation, including AlwaysLateral.
-    CC.latActive = CC.latActive and lateral_ready
+    CC.latActive = CC.latActive and lateral_ready and gear_allowed
     if self.ev4_recovery is not None:
       recovered = self.ev4_recovery.update(CS, self.sm.logMonoTime['carState'])
       CC.latActive = CC.latActive and recovered
@@ -271,10 +278,15 @@ class Controls:
     # accel PID loop
     pid_accel_limits = self.CI.get_pid_accel_limits(self.CP, CS.vEgo, CS.vCruise * CV.KPH_TO_MS)
     t_since_plan = (self.sm.frame - self.sm.recv_frame['longitudinalPlan']) * DT_CTRL
-    response_valid = (long_active and drive_profile(self.CP.carFingerprint).propulsion_guard and not self.force_decel() and
+    transition_ns = 0
+    if profile.turn_brake_guard:
+      transition_ns = self.transition_clock.read(time.monotonic, boottime_ns)
+    elif long_active and profile.propulsion_guard:
+      transition_ns = boottime_ns()
+    response_valid = (long_active and profile.propulsion_guard and transition_ns > 0 and not self.force_decel() and
                       self.sm.all_checks(['longitudinalPlan', 'modelV2', 'carState', 'selfdriveState']) and
                       ev4_transition_inputs_fresh(long_plan, self.sm.logMonoTime['longitudinalPlan'],
-                                                  self.sm.logMonoTime['radarState'], boottime_ns()))
+                                                  self.sm.logMonoTime['radarState'], transition_ns))
     now = boottime()
     parallax = carrot_cruise_candidate(self.sm, CS, long_active, now, self.params)
     parallax_lat = self.px_steering.select(now, CS, model_v2.meta, parallax, CC.latActive)
@@ -289,10 +301,13 @@ class Controls:
       preview = self.lead_entry.update(self.sm, CS, now, allowed, long_active)
       if long_active:
         entry = preview
+    nav = get_ssikssik_man(self.sm)
+    turn_cue = (city_turn(CS, nav, transition_ns, self.sm.logMonoTime['carrotMan'], self.sm.logMonoTime['carState'])
+                if response_valid and nav is not None and profile.turn_brake_guard else None)
     accel, aTarget, jerk = self.LoC.update(
       long_active, CS, long_plan, pid_accel_limits, t_since_plan, self.sm['radarState'],
       lane_changing=model_v2.meta.laneChangeState != log.LaneChangeState.off,
-      curve_kph=curve_speed_kph(get_ssikssik_man(self.sm)),
+      curve_kph=curve_speed_kph(nav), turn_cue=turn_cue,
       plan_valid=response_valid,
       parallax=parallax, entry_accel=entry,
       radar_valid=self.sm.all_checks(['radarState']),

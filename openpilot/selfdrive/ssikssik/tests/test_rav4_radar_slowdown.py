@@ -122,8 +122,8 @@ def planner_input(brand, cap=80., curvature=0., risk=None, gas=False, inactive=F
   ssikssik = NS(update=lambda *args: consume_cap(cap), mode='acc', soft_hold_active=False,
               get_ssikssik_accel=lambda _: 1.6, leadAccelResponse=5, lane_change_active=False)
   planner = NS(CP=NS(brand=brand, openpilotLongitudinalControl=True),
-               mpc=NS(set_accel_limits=capture, set_cur_state=stop), coasting_param_time=0., dt=DT_MDL,
-               a_desired=0., reset_decel_timer=0, output_should_stop=False, output_a_target=0.,
+               mpc=NS(set_accel_limits=capture, set_cur_state=stop, solution_status=0), coasting_param_time=0., dt=DT_MDL,
+               a_desired=0., reset_decel_timer=0, output_should_stop=False, output_a_target=0., _unshaped_target=0.,
                lead2_predecel=Lead2PreDecelTracker(), lead2_predecel_enabled=False,
                v_desired_filter=NS(update=lambda value: value), parse_model=lambda _: (0., 0., 0., 0., 1.),
                update_lead_tracks=lambda _: (0, 0), vCluRatio=1.,

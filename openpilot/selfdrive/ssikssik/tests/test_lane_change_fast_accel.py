@@ -109,6 +109,18 @@ def test_slower_close_destination_lead_blocks_and_faster_one_allows():
   assert plans[-1].targets[-1].radarTrackId == 1105
 
 
+@pytest.mark.parametrize('speed,distance,allowed', [
+  (28., 12., False), (28., 12.2, True),  # still opening at 3 s, 12.132 m needed
+  (26., 40., False), (26., 40.4, True),  # starts faster but ego catches up, 40.355 m needed
+  (23., 79., False), (23., 80., True),   # closing from the start, 79.98 m needed
+])
+def test_fast_credit_keeps_the_stricter_gap_at_each_predicted_speed(speed, distance, allowed):
+  side = radar_lead(distance, speed, lateral=3.5, track=1105)
+  plans, leads = simulate(fast=True, side=side)
+  assert plans[-1].confidence == 1.0
+  assert credit(plans[-1], leads[-1]).max() == pytest.approx(T_FOLLOW * V_EGO if allowed else 0.0)
+
+
 def test_destination_lead_appearing_mid_manoeuvre_is_checked_not_fatal():
   far_target = radar_lead(120.0, 26.0, lateral=3.5, track=2)
   plans, leads = simulate(fast=True, second=far_target, second_from=20)
@@ -212,6 +224,10 @@ def test_projected_gap_restores_follow_and_rechecks_each_selected_lead(distance,
   protect(planner, sm, enabled=True)
   assert planner.lane_change_restore_follow is restore
   assert planner.lane_change_closing is coast
+  if not restore and closing > .2:
+    assert planner.lane_change_follow_margin == pytest.approx(distance - 1.5 * closing - 14.)
+  else:
+    assert planner.lane_change_follow_margin is None
   assert planner.lane_change_ignore_lead_active is not restore
   assert planner.lane_change_accel_boost is not restore
   assert planner._lane_change_accel_scale == (1.0 if restore else 1.5)
@@ -358,8 +374,8 @@ def test_lane_change_ignore_lead_activates_immediately_and_enforces_safety_guard
   class SM(dict):
     def __init__(self, data, t_s):
       super().__init__(data)
-      self.valid = {k: True for k in data}
-      self.alive = {k: True for k in data}
+      self.valid = dict.fromkeys(data, True)
+      self.alive = dict.fromkeys(data, True)
       self.logMonoTime = {k: int(t_s * 1e9) for k in data}
 
   def step(p, t_s, *, state=lc_state.laneChangeStarting, direction=lc_dir.left, blinker=(False, False),

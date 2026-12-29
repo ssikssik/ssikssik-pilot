@@ -294,3 +294,67 @@ def test_confirmed_recovery_yields_to_force_before_pressed_flag():
   trace.run(30, driver=0, pressed=False)
   before = trace.controller.cap
   assert trace.step(driver=220, pressed=False) == pytest.approx(before - 20)
+
+
+def floor_handback(mode=2, speed=5.):
+  trace = Trace(mode)
+  trace.args.update(driver=0., pressed=False, speed=speed)
+  trace.step()
+  trace.controller.state = "blocked"
+  trace.controller.cap = 25.
+  assert trace.run(23) == [25.] * 23
+  assert trace.controller.state == "waiting"
+  return trace
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+@pytest.mark.parametrize("command", [-6., 6.])
+def test_repress_after_minimum_handback_yields_only_when_confirmed(sign, command):
+  trace = floor_handback()
+  trace.args.update(target_error=command, command_error=command)
+  # Ordinary recovery, including the first strong samples, stays on baseline.
+  for k in range(1, 21):
+    assert trace.step(driver=sign * (110. if k <= 17 else 270.), baseline=25. + k * 4.5) == 25. + k * 4.5
+  trace.time -= .004  # short tick, legacy already fell by 20
+  assert trace.step(pressed=True, driver=sign * 275., baseline=95.) == 95.
+  assert trace.controller.state == "blocked"
+  # Even a brief confirmed press finishes yielding before handback.
+  caps = trace.run(4, driver=sign * 190., baseline=95.)
+  assert caps == pytest.approx([75., 55., 35., 25.])
+  assert trace.run(19, baseline=95.) == [25.] * 19
+  assert trace.run(240, baseline=250.)[-1] == 250.
+
+
+@pytest.mark.parametrize("case", ["ordinary", "weak", "one_spike", "reversal", "unconfirmed", "high", "cross",
+                                  "full", "timeout", "invalid", "gap", "inactive", "mode", "offer"])
+def test_floor_handback_never_reduces_normal_recovery(case):
+  if case == "ordinary":
+    trace = Trace(2)
+    trace.args.update(pressed=False, driver=0., speed=5.)
+  else:
+    trace = floor_handback(3 if case == "offer" else 2, 12. if case == "high" else 5.)
+  if case == "timeout":
+    trace.run(210)
+  elif case == "cross":
+    trace.step(speed=40. / 3.6)
+  elif case == "full":
+    trace.step(baseline=250.)
+  elif case == "gap":
+    trace.time += .1
+  elif case == "invalid":
+    trace.step(valid=False)
+  elif case == "inactive":
+    trace.step(active=False)
+  elif case == "mode":
+    trace.step(mode=3)
+  for k in range(20):
+    strong = k >= 16 and case != "one_spike"
+    assert trace.step(baseline=100., driver=270. if strong else 100.) == 100.
+  if case == "weak":
+    # A two-tick lean below threshold followed by a reversal.
+    for torque in (-204., -227., -161., 51., 213., 65.):
+      assert trace.step(driver=torque, baseline=105.) == 105.
+  else:
+    assert trace.step(baseline=80., driver=-275. if case == "reversal" else 275., pressed=case != "unconfirmed") == 80.
+  assert trace.step(baseline=85., driver=130.) == 85.
+  assert trace.controller.state == "waiting"

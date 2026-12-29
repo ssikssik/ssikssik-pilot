@@ -25,6 +25,8 @@ from openpilot.selfdrive.controls.lib.parallax_steering import ParallaxSteering
 from openpilot.selfdrive.controls.lib.hipass_guide import hipass_target
 from openpilot.selfdrive.controls.lib.turn_guide import guide_target
 from openpilot.selfdrive.controls.lib.longcontrol import ev4_transition_inputs_fresh
+from openpilot.selfdrive.controls.lib.accel_transitions import TransitionClock
+from openpilot.selfdrive.controls.lib.turn_decel import city_turn
 from openpilot.selfdrive.controls.lib.latcontrol import MIN_LATERAL_CONTROL_SPEED
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate, lateral_vehicle_parameters
@@ -41,8 +43,7 @@ def control_fixture(*, clock=None):
   names = {'lateral_control_allowed', 'state_control'}
   nodes = [n for n in tree.body + cls.body if isinstance(n, ast.FunctionDef) and n.name in names]
   clock = clock or NS(monotonic=lambda: 10.)
-  # Simulate a boot with no suspend time, using the same timeline as the fixture's messages.
-  ns = {'time': clock, 'boottime': clock.monotonic, 'boottime_ns': lambda: int(clock.monotonic() * 1e9),
+  ns = {'time': clock, 'boottime': clock.monotonic, 'boottime_ns': lambda: int(clock.monotonic() * 1e9) + getattr(clock, 'sleep_ns', 0),
         'math': math, 'np': np, 'Number': Number, 'car': car, 'log': log, 'DT_CTRL': DT_CTRL, 'CV': CV,
         'MIN_LATERAL_CONTROL_SPEED': MIN_LATERAL_CONTROL_SPEED, 'LaneChangeState': log.LaneChangeState,
         'LaneChangeDirection': log.LaneChangeDirection, 'ACTUATOR_FIELDS': tuple(car.CarControl.Actuators.schema.fields),
@@ -52,7 +53,7 @@ def control_fixture(*, clock=None):
         'clip_curvature': clip_curvature, 'read_lat_accel_limits': read_lat_accel_limits,
         'decel_only': decel_only,
         'laneless_curvature_smooth_tau': laneless_curvature_smooth_tau,
-        'get_ssikssik_man': lambda sm: None, 'curve_speed_kph': curve_speed_kph,
+        'get_ssikssik_man': lambda sm: getattr(sm, 'nav', None), 'curve_speed_kph': curve_speed_kph, 'city_turn': city_turn,
         'resolve_vehicle_model_steer_ratio': resolve_vehicle_model_steer_ratio,
         'lateral_vehicle_parameters': lateral_vehicle_parameters,
         'set_lane_change_blinkers': set_lane_change_blinkers,
@@ -85,7 +86,7 @@ def control_fixture(*, clock=None):
   params = NS(get=lambda k, **kw: settings.get(k), get_float=lambda k: float(settings.get(k, 0)), get_int=lambda k: int(settings.get(k, 0)),
               get_bool=lambda k: bool(settings.get(k, False)))
   control = NS(CP=cp, CI=ci, sm=sm, params=params, VM=VehicleModel(cp), LaC=LatControlTorque(cp, ci),
-               lead_entry=None,
+               lead_entry=None, transition_clock=TransitionClock(),
                LoC=NS(reset=lambda: None, update=lambda *args, **kwargs: (0.0, 0.0, 0.0), long_control_state='off',
                       smooth_lead_stop=False),
                ssikssik_controls=NS(lat_suspend_control=lambda cs, active: active), is_vw_meb=False,
@@ -129,6 +130,65 @@ def test_confirmed_vehicle_fault_blocks_always_lateral_in_full_control_loop(faul
   cc, _ = step()
   assert not cc.enabled and not cc.latActive and not cc.longActive
   assert cc.actuators.torque == 0
+
+
+@pytest.mark.parametrize('gear', ['unknown', 'park', 'neutral', 'reverse', 'sport'])
+def test_ev4_first_non_drive_cycle_preempts_stale_enabled_state_and_always_lateral(gear):
+  control, step = control_fixture()
+  cp = control.CP.as_builder()
+  cp.carFingerprint = 'KIA_EV4'
+  cp.openpilotLongitudinalControl = True
+  control.CP = cp.as_reader()
+  control.sm['selfdriveState'].enabled = control.sm['selfdriveState'].active = True
+  control.sm['carState'].gearShifter = gear
+  cc, _ = step()
+  assert not cc.enabled and not cc.latActive and not cc.longActive
+
+
+def test_turn_uses_publication_time_and_drops_pre_suspend_history():
+  clock = NS(now=10., sleep_ns=36_000_000_000_000)
+  clock.monotonic = lambda: clock.now
+  control, step = control_fixture(clock=clock)
+  cp = control.CP.as_builder()
+  cp.carFingerprint, cp.openpilotLongitudinalControl = 'KIA_EV4', True
+  control.CP, control.force_decel = cp.as_reader(), lambda: False
+  sm = control.sm
+  sm['selfdriveState'].enabled = sm['selfdriveState'].active = True
+  sm['longitudinalPlan'] = log.LongitudinalPlan.new_message()
+  sm.valid['longitudinalPlan'] = sm.alive['longitudinalPlan'] = sm.freq_ok['longitudinalPlan'] = True
+  cs = sm['carState']
+  cs.vehicleNaviTurnDisplayType, cs.vehicleNaviTurnInfo, cs.vehicleNaviTurnSource = 0x45, -1, 1
+  cs.vehicleNaviTurnNoticeDistance, cs.vehicleNaviTurnNoticeSpeedValid, cs.vehicleNaviAvailable = 20., True, True
+  sm.nav = NS(desiredSource='hda_atc', desiredSpeed=25, externalRouteActive=False, vehicleNaviAtcBlocked=False,
+              vehicleNaviAtcActive=False, xTurnInfo=-1, xDistToTurn=0)
+  calls = []
+
+  def observe(*args, **kwargs):
+    calls.append((kwargs['plan_valid'], kwargs['turn_cue']))
+    return 0., 0., 0.
+
+  control.LoC.update = observe
+
+  def sample(fresh):
+    ns = int(clock.now * 1e9)
+    if fresh:
+      sm.logMonoTime.update(carState=ns - 4_000_000, carrotMan=ns - 40_000_000, modelV2=ns - 44_000_000,
+                            longitudinalPlan=ns - 20_000_000, radarState=ns - 12_000_000)
+      sm['longitudinalPlan'].modelMonoTime = ns - 44_000_000
+      sm['longitudinalPlan'].deprecated.radarStateMonoTime = ns - 62_000_000
+    assert step()[0].longActive
+    return calls[-1]
+
+  assert sample(True) == (True, (0x45, 20., 10_000_000_000))
+  clock.sleep_ns += 2_000_000_000
+  clock.now = 10.01
+  assert sample(False) == (False, None)
+  clock.now = 10.2
+  assert sample(True) == (False, None)
+  clock.now = 10.52
+  assert sample(False) == (False, None)
+  clock.now = 10.53
+  assert sample(True) == (True, (0x45, 20., 10_530_000_000))
 
 
 @pytest.mark.parametrize('enabled', [False, True])

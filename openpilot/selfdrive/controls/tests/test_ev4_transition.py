@@ -49,7 +49,24 @@ def test_feedback_moves_toward_target_without_exceeding_it(drive):
 def test_no_extra_throttle_on_restricted_or_braking_plan(drive, field, value):
   _, plan, _, step = drive
   setattr(plan, field, value)
-  assert step(40) == pytest.approx(plan.aTarget - .2, abs=1e-5)
+  expected = 0. if plan.fcw else plan.aTarget - .2
+  assert step(40) == pytest.approx(expected, abs=1e-5)
+
+
+@pytest.mark.parametrize('interruption', ['inactive', 'gasPressed', 'brakePressed', 'standstill', 'paddlePause'])
+def test_warning_release_cannot_survive_a_control_interruption(drive, interruption):
+  cs, plan, _, step = drive
+  plan.fcw = True
+  plan.vTargetNow = cs.vEgo
+  assert step() == 0.
+  plan.fcw = False
+  if interruption == 'inactive':
+    step(active=False)
+  else:
+    setattr(cs, interruption, True)
+    step()
+    setattr(cs, interruption, False)
+  assert step() == pytest.approx(.5)
 
 
 @pytest.mark.parametrize('field,value', [

@@ -130,6 +130,101 @@ def ev4_stop_at(speed, *, forward=False):
   return cs, ctrl
 
 
+@pytest.mark.parametrize("camera", [True, False])
+@pytest.mark.parametrize("speed", [.3001, .37, .495, .799])
+def test_rolling_brake_handoff_does_not_taper_zero_or_credit_fast_restart(camera, speed):
+  cs, ctrl = ev4_stop_at(speed, forward=True)
+  value = 0.
+  for i in range(36):
+    cs.ev4_stop_motion = motion(i, forward=True)
+    accel = -min(.504, .008 + i * .016)
+    msg = send(camera, ctrl, cs, accel=accel, previous_value=value)
+    assert msg["StopReq"] == 0
+    assert msg["aReqRaw"] == pytest.approx(msg["aReqValue"])
+    assert abs(msg["aReqValue"] - value) <= .02001
+    assert max(-.5, accel) - .0051 <= msg["aReqValue"] <= min(0., max(-.15, accel) + .0051)
+    value = msg["aReqValue"]
+  assert -.5 <= value < -.15
+  assert ctrl.ev4_extra_brake == 0.
+  departure = send(camera, ctrl, cs, stopping=False, previous_value=value, previous_target=value, accel=.3, jerk_upper=1.)
+  # Each SCC path keeps its ordinary restart ramp, with no extra release credit.
+  normal = send(camera, taper(), cs, stopping=False, previous_value=value, previous_target=value, accel=.3, jerk_upper=1.)
+  assert departure["aReqValue"] == pytest.approx(normal["aReqValue"])
+  assert departure["JerkUpperLimit"] == 1.
+
+
+@pytest.mark.parametrize("observation", [None, motion(1), motion(1, reverse=True), motion(1, stationary=True)])
+def test_rolling_extension_requires_confirmed_forward_motion(observation):
+  assert step(taper(), speed=.4, previous_value=0., ev4_motion=observation).value == 0.
+
+
+@pytest.mark.parametrize("camera", [True, False])
+@pytest.mark.parametrize("field", ["canTimeout", "regenBraking", "paddle_button_prev", "paddle_hold_frames"])
+def test_rolling_entry_requires_clean_inputs_on_both_scc_layouts(camera, field):
+  cs, ctrl = ev4_stop_at(.42, forward=True)
+  setattr(cs.out if field in ("canTimeout", "regenBraking") else cs, field, True)
+  for i in range(3):
+    cs.ev4_stop_motion = motion(i, forward=True)
+    assert send(camera, ctrl, cs, accel=-.5, previous_value=0.)["aReqValue"] == pytest.approx(0.)
+    assert not ctrl.ev4_rolling_entry
+
+
+def test_brake_rebuild_survives_taper_boundary_not_direction_loss_or_creep():
+  ctrl, value = taper(), 0.
+  speeds = [.79] * 10 + [.81] * 4 + [.79] * 15
+  for i, v in enumerate(speeds):
+    cmd = step(ctrl, speed=v, previous_value=value, ev4_motion=motion(i, forward=True))
+    assert cmd.stop_req == 0 and 0. <= value - cmd.value <= .020001
+    value = cmd.value
+  assert value == -.5
+  for i, speed in enumerate((.30, .31, .29, .1), start=len(speeds)):
+    cmd = step(ctrl, speed=speed, previous_value=value, ev4_motion=motion(i, forward=True))
+    assert 0. <= cmd.value - value <= .020001
+    assert cmd.stop_req == int(speed == .1)
+    value = cmd.value
+
+  for lost in (None, motion(15, reverse=True), motion(15)):
+    ctrl, value = taper(), 0.
+    for i in range(20):
+      obs = lost if i == 15 else motion(i, forward=True)
+      cmd = step(ctrl, speed=.5, previous_value=value, ev4_motion=obs)
+      if i >= 15:
+        assert cmd.value >= value
+      value = cmd.value
+
+
+def test_brake_rebuild_does_not_tighten_an_existing_normal_taper():
+  normal, ev4 = taper(), taper()
+  value = -.4
+  for i in range(180):
+    kw = dict(speed=.45, previous_value=value, accel=-.5)
+    expected = step(normal, **kw)
+    assert step(ev4, ev4_motion=motion(i, forward=True), **kw) == expected
+    value = expected.value
+  assert value == -.15
+
+
+def test_rolling_rebuild_obeys_weak_plan_and_both_jerk_limits():
+  ctrl, prev = taper(), 0.
+  for i in range(100):
+    accel = -.24 if i < 60 else -.05
+    cmd = step(ctrl, previous_value=prev, speed=.54, accel=accel, jerk_l=.25, jerk_u=.3, ev4_motion=motion(i, forward=True))
+    assert -.005001 <= cmd.value - prev <= .006001
+    if i in (59, 99):
+      assert cmd.value == pytest.approx(accel)
+    prev = cmd.value
+
+
+def test_rolling_brake_respects_weaker_target_and_existing_stop_modes():
+  cs, ctrl = ev4_stop_at(.42, forward=True)
+  assert step(ctrl, speed=.42, previous_value=0., accel=.1, ev4_motion=cs.ev4_stop_motion).value == 0.
+  cmd = step(ctrl, speed=.42, previous_value=0., accel=-.01, ev4_motion=cs.ev4_stop_motion)
+  assert cmd.value == -.01
+  assert step(ctrl, speed=.42, previous_value=-.01, active=False, ev4_motion=cs.ev4_stop_motion) is None
+  assert step(ctrl, speed=.42, previous_value=0., held=True, ev4_motion=cs.ev4_stop_motion).value == 0.
+  assert step(taper(), speed=.42, previous_value=0., accel=-1.2, ev4_motion=cs.ev4_stop_motion).raw == -1.2
+
+
 @pytest.mark.parametrize("speed,forward", [(.03, False), (.09, True)])
 def test_ev4_restart_releases_only_remaining_braking(speed, forward):
   cs, ctrl = ev4_stop_at(speed, forward=forward)

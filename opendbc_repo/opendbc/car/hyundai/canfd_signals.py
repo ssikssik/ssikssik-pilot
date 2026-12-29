@@ -36,6 +36,35 @@ def ev4_stop_motion(parser, now):
                        directions == 0 and tcs["ESC_StdStillVal"] == 1, directions == 0x5)
 
 
+def ev4_park_clock(batch, previous, apply_ns, can_now_ns):
+  # pandad stamps in BOOTTIME, card receives/applies in MONOTONIC. Check
+  # elapsed time within each clock only. Never use the last packet as "now".
+  if (batch.canPacketCount != 1 or batch.firstCanMonoTime != batch.lastCanMonoTime or
+      previous.lastCanMonoTime <= 0 or previous.receiveMonoTime <= 0 or
+      not 0 < batch.lastCanMonoTime - previous.lastCanMonoTime <= 40_000_000 or
+      not 0 < batch.receiveMonoTime - previous.receiveMonoTime <= 40_000_000 or
+      not 0 <= apply_ns - batch.receiveMonoTime <= 40_000_000 or
+      not 0 <= can_now_ns - batch.lastCanMonoTime <= 40_000_000):
+    return 0
+  return can_now_ns
+
+
+def ev4_park_sample(parser, accelerator, now):
+  # Before ControlsReady has captured the EV4 accelerator, gear defaults to
+  # zero. Require a received ECAN 0x35 and its decoded P within two periods.
+  if parser is None or parser.bus != 0 or accelerator is None or accelerator.get("GEAR") != 0:
+    return None
+  values = fresh_values(parser, "ACCELERATOR", 0x35, 32, now, 40_000_000)
+  if values is None or values.get("GEAR") != 0:
+    return None
+  data = parser.dat[0x35]
+  stamp = parser.ts_nanos["ACCELERATOR"].get("GEAR", 0)
+  if data[24] & 7 or not 0 < stamp <= now <= stamp + 40_000_000:
+    return None
+  # This EV4 message uses a 7-bit counter, unlike the generic 8-bit DBC.
+  return stamp, data[2] >> 1
+
+
 def ev4_lane_position(camera, now):
   values = fresh_values(camera, "ADRV_0x1ea", 0x1EA, 32, now)
   if values is not None:

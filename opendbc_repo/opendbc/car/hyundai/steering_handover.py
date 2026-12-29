@@ -39,6 +39,7 @@ class SteeringHandover:
     self.capture_since = 0.0
     self.previous_driver = 0.0
     self.direction_time = 0.0
+    self.floor_return_until = None
 
   def update(self, *, mode, now, baseline, minimum, maximum, driver, threshold,
              pressed, target_error, command_error, speed, wheelbase, steer_ratio,
@@ -114,6 +115,18 @@ class SteeringHandover:
       self.release_qualify = 0.0
 
     # Mode 3 selects capture before the offer; never add both increments.
+    # A handback at the floor can precede the first baseline increase.
+    # Keep that ramp unchanged unless a stable press is confirmed again.
+    watch_speed = 0 <= speed * 3.6 < 40
+    if self.floor_return_until is not None:
+      if self.state == "waiting":
+        if now > self.floor_return_until or not watch_speed or baseline >= maximum:
+          self.floor_return_until = None
+        elif pressed and raw > 1.0 and magnitude > 1.0 and self.direction_time >= 0.1:
+          self.state = "blocked"
+      elif self.state != "blocked":
+        self.floor_return_until = None
+
     if self.state in ("capture", "recover"):
       renewed = pressed or raw > (max(0.8, self.capture_effort + 0.15) if self.state == "capture" else 0.8)
       if renewed:
@@ -178,6 +191,9 @@ class SteeringHandover:
         self.state = "blocked"
     elif self.state == "blocked":
       self.cap = approach(self.cap, minimum, 2000.0 * dt)
+      if self.floor_return_until is not None:
+        # The fixed baseline step can be faster on a short tick.
+        self.cap = min(self.cap, baseline)
       if self.release >= 0.2 and self.cap == minimum:
         self.state = "returning"
     elif self.state == "returning":
@@ -189,6 +205,8 @@ class SteeringHandover:
         # Do not shed assistance solely because legacy is still release-latched.
         self.cap = approach(self.cap, max(self.cap, baseline), 110.0 * dt)
         if self.cap == baseline:
+          if mode == 2 and watch_speed and baseline == minimum:
+            self.floor_return_until = now + (maximum - minimum) / 110.0
           self.state = "waiting"
 
     if self.state == "waiting":

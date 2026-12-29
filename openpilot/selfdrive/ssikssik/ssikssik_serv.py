@@ -31,7 +31,7 @@ from openpilot.selfdrive.ssikssik.signal_road_policy import ROAD_TIMEOUT, navi_m
 from openpilot.selfdrive.ssikssik.ssikssik_navi_control import SsikssikNaviControl, atc_recommended_lanes, parse_ssikssik_navi_control
 from openpilot.selfdrive.ssikssik.speed_calib import camera_target_kph
 from openpilot.selfdrive.navigation.vehicle_navi_route import (
-  CITY_CURVE_MAX_ALIGNMENT_M, TURN_LOOKAHEAD_M, read_ramp_status, read_turn_status, turn_side,
+  CITY_CURVE_MAX_ALIGNMENT_M, TURN_LOOKAHEAD_M, read_ramp_status, read_turn_probe as read_turn_status, turn_side,
 )
 
 STOCK_ROUNDABOUT_GUIDANCE = {
@@ -1611,7 +1611,7 @@ class SsikssikServ:
       self.atc_curve_approach = max(self.atc_curve_approach, cs.vEgo * 3.6)
       self.atc_curve_had_limit |= self._stock_road_limit(cs) > 0.
     self.atc_curve_cue = cue
-    self.atc_curve_status, self.atc_city_radius = 0, 0.
+    self.atc_curve_status, self.atc_city_radius, self.atc_curve_reason = 0, 0., 0
 
   def _atc_city_curve(self, sm, maneuver, turn_info, distance, now):
     """Return the speed and braking lead for the live maneuver only. Never latch a radius."""
@@ -1627,8 +1627,11 @@ class SsikssikServ:
       return None
     # Diagnostic codes follow CarrotMan.atcCityCurveStatus. Reset on every tick.
     status = self._read_atc_turn_status(now)
-    if not status:
-      self.atc_curve_status = 1
+    reason = (status or {}).get('curveReason', 0)
+    if type(reason) is not int or not (0 <= reason <= 3 or 10 <= reason <= 27):
+      reason = 3
+    if not status or (len(status) == 1 and 'curveReason' in status):
+      self.atc_curve_status, self.atc_curve_reason = 1, reason or 2
       return None
     if (status.get('type'), status.get('modifier')) != maneuver:
       self.atc_curve_status = 2
@@ -1636,6 +1639,7 @@ class SsikssikServ:
     self.atc_curve_status = 3
     curve = status.get('curve')
     if not isinstance(curve, list) or len(curve) != 2:
+      self.atc_curve_reason = 3 if 'curve' in status else reason or 4
       return None
     self.atc_curve_status = 4
     entry, radius = curve
@@ -2212,6 +2216,18 @@ class SsikssikServ:
       return (3 if side == 1 else 4), distance
     return None
 
+  def _stock_turn_continuation_only(self, cs, now):
+    hold = self.vehicle_navi_tbt_hold
+    if (hold is None or cs is None or not self.vehicle_navi_tbt_active or self.xTurnInfo != hold["turn_info"] or
+        getattr(cs, "vehicleNaviTurnSource", 0) != 1):
+      return False
+    # A retained near turn and a live far instruction are different maneuvers.
+    # Zero alone is common at a stop line. Measure time and forward travel
+    # strictly from the first zero sample, excluding the approach to the line.
+    zero = hold.get("zero_at")
+    return ((cs.vehicleNaviTurnInfo > 0 and cs.vehicleNaviTurnDistance > 45.) or
+            (zero is not None and now - zero[0] >= 1. and zero[1] - hold["dist_m"] >= 8.))
+
   def _apply_vehicle_navi_tbt(self, CS, delta_dist=0.0, *, sm=None, car_state_valid=True):
     self.vehicle_navi_tbt_distance_unconfirmed = False
     self.vehicle_navi_guidance = None
@@ -2256,10 +2272,14 @@ class SsikssikServ:
         display_type not in cancel_display_types and
         (turn_info != hold["turn_info"] or turn_dist > max(45.0, hold["dist_m"] + 40.0))
       )
-      # Do not let a spent 0 m turn hide a confirmed countdown. The sharp turn
-      # never acquires a city hold of its own or delays the next instruction.
-      sharp_ready = projected_notice and sharp_right and (hold["dist_m"] <= 0.0 or turn_dist <= 60.0)
-      if advanced_same_route and not stock_roundabout_near and not sharp_ready:
+      # Hand off a spent, interrupted turn to the next confirmed notice.
+      # Keep a live turn through the intersection and never arm a hold for a notice.
+      notice_ready = projected_notice and (
+        (sharp_right and (hold["dist_m"] <= 0. or turn_dist <= 60.)) or
+        (left_notice and notice_dist > 0. and hold["dist_m"] < 0. and not CS.vehicleNaviTurnDistanceUnconfirmed and
+         not self.vehicleNaviAllowWithoutLong and self.stock_turn_resume.continuing_side != hold["turn_info"]))
+      if advanced_same_route and not stock_roundabout_near and not notice_ready:
+        hold["zero_at"] = None
         hold["dist_m"] -= max(0.0, float(delta_dist))
         if hold["dist_m"] > -35.0 and now < hold["expires"]:
           self.xTurnInfo = hold["turn_info"]
@@ -2284,6 +2304,8 @@ class SsikssikServ:
           # Do not re-arm dist_m=0 / expires=+8s while CAN stays stuck at 0 m (e.g. CarPlay 66 m 0 m hold in 3a2).
           # Keep counting down from 0 m so switching to a new maneuver afterwards releases immediately.
           hold["dist_m"] = min(0.0, hold["dist_m"]) - max(0.0, float(delta_dist))
+          if hold.get("zero_at") is None:
+            hold["zero_at"] = (now, hold["dist_m"])
           hold["distance_unconfirmed"] = self.vehicle_navi_tbt_distance_unconfirmed
           self.vehicle_navi_tbt_hold = hold
         else:
@@ -2293,6 +2315,7 @@ class SsikssikServ:
             "dist_m": turn_dist,
             "distance_unconfirmed": self.vehicle_navi_tbt_distance_unconfirmed,
             "expires": now + 8.0,
+            "zero_at": (now, 0.) if turn_dist == 0. else None,
           }
     else:
       if getattr(self, "vehicle_navi_tbt_active", False):
@@ -2567,7 +2590,8 @@ class SsikssikServ:
                    0 <= now - sm.recv_time["carControl"] < .35 and sm["carControl"].longActive and
                    sm.valid.get("carState", False) and sm.alive.get("carState", False) and not CS.brakePressed)
     nav_blocked = self.stock_turn_resume.blocked(
-      now, requires_long, long_active, self.xTurnInfo, self.xDistToTurn, CS.steeringAngleDeg if long_active else 0.)
+      now, requires_long, long_active, self.xTurnInfo, self.xDistToTurn, CS.steeringAngleDeg if long_active else 0.,
+      held_only=requires_long and self._stock_turn_continuation_only(CS, now))
     if atc_mode not in [2, 3]:    # auto turn speed control
       atc_desired = atc_desired_next = 250
 
@@ -2745,6 +2769,7 @@ class SsikssikServ:
     msg.carrotMan.vehicleNaviAtcBlocked = nav_blocked
     msg.carrotMan.atcCityCurveStatus = self.atc_curve_status
     msg.carrotMan.atcCityRadiusM = self.atc_city_radius
+    msg.carrotMan.atcCityCurveReason = self.atc_curve_reason
     if ssikssik_navi_active and not self.vehicle_navi_tbt_active:
       msg.carrotMan.atcLaneCount, msg.carrotMan.atcRecommendedLaneMask = atc_recommended_lanes(
         sm, now, self.ssikssik_navi_control, self.nTBTTurnType, self.xTurnInfo, self.xDistToTurn)
