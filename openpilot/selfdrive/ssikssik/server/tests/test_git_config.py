@@ -1029,7 +1029,9 @@ def test_partial_prebuilt_cache_only_downloads_selected_files_and_imports_offlin
   before = git(device, "count-objects", "-v")
   cache = tmp_path / ".ssikssik-git-download/objects.git"
   assert source_command(device, "get", "", "prebuilt") == f"{tip} 4"
-  assert len(missing_source(cache, ready)) == 2
+  # No previous merge is reachable from this shallow HEAD. Even the small
+  # file stays deferred until the installer selects a ready revision.
+  assert missing_source(cache, ready) == {git(seed, "rev-parse", f"{ready}:{name}") for name in ("model.bin", "another.bin", "version.txt")}
   source_command(device, "status", tip, ok=False)
   assert "사전빌드" in source_command(device, "import", tip, ok=False)
   assert git(device, "rev-parse", "origin/ssikssik-rust") == base
@@ -1094,12 +1096,35 @@ def test_rust_prebuilt_skips_only_python_reality_inputs(tmp_path, monkeypatch, m
   assert git(device, "rev-parse", "origin/ssikssik-rust") == tip
 
 
+def test_prebuilt_after_first_merge_keeps_small_file_deltas_in_same_fetch(tmp_path):
+  seed, remote, device, _ = prebuilt_source(tmp_path)
+  git(seed, "checkout", "-qb", "main")
+  git(seed, "commit", "--allow-empty", "-qm", "shared release")
+  git(seed, "checkout", "-q", "ssikssik-rust")
+  git(seed, "merge", "--no-ff", "-qm", "merge main", "main")
+  git(seed, "push", str(remote), "ssikssik-rust")
+  git(device, "fetch", "origin")
+  git(device, "merge", "--ff-only", "origin/ssikssik-rust")
+  (seed / "version.txt").write_text("small update\n")
+  (seed / "model.bin").write_bytes(os.urandom(270_000))
+  git(seed, "add", "--", "version.txt", "model.bin")
+  git(seed, "commit", "-qm", "small delta after first merge")
+  git(seed, "push", str(remote), "ssikssik-rust")
+  tip = git(seed, "rev-parse", "HEAD")
+  assert source_command(device, "get", "", "prebuilt") == f"{tip} 1"
+  cache = tmp_path / ".ssikssik-git-download/objects.git"
+  assert missing_source(cache, tip) == {git(seed, "rev-parse", "HEAD:model.bin")}
+  source_command(device, "applicable", tip, tip)
+  source_command(device, "import", tip)
+  assert not missing_source(device, tip)
+
+
 def test_prebuilt_batch_retry_replays_exact_object_list(tmp_path, monkeypatch):
   _, _, device, (_, ready, tip) = prebuilt_source(tmp_path)
   source_command(device, "get", "", "prebuilt")
   cache = tmp_path / ".ssikssik-git-download/objects.git"
   needed = missing_source(cache, ready)
-  assert len(needed) == 2
+  assert len(needed) == 3
   wrapper = tmp_path / "git"
   wrapper.write_text("""#!/bin/bash
 set -eu

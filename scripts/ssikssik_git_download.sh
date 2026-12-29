@@ -242,11 +242,16 @@ case "$1" in
       ulimit -f 524288
       if [[ "${3:-}" == prebuilt && -s .git/shallow && -f rust/runtime-manifest.json && -f rust/bin/openpilot-runtime-install
             && ( "$url" == https://github.com/* || "$protocol" == file ) ]]; then
-        # Keep the history and small deltas. Fetch large blobs only for the
-        # chosen prebuilt tree, even when the upstream tip is still building.
+        # The first merge into a shallow clone can add thousands of historical
+        # versions, even of small files. Once a merge is known, keep the usual
+        # small deltas in the first request to avoid an extra round trip.
+        filter=blob:limit=256k
+        if [[ -z $(git_local rev-list --first-parent --merges -1 "$base" --) ]]; then
+          filter=blob:none
+        fi
         cached config uploadpack.allowFilter true
         cache_url=$url GIT_ALLOW_PROTOCOL=$protocol GIT_DIR="$bare" transfer "${2:-}" fetch --no-tags --no-auto-maintenance \
-          --no-recurse-submodules --no-write-fetch-head --filter=blob:limit=256k -- source "+$ref:refs/heads/download"
+          --no-recurse-submodules --no-write-fetch-head --filter="$filter" -- source "+$ref:refs/heads/download"
       else
         GIT_ALLOW_PROTOCOL=$protocol GIT_DIR="$bare" transfer "${2:-}" fetch --no-tags --no-auto-maintenance --no-recurse-submodules \
           --no-write-fetch-head -- "$url" "+$ref:refs/heads/download"
