@@ -417,11 +417,15 @@ function assertModelCard(editor) {
   const card = editor.querySelectorAll('details').find(e => e.className === 'model-parallax');
   assert.ok(card.querySelector('summary').textContent.includes(metadata.name + ' · ' + metadata.id));
   assert.deepEqual(metadata.sections.map(section => section.title), ['better', 'watch for']);
-  assert.deepEqual(metadata.sections[0].items, ['144 more of your takeovers']);
+  assert.deepEqual(metadata.sections[0].items, [
+    '3,391 practice drives, 539 places',
+    'Harder moments, evenly mixed',
+    'More people at night, lots, gaps',
+  ]);
   assert.equal(card.children.length, 2);
   const summary = card.children[1].textContent;
   assert.match(summary, /without using driver camera images/);
-  assert.ok(editor.children.some(e => e.textContent?.includes("wrong path at roundabouts")));
+  assert.ok(editor.children.some(e => e.textContent?.includes("start early at red lights")));
   assert.match(summary, /Parallax without a map/);
   assert.match(summary, /Steering and speed predictions may change/);
   assert.ok(editor.children.some(e => e.textContent?.includes('run wide in fast bends')));
@@ -440,7 +444,7 @@ test('show the card for standard Springbock only inside the model editor and cle
 
 test('show Parallax cautions for an Orin V3 model independently of eGPU selection', () => {
   const { editor } = setupDocument();
-  const models = [['a', 'N16', 'a'], ['b', 'Springbok + Parallax V4.3.1', 'b']];
+  const models = [['a', 'N16', 'a'], ['b', 'Springbok + Parallax V4.4.4', 'b']];
   const library = { ...data, orin_models: models, orin_enabled: true, orin_model: 'b' };
   renderLibrary(library);
   assertModelCard(editor);
