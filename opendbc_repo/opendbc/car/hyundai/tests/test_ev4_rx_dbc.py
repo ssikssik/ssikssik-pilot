@@ -25,7 +25,7 @@ def test_bus1_logged_gear(gear, frame_100, frame_110):
 ])
 def test_bus_specific_sequence_wrap(bus, address, encoded, expected):
   parser = CANParser(f'kia_ev4_rx_bus{bus}', [(address, 0)], bus)
-  for tick, (raw, sequence) in enumerate(zip(encoded, expected), start=1):
+  for tick, (raw, sequence) in enumerate(zip(encoded, expected, strict=True), start=1):
     payload = bytes(2) + bytes([raw]) + bytes(29)
     parser.update([(tick * 10_000_000, [(address, payload, bus)])])
     assert parser.vl[address]['RX_SEQUENCE'] == sequence
@@ -80,9 +80,12 @@ def test_bus2_mirrored_signals(address, length):
   for tick, raw in enumerate((bytes(length), bytes([0xFF]) * length, bytes(range(length))), start=1):
     for bus, parser in zip((0, 2), parsers, strict=True):
       parser.update([(tick * 10_000_000, [(address, raw, bus)])])
-    for name, value in parsers[0].vl[address].items():
-      if name not in ('CRC16', 'RX_SEQUENCE'):
-        assert parsers[1].vl[address][name] == value
+    observed_on_bus0_only = {0x065: {'ESC_BRAKE_SHARED_RAW'}, 0x175: {'BRAKE_EVENT_A_RAW', 'BRAKE_EVENT_B_RAW'}}.get(address, set())
+    first, mirror = (p.vl[address] for p in parsers)
+    payload = set(first) - {'CRC16', 'RX_SEQUENCE'}
+    assert payload - set(mirror) == observed_on_bus0_only
+    for name in payload - observed_on_bus0_only:
+      assert mirror[name] == first[name]
 
 
 @pytest.mark.parametrize('bus,address,length,sequence', [
@@ -110,7 +113,11 @@ def test_bus1_logged_cruise_display(payload, expected):
   parser = CANParser('kia_ev4_rx_bus1', [(0x2F0, 0)], 1)
   parser.update([(1_000_000_000, [(0x2F0, bytes.fromhex(payload), 1)])])
   fields = ('MainMode_ACC', 'ACCMode', 'InfoDisplay', 'DriverAlert', 'VSetDis', 'HUD_LEAD_INFO')
-  assert parser.vl[0x2F0] == dict(zip(fields, expected, strict=True))
+  result = parser.vl[0x2F0]
+  assert {k: result[k] for k in fields} == dict(zip(fields, expected, strict=True))
+  bits = int.from_bytes(bytes.fromhex(payload), 'little')
+  assert result['aReqValue'] == pytest.approx((((bits >> 28) & 0x7FF) - 1023) / 100)
+  assert result['DISPLAY_STATE_RELATED_RAW'] == (bits >> 51) & 15
   assert CANDefine('kia_ev4_rx_bus1').dv[0x2F0]['VSetDis'][255] == 'NO_SPEED_VALUE'
 
 
@@ -123,15 +130,20 @@ def test_logged_modulo_15_sequence(bus):
     assert parser.vl[0x37F] == {'RX_SEQUENCE': value}
 
 
-@pytest.mark.parametrize('address,length', [
-  (0x415, 32), (0x416, 16), (0x417, 32), (0x418, 32),
-  (0x41B, 16), (0x41C, 16), (0x430, 16),
+@pytest.mark.parametrize('address,length,fields', [
+  (0x415, 32, ('RX_SEQUENCE',)), (0x416, 16, ('RX_SEQUENCE',)), (0x430, 16, ('RX_SEQUENCE',)),
+  (0x417, 32, ('RX_SEQUENCE', 'UTC_YEAR', 'UTC_MONTH', 'UTC_DAY', 'UTC_HOUR', 'UTC_MINUTE', 'UTC_SECOND',
+               'VECTOR_MAGNITUDE_RAW', 'VECTOR_COMPONENT_A_RAW', 'VECTOR_COMPONENT_B_RAW')),
+  (0x418, 32, ('RX_SEQUENCE', 'LATITUDE', 'LONGITUDE', 'ALTITUDE_RAW', 'HEADING')),
+  (0x41B, 16, ('CLOCK_UPDATE_SEQUENCE', 'LOCAL_HOUR', 'LOCAL_MINUTE', 'LOCAL_SECOND',
+               'LOCAL_MONTH', 'LOCAL_YEAR_RAW', 'LOCAL_DAY', 'LOCAL_AM_PM')),
+  (0x41C, 16, ('UPDATE_SEQUENCE', 'ILLUMINATION_LEVEL_RAW')),
 ])
-def test_bus2_crc_only(address, length):
+def test_bus2_crc_and_payload(address, length, fields):
   parser = CANParser('kia_ev4_rx_bus2', [(address, 0)], 2)
   assert parser.dbc.addr_to_msg[address].size == length
   parser.update([(1_000_000_000, [(address, bytes.fromhex('3412') + bytes(length - 2), 2)])])
-  assert parser.vl[address] == {'CRC16': 0x1234}
+  assert parser.vl[address] == {'CRC16': 0x1234, **dict.fromkeys(fields, 0)}
 
 
 @pytest.mark.parametrize('lane_fow,form_of_way,lanes', [(0x42, 2, 4), (0x15, 5, 1), (0x93, 3, 9)])
