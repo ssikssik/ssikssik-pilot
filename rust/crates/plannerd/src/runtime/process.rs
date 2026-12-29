@@ -8,8 +8,10 @@ use openpilot_cereal::log_capnp::longitudinal_plan::PlanningTrigger;
 use openpilot_logging::{Fields, Number, Value};
 use openpilot_messaging::state::{State, Topic};
 use std::time::Duration;
+mod fused_handoff;
 mod lateral;
 mod longitudinal;
+use fused_handoff::{same_fused_lead, DeferredLead};
 
 pub struct Tick {
     pub trigger: PlanningTrigger,
@@ -75,11 +77,14 @@ fn interval_ready(previous: u64, stamp: u64) -> bool {
 }
 
 // A model-only poll can defer the longitudinal solve to a stable radar
-// selection. If the very next live poll loses that selection, run the same
-// model once through the ordinary fused path, never through a fast overlay.
+// selection. The next poll may lose it, or publish fusion just after the
+// measured scan. Both handoffs use the ordinary model path exactly once.
+const HANDOFF_MAX_NS: u64 = 15_000_000;
+
 #[derive(Default)]
 pub(super) struct ModelHandoff {
-    pending: Option<u64>,
+    pending: Option<(u64, u64)>,
+    lead: Option<DeferredLead>,
     last_solve_ns: u64,
 }
 
@@ -93,20 +98,43 @@ impl ModelHandoff {
             && interval_ready(last_source, model)
             && interval_ready(self.last_solve_ns, model)
             && valid_stamp(model, now)
-            && now - model <= 15_000_000
+            && now - model <= HANDOFF_MAX_NS
         {
-            self.pending = Some(model);
+            self.pending = Some((model, now));
         }
     }
 
-    fn take(&mut self, now: u64, model: u64, radar_model: u64, radar: u64, live: u64) -> bool {
-        self.pending.take() == Some(model)
+    fn take(
+        &mut self,
+        now: u64,
+        model: u64,
+        radar_model: u64,
+        radar: u64,
+        live: u64,
+        lead_ready: bool,
+    ) -> bool {
+        let Some((pending_model, offered_at)) = self.pending.take() else {
+            return false;
+        };
+        pending_model == model
+            && offered_at <= now
             && radar_model == model
             && model < radar
-            && crate::fast_radar::selection_fresh(radar, live)
+            && radar <= now
             && live <= now
-            && now - model <= 15_000_000
+            && now - model <= HANDOFF_MAX_NS
+            && if lead_ready {
+                // A normal live solve always wins. Only a newer, independently
+                // corroborated fusion can use the deferred model here.
+                offered_at < live && live < radar
+            } else {
+                crate::fast_radar::selection_fresh(radar, live)
+            }
     }
+}
+
+fn handoff_current(model: u64, poll: u64, solve: u64) -> bool {
+    model <= poll && poll <= solve && solve - model <= HANDOFF_MAX_NS
 }
 
 fn handoff_inputs(views: &Views<'_>, now: u64) -> Result<bool, Error> {
@@ -166,6 +194,23 @@ impl Planner {
                 && state.all_checks(&["carState", "radarState"])?;
             self.longitudinal
                 .observe_tracks(&radar, radar_topic.log_mono_time, usable);
+            let profile = &self.config.longitudinal.profile;
+            if profile.accel_transitions && profile.propulsion_guard {
+                self.longitudinal.mpc.fcw_boundary.receive(
+                    now_ns,
+                    [
+                        state.topic("modelV2")?.log_mono_time,
+                        radar_topic.log_mono_time,
+                    ],
+                    [
+                        radar_state.get_md_mono_time(),
+                        radar_state.get_car_state_mono_time(),
+                    ],
+                    &radar,
+                    f64::from(car.get_v_ego()),
+                    usable,
+                );
+            }
         }
         let model_topic = state.topic("modelV2")?;
         let model_ns = model_topic.log_mono_time;
@@ -204,6 +249,7 @@ impl Planner {
         let handoff_enabled = self.live_tracks
             && !self.config.radar_unavailable
             && self.config.longitudinal.profile.poll_live_tracks;
+        let deferred = self.handoff.lead.take();
         let handoff = handoff_enabled
             && self.handoff.take(
                 now_ns,
@@ -211,14 +257,35 @@ impl Planner {
                 radar_state.get_md_mono_time(),
                 radar_topic.log_mono_time,
                 live.log_mono_time,
+                lead_ready,
             )
             && radar_acc
-            && !lead_ready
+            && !use_live
             && !model_topic.updated
             && live.updated
             && radar_topic.updated
             && radar_decode::healthy(views.tracks()?.get_errors()?)
-            && handoff_inputs(&views, now_ns)?;
+            && handoff_inputs(&views, now_ns)?
+            && (!lead_ready
+                || (!self.longitudinal.fcw
+                    && self.longitudinal.mpc.crash_count == 0
+                    && same_fused_lead(
+                        deferred,
+                        &radar,
+                        views.tracks()?,
+                        [
+                            model_ns,
+                            views.model()?.get_timestamp_eof(),
+                            live.log_mono_time,
+                            radar_topic.log_mono_time,
+                        ],
+                        [
+                            state.topic("carState")?.log_mono_time,
+                            radar_state.get_car_state_mono_time(),
+                        ],
+                        self.config.front_delay,
+                        f64::from(views.car()?.get_v_ego()),
+                    )?));
         let run = (topic.updated || handoff)
             && model_ready
             && interval_ready(self.last_longitudinal_ns, topic.log_mono_time);
@@ -255,6 +322,20 @@ impl Planner {
         {
             self.handoff
                 .offer(previous, model_ns, self.last_longitudinal_ns, now_ns);
+            if self.handoff.pending.is_some() {
+                self.handoff.lead = DeferredLead::read(&radar, radar_topic.log_mono_time);
+            }
+        }
+        // Decoding and scheduling delay count toward the handoff deadline.
+        let solve_ns = if handoff_enabled && tick.longitudinal_run {
+            (clock.monotonic() * 1e9).round() as u64
+        } else {
+            now_ns
+        };
+        if handoff
+            && (!handoff_current(model_ns, now_ns, solve_ns) || !handoff_inputs(&views, solve_ns)?)
+        {
+            tick.longitudinal_run = false;
         }
         if tick.longitudinal_run {
             let elapsed = self.longitudinal_step(
@@ -268,13 +349,17 @@ impl Planner {
                 clock,
                 output,
             )?;
-            self.handoff.last_solve_ns = now_ns;
+            self.handoff.last_solve_ns = solve_ns;
             // A delayed solve must not invite a burst on the next normal poll.
-            self.last_longitudinal_ns = if handoff { now_ns } else { topic.log_mono_time };
+            self.last_longitudinal_ns = if handoff {
+                solve_ns
+            } else {
+                topic.log_mono_time
+            };
             if handoff {
                 tick.timings.push((
                     "handoff_model_age_ms".into(),
-                    Number::Float((now_ns - model_ns) as f64 * 1e-6),
+                    Number::Float((solve_ns - model_ns) as f64 * 1e-6),
                 ));
             }
             tick.timings
@@ -386,7 +471,8 @@ mod tests {
                     model,
                     model,
                     model + 2_000_000,
-                    model + 14_000_000
+                    model + 14_000_000,
+                    false
                 ),
                 expected
             );
@@ -410,8 +496,8 @@ mod tests {
                 ..Default::default()
             };
             h.offer(m - 50_000_000, m, m - 45_000_000, m + 1);
-            assert!(!h.take(now, model, md, radar, live));
-            assert!(!h.take(m + 12, m, m, m + 2, m + 10));
+            assert!(!h.take(now, model, md, radar, live, false));
+            assert!(!h.take(m + 12, m, m, m + 2, m + 10, false));
         }
     }
 
@@ -431,7 +517,7 @@ mod tests {
                 ..Default::default()
             };
             h.offer(m - period, m, m - source_age, now);
-            assert!(!h.take(m + 12, m, m, m + 2, m + 10));
+            assert!(!h.take(m + 12, m, m, m + 2, m + 10, false));
         }
     }
 
@@ -507,5 +593,39 @@ mod tests {
             assert_eq!(handoff_inputs(&Views(&state), now)?, expected, "input {i}");
         }
         Ok(())
+    }
+    #[test]
+    fn only_a_newer_fusion_can_fill_a_stable_lead_poll() {
+        let m = 1_000_000_000;
+        let live = m + 2_000_000;
+        let radar = live + 200_000;
+        assert!(!crate::fast_radar::selection_fresh(radar, live));
+        for (now, md, r, l, ready, expected) in [
+            (m + HANDOFF_MAX_NS, m, radar, live, true, true),
+            (m + HANDOFF_MAX_NS + 1, m, radar, live, true, false),
+            (radar, m, radar, live, false, false),
+            (radar, m, live, live, true, false),
+            (radar, m, live, radar, true, false),
+            (radar - 1, m, radar, live, true, false),
+            (radar, m, radar, m, true, false),
+            (radar, m, radar, m - 1, true, false),
+            (radar, m, radar, m + 1, true, false),
+            (radar, m - 1, radar, live, true, false),
+        ] {
+            let mut h = ModelHandoff {
+                pending: Some((m, m + 1)),
+                ..Default::default()
+            };
+            assert_eq!(h.take(now, m, md, r, l, ready), expected);
+            assert!(!h.take(radar, m, m, radar, live, true));
+        }
+        let mut delayed = ModelHandoff {
+            pending: Some((m, radar + 1)),
+            ..Default::default()
+        };
+        assert!(!delayed.take(radar, m, m, radar, live, true));
+        assert!(handoff_current(m, radar, m + HANDOFF_MAX_NS));
+        assert!(!handoff_current(m, radar, m + HANDOFF_MAX_NS + 1));
+        assert!(!handoff_current(m, radar, radar - 1));
     }
 }

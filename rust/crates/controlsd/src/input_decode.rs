@@ -233,6 +233,11 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         && !car.get_right_blindspot();
     let driver_signal =
         car.get_turn_signal_driver_valid() && car.get_turn_signal_driver_direction() != 0;
+    let motion_valid = state.topic("carState")?.valid
+        && !car.get_vehicle_sensors_invalid()
+        && !car.get_paddle_stop_active()
+        && !car.get_cruise_cancel_state()
+        && car.get_activate_cruise() >= 0;
     let car = CarState {
         speed: f64::from(car.get_v_ego()),
         accel: f64::from(car.get_a_ego()),
@@ -458,6 +463,7 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
     let startup = crate::readiness::decode(state)?;
     let mut input = Inputs {
         transition: TransitionInputs {
+            motion_valid,
             current: state.all_checks(&[
                 "longitudinalPlan",
                 "modelV2",
@@ -695,6 +701,30 @@ mod tests {
         state.update(12., &[bytes]).unwrap();
         assert!(!decode(&state, 11.99).unwrap().carrot_fresh);
         assert!(decode(&state, 12.).unwrap().carrot_fresh);
+    }
+
+    #[test]
+    fn braking_history_cannot_bridge_cancel_or_a_paddle_stop() {
+        for (cancel, activate, paddle, expected) in [
+            (false, 0, false, true),
+            (true, 0, false, false),
+            (false, -1, false, false),
+            (false, 0, true, false),
+        ] {
+            let mut state = State::new(&crate::SERVICES, Default::default()).unwrap();
+            let mut message = capnp::message::Builder::new_default();
+            let mut event = message.init_root::<event::Builder>();
+            event.set_valid(true);
+            event.set_log_mono_time(1_000_000_000);
+            let mut car = event.init_car_state();
+            car.set_cruise_cancel_state(cancel);
+            car.set_activate_cruise(activate);
+            car.set_paddle_stop_active(paddle);
+            let bytes = capnp::serialize::write_message_to_words(&message);
+            state.update(1., &[bytes]).unwrap();
+            let decoded = decode(&state, 1.01).unwrap();
+            assert_eq!(decoded.transition.motion_valid, expected);
+        }
     }
 
     #[test]

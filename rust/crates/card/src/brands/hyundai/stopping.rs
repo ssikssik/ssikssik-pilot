@@ -25,6 +25,13 @@ pub const FINAL_TAPER_URGENT_ACCEL: f64 = -1.0;
 pub const EV4_STOP_RELEASE_RATE: f64 = 0.5;
 pub const EV4_BRAKE_HANDOVER_SPEED: f64 = 0.3;
 const EV4_REBUILD_TIME: f64 = 1.0;
+const CREEP_WINDOW_NS: u64 = 400_000_000;
+// About two wheel-speed counts per observation window.
+const CREEP_DECEL: f64 = 0.05;
+// After StopReq require less than one wheel-speed count over 400 ms.
+const CREEP_STOP_DECEL: f64 = 0.02;
+const CREEP_BUILD_RATE: f64 = 0.10;
+const CREEP_BRAKE_MAX: f64 = 0.20;
 pub const SCC_ACCEL_RESOLUTION: f64 = 0.01;
 pub const SCC_STOP_JERK_UPPER: f64 = 2.0;
 
@@ -71,6 +78,60 @@ pub struct StopCommand {
     pub jerk_upper: Option<f64>,
 }
 
+#[derive(Debug, Default)]
+pub struct CreepBrake {
+    last: u64,
+    start: u64,
+    speed: f64,
+    entered: bool,
+    weak: bool,
+    extra: f64,
+}
+
+impl CreepBrake {
+    fn observe(&mut self, stamp: u64, speed: f64, a_ego: f64, accel: f64) -> f64 {
+        // Repeated wheel samples never earn authority. Both the speed trend
+        // and measured acceleration must indicate insufficient braking.
+        let dt = (((stamp - self.last) as f64) * 1e-9).min(2. * DT);
+        self.last = stamp;
+        if speed <= STOP_SPEED || a_ego <= -2. * CREEP_DECEL {
+            self.weak = false;
+            self.start = stamp;
+            self.speed = speed;
+            // Only unwind the previous correction near rest.
+            let rate = if speed <= STOP_SPEED { 0.05 } else { 0.20 };
+            self.extra = (self.extra - rate * dt).max(0.);
+        } else if !self.entered && speed <= ENTRY_SPEED {
+            // Even on the expiry tick, keep earned braking and restart the
+            // observation instead of carrying evidence across entry.
+            self.weak = false;
+            self.start = stamp;
+            self.speed = speed;
+        } else {
+            let elapsed = stamp - self.start;
+            if elapsed >= CREEP_WINDOW_NS {
+                let threshold = if self.entered {
+                    CREEP_STOP_DECEL
+                } else {
+                    CREEP_DECEL
+                };
+                self.weak = (self.speed - speed).abs() < threshold * (elapsed as f64) * 1e-9;
+                self.start = stamp;
+                self.speed = speed;
+            } else if (self.speed - speed).abs() >= CREEP_DECEL * (CREEP_WINDOW_NS as f64) * 1e-9 {
+                // The acceleration estimate can lag a change in wheel speed.
+                self.weak = false;
+            }
+            if self.weak && a_ego.abs() < CREEP_DECEL {
+                self.extra = (self.extra + CREEP_BUILD_RATE * dt).min(CREEP_BRAKE_MAX);
+            }
+        }
+        self.entered |= speed <= ENTRY_SPEED;
+        self.extra = self.extra.min(FINAL_TAPER_ACCEL - accel);
+        self.extra
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct CanfdStopping {
@@ -109,6 +170,8 @@ pub struct CanfdStopping {
     pub reverse_confirmed: bool,
     #[serde(skip)]
     pub ev4_extra_brake: f64,
+    #[serde(skip)]
+    pub creep_brake: Option<CreepBrake>,
 }
 
 impl Default for CanfdStopping {
@@ -134,6 +197,7 @@ impl Default for CanfdStopping {
             reverse_stamp: None,
             reverse_confirmed: false,
             ev4_extra_brake: 0.,
+            creep_brake: None,
         }
     }
 }
@@ -160,6 +224,7 @@ impl CanfdStopping {
         self.unheld_motion = false;
         self.scc_held_seen = false;
         self.ev4_rolling_entry = false;
+        self.creep_brake = None;
         self.taper_value = None;
         self.reverse_stamp = None;
         self.reverse_confirmed = false;
@@ -171,15 +236,49 @@ impl CanfdStopping {
         self.reason = reason.into();
     }
 
-    fn ev4_handoff(
-        &mut self,
-        motion: Ev4StopMotion,
-        speed: f64,
-        accel: f64,
-        previous_value: f64,
-        jerk_u: f64,
-        jerk_l: f64,
-    ) -> StopCommand {
+    fn creep_correction(&mut self, stamp: u64, i: StopInput, a_ego: Option<f64>) -> f64 {
+        let Some(a) = a_ego else {
+            self.creep_brake = None;
+            return 0.;
+        };
+        if stamp == 0
+            || !(i.speed > 0. && i.speed < FINAL_TAPER_SPEED)
+            || self.ev4_rolling_entry
+            || self.unheld_motion
+            || i.accel > FINAL_TAPER_ACCEL
+            || i.previous_value > FINAL_TAPER_ACCEL + SCC_ACCEL_RESOLUTION / 2.
+        {
+            self.creep_brake = None;
+            return 0.;
+        }
+        if let Some(brake) = self
+            .creep_brake
+            .as_mut()
+            .filter(|b| stamp >= b.last && stamp - b.last <= EV4_STOP_MAX_AGE_NS)
+        {
+            return brake.observe(stamp, i.speed, a, i.accel);
+        }
+        // An isolated creep indication inside the stop zone cannot arm braking.
+        self.creep_brake = (self.phase == StopPhase::Approach
+            && i.speed <= EV4_BRAKE_HANDOVER_SPEED)
+            .then_some(CreepBrake {
+                last: stamp,
+                start: stamp,
+                speed: i.speed,
+                ..Default::default()
+            });
+        0.
+    }
+
+    fn ev4_handoff(&mut self, motion: Ev4StopMotion, i: StopInput, correction: f64) -> StopCommand {
+        let StopInput {
+            speed,
+            accel,
+            previous_value,
+            jerk_u,
+            jerk_l,
+            ..
+        } = i;
         // Two separate, consecutive wheel samples must agree. A near-zero
         // unsigned speed alone can also describe rolling backwards on a grade.
         if !motion.reversing {
@@ -206,7 +305,8 @@ impl CanfdStopping {
             } else {
                 0.
             };
-            let limit = FINAL_TAPER_ACCEL + fraction * (APPROACH_ACCEL - FINAL_TAPER_ACCEL);
+            let limit =
+                FINAL_TAPER_ACCEL + fraction * (APPROACH_ACCEL - FINAL_TAPER_ACCEL) - correction;
             accel.max(limit).min(0.)
         };
         // Start from what was actually sent, even when the driver has just
@@ -248,9 +348,34 @@ impl CanfdStopping {
         i: StopInput,
         a_ego: Option<f64>,
         smooth_lead_stop: bool,
-        mut ev4_motion: Option<Ev4StopMotion>,
+        ev4_motion: Option<Ev4StopMotion>,
         allow_ev4_release: bool,
     ) -> Option<StopCommand> {
+        self.update_with_feedback(
+            i,
+            a_ego,
+            smooth_lead_stop,
+            ev4_motion,
+            allow_ev4_release,
+            false,
+        )
+    }
+
+    pub(super) fn update_with_feedback(
+        &mut self,
+        i: StopInput,
+        a_ego: Option<f64>,
+        smooth_lead_stop: bool,
+        mut ev4_motion: Option<Ev4StopMotion>,
+        allow_ev4_release: bool,
+        allow_feedback: bool,
+    ) -> Option<StopCommand> {
+        // The packet builder already blocks invalid sensors. A direct call
+        // must not contaminate the retained response or restart history.
+        if a_ego.is_some_and(|a| !a.is_finite()) {
+            self.reset();
+            return None;
+        }
         // Caller validates sensor values and applies pedal/CAN/hold interlocks.
         // A single reverse wheel, mixed directions or absent data cannot authorize
         // faster release. Require a consistent observation across the transition.
@@ -349,6 +474,10 @@ impl CanfdStopping {
             self.reverse_stamp = None;
             self.reverse_confirmed = false;
         }
+        let stamp = ev4_motion
+            .filter(|m| allow_feedback && m.forward && !m.reversing && !m.stationary)
+            .map_or(0, |m| m.wheel_stamp);
+        let correction = self.creep_correction(stamp, i, a_ego);
         if self.unheld_brake
             && matches!(self.phase, StopPhase::Request | StopPhase::Held)
             && self.unheld_motion
@@ -366,8 +495,7 @@ impl CanfdStopping {
         }
         if matches!(self.phase, StopPhase::Request | StopPhase::Held) {
             if let Some(motion) = ev4_motion {
-                let cmd =
-                    self.ev4_handoff(motion, i.speed, i.accel, i.previous_value, i.jerk_u, i.jerk_l);
+                let cmd = self.ev4_handoff(motion, i, correction);
                 if can_release && cmd.value >= FINAL_TAPER_ACCEL && cmd.value < 0. {
                     self.ev4_extra_brake = -cmd.value;
                 }
@@ -450,6 +578,12 @@ impl CanfdStopping {
                 };
                 let rate = rate.max(self.taper_min_rate).min(FINAL_TAPER_MAX_RATE);
                 taper_value = (taper_value + rate * DT).min(FINAL_TAPER_ACCEL);
+            }
+            if correction > 0. {
+                // Preserve stronger braking and the active jerk limit.
+                let floor = (FINAL_TAPER_ACCEL - correction)
+                    .max(i.previous_value - i.jerk_l.min(2. * CREEP_BUILD_RATE) * DT);
+                taper_value = taper_value.min(floor);
             }
             self.taper_value = Some(taper_value);
             return Some(StopCommand {
@@ -552,6 +686,199 @@ mod ev4_tests {
             reversing,
             stationary,
             forward,
+        }
+    }
+
+    fn creep_tick(
+        ctrl: &mut CanfdStopping,
+        s: StopInput,
+        frame: u64,
+        acceleration: f64,
+    ) -> Option<StopCommand> {
+        ctrl.update_with_feedback(
+            s,
+            Some(acceleration),
+            false,
+            Some(motion(frame, false, false, true)),
+            true,
+            true,
+        )
+    }
+
+    #[test]
+    fn creep_feedback_obeys_demand_and_grants_no_extra_restart() {
+        for demand in [-0.18, -0.5] {
+            let mut ctrl = CanfdStopping {
+                final_taper: true,
+                ..Default::default()
+            };
+            let mut s = StopInput {
+                speed: 0.2,
+                previous_value: -0.15,
+                accel: demand,
+                ..approach()
+            };
+            for n in 0..150 {
+                let c = creep_tick(&mut ctrl, s, n, 0.).unwrap();
+                assert_eq!(c.stop_req, 0);
+                assert_eq!(c.raw, c.value);
+                assert!(c.value >= demand.max(-0.35).max(s.previous_value - 0.002001));
+                assert!(c.value <= s.previous_value + 1e-9);
+                s.previous_value = c.value;
+            }
+            assert!((s.previous_value - demand.max(-0.35)).abs() < 1e-9);
+            s.speed = 0.1;
+            let entry = creep_tick(&mut ctrl, s, 150, 0.).unwrap();
+            assert_eq!(entry.stop_req, 1);
+            assert_eq!(entry.value, s.previous_value);
+            s.requested = false;
+            s.accel = 0.2;
+            s.jerk_u = 1.;
+            assert!(creep_tick(&mut ctrl, s, 151, 0.).is_none());
+            assert_eq!(ctrl.phase, StopPhase::Idle);
+            assert!(ctrl.creep_brake.is_none());
+            assert_eq!(ctrl.ev4_extra_brake, 0.);
+        }
+    }
+
+    #[test]
+    fn creep_feedback_bad_measurement_clears_direct_control_history() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut ctrl = CanfdStopping {
+                final_taper: true,
+                ..Default::default()
+            };
+            let mut s = StopInput {
+                speed: 0.2,
+                previous_value: -0.15,
+                accel: -0.5,
+                ..approach()
+            };
+            for n in 0..45 {
+                s.previous_value = creep_tick(&mut ctrl, s, n, 0.).unwrap().value;
+            }
+            assert!(s.previous_value < -0.18);
+            assert!(creep_tick(&mut ctrl, s, 45, bad).is_none());
+            assert_eq!(ctrl.phase, StopPhase::Idle);
+            assert!(ctrl.creep_brake.is_none());
+        }
+    }
+
+    #[test]
+    fn creep_feedback_cannot_outlast_speed_progress_or_entry_when_acceleration_lags() {
+        for (start, end) in [(0.2, 0.17), (0.105, 0.095)] {
+            let mut ctrl = CanfdStopping {
+                final_taper: true,
+                ..Default::default()
+            };
+            let mut s = StopInput {
+                speed: start,
+                previous_value: -0.15,
+                accel: -0.5,
+                ..approach()
+            };
+            for n in 0..25 {
+                s.previous_value = creep_tick(&mut ctrl, s, n, 0.).unwrap().value;
+            }
+            assert!(s.previous_value < -0.15);
+            s.speed = end;
+            for n in 25..40 {
+                let c = creep_tick(&mut ctrl, s, n, 0.).unwrap();
+                assert_eq!(c.stop_req, u8::from(end <= 0.1));
+                assert!(c.value >= s.previous_value);
+                s.previous_value = c.value;
+            }
+        }
+    }
+
+    #[test]
+    fn creep_feedback_requires_a_full_window_at_first_stop_request() {
+        for entry in [20, 39, 40, 41] {
+            let mut ctrl = CanfdStopping {
+                final_taper: true,
+                ..Default::default()
+            };
+            let mut s = StopInput {
+                speed: 0.105,
+                previous_value: -0.15,
+                accel: -0.5,
+                ..approach()
+            };
+            for n in 0..entry {
+                s.previous_value = creep_tick(&mut ctrl, s, n, 0.).unwrap().value;
+            }
+            s.speed = 0.099;
+            for n in entry..entry + 20 {
+                let c = creep_tick(&mut ctrl, s, n, 0.).unwrap();
+                assert_eq!((c.stop_req, c.value), (1, s.previous_value));
+            }
+            let c = creep_tick(&mut ctrl, s, entry + 20, 0.).unwrap();
+            assert!((c.value - (s.previous_value - 0.002)).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn creep_feedback_after_entry_keeps_the_stricter_trend_through_wheel_jitter() {
+        let mut ctrl = CanfdStopping {
+            final_taper: true,
+            ..Default::default()
+        };
+        let mut s = StopInput {
+            speed: 0.105,
+            previous_value: -0.15,
+            accel: -0.5,
+            ..approach()
+        };
+        for n in 0..20 {
+            creep_tick(&mut ctrl, s, n, 0.).unwrap();
+        }
+        for n in 20..60 {
+            s.speed = if n == 20 { 0.099 } else { 0.11 };
+            let c = creep_tick(&mut ctrl, s, n, 0.).unwrap();
+            assert_eq!((c.stop_req, c.value), (1, -0.15));
+        }
+        let c = creep_tick(&mut ctrl, s, 60, 0.).unwrap();
+        assert!((c.value + 0.152).abs() < 1e-9);
+    }
+
+    #[test]
+    fn creep_feedback_needs_continuous_motion_and_little_speed_progress() {
+        let mut s = StopInput {
+            speed: 0.2,
+            previous_value: -0.15,
+            accel: -0.5,
+            ..approach()
+        };
+        for (frame, a) in [(12, 0.), (26, 0.), (20, -0.3)] {
+            let mut ctrl = CanfdStopping {
+                final_taper: true,
+                ..Default::default()
+            };
+            for n in 0..20 {
+                assert_eq!(creep_tick(&mut ctrl, s, n, 0.).unwrap().value, -0.15);
+            }
+            assert_eq!(creep_tick(&mut ctrl, s, frame, a).unwrap().value, -0.15);
+            for i in 1..20 {
+                assert_eq!(
+                    creep_tick(&mut ctrl, s, frame + i, 0.).unwrap().value,
+                    -0.15
+                );
+            }
+        }
+        let mut ctrl = CanfdStopping {
+            final_taper: true,
+            ..Default::default()
+        };
+        for i in 0u32..230 {
+            s.speed = match i {
+                0..=69 => 0.26 - 0.002 * f64::from(i),
+                70..=94 => 0.095 - 0.0006 * f64::from(i - 70),
+                _ => 0.03,
+            };
+            assert_eq!(
+                creep_tick(&mut ctrl, s, u64::from(i), 0.).unwrap().value,
+                -0.15
+            );
         }
     }
 

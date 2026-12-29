@@ -31,6 +31,17 @@ pub struct Metadata {
     pub lead_status: bool,
 }
 
+impl Metadata {
+    pub(crate) fn fcw(self, owner: &LongitudinalPlanner) -> bool {
+        owner.fcw
+            || (self.valid
+                && owner
+                    .mpc
+                    .fcw_boundary
+                    .warning(self.now_ns, self.model_ns, self.radar_ns))
+    }
+}
+
 pub fn longitudinal(
     owner: &LongitudinalPlanner,
     carrot: &CarrotPlanner,
@@ -62,7 +73,7 @@ pub fn longitudinal(
     values(plan.reborrow().init_jerks(17), &owner.jerk_trajectory)?;
     plan.set_has_lead(meta.lead_status);
     plan.set_longitudinal_plan_source(source(owner.mpc.source));
-    plan.set_fcw(owner.fcw);
+    plan.set_fcw(meta.fcw(owner));
     plan.set_a_target(float32(owner.target_acceleration)?);
     plan.set_a_target_base(float32(owner.base_acceleration)?);
     plan.set_lead_preview_seconds(float32(owner.lead_preview)?);

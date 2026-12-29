@@ -10,6 +10,7 @@ use crate::{
 use std::path::Path;
 
 mod cost;
+mod fcw;
 mod gaps;
 mod obstacles;
 mod trajectory;
@@ -113,6 +114,7 @@ pub struct LongitudinalMpc {
     pub release_strength: f64,
     pub status: bool,
     pub crash_count: u64,
+    pub(crate) fcw_boundary: fcw::Boundary,
     pub solution_status: i32,
     pub times: [f64; 4],
     last_warning: f64,
@@ -159,6 +161,7 @@ impl LongitudinalMpc {
             release_strength: 0.,
             status: false,
             crash_count: 0,
+            fcw_boundary: fcw::Boundary::default(),
             solution_status: 0,
             times: [0.; 4],
             last_warning: 0.,
@@ -200,6 +203,7 @@ impl LongitudinalMpc {
         }
         self.status = false;
         self.crash_count = 0;
+        self.fcw_boundary = fcw::Boundary::default();
         self.predicted_danger_margin = 1000.;
         self.response_active = false;
         self.response_level = 0;

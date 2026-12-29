@@ -219,6 +219,8 @@ pub struct InputTimes {
 #[derive(Default)]
 pub struct TransitionInputs {
     pub current: bool,
+    /// Uninterrupted vehicle motion inputs for brake recovery, independent of radar.
+    pub motion_valid: bool,
     pub allow_throttle: bool,
     pub signal_action: u8,
     pub smooth_stop: bool,

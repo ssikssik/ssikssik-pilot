@@ -112,33 +112,30 @@ impl Planner {
         if let Some(status) = warning {
             output.warning(format!("Long mpc reset, solution_status: {status}"))?;
         }
-        if self.longitudinal.fcw {
+        let planner_seconds = clock.monotonic() - started;
+        let meta = Metadata {
+            now_ns: clock.message_time()?,
+            valid: self.longitudinal.mpc.solution_status == 0
+                && model_topic.valid
+                && model_topic.alive
+                && state.all_checks(&["carState", "controlsState", "selfdriveState"])?,
+            model_ns: model_topic.log_mono_time,
+            radar_ns: radar_topic.log_mono_time,
+            live_ns: if live.seen { live.log_mono_time } else { 0 },
+            planner_seconds,
+            fast_seconds,
+            fast_mask: live_mask,
+            fast_id: fast.as_ref().map_or(-1, |fast| fast.lead_one_track_id),
+            trigger,
+            fast_reason: fast
+                .as_ref()
+                .map_or(FastReason::Inactive, |fast| fast.lead_one_reason),
+            lead_status: stopping.lead_one.status,
+        };
+        if meta.fcw(&self.longitudinal) {
             output.info("FCW triggered".into())?;
         }
-        let planner_seconds = clock.monotonic() - started;
-        let bytes = publication::longitudinal(
-            &self.longitudinal,
-            &self.carrot,
-            Metadata {
-                now_ns: clock.message_time()?,
-                valid: self.longitudinal.mpc.solution_status == 0
-                    && model_topic.valid
-                    && model_topic.alive
-                    && state.all_checks(&["carState", "controlsState", "selfdriveState"])?,
-                model_ns: model_topic.log_mono_time,
-                radar_ns: radar_topic.log_mono_time,
-                live_ns: if live.seen { live.log_mono_time } else { 0 },
-                planner_seconds,
-                fast_seconds,
-                fast_mask: live_mask,
-                fast_id: fast.as_ref().map_or(-1, |fast| fast.lead_one_track_id),
-                trigger,
-                fast_reason: fast
-                    .as_ref()
-                    .map_or(FastReason::Inactive, |fast| fast.lead_one_reason),
-                lead_status: stopping.lead_one.status,
-            },
-        )?;
+        let bytes = publication::longitudinal(&self.longitudinal, &self.carrot, meta)?;
         output.send("longitudinalPlan", &bytes)?;
         if let Some(bytes) = publication::noo_stop(&self.longitudinal, clock.message_time()?)? {
             output.send("nooStop", &bytes)?;

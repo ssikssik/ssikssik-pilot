@@ -6,6 +6,7 @@ use openpilot_control_policy::{
 
 use openpilot_messaging::lead_entry::MAX_ENTRY_BRAKE;
 
+mod brake_recovery;
 mod ev4_transition;
 mod turn_decel;
 
@@ -39,6 +40,7 @@ pub struct Longitudinal {
     pub recent_gas_time: f64,
     propulsion: Propulsion,
     response: ev4_transition::Response,
+    brake_recovery: brake_recovery::BrakeRecovery,
     turn_decel: turn_decel::TurnDecel,
 }
 /// carrot `is_ray_pedal_control`: the Ray EV Comma Pedal keeps adjustable
@@ -104,6 +106,7 @@ impl Longitudinal {
             propulsion: Propulsion::default(),
             response: ev4_transition::Response::default(),
             turn_decel: turn_decel::TurnDecel::default(),
+            brake_recovery: brake_recovery::BrakeRecovery::default(),
         };
         out.refresh_stop(params)?;
         if ray {
@@ -121,6 +124,7 @@ impl Longitudinal {
         self.pid.reset();
         self.response.reset();
         self.turn_decel = turn_decel::TurnDecel::default();
+        self.brake_recovery = brake_recovery::BrakeRecovery::default();
         self.correction = 0.;
         self.parallax_trim = 0.;
     }
@@ -249,9 +253,16 @@ impl Longitudinal {
                 response_ready && self.state == State::Pid && parallax.is_none() && !should_stop;
             cap = cap.min(self.turn_decel.limit(input, available, self.last));
         }
+        let mut recovery = 0.;
         // A warning can overlap a pass even after the planner discarded
         // its history. Keep the PID inputs and all stronger braking intact.
         if guard && profile.accel_transitions && profile.lane_change_rise_mps3 > 0. {
+            recovery = self.brake_recovery.update(
+                input,
+                self.last,
+                active && self.state == State::Pid && !should_stop && parallax.is_none(),
+                response_ready,
+            );
             let cs = &input.car;
             self.propulsion.fcw_cap = if active && plan.fcw {
                 Some(0.)
@@ -336,6 +347,14 @@ impl Longitudinal {
                 let mut step = Step::new(error, input.car.speed, a_target);
                 let previous = self.pid.i;
                 let mut output = self.pid.update(step)?;
+                if recovery > 0. {
+                    cap = cap.min(brake_recovery::limit(
+                        recovery,
+                        a_target,
+                        v_target - input.car.speed,
+                        output,
+                    ));
+                }
                 if output > cap {
                     self.pid.i = previous.min(0.);
                 }
@@ -733,6 +752,56 @@ mod tests {
         long.reborrow().init_ki_v(1).set(0, 0.5);
         long.set_kf(0.5);
         Config::decode(&capnp::serialize::write_message_to_words(&message)).unwrap()
+    }
+
+    #[test]
+    fn communication_recovery_only_damps_excess_propulsion() {
+        for (name, expected) in [("KIA_EV4", 1.275), ("GENESIS_GV80", 1.8)] {
+            let config = make_config("hyundai", name, true);
+            let mut params = StubParams {
+                kp: 0.,
+                ki: 0.,
+                kf: 0.,
+            };
+            let mut control = Longitudinal::new(&config, &mut params).unwrap();
+            let mut s = Inputs::default();
+            s.transition.motion_valid = true;
+            s.selfdrive.current = true;
+            s.selfdrive.enabled = true;
+            s.selfdrive.active = true;
+            s.selfdrive.alert_type = "commIssue/softDisable".into();
+            s.car.can_valid = true;
+            s.car.drive = true;
+            s.car.speed = 18.;
+            s.car.accel = -0.7;
+            s.longitudinal.cruise_source = true;
+            s.longitudinal.cruise_target = 90.;
+            let mut tick = |t: u64, force, target, speed, fcw| {
+                s.now = t as f64 / 1000.;
+                s.times.car = t * 1_000_000;
+                s.times.selfdrive = s.times.car;
+                s.selfdrive.soft_disabling = force;
+                s.radar_current = !force;
+                s.transition.current = !force;
+                s.longitudinal.acceleration = target;
+                s.longitudinal.speed = speed;
+                s.longitudinal.fcw = fcw;
+                control
+                    .update(&config, &mut params, true, &s, [-3., 2.])
+                    .unwrap()
+            };
+            for t in (1000..1350).step_by(10) {
+                assert_eq!(tick(t, true, -0.7, 18., false)[0], -0.7);
+            }
+            let out = tick(1350, false, 0.8, 19., false);
+            assert!((out[0] - expected).abs() < 1e-7);
+            assert_eq!(out[1], 0.8);
+            assert_eq!(tick(1360, false, -1., 17.5, false)[0], -1.5);
+            assert_eq!(
+                tick(1370, false, 0.8, 19., true)[0],
+                if name == "KIA_EV4" { 0. } else { 1.8 }
+            );
+        }
     }
 
     #[test]

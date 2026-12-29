@@ -224,6 +224,7 @@ pub fn run(frames: Option<u64>, assets: &Path, numerics: &Path) -> Result<(), Er
         };
         let mut input = crate::input_decode::decode_with_model(&subscriber.state, now, model)?;
         input.transition.current &= fresh;
+        input.transition.motion_valid &= fresh;
         let command = controls.control(&input, &mut cached_params)?;
         for error in &command.errors {
             logger.emit(log_site!(), Record::text(Level::Error, error.clone()))?;

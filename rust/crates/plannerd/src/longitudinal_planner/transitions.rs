@@ -152,6 +152,7 @@ pub(super) struct Transitions {
     recovering: bool,
     last_limit: u64,
     speed_trim: f64,
+    bump_trim: f64,
     positive_error: f64,
     handoff: bool,
     bump: Bump,
@@ -269,6 +270,7 @@ impl Transitions {
             && result < 0.
             && self.last_limit != 0
             && stamp.saturating_sub(self.last_limit) <= 1_000_000_000;
+        let prior_trim = self.speed_trim.max(self.bump_trim);
         self.speed_trim = if braking || (self.recovering && result == 0.) {
             excess
         } else if self.recovering {
@@ -295,6 +297,33 @@ impl Transitions {
             self.handoff = release_rate.is_some() || self.recovering || corrected < target_speed;
         }
         self.positive_error = (corrected - speed).max(0.);
+
+        // Do not feed the published bump adjustment back into the state
+        // that admits or ends handoff to a lead, signal or FCW.
+        self.bump_trim = 0.;
+        if self.bump.active
+            && !takeover
+            && !self.handoff
+            && margin.is_none()
+            && release_rate.is_none()
+            && result > 0.
+        {
+            let falling = !self.recovering
+                && result < previous
+                && self.last_limit != 0
+                && stamp.saturating_sub(self.last_limit) <= 200_000_000;
+            self.bump_trim = excess.min(if falling {
+                prior_trim
+            } else {
+                (prior_trim - 0.35 * dt).max(0.)
+            });
+            if self.recovering && corrected > speed && acceleration < -0.5 {
+                // Account for half a period of falling speed between plans.
+                let drift = (-acceleration - 0.5).min(1.5) * 0.5 * dt.min(0.05);
+                corrected = (corrected - drift.min(0.25 * result)).max(speed);
+            }
+            corrected = corrected.min(target_speed - self.bump_trim);
+        }
         (result, corrected)
     }
 }

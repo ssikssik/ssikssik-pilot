@@ -925,6 +925,53 @@ impl LongitudinalPlanner {
         }
         let (mono_ns, boot_ns) = input.transition_time;
         let transition_ns = self.transition_clock.sample(mono_ns, boot_ns);
+        // Supplemental warnings must not bypass an acceleration cap or alter MPC history.
+        if self.vehicle.profile.accel_transitions
+            && self.vehicle.profile.propulsion_guard
+            && self.vehicle.longitudinal_control
+            && !self.vehicle.volkswagen_meb
+            && carrot.lane_change_ignore_lead_active
+            && carrot.lane_change_active
+            && !reset
+            && !mpc_reset
+            && !input.force_deceleration
+            && !invalid_cruise
+            && !self.should_stop
+            && self.mpc.solution_status == 0
+            && self.mpc.mode == PlannerMode::Acc
+            && input.enabled
+            && input.long_active
+            && input.long_active_checks
+            && input.coasting_checks
+            && input.carrot.lane_valid
+            && input.carrot.sensors_valid
+            && input.carrot.car_ns != 0
+            && transition_ns
+                .checked_sub(input.carrot.car_ns)
+                .is_some_and(|age| age <= 100_000_000)
+            && car.can_valid
+            && car.drive
+            && car.is_forward_driving()
+            && !car.standstill
+            && !car.gas_pressed
+            && !car.brake_pressed
+            && !car.regen_braking
+            && !car.paddle_pause
+            && !car.paddle_stop_active
+            && !car.brake_hold_active
+            && car.soft_hold_active == 0
+        {
+            self.mpc.fcw_boundary.observe(
+                transition_ns,
+                input.carrot.model_ns,
+                input.carrot.radar_ns,
+                input.carrot.radar,
+                car.v_ego,
+                self.mpc.crash_count,
+            );
+        } else {
+            self.mpc.fcw_boundary = Default::default();
+        }
         self.limit_transitions(
             input,
             carrot,

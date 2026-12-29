@@ -38,6 +38,99 @@ fn approaching() -> Transitions {
 }
 
 #[test]
+fn falling_bump_target_defers_unwinding_for_only_200_ms() {
+    let mut state = approaching();
+    state.previous = 0.;
+    assert!((state.step(tick(8, 0.6, TURN)).0 - 0.35).abs() < 1e-8);
+    for i in 9..13 {
+        let request = 0.1 - 0.01 * (i - 9) as f64;
+        let (a, v) = state.step(tick(i, request, TURN));
+        assert_eq!(a, request);
+        let trim = (0.05 - (i - 8) as f64 * 0.0175).max(0.);
+        assert!((v - 8.2).abs() < 1e-8 && (state.speed_trim - trim).abs() < 1e-8);
+        assert!((state.positive_error - (0.25 - trim)).abs() < 1e-8);
+    }
+    assert!((state.step(tick(13, 0.06, TURN)).1 - 8.2175).abs() < 1e-8);
+    assert_eq!(state.step(tick(14, -1.5, TURN)).0, -1.5);
+}
+
+#[test]
+fn same_bump_limit_returning_unwinds_only_one_radar_tick() {
+    let mut state = approaching();
+    state.previous = 0.;
+    let mut stamp = tick(7, 0., TURN).stamp;
+    for (ms, request) in [
+        (70, 0.4),
+        (50, 0.349),
+        (50, 0.348),
+        (50, 0.347),
+        (50, 0.346),
+        (25, 0.36),
+    ] {
+        stamp += ms * 1_000_000;
+        let mut t = tick(8, request, Some((25., 120.)));
+        t.stamp = stamp;
+        t.approach.as_mut().unwrap().stamp = stamp;
+        t.approach.as_mut().unwrap().want = 40.;
+        t.acceleration = 0.;
+        let (_, speed) = state.step(t);
+        if ms == 50 {
+            assert!((speed - 8.18).abs() < 1e-8);
+        } else if ms == 25 {
+            assert!(state.recovering);
+            assert!((speed - (8.18 + 0.35 * 0.025)).abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
+fn deferring_bump_feedback_cannot_extend_lead_handoff_or_reverse_braking() {
+    let mut state = approaching();
+    state.previous = 0.;
+    let samples = [
+        (0.4, 0.25),
+        (0.3, 0.25),
+        (0.25, 0.25),
+        (0.2, 0.25),
+        (0.15, 0.25),
+        (0.16, 0.08),
+        (-0.18, 0.04),
+        (0.015, 0.02),
+        (0.06, 0.09),
+    ];
+    for (offset, (request, error)) in samples.into_iter().enumerate() {
+        let i = 8 + offset as u64;
+        let mut t = tick(i, request, Some((25., 125. - 0.4 * i as f64)));
+        t.approach.as_mut().unwrap().want = 40.;
+        t.acceleration = 0.;
+        t.target_speed = 8. + error;
+        t.takeover = i == 13;
+        let (a, _) = state.step(t);
+        if offset >= 6 {
+            assert!((a - [-0.18, -0.105, -0.03][offset - 6]).abs() < 1e-8);
+        }
+    }
+    assert!(!state.handoff);
+}
+
+#[test]
+fn speed_drift_does_not_accumulate_or_change_the_bump_plan() {
+    for accel in [-0.4, -0.5, -0.9, -2., -4.] {
+        let mut state = approaching();
+        state.previous = 0.;
+        let mut next = tick(8, 0.2, Some((25., 40.)));
+        next.acceleration = accel;
+        next.approach.as_mut().unwrap().bump = true;
+        let (a, v) = state.step(next);
+        assert!(a > 0. && a < 0.1);
+        let adjusted = 8.2 - (0.25 * a).min(0.025 * (-accel - 0.5).clamp(0., 1.5));
+        assert!((v - adjusted).abs() < 1e-8 && (state.speed_trim - 0.05).abs() < 1e-8);
+        let (a, v) = state.step(tick(9, -0.7, None));
+        assert!(a == -0.7 && (v - 8.2175).abs() < 1e-8 && !state.bump.active);
+    }
+}
+
+#[test]
 fn nearby_turn_limits_release_and_feedback_but_never_delays_new_braking() {
     let mut state = approaching();
     let (a, v) = state.step(tick(8, -0.9, TURN));

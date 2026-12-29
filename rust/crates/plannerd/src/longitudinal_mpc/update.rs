@@ -413,10 +413,19 @@ impl LongitudinalMpc {
                 self.predicted_danger_margin = trajectory::numpy_min_iter(margins);
             }
         }
+        if mode == PlannerMode::Acc
+            && obstacles.lane_change_credit_active
+            && input.carrot.lane_change_ignore_lead_active
+            && input.carrot.lane_change_active
+        {
+            self.fcw_boundary.prepare(&lead0, &self.x);
+        } else {
+            self.fcw_boundary = Default::default();
+        }
         let crashed = TIMES
             .iter()
             .enumerate()
-            .any(|(i, time)| *time < 5. && lead0[i][0] - self.x[i][0] < 0.25);
+            .any(|(i, time)| *time < 5. && lead0[i][0] - self.x[i][0] < super::fcw::CRASH_DISTANCE);
         self.crash_count = if crashed && input.radar.lead_one.model_prob > 0.9 {
             self.crash_count + 1
         } else {

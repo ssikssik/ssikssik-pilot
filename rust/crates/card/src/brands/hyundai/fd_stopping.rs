@@ -51,15 +51,19 @@ pub fn apply_stopping(
     let smooth_lead_stop = controller.smooth_lead && !soft_hold;
     // Do not carry rolling-entry permission across a timeout or a paddle
     // intervention. The existing near-stop and rollback paths are separate.
-    let ev4_motion = if soft_hold
-        || (speed > EV4_BRAKE_HANDOVER_SPEED
-            && (state.can_timeout || state.regen_braking || state.paddle != 0))
-    {
+    let interrupted = state.can_timeout || state.regen_braking || state.paddle != 0;
+    let ev4_motion = if soft_hold || (speed > EV4_BRAKE_HANDOVER_SPEED && interrupted) {
         None
     } else {
         controller.ev4_motion
     };
-    let command = controller.update_full(
+    // A single high wheel or a filter tail does not prove continued motion.
+    let allow_feedback = input.ev4_alt2
+        && allow_ev4_release
+        && ev4_motion.is_some()
+        && !interrupted
+        && speeds.iter().all(|&v| v > 0. && speed - v <= MOVING_SPEED);
+    let command = controller.update_with_feedback(
         StopInput {
             active: mode == 1. && !blocked,
             requested: get(data, "StopReq")? != 0.,
@@ -74,6 +78,7 @@ pub fn apply_stopping(
         smooth_lead_stop,
         ev4_motion,
         allow_ev4_release,
+        allow_feedback,
     );
     if blocked || mode != 1. {
         set(
@@ -297,5 +302,61 @@ mod tests {
         assert_eq!(depart["StopReq"], 0.);
         assert!((depart["aReqValue"] - (-0.11)).abs() < 1e-6);
         assert_eq!(depart["JerkUpperLimit"], SCC_STOP_JERK_UPPER);
+    }
+
+    #[test]
+    fn creep_feedback_needs_fresh_forward_wheels_and_weak_response() {
+        for guard in [
+            "clear",
+            "other",
+            "stale",
+            "braking",
+            "inconsistent",
+            "tiny",
+            "timeout",
+            "regen",
+            "paddle",
+        ] {
+            let (mut ctrl, mut state, mut data, mut input) = ev4_stop_inputs();
+            input.ev4_alt2 = guard != "other";
+            state.standstill = guard == "tiny";
+            state.v_ego = if guard == "tiny" { 0.08 } else { 0.2 };
+            state.v_ego_raw = state.v_ego;
+            state.wheels = [state.v_ego; 4];
+            if guard == "inconsistent" {
+                state.wheels[0] = 0.;
+            }
+            if guard == "braking" {
+                state.a_ego = -0.18;
+            }
+            state.can_timeout = guard == "timeout";
+            state.regen_braking = guard == "regen";
+            state.paddle = u8::from(guard == "paddle");
+            let motion = ctrl.ev4_motion.as_mut().unwrap();
+            motion.forward = true;
+            motion.stationary = false;
+            for i in 0..64 {
+                if guard != "stale" {
+                    ctrl.ev4_motion.as_mut().unwrap().wheel_stamp += 20_000_000;
+                }
+                data.insert("StopReq".into(), 1.);
+                apply_stopping(
+                    &mut data,
+                    &state,
+                    (Some(&mut ctrl), &input, 2., false, true),
+                )
+                .unwrap();
+                let value = data["aReqValue"];
+                assert_eq!(data["StopReq"], if guard == "tiny" { 1. } else { 0. });
+                assert!((input.value_last - 0.002001..=input.value_last + 1e-9).contains(&value));
+                if i < 20 || guard != "clear" {
+                    assert_eq!(value, -0.15);
+                }
+                input.value_last = value;
+            }
+            if guard == "clear" {
+                assert!((-0.35..-0.2).contains(&input.value_last));
+            }
+        }
     }
 }
