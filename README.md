@@ -59,19 +59,21 @@
 
 ### 기능별로 확인할 점
 
-| 기능 | Rust에서 확인할 내용 |
-| --- | --- |
-| 광각 좌회전과 하이패스 | **시스템 → 개발자 설정 → 실험 기능**에서 좌회전은 보조, 하이패스는 관찰만이 기본입니다. 하이패스는 직접 제한 보조를 선택한 경우에만 조건에 따라 조향 요청을 줄일 수 있습니다. [유도선 설정](docs/user/ko/settings.md) |
-| EV4 조향 | 조향각 한도는 ±175°입니다. 저속에서 운전자가 다시 조향할 때의 보조 복귀 처리와 좌회전 감속 변경은 [변경 기록](https://github.com/ssikssik/ssikssik-pilot/commits/ssikssik-rust/)에서 확인하세요. |
-| 차량별 설정 | Python 전용 항목은 Rust 설정과 복원 대상에서 빠질 수 있습니다. [현재 설정 목록](openpilot/selfdrive/ssikssik_settings.json) · [Tesla 설정](docs/user/ko/tesla.md) |
-| 차간거리와 차로 변경 | [차간거리 배율과 단계별 증가폭](docs/user/ko/cruise-gap.md) · [차로 변경과 운전자 개입](docs/user/ko/lane-change.md) |
-| 주행 기록 | [블랙박스와 로그 선택](docs/user/ko/dashcam-log-sharing.md) · [영상과 로그 업로드](docs/ssikssik_web_upload.md) |
+- **광각 좌회전과 하이패스**는 [시스템 → 개발자 설정 → 실험 기능](docs/user/ko/settings.md)에서 확인합니다. 좌회전은 보조, 하이패스는 관찰만이 기본입니다. 하이패스는 제한 보조를 선택한 경우에만 조건에 따라 조향 요청을 줄일 수 있습니다.
+- **EV4 조향각 한도**는 ±175°입니다. 저속에서 운전자가 다시 조향할 때의 보조 복귀 처리와 좌회전 감속 변경은 [변경 기록](https://github.com/ssikssik/ssikssik-pilot/commits/ssikssik-rust/)에서 확인하세요.
+- **차량별 설정** 중 Python 전용 항목은 Rust 설정과 복원 대상에서 빠질 수 있습니다. [현재 설정 목록](openpilot/selfdrive/ssikssik_settings.json) · [Tesla 설정](docs/user/ko/tesla.md)
+- **주행 설정**은 [차간거리 배율과 단계별 증가폭](docs/user/ko/cruise-gap.md), [차로 변경과 운전자 개입](docs/user/ko/lane-change.md) 문서를 참고하세요.
+- **주행 기록**은 [블랙박스에서 구간을 선택](docs/user/ko/dashcam-log-sharing.md)한 뒤 [영상과 로그를 업로드](docs/ssikssik_web_upload.md)할 수 있습니다.
 
 유도선 기능은 실차 검증 전입니다. 교차로와 요금소에서는 운전자가 직접 조향하세요.
 
 ## 젯슨 연결
 
 콤마 4에서 외부 모델을 쓸 때는 젯슨에 [ssikssik-jetson](https://github.com/ssikssik/ssikssik-jetson)을 설치하고 JetLink USB를 켜세요. 선택한 모델의 엔진 준비가 끝났는지 확인합니다. [Rust에서 확인하는 서버 버전](rust/crates/ssikssik/src/jetson_version.rs)은 **0.9.8a**입니다.
+
+![씩씩웹의 젯슨 서버 0.9.4a에서 0.9.8a로 자동 업데이트 대기 예시](docs/overview/jetlink-update.png)
+
+화살표 왼쪽은 콤마가 마지막으로 확인한 서버 버전, 오른쪽은 받을 버전입니다. 위 화면은 `0.9.4a`에서 `0.9.8a`로 업데이트를 기다리는 예시입니다.
 
 [JetPack 7.2.1과 7.2.2 갱신 안내](https://github.com/ssikssik/ssikssik-jetson/blob/main/upgrade.md) · [NOO v8 사용 조건](https://github.com/ssikssik/ssikssik-jetson/tree/main/noo-v8) · [USB 주차 절전과 복귀](https://github.com/ssikssik/ssikssik-jetson/tree/main/usb-sc7)
 
