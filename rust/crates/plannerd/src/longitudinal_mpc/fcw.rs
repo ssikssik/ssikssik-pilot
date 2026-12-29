@@ -9,6 +9,9 @@ const END: usize = 8;
 const _: () = assert!(TIMES[END] < 5. && TIMES[END + 1] >= 5.);
 const FRESH_NS: u64 = 100_000_000;
 const FRAME_NS: u64 = 50_000_000;
+// Radar and planner may sample ego speed 100 ms apart. Allow a change
+// of 10 m/s² over the full freshness window for this supplemental check.
+const MAX_SPEED_RESIDUAL: f64 = 1.;
 
 #[derive(Clone, Copy)]
 struct Edge {
@@ -21,6 +24,7 @@ struct Lead {
     track: i32,
     radar: u64,
     model: u64,
+    car: u64,
     distance: f64,
     closing: f64,
     y: f64,
@@ -29,7 +33,7 @@ struct Lead {
 }
 
 impl Lead {
-    fn selected(state: &Radar, speed: f64, model: u64, radar: u64) -> Option<Self> {
+    fn selected(state: &Radar, speed: f64, model: u64, radar: u64, car: u64) -> Option<Self> {
         let lead = &state.lead_one;
         // Require both lateral estimates inside the central metre used in
         // overtake path matching throughout this additional frame.
@@ -45,14 +49,18 @@ impl Lead {
             || lead.radar_track_id <= 0 // Hyundai reserves ID zero for SCC.
             || !(0.9 < lead.model_prob && lead.model_prob <= 1.)
             || lead.cut_out_confidence != 0.
+            || lead.cut_out_time != 0.
+            || lead.v_lead_k != lead.v_lead
+            || lead.a_lead_k != lead.a_lead
+            || ((speed - lead.v_lead) + lead.v_rel).abs() > MAX_SPEED_RESIDUAL
+            || !(0. ..=1.5).contains(&lead.a_lead_tau)
             || !(lead.d_path.abs() < bound && lead.y_rel.abs() < bound)
-            || ![speed, lead.d_rel, lead.v_rel, lead.v_lead, lead.a_lead_k, lead.a_lead_tau]
+            || ![speed, lead.d_rel, lead.v_rel, lead.v_lead, lead.a_lead_k, lead.a_rel, lead.j_lead, lead.score]
                 .iter().all(|x| x.is_finite())
             || lead.d_rel <= 0.
             || lead.v_rel >= -0.2
             || lead.v_lead <= 0.
             || speed - lead.v_lead <= 0.2
-            || lead.a_lead_tau < 0.
         {
             return None;
         }
@@ -60,6 +68,7 @@ impl Lead {
             track: lead.radar_track_id,
             radar,
             model,
+            car,
             distance: lead.d_rel,
             closing: -lead.v_rel,
             y: lead.y_rel,
@@ -76,6 +85,7 @@ impl Lead {
         self.track == last.track
             && (1..=FRESH_NS).contains(&dt)
             && (1..=FRESH_NS).contains(&self.model.saturating_sub(last.model))
+            && (1..=FRESH_NS).contains(&self.car.saturating_sub(last.car))
             && last.distance > self.distance
             && last.distance - self.distance
                 <= self.closing.max(last.closing) * time + CRASH_DISTANCE
@@ -137,7 +147,7 @@ impl Boundary {
             && fresh(radar, car)
             && fresh(now, car);
         self.raw = if valid {
-            Lead::selected(state, speed, model, radar)
+            Lead::selected(state, speed, model, radar, car)
         } else {
             None
         };
@@ -185,6 +195,7 @@ impl Boundary {
         if strikes > 2
             || !fresh(now, radar)
             || !fresh(now, model)
+            || !fresh(now, raw.car)
             || raw.radar != radar
             || raw.model != model
             || raw.track != state.lead_one.radar_track_id
@@ -192,7 +203,7 @@ impl Boundary {
             return;
         }
         // A live overlay can change kinematics after the original selection.
-        let Some(lead) = Lead::selected(state, speed, model, radar) else {
+        let Some(lead) = Lead::selected(state, speed, model, radar, raw.car) else {
             return;
         };
         let sample = Observation {
@@ -216,6 +227,7 @@ impl Boundary {
                 && self.raw.is_some_and(|r| r.radar == radar)
                 && fresh(now, radar)
                 && fresh(now, model)
+                && fresh(now, s.lead.car)
         })
     }
 }

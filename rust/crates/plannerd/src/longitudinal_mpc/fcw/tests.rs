@@ -14,6 +14,7 @@ fn sensor() -> Radar {
             d_rel: 22.,
             v_rel: -2.,
             v_lead: 18.,
+            v_lead_k: 18.,
             a_lead_tau: 1.5,
             ..Lead::default()
         },
@@ -22,6 +23,18 @@ fn sensor() -> Radar {
 }
 
 fn frame(b: &mut Boundary, radar: &Radar, stamps: [u64; 3], count: u64, gap: f64, rate: f64) {
+    let [now, model, sensor] = stamps;
+    timed_frame(
+        b,
+        radar,
+        [now, model, sensor, sensor, now],
+        count,
+        gap,
+        rate,
+    );
+}
+
+fn timed_frame(b: &mut Boundary, radar: &Radar, stamps: [u64; 5], count: u64, gap: f64, rate: f64) {
     let mut lead = [[0.; 2]; 13];
     lead[END - 1][0] = gap + 4.;
     lead[END][0] = gap;
@@ -31,13 +44,13 @@ fn frame(b: &mut Boundary, radar: &Radar, stamps: [u64; 3], count: u64, gap: f64
     b.receive(
         stamps[0],
         [stamps[1], stamps[2]],
-        [stamps[1], stamps[2]],
+        [stamps[1], stamps[3]],
         radar,
         20.,
         true,
     );
     b.prepare(&lead, &ego);
-    b.observe(stamps[0], stamps[1], stamps[2], radar, 20., count);
+    b.observe(stamps[4], stamps[1], stamps[2], radar, 20., count);
 }
 
 fn sequence(gaps: [f64; 3], step: u64) -> Boundary {
@@ -75,11 +88,88 @@ fn same_approaching_lead_needs_two_strict_strikes_and_a_prior_crossing() {
 }
 
 #[test]
+fn fused_vehicle_sample_must_advance_and_stay_fresh_until_publication() {
+    for (first_age, last_age, solve, publish, expected) in [
+        (0, STEP, 0, 0, false),
+        (0, STEP + 1, 0, 0, false),
+        (STEP + 1, 0, 0, 0, false),
+        (0, 10, FRESH_NS - 10, FRESH_NS - 10, true),
+        (0, 10, FRESH_NS - 9, FRESH_NS - 9, false),
+        (0, 10, 0, FRESH_NS - 9, false),
+    ] {
+        let mut b = Boundary::default();
+        let mut r = sensor();
+        let mut stamps = [START; 5];
+        stamps[3] -= first_age;
+        timed_frame(&mut b, &r, stamps, 0, 0.35, 3.);
+        r.lead_one.d_rel -= 0.1;
+        frame(&mut b, &r, [START + STEP; 3], 1, 0.1, 3.);
+        let t = START + 2 * STEP;
+        r.lead_one.d_rel -= 0.1;
+        timed_frame(&mut b, &r, [t, t, t, t - last_age, t + solve], 2, -0.2, 3.);
+        if solve + last_age > FRESH_NS {
+            assert!(b.previous.is_none());
+        }
+        assert_eq!(b.warning(t + publish, t, t), expected);
+    }
+}
+
+#[test]
+fn closing_speed_estimates_must_agree_within_sample_skew() {
+    for (v_rel, expected) in [
+        (-3.001, false),
+        (-3., true),
+        (-1., true),
+        (-0.999, false),
+        (-0.21, false),
+    ] {
+        let mut b = Boundary::default();
+        let mut r = sensor();
+        frame(&mut b, &r, [START; 3], 0, 0.35, 3.);
+        r.lead_one.d_rel -= 0.1;
+        frame(&mut b, &r, [START + STEP; 3], 1, 0.1, 3.);
+        r.lead_one.d_rel -= 0.1;
+        r.lead_one.v_rel = v_rel;
+        let t = START + 2 * STEP;
+        frame(&mut b, &r, [t; 3], 2, -0.2, 3.);
+        assert_eq!(b.warning(t, t, t), expected);
+    }
+}
+
+#[test]
 fn invalid_or_different_middle_observation_breaks_the_chain() {
     for reason in [
-        "radar", "model", "clock", "reset", "fault", "new", "missing", "vision", "prob", "cutout",
-        "side", "depart", "frozen", "jump", "recede", "invalid", "second", "merge", "stale",
-        "repeat", "velocity",
+        "radar",
+        "model",
+        "clock",
+        "reset",
+        "fault",
+        "new",
+        "missing",
+        "vision",
+        "prob",
+        "cutout",
+        "side",
+        "depart",
+        "frozen",
+        "jump",
+        "recede",
+        "invalid",
+        "second",
+        "merge",
+        "stale",
+        "repeat",
+        "velocity",
+        "tau",
+        "lead_k",
+        "velocity_k",
+        "acceleration",
+        "acceleration_k",
+        "relative",
+        "jerk",
+        "score",
+        "departing",
+        "cutout_nan",
     ] {
         let mut b = Boundary::default();
         let mut r = sensor();
@@ -108,6 +198,16 @@ fn invalid_or_different_middle_observation_breaks_the_chain() {
             "jump" => m.lead_one.d_rel -= 2.,
             "recede" => m.lead_one.v_rel = 0.1,
             "invalid" => m.lead_one.a_lead_k = f64::NAN,
+            "tau" => m.lead_one.a_lead_tau = 1.51,
+            "lead_k" => m.lead_one.v_lead_k = f64::NAN,
+            "velocity_k" => m.lead_one.v_lead_k = 19.,
+            "acceleration" => m.lead_one.a_lead = f64::NAN,
+            "acceleration_k" => m.lead_one.a_lead = -0.1,
+            "relative" => m.lead_one.a_rel = f64::NAN,
+            "jerk" => m.lead_one.j_lead = f64::NAN,
+            "score" => m.lead_one.score = f64::NAN,
+            "departing" => m.lead_one.cut_out_time = 1.5,
+            "cutout_nan" => m.lead_one.cut_out_time = f64::NAN,
             "second" => m.lead_two.status = true,
             "merge" => m.closing_merge = true,
             "stale" => stamps[0] += FRESH_NS + 1,
