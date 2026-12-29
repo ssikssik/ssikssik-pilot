@@ -102,10 +102,10 @@ def get_jerk_factor(personality=log.LongitudinalPersonality.standard):
 
 
 class _FcwLead:
-  __slots__ = ('track', 'model', 'stamp', 'distance', 'closing', 'y', 'path', 'lateral_speed')
+  __slots__ = ('track', 'model', 'stamp', 'car', 'distance', 'closing', 'y', 'path', 'lateral_speed')
 
-  def __init__(self, lead, model, stamp):
-    self.track, self.model, self.stamp = lead.radarTrackId, model, stamp
+  def __init__(self, lead, model, stamp, car):
+    self.track, self.model, self.stamp, self.car = lead.radarTrackId, model, stamp, car
     self.distance, self.closing = lead.dRel, -lead.vRel
     self.y, self.path, self.lateral_speed = lead.yRel, lead.dPath, abs(lead.vLat)
 
@@ -114,6 +114,7 @@ class _FcwLead:
     # Allow the same residual on each axis after accounting for motion.
     side = max(self.lateral_speed, previous.lateral_speed) * (dt * 1e-9) + CRASH_DISTANCE
     return (self.track == previous.track and 0 < dt <= fresh_ns and 0 < self.model - previous.model <= fresh_ns
+            and 0 < self.car - previous.car <= fresh_ns
             and 0. < previous.distance - self.distance <= max(self.closing, previous.closing) * (dt * 1e-9) + CRASH_DISTANCE
             and abs(self.y - previous.y) <= side and abs(self.path - previous.path) <= side)
 
@@ -123,6 +124,8 @@ class FcwBoundary:
   END = int(FCW_IDXS.sum()) - 1
   FRESH_NS = 100_000_000
   FRAME_NS = 50_000_000
+  # The radar and planner may sample ego speed up to 100 ms apart.
+  MAX_SPEED_RESIDUAL = 1.  # m/s, allow a 10 m/s² change over the full freshness window
 
   def __init__(self):
     self.clear()
@@ -141,11 +144,13 @@ class FcwBoundary:
     lateral_speed = abs(lead.vLat)
     bound = 1. - lateral_speed * (self.FRAME_NS * 1e-9)
     if not (lead.status and lead.radar and lead.radarTrackId > 0 and .9 < lead.modelProb <= 1.
-            and lead.cutOutConfidence == 0. and abs(lead.dPath) < bound and abs(lead.yRel) < bound
-            and all(map(math.isfinite, (speed, lead.dRel, lead.vRel, lead.vLead, lead.aLeadK, lead.aLeadTau)))
-            and lead.dRel > 0. and lead.vRel < -.2 and lead.vLead > 0. and speed - lead.vLead > .2 and lead.aLeadTau >= 0.):
+            and lead.cutOutConfidence == 0. and lead.cutOutTime == 0. and abs(lead.dPath) < bound and abs(lead.yRel) < bound
+            and lead.vLeadK == lead.vLead and lead.aLeadK == lead.aLead and 0. <= lead.aLeadTau <= 1.5
+            and abs((speed - lead.vLead) + lead.vRel) <= self.MAX_SPEED_RESIDUAL
+            and all(map(math.isfinite, (speed, lead.dRel, lead.vRel, lead.vLead, lead.aLeadK, lead.aRel, lead.jLead, lead.score)))
+            and lead.dRel > 0. and lead.vRel < -.2 and lead.vLead > 0. and speed - lead.vLead > .2):
       return None
-    return _FcwLead(lead, model_ns, radar_ns)
+    return _FcwLead(lead, model_ns, radar_ns, radar.carStateMonoTime)
 
   def receive(self, now, model_ns, radar_ns, radar, speed, valid):
     # A radar update without a solve may invalidate the chain, never add a strike.
@@ -170,6 +175,7 @@ class FcwBoundary:
     edge, previous = self.edge, self.previous
     self.edge = self.previous = None
     if (edge is None or strikes > 2 or not self._fresh(now, model_ns, radar_ns) or self.raw is None
+        or self.raw.car != radar.carStateMonoTime or not 0 <= now - self.raw.car <= self.FRESH_NS
         or self.raw.model != model_ns or self.raw.stamp != radar_ns or self.raw.track != radar.leadOne.radarTrackId):
       return
     # A live overlay can change kinematics after the original selection.
@@ -201,7 +207,7 @@ class FcwBoundary:
       return False
     lead, gap, _, count = self.previous
     return (count == 2 and gap <= 0. and model_ns == lead.model and radar_ns == lead.stamp == self.raw.stamp
-            and self._fresh(now, model_ns, radar_ns))
+            and self._fresh(now, model_ns, radar_ns) and 0 <= now - lead.car <= self.FRESH_NS)
 
 
 def _navi_cruise_boundary(plan, radar, row, lead0):

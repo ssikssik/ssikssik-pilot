@@ -16,21 +16,22 @@ def boundary():
 
 def radar(distance):
   lead = NS(status=True, radar=True, radarTrackId=4, modelProb=.97, dRel=distance, vRel=-2., vLead=18.,
-            aLeadK=0., aLeadTau=1.5, dPath=0., yRel=0., vLat=0., cutOutConfidence=0.)
+            vLeadK=18., aLeadK=0., aLead=0., aRel=0., jLead=0., score=1., aLeadTau=1.5,
+            dPath=0., yRel=0., vLat=0., cutOutConfidence=0., cutOutTime=0.)
   errors = NS(canError=False, radarFault=False, wrongConfig=False, radarUnavailableTemporary=False)
   return NS(radarErrors=errors, leadOne=lead, leadTwo=NS(status=False), leadsCutIn=[],
             closingMerge=False, leadCutInRisk=NS(status=False))
 
 
-def frame(boundary, state, stamps, count, gap, rate=3.):
+def frame(boundary, state, stamps, count, gap, rate=3., *, car=None, solve=None):
   lead, ego = np.zeros((13, 2)), np.zeros((13, 3))
   lead[7:10, 0] = gap + 4., gap, gap - 4.
   ego[8, 1] = rate
   state.mdMonoTime = stamps[1]
-  state.carStateMonoTime = stamps[2]
+  state.carStateMonoTime = stamps[2] if car is None else car
   boundary.receive(*stamps, state, 20., True)
   boundary.prepare(lead, ego)
-  boundary.observe(*stamps, state, 20., count)
+  boundary.observe(stamps[0] if solve is None else solve, *stamps[1:], state, 20., count)
 
 
 def sequence(boundary, gaps=(.35, .1, -.2), step=STEP):
@@ -56,11 +57,43 @@ def test_requires_near_prior_two_strict_strikes_and_predicted_overlap(boundary, 
   assert not boundary.warning(t, t, t)
 
 
+@pytest.mark.parametrize("first_age, last_age, solve_delay, publish_delay, expected", [
+  (0, STEP, 0, 0, False),            # the same vehicle sample fused with two radar frames
+  (0, STEP + 1, 0, 0, False),        # out of order
+  (STEP + 1, 0, 0, 0, False),        # skipped >100 ms of vehicle samples
+  (0, 10, 2 * STEP - 10, 2 * STEP - 10, True),
+  (0, 10, 2 * STEP - 9, 2 * STEP - 9, False),
+  (0, 10, 0, 2 * STEP - 9, False),   # expired between solve and publication
+])
+def test_fused_vehicle_sample_must_advance_and_stay_fresh(boundary, first_age, last_age, solve_delay, publish_delay, expected):
+  frame(boundary, radar(22.), [START] * 3, 0, .35, car=START - first_age)
+  frame(boundary, radar(21.9), [START + STEP] * 3, 1, .1)
+  t = START + STEP * 2
+  frame(boundary, radar(21.8), [t] * 3, 2, -.2, car=t - last_age, solve=t + solve_delay)
+  if last_age + solve_delay > boundary.FRESH_NS:
+    assert boundary.previous is None
+  assert boundary.warning(t + publish_delay, t, t) == expected
+
+
+@pytest.mark.parametrize("v_rel, expected", [(-3.001, False), (-3., True), (-1., True), (-.999, False), (-.21, False)])
+def test_both_closing_speed_estimates_must_agree_within_sample_skew(boundary, v_rel, expected):
+  frame(boundary, radar(22.), [START] * 3, 0, .35)
+  frame(boundary, radar(21.9), [START + STEP] * 3, 1, .1)
+  t = START + 2 * STEP
+  last = radar(21.8)
+  last.leadOne.vRel = v_rel
+  frame(boundary, last, [t] * 3, 2, -.2)
+  assert boundary.warning(t, t, t) == expected
+
+
 @pytest.mark.parametrize("path, value", [
   ("leadOne.radarTrackId", 5), ("leadOne.status", False), ("leadOne.radar", False),
   ("leadOne.modelProb", .9), ("leadOne.cutOutConfidence", .1), ("leadOne.dPath", -1.),
   ("leadOne.yRel", 1.), ("leadOne.vLat", np.nan), ("leadOne.dRel", 22.), ("leadOne.dRel", 18.),
   ("leadOne.vRel", .1), ("leadOne.vLead", 20.), ("leadOne.aLeadK", np.nan), ("leadOne.aLeadTau", np.inf),
+  ("leadOne.aLeadTau", 1.51), ("leadOne.vLeadK", np.nan), ("leadOne.aLead", np.nan),
+  ("leadOne.vLeadK", 19.), ("leadOne.aLead", -.1), ("leadOne.aRel", np.nan), ("leadOne.jLead", np.nan),
+  ("leadOne.score", np.nan), ("leadOne.cutOutTime", 1.5), ("leadOne.cutOutTime", np.nan),
   ("leadTwo.status", True), ("radarErrors.radarFault", True), ("radarErrors.canError", True),
   ("leadCutInRisk.status", True), ("leadsCutIn", [1]), ("closingMerge", True),
 ])
