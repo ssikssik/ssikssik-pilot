@@ -1,13 +1,13 @@
 # Reality View
 
-A small net draws the street around the car from behind and above, using what the driving model sees. It is only a picture: nothing here steers or brakes. The files come from the [upstream parallax branch](https://github.com/commaai/openpilot/tree/621b2eada2/openpilot/selfdrive/modeld/parallax/reality).
+A small net draws the street around the car from behind and above, using what the driving model sees. It is only a picture: nothing here steers or brakes. The files come from the [upstream parallax branch](https://github.com/commaai/openpilot/tree/17644ab015/openpilot/selfdrive/modeld/parallax/reality).
 
 The setting is `RealityView`, off by default, comma four only. It needs JetLink V3 with Parallax, whose reply carries the vision features. The signed V2 packages do not send them, so the usual driving screen stays.
 
 - `modeld` copies the vision features of each frame to shared memory (`memory.py`) after the driving output is sent.
 - `realityviewd.py` is a process of its own with ordinary scheduling, nice 15, cores 0–3 and the last place in the graphics chip's queue. It stays out of the first 4 ms of each of modeld's frames. It loads nothing until features arrive, and waits when they stop. When it fails, or less than 200 MB of memory is free, it ends until the next drive and the screen shows the usual layout.
-- A picture shows the car where it was 1.6 s ago. By then the street there has been seen from closer by.
-- The screen (`selfdrive/ui/mici/onroad/reality_view.py`) draws the planned path of the same moment over the picture. While engaged it is green, and yellow, orange and red where the plan slows down.
+- A picture shows the car where it was 1.6 s ago, and the screen shows it about 1.8 s behind, moving the street between pictures with `cameraOdometry` and finger swipes. By then the street there has been seen from closer by.
+- The screen (`selfdrive/ui/mici/onroad/reality_view.py`) draws the planned path of the same moment over the picture, fading by distance along the path so turns stay visible beside and behind the car. While engaged it is green, and yellow, orange and red where the plan slows down.
 
 ## Programs
 

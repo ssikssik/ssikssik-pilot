@@ -72,6 +72,7 @@ class UIState:
       "selfdriveState",
       "longitudinalPlan",
       "carOutput",
+      "cameraOdometry",
       "carControl",
       "liveParameters",
       "carrotMan",
