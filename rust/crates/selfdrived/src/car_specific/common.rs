@@ -41,9 +41,10 @@ impl CarSpecificEvents {
                 cs.seatbelt_unlatched && !self.mute_seatbelt,
                 EventName::SeatbeltNotLatched,
             ),
-            (cs.gear_shifter == GearShifter::Park, EventName::WrongGear),
             (
-                cs.gear_shifter == GearShifter::Neutral,
+                matches!(cs.gear_shifter, GearShifter::Park | GearShifter::Neutral)
+                    || (self.require_drive_gear
+                        && !matches!(cs.gear_shifter, GearShifter::Drive | GearShifter::Reverse)),
                 EventName::WrongGear,
             ),
             (

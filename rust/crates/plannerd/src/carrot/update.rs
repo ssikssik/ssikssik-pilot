@@ -87,7 +87,8 @@ impl CarrotPlanner {
             self.stopping_count = 0;
             self.signal_stop_owned = false;
         }
-        self.comfort_brake = 2.5 * self.driving_mode.comfort_brake_factor();
+        self.comfort_brake =
+            crate::following::FOLLOW_BRAKE * self.driving_mode.comfort_brake_factor();
         [self.safe_factor, self.follow_factor] = self.driving_mode.factors();
         // Paddle stop request: card publishes vCruise 0 while active. Latch it until
         // standstill, pedal override, or card cancel so it survives light hand-off.
@@ -115,7 +116,7 @@ impl CarrotPlanner {
         let (cruise_kph, atc_active) = self.navigation(input, navigation, cruise_kph, clock);
         self.atc_active = atc_active;
         let mut cruise = cruise_kph * (1. / 3.6);
-        if input.car.v_clu_ratio > 0.5 {
+        if input.car.v_clu_ratio.is_finite() && input.car.v_clu_ratio > 0.5 {
             cruise *= input.car.v_clu_ratio;
         }
         self.fake_cruise_distance = 0.;

@@ -85,6 +85,7 @@ const BLINK_HOLD_RELEASE_PROGRESS: f64 = 0.6;
 pub struct Ev4ParkDtcClear {
     enabled: bool,
     dirty: bool,
+    park_sample: Option<(u64, u8)>,
     start_frame: Option<u32>,
 }
 
@@ -96,6 +97,7 @@ impl Ev4ParkDtcClear {
         Self {
             enabled,
             dirty: enabled,
+            park_sample: None,
             start_frame: None,
         }
     }
@@ -106,14 +108,40 @@ impl Ev4ParkDtcClear {
         bus: CanBus,
         cc: car_control::Reader<'_>,
         cs: car_state::Reader<'_>,
+        park_sample: Option<(u64, u8)>,
     ) -> Result<Vec<Frame>, Error> {
+        // CarState.standstill only checks two wheels. Require a fresh EV4
+        // direction/ESC stop and all four wheels below Panda's ~0.104 m/s.
+        let sequence_ok = park_sample.is_some_and(|sample| {
+            self.park_sample.is_none_or(|previous| {
+                sample == previous
+                    || (sample.0 > previous.0
+                        && sample.0 - previous.0 <= 40_000_000
+                        && sample.1 == (previous.1 + 1) % 128)
+            })
+        });
+        self.park_sample = park_sample;
+        let stopped = if self.enabled
+            && sequence_ok
+            && cs.get_standstill()
+            && cs.get_can_valid()
+            && !cs.get_can_timeout()
+            && cs.has_wheel_speeds()
+        {
+            let w = cs.get_wheel_speeds()?;
+            [w.get_fl(), w.get_fr(), w.get_rl(), w.get_rr()]
+                .into_iter()
+                .all(|v| v.abs() <= 0.1)
+        } else {
+            false
+        };
         self.step(
             frame,
             bus,
             cc.get_enabled(),
             cc.get_lat_active(),
             cs.get_gear_shifter()? == GearShifter::Park,
-            cs.get_standstill(),
+            stopped,
         )
     }
 
@@ -1408,6 +1436,66 @@ mod tests {
         let dbc = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc");
         CanWriter::new(&dbc).expect("hyundai_canfd_generated.dbc")
+    }
+
+    #[test]
+    fn ev4_park_dtc_requires_fresh_stationary_and_all_four_wheels() {
+        let mut clear = Ev4ParkDtcClear::new("KIA_EV4", f::HDA2 | f::CAMERA_SCC);
+        let mut state = Builder::new_default();
+        let mut cs = state.init_root::<car_state::Builder>();
+        cs.set_gear_shifter(GearShifter::Park);
+        cs.set_can_valid(true);
+        cs.set_standstill(true);
+        let mut command = Builder::new_default();
+        let cc = command.init_root::<car_control::Builder>().into_reader();
+        for frame in 0..30 {
+            if frame != 0 {
+                cs.reborrow().init_wheel_speeds().set_rl(match frame {
+                    5 => 13. * 0.03125 / 3.6,
+                    10 => f32::NAN,
+                    _ => 0.,
+                });
+            }
+            cs.set_can_timeout(frame == 12);
+            cs.set_can_valid(frame != 14);
+            let sample = (frame != 16).then_some((u64::from(frame) * 10_000_000, frame as u8));
+            let out = clear
+                .update(frame, test_bus(), cc, cs.reborrow_as_reader(), sample)
+                .unwrap();
+            assert_eq!(out.len(), if matches!(frame, 22 | 28) { 2 } else { 0 });
+        }
+    }
+
+    #[test]
+    fn ev4_park_dtc_needs_live_p_counter_and_handles_rollover() {
+        for fault in [None, Some(0_u8), Some(2)] {
+            let mut clear = Ev4ParkDtcClear::new("KIA_EV4", f::HDA2 | f::CAMERA_SCC);
+            let mut state = Builder::new_default();
+            let mut cs = state.init_root::<car_state::Builder>();
+            cs.set_gear_shifter(GearShifter::Park);
+            cs.set_can_valid(true);
+            cs.set_standstill(true);
+            cs.reborrow().init_wheel_speeds();
+            let mut command = Builder::new_default();
+            let cc = command.init_root::<car_control::Builder>().into_reader();
+            let mut emitted = Vec::new();
+            for frame in 0..28_u32 {
+                let count = (126 + (frame / 2) as u8 * fault.unwrap_or(1)) % 128;
+                let stamp = 1_000_000_000 + u64::from(frame / 2) * 20_000_000;
+                let sample = (frame != 5).then_some((stamp, count));
+                let out = clear
+                    .update(frame, test_bus(), cc, cs.reborrow_as_reader(), sample)
+                    .unwrap();
+                if !out.is_empty() {
+                    emitted.push(frame);
+                }
+            }
+            if fault.is_none() {
+                assert_eq!(emitted, [11, 17, 22, 27]);
+            } else {
+                assert!(emitted.is_empty());
+            }
+        }
     }
 
     #[test]

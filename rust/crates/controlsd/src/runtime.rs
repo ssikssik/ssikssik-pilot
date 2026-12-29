@@ -194,6 +194,9 @@ pub fn run(frames: Option<u64>, assets: &Path, numerics: &Path) -> Result<(), Er
         },
     )?;
     let mut publisher = PubMaster::for_runtime(&["carControl", "controlsState"])?;
+    let guard_turn = openpilot_drive_profiles::drive_profile(&config.fingerprint).turn_brake_guard;
+    let mut transition_clock =
+        openpilot_control_policy::transition_clock::TransitionClock::default();
     let mut controls = Controls::new(config, interface, &mut params)?;
     let mut monitor = Monitor::default();
     let mut model = crate::inputs::Model::default();
@@ -210,11 +213,17 @@ pub fn run(frames: Option<u64>, assets: &Path, numerics: &Path) -> Result<(), Er
                     || cached_params.integer("PocketLaneHold")? > 0,
             )?;
         }
-        let input = crate::input_decode::decode_with_model(
-            &subscriber.state,
-            platform::monotonic(),
-            model,
-        )?;
+        let (now, fresh) = if guard_turn {
+            let (mono, boot) = openpilot_control_policy::transition_clock::read_pair(
+                || (platform::monotonic() * 1e9).round() as u64,
+                platform::boottime_ns,
+            );
+            (mono as f64 * 1e-9, transition_clock.sample(mono, boot) != 0)
+        } else {
+            (platform::monotonic(), true)
+        };
+        let mut input = crate::input_decode::decode_with_model(&subscriber.state, now, model)?;
+        input.transition.current &= fresh;
         let command = controls.control(&input, &mut cached_params)?;
         for error in &command.errors {
             logger.emit(log_site!(), Record::text(Level::Error, error.clone()))?;

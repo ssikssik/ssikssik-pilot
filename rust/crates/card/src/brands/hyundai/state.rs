@@ -73,6 +73,7 @@ pub struct State {
     pub cluster_seen: bool,
     pub cruise_buttons: VecDeque<u8>,
     pub main_buttons: VecDeque<u8>,
+    pub(super) alt2_buttons: super::fd_buttons::Alt2Buttons,
     pub paddle: u8,
     /// `ModeLimiterSync`: the MODE switch's stock limiter also turns cruise main off (classic CAN).
     pub limiter: Option<super::legacy_buttons::Limiter>,
@@ -225,6 +226,7 @@ impl State {
             cluster_seen: false,
             cruise_buttons: VecDeque::from([0; 8]),
             main_buttons: VecDeque::from([0; 8]),
+            alt2_buttons: Default::default(),
             paddle: 0,
             limiter,
             fork: None,

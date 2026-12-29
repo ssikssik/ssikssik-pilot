@@ -13,7 +13,8 @@ const fn times() -> [f64; 13] {
 }
 pub const TIMES: [f64; 13] = times();
 
-pub const COMFORT_BRAKE: f64 = 2.4;
+// Match the normal ego assumption so equal-speed braking distances cancel.
+pub const COMFORT_BRAKE: f64 = crate::following::FOLLOW_BRAKE;
 
 pub fn stopped_equivalence(speed: f64) -> f64 {
     speed.powi(2) / (2. * COMFORT_BRAKE)
@@ -133,23 +134,34 @@ mod tests {
         let expected = 20.0382695559549_f64.powf(std::hint::black_box(2.)) / (2. * 2.4)
             + 1.3649999999999989 * 20.0382695559549
             + 5.5
-            - 30.0382695559549_f64.powf(std::hint::black_box(2.)) / (2. * 2.4);
+            - 30.0382695559549_f64.powf(std::hint::black_box(2.)) / (2. * 2.5);
         assert_eq!(value.to_bits(), expected.to_bits());
         #[cfg(target_os = "linux")]
-        assert_eq!(value.to_bits(), (-71.4738852059337_f64).to_bits());
-        assert!((value - (-71.4738852059337_f64)).abs() < 1e-12);
+        assert_eq!(value.to_bits(), (-63.95473822329862_f64).to_bits());
+        assert!((value - (-63.95473822329862_f64)).abs() < 1e-12);
     }
 
     #[test]
-    fn stopped_equivalence_uses_comfort_brake_2_4_while_safe_distance_honors_brake_arg() {
-        assert_eq!(super::COMFORT_BRAKE, 2.4);
-        assert_eq!(super::stopped_equivalence(24.0), 120.0);
+    fn equal_speed_preserves_time_gap_and_mode_specific_ego_braking() {
+        for speed in [0., 10., 20., 30., 35.] {
+            for gap in [1.1, 1.2, 1.4, 1.6] {
+                let expected = speed * gap + 6.;
+                assert!(
+                    (super::desired_distance(speed, speed, gap, 2.5, 6.) - expected).abs() < 1e-12
+                );
+                assert!(
+                    (super::scalar_desired_distance(speed, speed, gap, 2.5, 6.) - expected).abs()
+                        < 1e-12
+                );
+            }
+        }
+        assert_eq!(super::stopped_equivalence(24.0), 115.2);
         assert_eq!(super::safe_distance(20.0, 1.5, 2.5, 6.0), 116.0);
         assert!(
             (super::safe_distance(20.0, 1.5, 2.4, 6.0) - (400.0 / 4.8 + 30.0 + 6.0)).abs() < 1e-12
         );
         assert!(
-            (super::desired_distance(20.0, 24.0, 1.5, 2.5, 6.0) - (116.0 - 120.0)).abs() < 1e-12
+            (super::desired_distance(20.0, 24.0, 1.5, 2.5, 6.0) - (116.0 - 115.2)).abs() < 1e-12
         );
     }
 }

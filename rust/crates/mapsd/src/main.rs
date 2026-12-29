@@ -20,9 +20,9 @@ use openpilot_mapsd::{
     tiles::{retry_delay, HybridTiles, Remote},
     vehicle_navi_route::{
         next_render_interval, ramp_status_path, stock_area_requested, stock_navi_map_active,
-        stock_notice_probe_active, turn_status_path, write_ramp_status, write_turn_status,
-        Maneuver, NavInstruction, RampStatus, StockNaviInput, TurnStatus,
-        VehicleNaviRouteSynthesizer, TURN_PROBE_INTERVAL_S,
+        stock_notice_probe_active, turn_status_path, write_ramp_status, write_turn_probe, Maneuver,
+        NavInstruction, RampStatus, StockNaviInput, TurnStatus, VehicleNaviRouteSynthesizer,
+        TURN_PROBE_INTERVAL_S,
     },
     Error,
 };
@@ -582,7 +582,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut next_turn_probe = 0f64;
     let (mut vehicle_navi_route_drive, mut experimental) = (false, false);
     let (mut car_heading, mut route_align) = (true, false);
-    let mut last_turn_status: Option<TurnStatus> = None;
+    let mut last_turn_status: Option<(Option<TurnStatus>, u8)> = None;
+    let mut turn_write_retry_at = 0f64;
     let mut last_ramp_status: Option<RampStatus> = None;
     let turn_path = turn_status_path();
     let ramp_path = ramp_status_path();
@@ -946,14 +947,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 next_preview = finished + 0.5;
             }
         }
-        let turn_status = (probe && fix.is_some())
-            .then(|| synthesizer.turn_status().cloned())
-            .flatten();
-        if turn_status != last_turn_status {
-            if let Err(error) = write_turn_status(turn_status.as_ref(), &turn_path) {
-                eprintln!("mapsd: write turn status: {error}");
+        let turn_status = synthesizer.turn_probe(probe, fix.is_some(), now < retry_at);
+        if last_turn_status.as_ref() != Some(&turn_status) && now >= turn_write_retry_at {
+            match write_turn_probe(turn_status.0.as_ref(), turn_status.1, &turn_path) {
+                Ok(()) => last_turn_status = Some(turn_status),
+                Err(error) => {
+                    eprintln!("mapsd: write turn status: {error}");
+                    turn_write_retry_at = now + TURN_PROBE_INTERVAL_S;
+                }
             }
-            last_turn_status = turn_status;
         }
         let ramp_status = stock_navi_mode
             .then(|| synthesizer.ramp_status().cloned())

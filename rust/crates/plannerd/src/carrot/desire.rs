@@ -374,6 +374,7 @@ impl CarrotPlanner {
         let previous = self.lane_change_closing_track.take();
         self.lane_change_restore_follow = false;
         self.lane_change_closing = false;
+        self.lane_change_follow_margin = None;
         let in_window = self.lane_change_accel_boost || self.lane_change_ignore_lead_active;
         if !enabled || (!in_window && previous.is_none()) {
             return;
@@ -428,6 +429,15 @@ impl CarrotPlanner {
             let minimum = LANE_CHANGE_IGNORE_LEAD_MIN_DREL_M
                 .max(LANE_CHANGE_IGNORE_LEAD_MIN_HEADWAY_S * v_ego);
             if gap > minimum {
+                if self.lane_change_accel_boost
+                    && self.lane_change_ignore_lead_active
+                    && lead.radar
+                    && lead.radar_track_id >= 0
+                    && closing > 0.2
+                    && v_ego >= LANE_CHANGE_IGNORE_LEAD_MIN_VEGO_MPS
+                {
+                    self.lane_change_follow_margin = Some(gap - minimum);
+                }
                 return;
             }
             // Only fresh, selected radar data can request additional deceleration.
@@ -941,6 +951,12 @@ mod tests {
             planner.protect_lane_change_follow(&input, true);
             assert_eq!(planner.lane_change_restore_follow, restore);
             assert_eq!(planner.lane_change_closing, coast);
+            if !restore && closing > 0.2 {
+                let room = planner.lane_change_follow_margin.unwrap();
+                assert!((room - (distance - 1.5 * closing - 14.)).abs() < 1e-10);
+            } else {
+                assert!(planner.lane_change_follow_margin.is_none());
+            }
             assert_eq!(planner.lane_change_ignore_lead_active, !restore);
             assert_eq!(planner.lane_change_accel_boost, !restore);
             assert_eq!(planner.lane_change_accel_scale, if restore { 1.0 } else { 1.5 });

@@ -301,7 +301,7 @@ mod tests {
             }]
         );
 
-        // Returned (bit 0 -> +0xc0) and rejected (bit 1 -> +0x80) source offsets.
+        // Rejected (bit 0 -> +0xc0) and returned (bit 1 -> +0x80) source offsets.
         for (flag_bits, expected_offset) in [(1_u8, 0xc0_u64), (2, 0x80), (3, 0x140)] {
             let mut pkt = encode_one(4, 0x1A0, 5, &payload);
             pkt[1] |= flag_bits;

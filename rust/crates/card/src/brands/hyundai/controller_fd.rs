@@ -374,6 +374,8 @@ pub fn messages(
             let cruise = cs.get_cruise_state()?;
             let scc = SccState {
                 original: captures.get("scc_control"),
+                alt2_buttons: captures.get("cruise_buttons_alt2"),
+                cruise_cancelled: cs.get_cruise_cancel_state(),
                 wheels: [
                     wheel.get_fl(),
                     wheel.get_fr(),

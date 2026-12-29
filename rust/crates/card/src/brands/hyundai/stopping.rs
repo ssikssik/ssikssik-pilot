@@ -24,6 +24,7 @@ pub const FINAL_TAPER_TRACKING_MAX: f64 = 1.2;
 pub const FINAL_TAPER_URGENT_ACCEL: f64 = -1.0;
 pub const EV4_STOP_RELEASE_RATE: f64 = 0.5;
 pub const EV4_BRAKE_HANDOVER_SPEED: f64 = 0.3;
+const EV4_REBUILD_TIME: f64 = 1.0;
 pub const SCC_ACCEL_RESOLUTION: f64 = 0.01;
 pub const SCC_STOP_JERK_UPPER: f64 = 2.0;
 
@@ -101,6 +102,8 @@ pub struct CanfdStopping {
     #[serde(skip)]
     pub scc_held_seen: bool,
     #[serde(skip)]
+    pub ev4_rolling_entry: bool,
+    #[serde(skip)]
     pub reverse_stamp: Option<u64>,
     #[serde(skip)]
     pub reverse_confirmed: bool,
@@ -127,6 +130,7 @@ impl Default for CanfdStopping {
             unheld_brake: false,
             unheld_motion: false,
             scc_held_seen: false,
+            ev4_rolling_entry: false,
             reverse_stamp: None,
             reverse_confirmed: false,
             ev4_extra_brake: 0.,
@@ -155,6 +159,7 @@ impl CanfdStopping {
         self.stopped_time = 0.;
         self.unheld_motion = false;
         self.scc_held_seen = false;
+        self.ev4_rolling_entry = false;
         self.taper_value = None;
         self.reverse_stamp = None;
         self.reverse_confirmed = false;
@@ -294,6 +299,10 @@ impl CanfdStopping {
         }
 
         if self.phase == StopPhase::Idle {
+            // Only a fresh stop with little or no braking can rebuild.
+            // Keep this episode across a brief return above the taper speed.
+            self.ev4_rolling_entry =
+                i.speed < FINAL_TAPER_SPEED && i.previous_value > FINAL_TAPER_ACCEL;
             self.enter(
                 if i.speed > ENTRY_SPEED {
                     StopPhase::Approach
@@ -334,6 +343,8 @@ impl CanfdStopping {
         {
             ev4_motion = None;
         }
+        self.ev4_rolling_entry &= i.speed > EV4_BRAKE_HANDOVER_SPEED
+            && ev4_motion.is_some_and(|m| m.forward && !m.reversing && !m.stationary);
         if ev4_motion.is_none() {
             self.reverse_stamp = None;
             self.reverse_confirmed = false;
@@ -394,12 +405,20 @@ impl CanfdStopping {
                     start
                 }
             };
-            if ev4_motion.is_some()
+            if self.ev4_rolling_entry {
+                // Limit by the ordinary approach, requested deceleration and
+                // the remaining speed over one second at the measured response.
+                let target = i
+                    .accel
+                    .max(APPROACH_ACCEL)
+                    .max(-i.speed / (EV4_REBUILD_TIME * self.taper_tracking))
+                    .min(0.);
+                taper_value = (taper_value - i.jerk_l.min(FINAL_TAPER_MAX_RATE) * DT)
+                    .max(target.min(taper_value + i.jerk_u.min(FINAL_TAPER_MAX_RATE) * DT));
+            } else if ev4_motion.is_some()
                 && i.speed <= EV4_BRAKE_HANDOVER_SPEED
                 && taper_value >= FINAL_TAPER_ACCEL
             {
-                // Count only braking rebuilt after pedal release. The original approach
-                // value must still unwind at the ordinary rate, even at a rolling restart.
                 let before = taper_value;
                 let rebuilt = i
                     .accel
@@ -419,7 +438,7 @@ impl CanfdStopping {
                         (share - self.taper_tracking) * (DT / FINAL_TAPER_TRACKING_TAU).min(1.0);
                 }
             }
-            if taper_value < FINAL_TAPER_ACCEL {
+            if !self.ev4_rolling_entry && taper_value < FINAL_TAPER_ACCEL {
                 let remaining_dv = (i.speed - ENTRY_SPEED).max(0.);
                 let mean_decel =
                     (-(taper_value + FINAL_TAPER_ACCEL) / 2.0 * self.taper_tracking).max(0.03);
@@ -534,6 +553,172 @@ mod ev4_tests {
             stationary,
             forward,
         }
+    }
+
+    #[test]
+    fn rolling_brake_rebuild_needs_forward_motion_and_preserves_departure_rate() {
+        for speed in [0.3001, 0.37, 0.495, 0.799] {
+            let mut ctrl = CanfdStopping {
+                final_taper: true,
+                ..Default::default()
+            };
+            let mut step = StopInput {
+                speed,
+                previous_value: 0.,
+                ..approach()
+            };
+            for n in 0..36_u32 {
+                step.accel = -(0.008 + 0.016 * f64::from(n)).min(0.504);
+                let obs = Some(motion(u64::from(n), false, false, true));
+                let cmd = ctrl
+                    .update_full(step, Some(-0.1), false, obs, true)
+                    .unwrap();
+                assert_eq!(cmd.stop_req, 0);
+                assert_eq!(cmd.raw, cmd.value);
+                assert!(cmd.value >= step.accel.max(APPROACH_ACCEL) - 1e-9);
+                assert!(cmd.value <= step.accel.max(FINAL_TAPER_ACCEL) + 1e-9);
+                assert!((cmd.value - step.previous_value).abs() <= DT + 1e-9);
+                assert_eq!(ctrl.ev4_extra_brake, 0.);
+                step.previous_value = cmd.value;
+            }
+            assert!(step.previous_value < FINAL_TAPER_ACCEL);
+            step.requested = false;
+            step.accel = 0.3;
+            step.speed = 0.18;
+            let obs = Some(motion(36, false, false, true));
+            assert!(ctrl.update_full(step, None, false, obs, true).is_none());
+        }
+        for obs in [
+            None,
+            Some(motion(1, true, false, false)),
+            Some(motion(1, false, false, false)),
+            Some(motion(1, false, true, false)),
+        ] {
+            let mut ctrl = CanfdStopping {
+                final_taper: true,
+                ..Default::default()
+            };
+            let step = StopInput {
+                previous_value: 0.,
+                ..approach()
+            };
+            assert_eq!(
+                ctrl.update_full(step, None, false, obs, true)
+                    .unwrap()
+                    .value,
+                0.
+            );
+        }
+    }
+
+    #[test]
+    fn rolling_brake_crosses_taper_boundary_but_cannot_rearm_after_creep_or_lost_motion() {
+        let mut c = CanfdStopping {
+            final_taper: true,
+            ..Default::default()
+        };
+        let mut s = StopInput {
+            previous_value: 0.,
+            ..approach()
+        };
+        for n in 0..33 {
+            s.speed = match n {
+                10..=13 => 0.81,
+                29 => 0.30,
+                30 => 0.31,
+                31 => 0.29,
+                32 => 0.10,
+                _ => 0.79,
+            };
+            let obs = Some(motion(n, false, false, true));
+            let cmd = c.update_full(s, None, false, obs, true).unwrap();
+            assert_eq!(cmd.stop_req, u8::from(n == 32));
+            let delta = cmd.value - s.previous_value;
+            assert!(delta.abs() <= DT + 1e-9);
+            if n < 29 {
+                assert!(delta <= 0.);
+            } else {
+                assert!(delta >= 0.);
+            }
+            if n == 28 {
+                assert_eq!(cmd.value, APPROACH_ACCEL);
+            }
+            s.previous_value = cmd.value;
+        }
+        for lost in [
+            None,
+            Some(motion(15, true, false, false)),
+            Some(motion(15, false, false, false)),
+        ] {
+            let mut c = CanfdStopping {
+                final_taper: true,
+                ..Default::default()
+            };
+            s.previous_value = 0.;
+            s.speed = 0.5;
+            for n in 0..20 {
+                let obs = if n == 15 {
+                    lost
+                } else {
+                    Some(motion(n, false, false, true))
+                };
+                let cmd = c.update_full(s, None, false, obs, true).unwrap();
+                if n >= 15 {
+                    assert!(cmd.value >= s.previous_value);
+                }
+                s.previous_value = cmd.value;
+            }
+        }
+    }
+
+    #[test]
+    fn rolling_entry_obeys_weak_request_and_does_not_tighten_normal_taper() {
+        let mut c = CanfdStopping {
+            final_taper: true,
+            ..Default::default()
+        };
+        let mut s = StopInput {
+            previous_value: 0.,
+            speed: 0.54,
+            jerk_l: 0.25,
+            jerk_u: 0.3,
+            ..approach()
+        };
+        for n in 0..100 {
+            s.accel = if n < 60 { -0.24 } else { -0.05 };
+            let obs = Some(motion(n, false, false, true));
+            let cmd = c.update_full(s, None, false, obs, true).unwrap();
+            assert!((-0.005001..=0.006001).contains(&(cmd.value - s.previous_value)));
+            if n == 59 || n == 99 {
+                assert!((cmd.value - s.accel).abs() < 1e-9);
+            }
+            s.previous_value = cmd.value;
+        }
+        let mut normal = CanfdStopping {
+            final_taper: true,
+            ..Default::default()
+        };
+        let mut ev4 = CanfdStopping {
+            final_taper: true,
+            ..Default::default()
+        };
+        let mut s = StopInput {
+            previous_value: -0.4,
+            speed: 0.45,
+            accel: -0.5,
+            ..approach()
+        };
+        for n in 0..180 {
+            let expected = normal.update_full(s, None, false, None, true).unwrap();
+            let obs = Some(motion(n, false, false, true));
+            let cmd = ev4.update_full(s, None, false, obs, true).unwrap();
+            assert_eq!(
+                (cmd.raw, cmd.value, cmd.stop_req),
+                (expected.raw, expected.value, expected.stop_req)
+            );
+            s.previous_value = cmd.value;
+        }
+        assert_eq!(s.previous_value, FINAL_TAPER_ACCEL);
     }
 
     #[test]

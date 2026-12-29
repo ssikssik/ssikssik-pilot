@@ -84,6 +84,7 @@ pub fn carrot(
     carrot.set_vehicle_navi_atc_blocked(decision.vehicle_navi_atc_blocked);
     carrot.set_atc_city_curve_status(state.turn_status_reader.city_status);
     carrot.set_atc_city_radius_m(state.turn_status_reader.city_radius_m);
+    carrot.set_atc_city_curve_reason(state.turn_status_reader.city_reason);
     carrot.set_atc_lane_count(decision.atc_lane_count);
     carrot.set_atc_recommended_lane_mask(decision.atc_recommended_lane_mask);
     carrot.set_v_turn_speed(integer(decision.vturn_speed)?);
@@ -567,6 +568,19 @@ mod tests {
         assert!(cm.get_vehicle_navi_atc_requires_long() && cm.get_vehicle_navi_atc_blocked());
         assert_eq!(cm.get_atc_lane_count(), 4);
         assert_eq!(cm.get_atc_recommended_lane_mask(), 0b1100);
+
+        state.turn_status_reader.city_status = 3;
+        state.turn_status_reader.city_radius_m = 0.;
+        state.turn_status_reader.city_reason = 17;
+        let angle_bytes = carrot(&state, &decision, "", 501, "")?;
+        let angle_msg =
+            capnp::serialize::read_message(&mut angle_bytes.as_slice(), Default::default())?;
+        let event::Which::CarrotMan(Ok(angle)) =
+            angle_msg.get_root::<event::Reader<'_>>()?.which()?
+        else {
+            panic!("expected carrotMan");
+        };
+        assert_eq!(angle.get_atc_city_curve_reason(), 17);
 
         // Instruction Branch 2: turn_info == 2 emits 1 maneuver; turn_info == 11 emits empty allManeuvers.
         state.vehicle_navi_tbt_active = true;

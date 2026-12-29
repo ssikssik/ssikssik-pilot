@@ -1485,6 +1485,8 @@ fn replay(
                         None => apply_clock(apply_time, cs_ns, ns)?,
                     };
                     let output = vehicle.apply(ApplyInput {
+                        // Synthetic apply offsets have no validated diagnostic clock.
+                        park_can_ns: None,
                         control: applied,
                         now_ns: applied_ns,
                         monotonic_ns: applied_ns,

@@ -56,6 +56,7 @@ fn inactive_feedback_matches_measured_can_and_holds_on_non_transmit_frame() {
             .apply(
                 &mut state,
                 ApplyInput {
+                    park_can_ns: None,
                     lateral_ready: true,
                     impact_reboot: false,
                     vision: None,
@@ -97,6 +98,7 @@ fn inactive_feedback_matches_measured_can_and_holds_on_non_transmit_frame() {
             .apply(
                 &mut state,
                 ApplyInput {
+                    park_can_ns: None,
                     lateral_ready: true,
                     impact_reboot: false,
                     vision: None,

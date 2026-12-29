@@ -8,6 +8,37 @@ use super::{
 };
 use openpilot_cereal::car_capnp::car_state::button_event::Type;
 
+#[derive(Default)]
+pub(super) struct Alt2Buttons {
+    pub(super) cancel_priority: bool,
+    lfa_blocked: bool,
+}
+
+impl Alt2Buttons {
+    fn cruise(&mut self, value: f64, lfa: bool) -> Result<u8, Error> {
+        if lfa && !self.cancel_priority {
+            return Ok(5);
+        }
+        let value = byte(value.trunc())?;
+        // CANCEL must generate both edges even under LFA. MAIN has its own
+        // events. A trailing LFA must not turn into a fresh tap on release.
+        self.lfa_blocked = lfa && (self.lfa_blocked || matches!(value, 4 | 8));
+        Ok(if self.lfa_blocked {
+            if value == 4 {
+                4
+            } else {
+                0
+            }
+        } else if lfa {
+            5
+        } else if value < 5 {
+            value
+        } else {
+            0
+        })
+    }
+}
+
 pub fn main(state: &mut State, now: u64) -> Result<u8, Error> {
     let previous = state.main_buttons.back().copied().ok_or(Error::Numeric)?;
     let alt = state.inputs.captured("cruise_buttons_alt2")?;
@@ -114,12 +145,10 @@ pub fn events(state: &mut State, previous_main: u8, now: u64) -> Result<Vec<(boo
     let previous = state.cruise_buttons.back().copied().ok_or(Error::Numeric)?;
     let alt = state.inputs.captured("cruise_buttons_alt2")?;
     let cruise = if let Some(data) = alt {
-        if data.get("LFA_BTN").copied().unwrap_or(0.).trunc() == 1. {
-            vec![5]
-        } else {
-            let value = byte(data.get("CRUISE_BUTTONS").copied().unwrap_or(0.).trunc())?;
-            vec![if value < 5 { value } else { 0 }]
-        }
+        vec![state.alt2_buttons.cruise(
+            data.get("CRUISE_BUTTONS").copied().unwrap_or(0.),
+            data.get("LFA_BTN").copied().unwrap_or(0.).trunc() == 1.,
+        )?]
     } else if state
         .inputs
         .signal(Channel::Pt, state.config.button_message(), "LFA_BTN", now)?
@@ -189,4 +218,50 @@ pub fn events(state: &mut State, previous_main: u8, now: u64) -> Result<Vec<(boo
         state.paddle_hold.saturating_sub(1)
     };
     Ok(events)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Alt2Buttons;
+
+    #[test]
+    fn cancel_and_main_dominate_lfa_in_either_order_and_until_release() {
+        for off in [4, 8] {
+            for first in [0, off, 0x80] {
+                for last in [0, off, 0x80] {
+                    let mut buttons = Alt2Buttons {
+                        cancel_priority: true,
+                        ..Default::default()
+                    };
+                    let mut input = |raw: u8| {
+                        buttons
+                            .cruise(f64::from(raw & 15), raw & 0x80 != 0)
+                            .unwrap()
+                    };
+                    let expected = if off == 4 { 4 } else { 0 };
+                    assert_eq!(
+                        input(first),
+                        match first {
+                            0x80 => 5,
+                            4 => 4,
+                            _ => 0,
+                        }
+                    );
+                    for _ in 0..3 {
+                        assert_eq!(input(off | 0x80), expected);
+                    }
+                    for _ in 0..10 {
+                        assert_eq!(input(last), if last == off { expected } else { 0 });
+                    }
+                    assert_eq!(input(0), 0);
+                    assert_eq!(input(0x80), 5);
+                    assert_eq!(input(0), 0);
+                }
+            }
+        }
+        let mut other = Alt2Buttons::default();
+        for value in [4., 8., 0.] {
+            assert_eq!(other.cruise(value, true).unwrap(), 5);
+        }
+    }
 }

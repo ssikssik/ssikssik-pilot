@@ -39,6 +39,8 @@ pub struct AccInput {
 
 pub struct SccState<'a> {
     pub original: Option<&'a Values>,
+    pub alt2_buttons: Option<&'a Values>,
+    pub cruise_cancelled: bool,
     pub wheels: [f64; 4],
     pub v_ego: f64,
     pub v_ego_raw: f64,
@@ -124,15 +126,26 @@ pub fn camera_acc(
     };
     let has_controller = controller.is_some();
     let interlock = pedals.take_brake() || state.brake_hold || state.parking_brake;
+    // The physical ALT2 field remains authoritative when LFA masks the event
+    // or the previous control request still includes a stop/hold.
     let ev4_ready = !input.ev4_alt2
-        || (state.can_valid
+        || (!matches!(
+            state
+                .alt2_buttons
+                .and_then(|b| b.get("CRUISE_BUTTONS"))
+                .copied(),
+            Some(4. | 8.)
+        ) && state.can_valid
             && !state.can_timeout
             && state.drive
             && !state.brake
             && !state.regen_braking
             && (input.ev4_keep_on_gas || !state.gas));
     let soft_hold = state.soft_hold && state.available && !state.gas;
-    let control_enabled = (input.enabled || soft_hold)
+    // CarControl can predate the release. Honor the current cancel latch
+    // without disabling a separately armed SoftHoldOnCancel.
+    let cancelled = input.ev4_alt2 && state.cruise_cancelled;
+    let control_enabled = ((input.enabled && !cancelled) || soft_hold)
         && state.available
         && state.paddle == 0
         && !interlock

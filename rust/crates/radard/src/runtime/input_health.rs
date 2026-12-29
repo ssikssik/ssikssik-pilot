@@ -3,8 +3,30 @@ use crate::daemon::SERVICES;
 use openpilot_messaging::state::State;
 use std::fmt::Write;
 
+// SubMaster receipt time is sampled after reading the ready sockets. Keep the
+// publisher's timestamp separate from that local observation and from processing.
+#[derive(Default, Clone, Copy)]
+struct Receipt {
+    source: u64,
+    read: f64,
+    source_gap_ms: f64,
+    read_gap_ms: f64,
+}
+
+impl Receipt {
+    fn observe(&mut self, source: u64, read: f64) {
+        if self.source != 0 {
+            self.source_gap_ms = (source as f64 - self.source as f64) * 1e-6;
+            self.read_gap_ms = (read - self.read) * 1e3;
+        }
+        self.source = source;
+        self.read = read;
+    }
+}
+
 #[derive(Default)]
 pub(super) struct InputHealth {
+    receipts: [Receipt; SERVICES.len()],
     last: [u8; SERVICES.len()],
     ready: bool,
     window_start: f64,
@@ -22,7 +44,14 @@ impl InputHealth {
     // One SubMaster built with exactly SERVICES, in subscription order.
     pub(super) fn observe(&mut self, state: &State, now: f64) -> Option<String> {
         let mut failed = [0; SERVICES.len()];
-        for (bits, topic) in failed.iter_mut().zip(state.topics()) {
+        for ((bits, receipt), topic) in failed
+            .iter_mut()
+            .zip(&mut self.receipts)
+            .zip(state.topics())
+        {
+            if topic.updated {
+                receipt.observe(topic.log_mono_time, topic.receive_time);
+            }
             *bits = u8::from(!topic.ignores_alive() && !topic.alive)
                 | (u8::from(topic.checks_frequency() && !topic.frequency_ok) << 1)
                 | (u8::from(!topic.ignores_valid() && !topic.valid) << 2);
@@ -45,7 +74,7 @@ impl InputHealth {
         self.last = failed;
         let suppressed = std::mem::take(&mut self.suppressed);
         let mut out = format!("radard inputs mono_s={now:.6} ok={ok} suppressed={suppressed}");
-        for (bits, t) in failed.into_iter().zip(state.topics()) {
+        for ((bits, r), t) in failed.into_iter().zip(&self.receipts).zip(state.topics()) {
             if bits != 0 {
                 let age = if t.seen {
                     (now - t.receive_time) * 1000.0
@@ -63,10 +92,19 @@ impl InputHealth {
                 }
                 let _ = write!(
                     out,
-                    "] age_ms={age:.1} log_ns={} avg_hz={:.2} recent_hz={:.2}",
+                    concat!(
+                        "] age_ms={:.1} log_ns={} avg_hz={:.2} recent_hz={:.2}",
+                        " polled={} updated={} read_s={:.6} source_gap_ms={:.2} read_gap_ms={:.2}"
+                    ),
+                    age,
                     t.log_mono_time,
                     t.tracker.average.average().recip(),
-                    t.tracker.recent.average().recip()
+                    t.tracker.recent.average().recip(),
+                    t.polled,
+                    t.updated,
+                    t.receive_time,
+                    r.source_gap_ms,
+                    r.read_gap_ms,
                 );
             }
         }
@@ -92,6 +130,27 @@ mod tests {
             }))
             .unwrap();
         state
+    }
+
+    #[test]
+    fn track_receipt_is_distinct_from_publish_and_model_processing() {
+        let mut state = State::new(&SERVICES, crate::daemon::options()).unwrap();
+        let mut h = InputHealth::default();
+        let mut message = String::new();
+        for (stamp, read, valid) in [(8_900_000_000, 8.95, true), (8_950_000_000, 9.05, false)] {
+            let mut m = capnp::message::Builder::new_default();
+            let mut root = m.init_root::<openpilot_cereal::log_capnp::event::Builder>();
+            root.set_log_mono_time(stamp);
+            root.set_valid(valid);
+            root.init_live_tracks();
+            state
+                .update(read, &[capnp::serialize::write_message_to_words(&m)])
+                .unwrap();
+            message = h.observe(&state, read + 0.003).unwrap();
+        }
+        assert!(message.contains("age_ms=3.0 log_ns=8950000000"));
+        assert!(message.contains("read_s=9.050000 source_gap_ms=50.00 read_gap_ms=100.00"));
+        assert!(!state.all_checks(&SERVICES).unwrap());
     }
 
     #[test]

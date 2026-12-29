@@ -23,6 +23,8 @@ fn stock(writer: &CanWriter) -> Values {
 fn state(original: &Values) -> SccState<'_> {
     SccState {
         original: Some(original),
+        alt2_buttons: None,
+        cruise_cancelled: false,
         wheels: [0.; 4],
         v_ego: 0.,
         v_ego_raw: 0.,
@@ -154,6 +156,70 @@ fn receding_lead_stop_state_follows_final_admission() {
         assert!((signal(&writer, &frame, "ACC_ObjDist") - 5.1).abs() < 0.051);
         assert!((signal(&writer, &frame, "ACC_ObjRelSpd") - 0.6).abs() <= 0.051);
     }
+}
+
+#[test]
+fn physical_main_cancel_preempt_stale_requests_including_soft_hold() {
+    let mut writer = writer();
+    let original = stock(&writer);
+    for button in [4., 8.] {
+        let buttons = values(&[("CRUISE_BUTTONS", button), ("LFA_BTN", 1.)]);
+        for (hold, gas) in [(false, false), (true, false), (false, true)] {
+            let mut st = state(&original);
+            st.alt2_buttons = Some(&buttons);
+            st.soft_hold = hold;
+            st.gas = gas;
+            st.standstill = hold;
+            let mut i = input(0.);
+            i.enabled = !hold;
+            i.ev4_alt2 = true;
+            let mut controller = CanfdStopping::default();
+            let frame = send(&mut writer, &st, Some(&mut controller), &i);
+            for key in ["ACCMode", "StopReq", "aReqRaw", "aReqValue"] {
+                assert_eq!(signal(&writer, &frame, key), 0.);
+            }
+        }
+    }
+}
+
+#[test]
+fn cancel_latch_blocks_stale_acceleration_but_preserves_a_separately_armed_hold() {
+    let mut writer = writer();
+    let original = stock(&writer);
+    let mut st = state(&original);
+    let mut i = AccInput {
+        ev4_alt2: true,
+        accel: 0.4,
+        stopping: false,
+        ..input(0.)
+    };
+    let mut ctrl = CanfdStopping::default();
+    st.cruise_cancelled = true;
+    for _ in 0..3 {
+        let frame = send(&mut writer, &st, Some(&mut ctrl), &i);
+        for key in ["ACCMode", "StopReq", "aReqRaw", "aReqValue"] {
+            assert_eq!(signal(&writer, &frame, key), 0.);
+        }
+    }
+    for (alt2, cancelled) in [(false, true), (true, false)] {
+        i.ev4_alt2 = alt2;
+        st.cruise_cancelled = cancelled;
+        let frame = send(&mut writer, &st, Some(&mut ctrl), &i);
+        assert_eq!(signal(&writer, &frame, "ACCMode"), 1.);
+        assert!(signal(&writer, &frame, "aReqRaw") > 0.);
+    }
+    st.cruise_cancelled = true;
+    st.soft_hold = true;
+    st.standstill = true;
+    st.v_ego = 0.;
+    st.v_ego_raw = 0.;
+    st.wheels = [0.; 4];
+    i.enabled = false;
+    let frame = send(&mut writer, &st, Some(&mut ctrl), &i);
+    assert_eq!(signal(&writer, &frame, "ACCMode"), 1.);
+    assert_eq!(signal(&writer, &frame, "StopReq"), 1.);
+    assert_eq!(signal(&writer, &frame, "aReqValue"), 0.);
+    assert_eq!(signal(&writer, &frame, "aReqRaw"), 0.);
 }
 
 #[test]

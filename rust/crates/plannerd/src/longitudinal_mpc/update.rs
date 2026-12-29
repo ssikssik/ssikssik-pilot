@@ -14,6 +14,42 @@ pub(super) const NAVI_DECEL_A_CHANGE_FACTOR: f64 = 0.15;
 pub(super) const NAVI_DECEL_JERK_FACTOR: f64 = 0.35;
 pub(super) const NAVI_DECEL_OBSTACLE_COST_FACTOR: f64 = 3.5;
 pub(super) const NAVI_DECEL_SPEED_ERROR: f64 = 0.25;
+const LEAD_MIN_TRACK_FRAMES: u64 = 3;
+
+// Only the navigation cost keeps the former cruise boundary. Physical
+// obstacles, the selected source and the safety margins use FOLLOW_BRAKE.
+const NAVI_DECEL_BOUNDARY_BRAKE: f64 = 2.4;
+
+impl Input<'_> {
+    pub(super) fn navi_cruise_boundary(&self, row: &[f64; 4], lead0: [f64; 2]) -> bool {
+        let plan = &self.carrot;
+        let radar = self.radar;
+        let lead = &radar.lead_one;
+        let cruise = row[2];
+        self.navi_boundary_allowed
+            && self.track_frames[0] >= LEAD_MIN_TRACK_FRAMES
+            && self.cutout_enabled
+            && !self.force_deceleration
+            && self.tesla_stop_distance.is_none()
+            && plan.stop_distance == 1000.
+            && plan.cruise_speed.is_finite() && plan.cruise_speed > 0.
+            && !plan.prepare_control_active && !matches!(plan.signal_observation_color, 1 | 3)
+            && !plan.lane_change_active && !plan.lane_change_gap.active
+            && !plan.lane_change_ignore_lead_active && !plan.lane_change_restore_follow
+            && !plan.lane_change_accel_boost
+            && !radar.radar_fault && !radar.closing_merge && !radar.cut_in
+            && !radar.lead_cut_in_risk.status && !radar.lead_two.status
+            && lead.status && lead.radar && lead.radar_track_id >= 0
+            && lead.cut_out_confidence == 0.
+            && lead.d_rel > 0. && lead.v_lead > 0. && lead.a_lead_tau >= 0.
+            && [lead.d_rel, lead.v_lead, lead.v_rel, lead.a_lead_k, lead.a_lead_tau]
+                .into_iter().all(f64::is_finite)
+            && row.iter().all(|x| x.is_finite())
+            && cruise < row[1] && cruise < row[3]
+            // An exact tie remains with the lead, as in trajectory::argmin.
+            && cruise < lead0[0] + lead0[1].powi(2) / (2. * NAVI_DECEL_BOUNDARY_BRAKE)
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct NaviDecelBoostInput {
@@ -23,6 +59,7 @@ pub(super) struct NaviDecelBoostInput {
     pub navi_decel_active: bool,
     pub source: MpcSource,
     pub speed_excess: f64,
+    pub cruise_boundary: bool,
 }
 
 pub(super) fn apply_navi_decel_boost(
@@ -35,7 +72,8 @@ pub(super) fn apply_navi_decel_boost(
         && !input.reset
         && !input.lane_change_boost
         && input.navi_decel_active
-        && input.source == MpcSource::Cruise
+        && (input.source == MpcSource::Cruise
+            || (input.source == MpcSource::Lead0 && input.cruise_boundary))
         && input.speed_excess > NAVI_DECEL_SPEED_ERROR;
     if active {
         (
@@ -84,6 +122,23 @@ pub(super) fn apply_lane_change_boost(
     }
 }
 
+// ACADOS_NAN_DETECTED in acados/utils/types.h. A non-finite solve can
+// contaminate later QPs even after the native reset, so reject this plan.
+const ACADOS_NAN_DETECTED: i32 = 1;
+
+fn finite_inputs(
+    initial: &[f64; 3],
+    parameters: &[[f64; 8]; 13],
+    reference: &[[f64; 6]; 13],
+) -> bool {
+    initial
+        .iter()
+        .chain(parameters.iter().flatten())
+        .chain(reference[..12].iter().flatten())
+        .chain(&reference[12][..5])
+        .all(|v| v.is_finite())
+}
+
 fn reset_warning(status: i32, now: f64, last: &mut f64) -> Option<i32> {
     if status != 0 && now > *last + 5. {
         *last = now;
@@ -129,19 +184,7 @@ impl LongitudinalMpc {
         if tesla_stop {
             self.mode = PlannerMode::Acc;
         }
-        let (mode, cruise, stop_x) = if self.mode == PlannerMode::Blended {
-            (self.mode, input.cruise, 1000.)
-        } else {
-            (
-                if tesla_stop {
-                    PlannerMode::Acc
-                } else {
-                    input.carrot.mode
-                },
-                input.carrot.cruise_speed,
-                input.carrot.stop_distance,
-            )
-        };
+        let (mode, cruise, stop_x) = input.targets(self.mode, tesla_stop);
         let physical = std::array::from_fn(|i| {
             [
                 lead0[i][0] + trajectory::stopped_equivalence(lead0[i][1]),
@@ -166,7 +209,7 @@ impl LongitudinalMpc {
             level: input.carrot.lead_response,
             enabled: mode == PlannerMode::Acc
                 && input.response_enabled
-                && input.track_frames[lead_index] >= 3,
+                && input.track_frames[lead_index] >= LEAD_MIN_TRACK_FRAMES,
             source: self.source,
             lead_status: response_lead.status
                 && response_lead.radar
@@ -233,6 +276,10 @@ impl LongitudinalMpc {
                 navi_decel_active: input.carrot.navi_decel_active,
                 source: self.source,
                 speed_excess: speed - cruise,
+                cruise_boundary: input.carrot.navi_decel_active
+                    && self.source == MpcSource::Lead0
+                    && !obstacles.lane_change_credit_active
+                    && input.navi_cruise_boundary(&obstacles.rows[0], lead0[0]),
             },
             response_a_change_factor,
             response_jerk_factor,
@@ -395,20 +442,28 @@ impl LongitudinalMpc {
     }
 
     pub fn run(&mut self, clock: &mut impl FnMut() -> f64) -> Result<Option<i32>, Error> {
-        for stage in 0..13 {
-            self.solver
-                .set(stage, Field::Parameters, &self.parameters[stage])?;
+        // The cost key exists only for finite weights.
+        if self.cost_key.is_none()
+            || !finite_inputs(&self.initial, &self.parameters, &self.reference)
+        {
+            self.solution_status = ACADOS_NAN_DETECTED;
+            self.times = [0.; 4];
+        } else {
+            for stage in 0..13 {
+                self.solver
+                    .set(stage, Field::Parameters, &self.parameters[stage])?;
+            }
+            self.solver.set(0, Field::LowerBound, &self.initial)?;
+            self.solver.set(0, Field::UpperBound, &self.initial)?;
+            self.solution_status = self.solver.solve();
+            self.times = [
+                Statistic::TotalTime,
+                Statistic::QpTime,
+                Statistic::LinearizationTime,
+                Statistic::IntegratorTime,
+            ]
+            .map(|field| self.solver.statistic(field));
         }
-        self.solver.set(0, Field::LowerBound, &self.initial)?;
-        self.solver.set(0, Field::UpperBound, &self.initial)?;
-        self.solution_status = self.solver.solve();
-        self.times = [
-            Statistic::TotalTime,
-            Statistic::QpTime,
-            Statistic::LinearizationTime,
-            Statistic::IntegratorTime,
-        ]
-        .map(|field| self.solver.statistic(field));
         // Preserve the failed solve's status and warning cooldown across
         // recovery. Coasting and publication both consume this status.
         let warning = reset_warning(self.solution_status, clock(), &mut self.last_warning);
@@ -435,11 +490,38 @@ impl LongitudinalMpc {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_lane_change_boost, apply_navi_decel_boost, reset_warning, LaneChangeBoostInput,
-        MpcSource, NaviDecelBoostInput, PlannerMode, LC_BOOST_A_CHANGE_FACTOR,
-        LC_BOOST_JERK_FACTOR, LC_BOOST_SPEED_ERROR, NAVI_DECEL_A_CHANGE_FACTOR,
-        NAVI_DECEL_JERK_FACTOR, NAVI_DECEL_OBSTACLE_COST_FACTOR, NAVI_DECEL_SPEED_ERROR,
+        apply_lane_change_boost, apply_navi_decel_boost, finite_inputs, reset_warning,
+        LaneChangeBoostInput, MpcSource, NaviDecelBoostInput, PlannerMode, ACADOS_NAN_DETECTED,
+        LC_BOOST_A_CHANGE_FACTOR, LC_BOOST_JERK_FACTOR, LC_BOOST_SPEED_ERROR,
+        NAVI_DECEL_A_CHANGE_FACTOR, NAVI_DECEL_JERK_FACTOR, NAVI_DECEL_OBSTACLE_COST_FACTOR,
+        NAVI_DECEL_SPEED_ERROR,
     };
+
+    #[test]
+    fn nonfinite_inputs_reject_only_the_affected_plan() {
+        let mut p = [[0.; 8]; 13];
+        let mut y = [[0.; 6]; 13];
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(!finite_inputs(&[0., invalid, 0.], &p, &y));
+            p[12][2] = invalid;
+            assert!(!finite_inputs(&[0.; 3], &p, &y));
+            p[12][2] = 0.;
+            y[0][0] = invalid;
+            assert!(!finite_inputs(&[0.; 3], &p, &y));
+            y[0][0] = 0.;
+            y[12][4] = invalid;
+            assert!(!finite_inputs(&[0.; 3], &p, &y));
+            y[12][4] = 0.;
+            // Terminal stage has no jerk reference.
+            y[12][5] = invalid;
+            assert!(finite_inputs(&[0.; 3], &p, &y));
+        }
+        let mut last = 0.;
+        assert_eq!(reset_warning(ACADOS_NAN_DETECTED, 6., &mut last), Some(1));
+        assert_eq!(reset_warning(4, 11., &mut last), None);
+        assert_eq!(reset_warning(0, 11.1, &mut last), None);
+        assert_eq!(reset_warning(ACADOS_NAN_DETECTED, 11.2, &mut last), Some(1));
+    }
 
     #[test]
     fn solver_status_and_warning_cooldown_are_independent() {
@@ -538,6 +620,7 @@ mod tests {
             navi_decel_active: true,
             source: MpcSource::Cruise,
             speed_excess: NAVI_DECEL_SPEED_ERROR + 1.0,
+            cruise_boundary: false,
         };
         assert_eq!(
             apply_navi_decel_boost(base, 1.0, 1.0, 1.0),
@@ -547,6 +630,15 @@ mod tests {
                 NAVI_DECEL_JERK_FACTOR,
                 NAVI_DECEL_OBSTACLE_COST_FACTOR,
             )
+        );
+        let boundary = NaviDecelBoostInput {
+            source: MpcSource::Lead0,
+            cruise_boundary: true,
+            ..base
+        };
+        assert_eq!(
+            apply_navi_decel_boost(boundary, 1.0, 1.0, 1.0),
+            apply_navi_decel_boost(base, 1.0, 1.0, 1.0)
         );
         // Preserves stricter a_change/jerk factors and larger existing obstacle weights.
         assert_eq!(
@@ -587,6 +679,18 @@ mod tests {
                 ..base
             },
         ] {
+            if blocked.source != MpcSource::Lead0 {
+                let arm = NaviDecelBoostInput {
+                    source: if blocked.source == MpcSource::Cruise {
+                        MpcSource::Lead0
+                    } else {
+                        blocked.source
+                    },
+                    cruise_boundary: true,
+                    ..blocked
+                };
+                assert!(!apply_navi_decel_boost(arm, 1., 1., 1.).0);
+            }
             assert_eq!(
                 apply_navi_decel_boost(blocked, 0.8, 0.9, 1.2),
                 (false, 0.8, 0.9, 1.2)

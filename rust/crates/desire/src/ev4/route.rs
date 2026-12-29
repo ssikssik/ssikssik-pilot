@@ -3,6 +3,87 @@
 use super::{Input, Policy, Road, State};
 use serde::{Deserialize, Serialize};
 
+/// A brief loss of a lane cue must not rearm the same unconfirmed move.
+#[derive(Default)]
+pub(crate) struct AtcCrossing {
+    side: u8,
+    turn: i32,
+    distance: f64,
+    last: f64,
+    empty_since: Option<f64>,
+    blocked: bool,
+}
+
+impl AtcCrossing {
+    fn maneuver(turn: i32, distance: f64) -> bool {
+        // Stock-only display codes are not new CarrotMan instructions.
+        matches!(turn, 1..=8 | 11) && 0. < distance && distance <= f64::from(i32::MAX)
+    }
+
+    pub(crate) fn start(&mut self, side: u8, input: &Input) {
+        self.turn = input.navigation.x_turn_info;
+        self.distance = input.navigation.x_dist_to_turn;
+        self.side = if Self::maneuver(self.turn, self.distance) {
+            side
+        } else {
+            0
+        };
+        self.last = input.indicator.now;
+        self.empty_since = None;
+        self.blocked = false;
+    }
+
+    pub(crate) fn observe(&mut self, input: &Input) -> u8 {
+        if self.side == 0 {
+            return 0;
+        }
+        let nav = &input.navigation;
+        let (turn, distance) = (nav.x_turn_info, nav.x_dist_to_turn);
+        let valid = input.indicator.navigation_valid;
+        let now = input.indicator.now;
+        // An instruction still shown at 0..-50 m is not an empty route.
+        let empty = (turn == -1 && (f64::from(i32::MIN)..=0.).contains(&distance)
+            || turn == 0 && (-50. ..=f64::from(i32::MAX)).contains(&distance))
+            && matches!(nav.atc_type.as_str(), "" | "none" | "none prepare");
+        if valid && empty {
+            // Only continuous valid absence counts. Match drivingd freshness.
+            match self.empty_since {
+                Some(since) if now > self.last && now - self.last < 0.35 => {
+                    if now - since > 1. + 1e-6 {
+                        self.side = 0;
+                    }
+                }
+                _ => self.empty_since = Some(now),
+            }
+            self.last = now;
+        } else {
+            self.empty_since = None;
+            if valid && Self::maneuver(turn, distance) {
+                // Same reset distance as ForkCancel. Keep following the original
+                // instruction through prepare/execute and lane-count changes.
+                if turn != self.turn || distance > self.distance + 100. {
+                    self.side = 0;
+                } else {
+                    self.distance = distance;
+                }
+            }
+        }
+        if self.blocked {
+            self.side
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn finish(&mut self, atc: bool, direction: u8, completed: bool, crossed: bool) {
+        if atc {
+            self.blocked = completed && !crossed;
+        } else if completed && crossed && direction == self.side {
+            self.side = 0;
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Guidance {

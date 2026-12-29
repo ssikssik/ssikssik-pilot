@@ -99,11 +99,7 @@ pub fn run(frames: Option<u64>) -> Result<(), Error> {
     let mut subscriber =
         SubMaster::for_runtime(&SERVICES, wire::subscriptions(&bytes, poll_mode)?)?;
     let mut publisher = PubMaster::for_runtime(&["radarState"])?;
-    let config = wire::configuration(
-        &bytes,
-        integer(&params, "EnableRadarTracks")?,
-        integer(&params, "EnableCornerRadar")?,
-    )?;
+    let config = wire::configuration(&bytes, poll_mode, integer(&params, "EnableCornerRadar")?)?;
     let mut radar = Radar::new(config);
     let mut load_shed = LoadShed::new(integer(&params, "RadarCutInLoadShed")? > 0);
     let mut diagnostics = RuntimeDiagnostics::new(
@@ -140,6 +136,12 @@ pub fn run(frames: Option<u64>) -> Result<(), Error> {
             }
         }
         log_inputs(&mut health, &subscriber, &mut logger, started);
+        let tracks = subscriber.state.topic("liveTracks")?;
+        let receipt = if tracks.seen {
+            tracks.receive_time
+        } else {
+            started
+        };
         diagnostics.record(
             &mut logger,
             log_site!(),
@@ -163,11 +165,19 @@ pub fn run(frames: Option<u64>) -> Result<(), Error> {
                 ),
                 (
                     "tracks_age_ms".into(),
-                    Number::Float(
-                        (started
-                            - subscriber.state.topic("liveTracks")?.log_mono_time as f64 * 1e-9)
-                            * 1000.,
-                    ),
+                    Number::Float((started - tracks.log_mono_time as f64 * 1e-9) * 1000.),
+                ),
+                (
+                    "tracks_read_to_model_ms".into(),
+                    Number::Float((started - receipt) * 1000.),
+                ),
+                (
+                    "tracks_publish_to_read_ms".into(),
+                    Number::Float(if tracks.seen {
+                        (receipt - tracks.log_mono_time as f64 * 1e-9) * 1000.
+                    } else {
+                        -1.
+                    }),
                 ),
             ],
             Fields::default(),

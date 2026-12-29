@@ -123,6 +123,8 @@ pub enum Error {
 pub struct ApplyInput<'a> {
     pub control: car_control::Reader<'a>,
     pub now_ns: u64,
+    /// CAN clock for parked diagnostics only. Missing or invalid timing inhibits the sequence.
+    pub park_can_ns: Option<u64>,
     /// The card's subscriptions, for vehicle features that check other
     /// services' freshness (Hyundai SPAS indicators).
     pub subscribers: Option<&'a openpilot_messaging::state::State>,
@@ -251,6 +253,9 @@ pub trait StepIo: StartupIo {
     fn update_subscribers(&mut self) -> Result<(), Error>;
     fn subscribers(&self) -> &State;
     fn monotonic_ns(&mut self) -> u64;
+    fn can_boottime_ns(&self) -> Option<u64> {
+        None
+    }
     fn thread_cpu_ns(&mut self) -> u64;
     fn publish(&mut self, topic: &str, bytes: &[u8]) -> Result<(), Error>;
     fn warning(&mut self, message: &str) -> Result<(), Error>;

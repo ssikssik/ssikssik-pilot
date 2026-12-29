@@ -221,6 +221,7 @@ mod tests {
         for (fault, reason) in [
             (PedalPressed, UserDisable),
             (ButtonCancel, UserDisable),
+            (WrongGear, UserDisable),
             (CruiseDisabled, ImmediateDisable),
             (CanError, ImmediateDisable),
         ] {
@@ -245,6 +246,7 @@ mod tests {
                 &[Permanent, reason],
             );
             tick(&[], Disabled, &[Permanent]);
+            tick(&[ButtonEnable, WrongGear], Disabled, &[Permanent, NoEntry]);
             tick(
                 &[ButtonEnable, SensorDataInvalid],
                 Disabled,

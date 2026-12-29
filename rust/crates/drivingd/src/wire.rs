@@ -217,6 +217,12 @@ pub fn apply_ev4_diagnostic(
     d.set_keep_right_sec(cfg.keep_right_time as u8);
     d.set_cooldown_remaining_sec(helper.ev4_cooldown() as f32);
     d.set_return_pending(helper.ev4_return_pending());
+    let (reason, wait, clear) = helper.ev4_return_progress();
+    d.set_return_wait_reason(reason);
+    d.set_return_wait_sec(wait);
+    d.set_return_clear_sec(clear);
+    d.set_lane_change_end(helper.ev4_change_end);
+    d.set_manual_bsd_start(helper.ev4_manual_bsd_start);
     d.set_city_no_line_frames(helper.city_no_line_frames);
     d.set_city_recovery_mask(
         u8::from(helper.city_recovery[0] > 0) | (u8::from(helper.city_recovery[1] > 0) << 1),
@@ -542,6 +548,7 @@ mod tests {
             .has_ev4_lane_decision());
         helper.ev4_enabled = true;
         helper.config.ev4.cooldown = 13;
+        helper.ev4_change_end = 2;
         apply_ev4_diagnostic(model.get_root()?, &helper, &input, 11, 22)?;
         apply_desire(model.get_root()?, &helper, false)?;
         let d = model
@@ -555,6 +562,16 @@ mod tests {
         assert_eq!((d.get_lead_id(), d.get_return_lead_id()), (-1, 34));
         assert_eq!((d.get_commanded_lamps(), d.get_cooldown_sec()), (2, 13));
         assert!(d.get_would_repass());
+        assert_eq!(
+            (
+                d.get_return_wait_reason(),
+                d.get_return_wait_sec(),
+                d.get_return_clear_sec()
+            ),
+            (0, 0., 0.)
+        );
+        assert_eq!(d.get_lane_change_end(), 2);
+        assert!(!d.get_manual_bsd_start());
         assert_eq!(
             (d.get_blinker_lever(), d.get_rear_observation_mono_time()),
             (1, 8)

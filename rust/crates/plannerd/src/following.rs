@@ -2,6 +2,10 @@ use crate::{types::Personality, Error};
 use openpilot_control_policy::math::{clip, interp, maximum, minimum};
 use serde::Deserialize;
 
+/// Normal ego and lead braking assumptions cancel at equal speed (m/s²).
+/// Drive modes and red lights may reduce only the ego assumption.
+pub const FOLLOW_BRAKE: f64 = 2.5;
+
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GapParameters {

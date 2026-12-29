@@ -103,6 +103,7 @@ impl Hyundai {
     ) -> Result<Builder<HeapAllocator>, Error> {
         if self.state.config.candidate == "KIA_EV4" {
             self.state.ev4_departure_plan = None;
+            self.state.alt2_buttons.cancel_priority = self.controller.ev4_safety.alt2;
         }
         let mut message = self.state.update(packets, now_ns)?;
         if self.state.config.candidate == "KIA_EV4" {

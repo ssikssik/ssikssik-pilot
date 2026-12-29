@@ -69,6 +69,14 @@ impl Decision {
         }
     }
 }
+type LampPair = [(i64, [f64; 4]); 2];
+
+#[derive(Debug, Serialize)]
+struct ReleasePair {
+    until: f64,
+    lamps: LampPair,
+}
+
 #[derive(Debug)]
 pub struct Prepare {
     session: Option<String>,
@@ -84,6 +92,8 @@ pub struct Prepare {
     last_sound: f64,
     easing: bool,
     last_night_support: f64,
+    strict_pair: Option<LampPair>,
+    release_pair: Option<ReleasePair>,
     night_anchors: BTreeMap<i64, (f64, f64, [f64; 4])>,
 }
 impl Default for Prepare {
@@ -102,6 +112,8 @@ impl Default for Prepare {
             last_sound: f64::NEG_INFINITY,
             easing: false,
             last_night_support: f64::NEG_INFINITY,
+            strict_pair: None,
+            release_pair: None,
             night_anchors: BTreeMap::new(),
         }
     }
@@ -124,7 +136,33 @@ fn valid_box(b: [f64; 4]) -> bool {
         && b[1] < b[3]
         && b[3] <= 760.
 }
+fn core_box(b: [f64; 4], diameter: f64) -> [f64; 4] {
+    let x = b[0] + 0.125 * (b[2] - b[0]);
+    let y = (b[1] + b[3]) / 2.;
+    [
+        x - diameter / 2.,
+        y - diameter / 2.,
+        x + diameter / 2.,
+        y + diameter / 2.,
+    ]
+}
+
+fn distinct(a: [f64; 4], b: [f64; 4]) -> bool {
+    let (aw, bw) = (a[2] - a[0], b[2] - b[0]);
+    let overlap = a[2].min(b[2]) > a[0].max(b[0]) && a[3].min(b[3]) > a[1].max(b[1]);
+    !overlap && aw.max(bw) <= 2. * aw.min(bw)
+}
+
 impl Prepare {
+    // Inferred housings may overlap. Check the actual red cores even
+    // after losing road geometry, before easing a previous constraint.
+    fn distinct_pair<'a>(&self, ids: impl Iterator<Item = &'a i64>) -> bool {
+        let mut cores = ids
+            .filter_map(|id| self.night_anchors.get(id))
+            .map(|(_, d, b)| core_box(*b, *d));
+        matches!((cores.next(),cores.next()),(Some(a),Some(b)) if distinct(a,b))
+    }
+
     pub fn reset_mode(&mut self) {
         self.reset("mode_change");
     }
@@ -139,6 +177,8 @@ impl Prepare {
         self.active = false;
         self.easing = false;
         self.last_night_support = f64::NEG_INFINITY;
+        self.strict_pair = None;
+        self.release_pair = None;
         Decision::reason(reason)
     }
     /// Complete policy state for source comparisons and deterministic replay.
@@ -151,7 +191,7 @@ impl Prepare {
             "histories":self.histories,"priority_key":priority,"priority_since":self.priority_since,
             "priority_count":self.priority_count,"active":self.active,"last_now":self.last_now,
             "cooldown":self.cooldown,"last_sound":self.last_sound,"last_night_support":self.last_night_support,
-            "night_anchors":self.night_anchors})
+            "night_anchors":self.night_anchors,"strict_pair":self.strict_pair,"release_pair":self.release_pair})
     }
     pub fn update(&mut self, input: &Input, geometry: &mut impl Geometry) -> Decision {
         let now = input.now;
@@ -200,6 +240,9 @@ impl Prepare {
             .get("tracks")
             .and_then(Value::as_array)
             .ok_or("malformed")?;
+        if frame < 0 || !tracks.iter().all(super::red_stop::valid_track_numbers) {
+            return Err("malformed");
+        }
         let mut direct_night = false;
         if geometry.night() {
             for t in tracks {
@@ -223,6 +266,7 @@ impl Prepare {
             || obs["size"] != serde_json::json!([1344, 760])
             || session.is_empty()
             || !stamp.is_finite()
+            || stamp < 0.
             || now < stamp
         {
             return Err("stale");
@@ -235,6 +279,7 @@ impl Prepare {
             {
                 self.active = false;
                 self.easing = false;
+                self.release_pair = None;
                 return Ok(Decision::reason("awaiting_fresh"));
             }
             return Err("stale");
@@ -316,7 +361,9 @@ impl Prepare {
                 && (0. ..0.08).contains(&e["green_score"].as_f64().unwrap_or(1.));
             if night && state == "red" && strong_red && e["source"] == "night_lamp_core" {
                 let id = ident(t)?;
-                if self.night_anchors.get(&id).is_some_and(|a| a.0 == stamp) {
+                if self.night_anchors.get(&id).is_some_and(|a| {
+                    a.0 == stamp && Some(a.1) == e["core_diameter"].as_f64() && a.2 == b
+                }) {
                     direct_reds.insert(id);
                 }
             }
@@ -366,14 +413,7 @@ impl Prepare {
                     } else {
                         continue;
                     };
-                    let x = b[0] + 0.125 * (b[2] - b[0]);
-                    let y = (b[1] + b[3]) / 2.;
-                    b = [
-                        x - diameter / 2.,
-                        y - diameter / 2.,
-                        x + diameter / 2.,
-                        y + diameter / 2.,
-                    ];
+                    b = core_box(b, diameter);
                 }
                 reds.push(Candidate {
                     id,
@@ -383,23 +423,68 @@ impl Prepare {
             }
         }
         let required = if night { 2 } else { 1 };
+        let mut release = self.release_pair.take();
         if !(required..=4).contains(&reds.len()) {
-            if night && reds.len() < 2 && stamp - self.last_night_support <= 0.35 {
-                let mut d = Decision::reason("night_waiting");
-                d.evidence_kind = "night_lamp_group";
-                // Release only an existing cap, with the same two direct red
-                // cores still visible. Never extend the geometry deadline.
-                self.easing = (self.easing || self.active)
-                    && self.histories.len() == 2
-                    && self.histories.keys().eq(direct_reds.iter());
-                self.active = false;
-                if self.easing {
-                    d.reason = "night_recover".into();
-                    d.track_ids = self.histories.keys().copied().collect();
+            if night && reds.len() < 2 {
+                let same = self.histories.len() == 2
+                    && self.histories.keys().eq(direct_reds.iter())
+                    && self.distinct_pair(self.histories.keys());
+                let recovering = stamp - self.last_night_support <= 0.35;
+                // A braking pair may finish its positive ramp after geometry
+                // expires. Arm only at the original handoff, never renew the timer.
+                if recovering && same && self.active {
+                    release = self
+                        .strict_pair
+                        .filter(|pair| direct_reds.iter().eq(pair.iter().map(|(id, _)| id)))
+                        .map(|lamps| ReleasePair {
+                            until: now + 0.4,
+                            lamps,
+                        });
+                }
+                release = release.filter(|p| {
+                    let mut seen = BTreeSet::new();
+                    now <= p.until + 1e-9
+                        && now - stamp <= 0.2
+                        && direct_reds.len() <= 4
+                        && self.distinct_pair(p.lamps.iter().map(|(id, _)| id))
+                        && tracks.iter().all(|t| {
+                            t["state"] != "green"
+                                && t["evidence"]["raw"] != "green"
+                                && ident(t).is_ok_and(|id| seen.insert(id))
+                        })
+                        && p.lamps.iter().all(|(id, b)| {
+                            direct_reds.contains(id)
+                                && self.night_anchors.get(id).is_some_and(|v| {
+                                    b.iter().zip(v.2).all(|(a, b)| (*a - b).abs() <= 32.)
+                                })
+                        })
+                });
+                if recovering && (same || release.is_none()) {
+                    let mut d = Decision::reason("night_waiting");
+                    d.evidence_kind = "night_lamp_group";
+                    self.easing = (self.easing || self.active) && same;
+                    self.active = false;
+                    if self.easing {
+                        d.reason = "night_recover".into();
+                        d.track_ids = self.histories.keys().copied().collect();
+                        d.ease_only = true;
+                        d.recovering = true;
+                        self.release_pair = release;
+                    }
+                    return Ok(d);
+                }
+                if let Some(pair) = release {
+                    // No votes, negative cap, stop distance or new entry. Extra reds
+                    // cannot substitute for either of the original two direct lamps.
+                    self.reset("no_red");
+                    let mut d = Decision::reason("night_release");
+                    d.evidence_kind = "night_lamp_group";
+                    d.track_ids = pair.lamps.iter().map(|(id, _)| *id).collect();
                     d.ease_only = true;
                     d.recovering = true;
+                    self.release_pair = Some(pair);
+                    return Ok(d);
                 }
-                return Ok(d);
             }
             return Err(if reds.len() < required {
                 "no_red"
@@ -424,10 +509,7 @@ impl Prepare {
         for (i, a) in reds.iter().enumerate() {
             for b in &reds[i + 1..] {
                 let (a, b) = (a.bounds, b.bounds);
-                let (aw, bw) = (a[2] - a[0], b[2] - b[0]);
-                if (a[2].min(b[2]) > a[0].max(b[0]) && a[3].min(b[3]) > a[1].max(b[1]))
-                    || aw.max(bw) > 2. * aw.min(bw)
-                {
+                if !distinct(a, b) {
                     return Err("incompatible_red_group");
                 }
                 let excess =
@@ -485,8 +567,20 @@ impl Prepare {
             self.priority_count = 0;
         }
         if fresh && !row_jitter {
+            // Snapshot the last strict pair before the next observation
+            // replaces the live anchors, including on a weaker handoff.
+            self.strict_pair = None;
             if night {
                 self.last_night_support = stamp;
+                if direct_pair && greens.is_empty() {
+                    let lamp = |id| {
+                        self.night_anchors
+                            .get(&id)
+                            .map(|a| (id, a.2))
+                            .ok_or("malformed")
+                    };
+                    self.strict_pair = Some([lamp(ids[0])?, lamp(ids[1])?]);
+                }
             }
             self.priority_since.get_or_insert(stamp);
             self.priority_count += 1;
@@ -709,5 +803,209 @@ mod night_pair_tests {
             "night_green_conflict"
         );
         assert!(!gate.update(&sample(9, 8), &mut Road(true)).ease_only);
+    }
+
+    fn releasing_pair() -> Prepare {
+        let mut p = pair();
+        for k in 8..=10 {
+            p.update(&sample(k, 8), &mut Road(true));
+        }
+        for k in 11..=16 {
+            let d = p.update(&sample(k, 8), &mut Road(false));
+            assert_eq!(d.recovering, k == 16);
+        }
+        p
+    }
+
+    #[test]
+    fn first_handoff_checks_the_last_strict_pair_not_updated_boxes() {
+        for (shift, first) in [(32, 16), (33, 16), (120, 11)] {
+            let mut p = pair();
+            for k in 8..=20 {
+                let mut frame = sample(k, 8);
+                if k >= first {
+                    for t in frame.observation.as_mut().unwrap()["tracks"]
+                        .as_array_mut()
+                        .unwrap()
+                    {
+                        for index in [0, 2] {
+                            t["box"][index] = json!(t["box"][index].as_i64().unwrap() + shift);
+                        }
+                    }
+                }
+                let d = p.update(&frame, &mut Road(k <= 10));
+                if (10..=15).contains(&k) {
+                    assert!(d.active);
+                } else if k >= 18 {
+                    assert!(!d.active);
+                    assert_eq!(d.ease_only, shift == 32);
+                    assert_eq!(d.reason == "night_release", shift == 32);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_previous_braking_pair_can_unwind_without_new_votes() {
+        let mut p = releasing_pair();
+        for k in 17..=24 {
+            let mut frame = sample(k, 8);
+            let tracks = frame.observation.as_mut().unwrap()["tracks"]
+                .as_array_mut()
+                .unwrap();
+            let mut third = tracks[1].clone();
+            third["id"] = json!(3);
+            third["box"] = json!([750, 290, 766, 298]);
+            tracks.push(third);
+            let d = p.update(&frame, &mut Road(false));
+            assert!(
+                d.recovering && d.ease_only && !d.entered && !d.active,
+                "{k}"
+            );
+            assert_eq!(d.track_ids, [1, 2]);
+            assert!(d.distance_range.is_none() && p.histories.is_empty());
+        }
+        assert!(!p.update(&sample(25, 8), &mut Road(false)).ease_only);
+        assert!(!p.update(&sample(26, 8), &mut Road(true)).active);
+    }
+
+    #[test]
+    fn release_cancels_immediately_and_cannot_restart() {
+        for veto in [
+            "gas",
+            "brake",
+            "lead",
+            "turn",
+            "invalid",
+            "replace",
+            "green",
+            "template",
+            "weak",
+            "jump",
+            "session",
+            "duplicate",
+            "reordered",
+            "mode",
+            "stale",
+        ] {
+            let mut p = releasing_pair();
+            let mut frame = sample(18, 8);
+            let o = frame.observation.as_mut().unwrap();
+            match veto {
+                "gas" => frame.gas = true,
+                "brake" => frame.brake = true,
+                "lead" => frame.lead = true,
+                "turn" => frame.turning = true,
+                "invalid" => frame.valid = false,
+                "replace" => o["tracks"][1]["id"] = json!(3),
+                "green" | "duplicate" => {
+                    let mut other = o["tracks"][0].clone();
+                    if veto == "green" {
+                        other["state"] = json!("green");
+                        other["id"] = json!(3);
+                    }
+                    o["tracks"].as_array_mut().unwrap().push(other);
+                }
+                "template" => o["tracks"][1]["evidence"]["source"] = json!("causal_template"),
+                "weak" => o["tracks"][1]["evidence"]["quality"] = json!(0.1),
+                "jump" => o["tracks"][1]["box"] = json!([780, 308, 796, 316]),
+                "session" => o["session"] = json!("new"),
+                "reordered" => o["frame_id"] = json!(15),
+                "mode" => p.reset_mode(),
+                _ => o["timestamp"] = json!(0.4),
+            }
+            let d = p.update(&frame, &mut Road(false));
+            assert!(!d.active && !d.ease_only && !d.recovering, "{veto}");
+            assert!(!p.update(&sample(19, 8), &mut Road(false)).ease_only);
+        }
+    }
+
+    #[test]
+    fn active_pair_row_jitter_only_spends_existing_support() {
+        for offset in 9..=11 {
+            let mut p = pair();
+            for k in 8..=10 {
+                p.update(&sample(k, 8), &mut Road(true));
+            }
+            let before = p.histories.clone();
+            for k in 11..=16 {
+                let d = p.update(&sample(k, offset), &mut Road(true));
+                if offset <= 10 && k < 16 {
+                    assert!(d.active && !d.entered && d.reason == "night_follow");
+                    assert_eq!(p.histories, before);
+                    assert_eq!(p.last_night_support, 0.5);
+                } else {
+                    assert!(!d.active && !d.ease_only && p.histories.is_empty());
+                }
+            }
+        }
+    }
+    #[test]
+    fn release_needs_continuity_from_the_first_handoff() {
+        for veto in ["stale", "mixed", "duplicate"] {
+            let mut p = pair();
+            for k in 8..=15 {
+                p.update(&sample(k, 8), &mut Road(k <= 10));
+            }
+            let mut frame = sample(16, 8);
+            let o = frame.observation.as_mut().unwrap();
+            if veto == "stale" {
+                frame.now += 0.15;
+            } else {
+                let mut other = o["tracks"][0].clone();
+                if veto == "mixed" {
+                    other["id"] = json!(3);
+                    other["state"] = json!("green");
+                    other["box"] = json!([100, 290, 116, 298]);
+                }
+                o["tracks"].as_array_mut().unwrap().push(other);
+            }
+            p.update(&frame, &mut Road(false));
+            assert!(p.release_pair.is_none(), "{veto}");
+            assert!(!p.update(&sample(20, 8), &mut Road(false)).ease_only);
+        }
+    }
+
+    #[test]
+    fn night_release_needs_two_distinct_cores_even_when_housings_overlap() {
+        for (dx, distinct) in [(0., false), (3.99, false), (4., true), (8., true)] {
+            let mut g = releasing_pair();
+            let mut frame = sample(18, 8);
+            let tracks = &mut frame.observation.as_mut().unwrap()["tracks"];
+            tracks[0]["box"] = json!([675, 304, 691, 312]);
+            tracks[1]["box"] = json!([675. + dx, 304, 691. + dx, 312]);
+            let d = g.update(&frame, &mut Road(false));
+            assert_eq!(d.reason == "night_release", distinct);
+            assert_eq!(d.recovering, distinct);
+            assert_eq!(d.ease_only, distinct);
+            assert!(!d.active);
+            if !distinct {
+                assert!(!g.update(&sample(19, 8), &mut Road(false)).ease_only);
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_signal_numbers_cancel_night_release() {
+        for (key, value) in [
+            ("id", json!(1.9)),
+            ("id", json!("1")),
+            ("age", json!(false)),
+            ("observations", json!(3.9)),
+            ("quality", json!(true)),
+            ("red_score", json!("0.8")),
+        ] {
+            let mut g = releasing_pair();
+            let mut frame = sample(18, 8);
+            let t = &mut frame.observation.as_mut().unwrap()["tracks"][0];
+            if t.get(key).is_some() {
+                t[key] = value;
+            } else {
+                t["evidence"][key] = value;
+            }
+            let d = g.update(&frame, &mut Road(false));
+            assert!(!d.active && !d.recovering && !d.ease_only, "{key}");
+            assert!(!g.update(&sample(19, 8), &mut Road(false)).ease_only);
+        }
     }
 }

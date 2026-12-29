@@ -57,6 +57,11 @@ impl Decoded {
                     x_dist_to_turn: f64::from(navigation.get_x_dist_to_turn()),
                     desired_speed: f64::from(navigation.get_desired_speed()),
                     desired_source: navigation.get_desired_source()?.to_str()?.into(),
+                    stamp_ns: topic.log_mono_time,
+                    selected_goal: longitudinal_planner::selected_goal(
+                        navigation,
+                        f64::from(views.car()?.get_speed_bump_distance()),
+                    ),
                     vehicle_navi_junction_type: navigation.get_vehicle_navi_junction_type(),
                     vehicle_navi_junction_distance: navigation.get_vehicle_navi_junction_distance(),
                 })
@@ -84,7 +89,7 @@ impl Decoded {
         let long_active = car_control.get_long_active();
         let orientation = car_control.get_orientation_n_e_d()?;
         let pitch_rad = (orientation.len() == 3).then(|| f64::from(orientation.get(1)));
-        let now = boot_ns();
+        let now = clock_ns(rustix::time::ClockId::Boottime);
         let mut lead_margin_checks = radar_valid
             && long_active
             && selfdrive.get_active()
@@ -192,13 +197,16 @@ impl Decoded {
             live_tracks_ns,
             lead_margin_checks,
             boot_ns: now,
+            transition_time: openpilot_control_policy::transition_clock::read_pair(
+                || clock_ns(rustix::time::ClockId::Monotonic),
+                || clock_ns(rustix::time::ClockId::Boottime),
+            ),
         })
     }
 }
 
-/// carrot `CLOCK_BOOTTIME` ns, the domain of CAN sample times.
-fn boot_ns() -> u64 {
-    let now = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+fn clock_ns(clock: rustix::time::ClockId) -> u64 {
+    let now = rustix::time::clock_gettime(clock);
     u64::try_from(now.tv_sec)
         .unwrap_or(0)
         .saturating_mul(1_000_000_000)

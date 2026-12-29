@@ -74,6 +74,69 @@ fn interval_ready(previous: u64, stamp: u64) -> bool {
     previous == 0 || stamp.saturating_sub(previous) >= 25_000_000
 }
 
+// A model-only poll can defer the longitudinal solve to a stable radar
+// selection. If the very next live poll loses that selection, run the same
+// model once through the ordinary fused path, never through a fast overlay.
+#[derive(Default)]
+pub(super) struct ModelHandoff {
+    pending: Option<u64>,
+    last_solve_ns: u64,
+}
+
+impl ModelHandoff {
+    fn offer(&mut self, previous: u64, model: u64, last_source: u64, now: u64) {
+        // A normal 20 Hz cadence leaves at least 25 ms after a 15 ms wait.
+        if (40_000_000..=60_000_000).contains(&model.saturating_sub(previous))
+            && previous != 0
+            && last_source != 0
+            && self.last_solve_ns != 0
+            && interval_ready(last_source, model)
+            && interval_ready(self.last_solve_ns, model)
+            && valid_stamp(model, now)
+            && now - model <= 15_000_000
+        {
+            self.pending = Some(model);
+        }
+    }
+
+    fn take(&mut self, now: u64, model: u64, radar_model: u64, radar: u64, live: u64) -> bool {
+        self.pending.take() == Some(model)
+            && radar_model == model
+            && model < radar
+            && crate::fast_radar::selection_fresh(radar, live)
+            && live <= now
+            && now - model <= 15_000_000
+    }
+}
+
+fn handoff_inputs(views: &Views<'_>, now: u64) -> Result<bool, Error> {
+    use openpilot_cereal::car_capnp::car_state::GearShifter;
+
+    let car = views.car()?;
+    if !car.get_can_valid()
+        || car.get_can_timeout()
+        || car.get_vehicle_sensors_invalid()
+        || !matches!(car.get_gear_shifter(), Ok(GearShifter::Drive))
+    {
+        return Ok(false);
+    }
+    let services = [
+        "carState",
+        "carControl",
+        "controlsState",
+        "selfdriveState",
+        "modelV2",
+        "liveTracks",
+        "radarState",
+    ];
+    for name in services {
+        if !current_sample(views.0.topic(name)?, now) {
+            return Ok(false);
+        }
+    }
+    views.0.all_checks(&services).map_err(Into::into)
+}
+
 impl Planner {
     pub fn process(
         &mut self,
@@ -121,13 +184,14 @@ impl Planner {
         let recent = live.fresh(now, LIVE_MAX_AGE.as_secs_f64())
             && live_stamp_recent(live.log_mono_time, now_ns);
         let experimental = views.selfdrive()?.get_experimental_mode();
-        let use_live = self.live_tracks
+        let radar_acc = self.live_tracks
             && model_ready
             && !experimental
             && self.carrot.mode == PlannerMode::Acc
             && recent
-            && radar_valid
-            && self.fast.lead_one_ready(&radar)
+            && radar_valid;
+        let lead_ready = radar_acc && self.fast.lead_one_ready(&radar);
+        let use_live = lead_ready
             && crate::fast_radar::selection_fresh(radar_topic.log_mono_time, live.log_mono_time)
             && radar_decode::healthy(views.tracks()?.get_errors()?);
         let topic = if use_live { live } else { model_topic };
@@ -136,7 +200,26 @@ impl Planner {
         } else {
             PlanningTrigger::ModelV2
         };
-        let run = topic.updated
+        // Consume the pending stamp even on timeout, duplicate or bad input.
+        let handoff_enabled = self.live_tracks
+            && !self.config.radar_unavailable
+            && self.config.longitudinal.profile.poll_live_tracks;
+        let handoff = handoff_enabled
+            && self.handoff.take(
+                now_ns,
+                model_ns,
+                radar_state.get_md_mono_time(),
+                radar_topic.log_mono_time,
+                live.log_mono_time,
+            )
+            && radar_acc
+            && !lead_ready
+            && !model_topic.updated
+            && live.updated
+            && radar_topic.updated
+            && radar_decode::healthy(views.tracks()?.get_errors()?)
+            && handoff_inputs(&views, now_ns)?;
+        let run = (topic.updated || handoff)
             && model_ready
             && interval_ready(self.last_longitudinal_ns, topic.log_mono_time);
         let mut tick = Tick {
@@ -160,6 +243,19 @@ impl Planner {
             self.lateral.interrupt_model();
         }
         tick.longitudinal_run = run && longitudinal;
+        if handoff_enabled
+            && lateral_due
+            && !gap
+            && longitudinal
+            && lateral
+            && use_live
+            && !live.updated
+            && live.log_mono_time < model_ns
+            && handoff_inputs(&views, now_ns)?
+        {
+            self.handoff
+                .offer(previous, model_ns, self.last_longitudinal_ns, now_ns);
+        }
         if tick.longitudinal_run {
             let elapsed = self.longitudinal_step(
                 &views,
@@ -172,7 +268,15 @@ impl Planner {
                 clock,
                 output,
             )?;
-            self.last_longitudinal_ns = topic.log_mono_time;
+            self.handoff.last_solve_ns = now_ns;
+            // A delayed solve must not invite a burst on the next normal poll.
+            self.last_longitudinal_ns = if handoff { now_ns } else { topic.log_mono_time };
+            if handoff {
+                tick.timings.push((
+                    "handoff_model_age_ms".into(),
+                    Number::Float((now_ns - model_ns) as f64 * 1e-6),
+                ));
+            }
             tick.timings
                 .push(("longitudinal_ms".into(), Number::Float(elapsed)));
         }
@@ -260,5 +364,148 @@ mod tests {
                 previous = stamp;
             }
         }
+    }
+
+    #[test]
+    fn only_one_next_poll_may_claim_the_matching_model() {
+        let mut handoff = ModelHandoff {
+            last_solve_ns: 955_000_000,
+            ..Default::default()
+        };
+        let model = 1_000_000_000;
+        handoff.offer(
+            model - 50_000_000,
+            model,
+            model - 45_000_000,
+            model + 1_000_000,
+        );
+        for expected in [true, false] {
+            assert_eq!(
+                handoff.take(
+                    model + 15_000_000,
+                    model,
+                    model,
+                    model + 2_000_000,
+                    model + 14_000_000
+                ),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn changed_stale_and_out_of_order_sources_expire_the_offer() {
+        let m = 1_000_000_000;
+        for (now, model, md, radar, live) in [
+            (m + 12, m + 1, m + 1, m + 2, m + 10),
+            (m + 12, m, m - 1, m + 2, m + 10),
+            (m + 12, m, m, m, m + 10),
+            (m + 12, m, m, m + 11, m + 10),
+            (m + 12, m, m, m + 2, m + 13),
+            (m + 15_000_001, m, m, m + 2, m + 10),
+            (m - 1, m, m, m + 2, m + 10),
+        ] {
+            let mut h = ModelHandoff {
+                last_solve_ns: m - 40_000_000,
+                ..Default::default()
+            };
+            h.offer(m - 50_000_000, m, m - 45_000_000, m + 1);
+            assert!(!h.take(now, model, md, radar, live));
+            assert!(!h.take(m + 12, m, m, m + 2, m + 10));
+        }
+    }
+
+    #[test]
+    fn invalid_cadence_or_recent_solve_never_arms() {
+        let m = 1_000_000_000;
+        for (period, source_age, solve_age, now) in [
+            (39_999_999, 40_000_000, 40_000_000, m),
+            (60_000_001, 40_000_000, 40_000_000, m),
+            (50_000_000, 24_999_999, 40_000_000, m),
+            (50_000_000, 40_000_000, 24_999_999, m),
+            (50_000_000, 40_000_000, 40_000_000, m - 1),
+            (50_000_000, 40_000_000, 40_000_000, m + 15_000_001),
+        ] {
+            let mut h = ModelHandoff {
+                last_solve_ns: m - solve_age,
+                ..Default::default()
+            };
+            h.offer(m - period, m, m - source_age, now);
+            assert!(!h.take(m + 12, m, m, m + 2, m + 10));
+        }
+    }
+
+    #[test]
+    fn model_handoff_requires_current_sources_and_drive() -> Result<(), Error> {
+        use openpilot_cereal::{car_capnp::car_state::GearShifter, log_capnp::event};
+
+        let services = [
+            "carState",
+            "carControl",
+            "controlsState",
+            "selfdriveState",
+            "modelV2",
+            "liveTracks",
+            "radarState",
+        ];
+        let mut state = State::new(&services, super::super::options(true))?;
+        for (i, gear, valid, skew, expected) in [
+            (0_u64, GearShifter::Drive, true, 0_i64, false), // no frequency history yet
+            (1, GearShifter::Drive, true, 0, true),
+            (2, GearShifter::Unknown, true, 0, false),
+            (3, GearShifter::Reverse, true, 0, false),
+            (4, GearShifter::Drive, false, 0, false),
+            (5, GearShifter::Drive, true, -100_000_000, false),
+            (6, GearShifter::Drive, true, 1, false),
+            (7, GearShifter::Drive, true, 0, true),
+            (8, GearShifter::Sport, true, 0, false),
+            (9, GearShifter::Manumatic, true, 0, false),
+            (10, GearShifter::Drive, true, 0, true),
+        ] {
+            let now = 1_000_000_000 + i * 50_000_000;
+            let bytes: Vec<_> = services
+                .iter()
+                .map(|name| {
+                    let mut message = capnp::message::Builder::new_default();
+                    let mut root = message.init_root::<event::Builder>();
+                    root.set_valid(*name != "liveTracks" || valid);
+                    root.set_log_mono_time(if *name == "controlsState" {
+                        now.saturating_add_signed(skew)
+                    } else {
+                        now
+                    });
+                    match *name {
+                        "carState" => {
+                            let mut c = root.init_car_state();
+                            c.set_gear_shifter(gear);
+                            c.set_can_valid(true);
+                        }
+                        "carControl" => {
+                            root.init_car_control();
+                        }
+                        "controlsState" => {
+                            root.init_controls_state();
+                        }
+                        "selfdriveState" => {
+                            root.init_selfdrive_state();
+                        }
+                        "modelV2" => {
+                            root.init_model_v2();
+                        }
+                        "liveTracks" => {
+                            root.init_live_tracks();
+                        }
+                        "radarState" => {
+                            root.init_radar_state();
+                        }
+                        _ => unreachable!(),
+                    }
+                    capnp::serialize::write_message_to_words(&message)
+                })
+                .collect();
+            state.update(now as f64 * 1e-9, &bytes)?;
+            assert_eq!(handoff_inputs(&Views(&state), now)?, expected, "input {i}");
+        }
+        Ok(())
     }
 }

@@ -286,6 +286,11 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         navi_mainline: car.get_vehicle_navi_mainline(),
         navi_turn_display_type: car.get_vehicle_navi_turn_display_type(),
         navi_turn_distance_unconfirmed: car.get_vehicle_navi_turn_distance_unconfirmed(),
+        navi_available: car.get_vehicle_navi_available(),
+        navi_notice_distance: f64::from(car.get_vehicle_navi_turn_notice_distance()),
+        navi_notice_speed_valid: car.get_vehicle_navi_turn_notice_speed_valid(),
+        navi_tunnel: car.get_navi_tunnel(),
+        navi_roundabout: car.get_navi_roundabout(),
     };
     let live = service!(state, "liveParameters", LiveParameters);
     let center_to_front_ratio = f64::from(live.get_center_to_front_ratio());
@@ -440,6 +445,7 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
             desired_source: text(carrot.get_desired_source()?)?,
             external_route_active: carrot.get_external_route_active(),
             vehicle_navi_atc_active: carrot.get_vehicle_navi_atc_active(),
+            vehicle_navi_atc_blocked: carrot.get_vehicle_navi_atc_blocked(),
         }
     } else {
         Carrot::default()
@@ -733,6 +739,8 @@ mod tests {
             c.set_vehicle_navi_turn_info(2);
             c.set_vehicle_navi_turn_distance(54.);
             c.set_vehicle_navi_turn_display_type(0x43);
+            c.set_vehicle_navi_turn_notice_distance(21.);
+            c.set_vehicle_navi_turn_notice_speed_valid(true);
             c.set_vehicle_navi_turn_distance_unconfirmed(true);
             c.set_turn_signal_driver_valid(true);
             c.set_turn_signal_driver_direction(2);
@@ -793,6 +801,8 @@ mod tests {
         assert_eq!(d.model.path_t, vec![0., 0.5]);
         assert!(d.car.driver_signal && d.car.navi_turn_distance_unconfirmed);
         assert_eq!(d.car.navi_turn_display_type, 0x43);
+        assert_eq!(d.car.navi_notice_distance, 21.);
+        assert!(d.car.navi_notice_speed_valid);
         assert!(d.carrot.vehicle_navi_atc_active);
         assert!(d.radar.radar_fault && d.radar.lead.speed == 9. && d.radar.lead.y_rel == 0.25);
 

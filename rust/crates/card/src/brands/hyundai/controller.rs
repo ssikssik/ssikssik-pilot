@@ -512,10 +512,22 @@ impl Controller {
             }
             can.extend(fd_messages);
             let cs = state.out.get_root_as_reader::<car_state::Reader<'_>>()?;
-            can.extend(
-                self.ev4_park_dtc
-                    .update(self.frame, state.config.bus, cc, cs)?,
-            );
+            let park_sample = if state.ev4_stop_motion.is_some_and(|m| m.stationary)
+                && cs.get_gear_shifter()? == car_state::GearShifter::Park
+            {
+                input
+                    .park_can_ns
+                    .and_then(|now| super::canfd_signals::ev4_park_sample(&state.inputs, now))
+            } else {
+                None
+            };
+            can.extend(self.ev4_park_dtc.update(
+                self.frame,
+                state.config.bus,
+                cc,
+                cs,
+                park_sample,
+            )?);
         } else {
             can.extend(super::controller_legacy::messages(
                 self,

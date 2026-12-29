@@ -32,6 +32,8 @@ pub struct Input<'a> {
     pub radar: &'a Radar,
     pub reset: bool,
     pub cruise: f64,
+    pub force_deceleration: bool,
+    pub navi_boundary_allowed: bool,
     pub reference: Reference,
     pub personality: Personality,
     pub previous_accel_constraint: bool,
@@ -47,6 +49,33 @@ pub struct Input<'a> {
     pub t_follow_offset: f64,
     /// Queue-follow comfort distance (metres), 0 when ineligible.
     pub rolling_relief: f64,
+}
+
+impl Input<'_> {
+    fn targets(&self, mode: PlannerMode, tesla_stop: bool) -> (PlannerMode, f64, f64) {
+        // Driver monitoring and soft-disable requests override ordinary
+        // cruise without changing a paddle stop or its stopping distance.
+        let target = |speed| if self.force_deceleration { 0. } else { speed };
+        if mode == PlannerMode::Blended {
+            return (mode, target(self.cruise), 1000.);
+        }
+        let mode = if tesla_stop {
+            PlannerMode::Acc
+        } else {
+            self.carrot.mode
+        };
+        (
+            mode,
+            target(self.carrot.cruise_speed),
+            self.carrot.stop_distance,
+        )
+    }
+
+    fn navigation_brake_limit(&self, cruise: f64, source: MpcSource) -> Option<f64> {
+        // A forced zero must not relax an existing braking constraint.
+        (!self.force_deceleration && cruise == 0. && source == MpcSource::Cruise)
+            .then_some(-self.carrot.config.navigation_decel)
+    }
 }
 
 pub struct LongitudinalMpc {
@@ -201,3 +230,6 @@ impl LongitudinalMpc {
         self.maximum_accel = maximum;
     }
 }
+
+#[cfg(test)]
+mod tests;

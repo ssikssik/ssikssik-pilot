@@ -132,10 +132,13 @@ mod tests {
         let ev4 = Config::decode(&encoded_car_params("KIA_EV4"))?;
         assert_eq!(ev4.car_fingerprint, "KIA_EV4");
         assert!(ev4.longitudinal.profile.lead_margin);
+        assert!(ev4.longitudinal.profile.poll_live_tracks);
         assert!(ev4.longitudinal.smooth_lead_stop_car);
 
         let gv80 = Config::decode(&encoded_car_params("GENESIS_GV80"))?;
         assert!(gv80.longitudinal.profile.lead_margin);
+        assert!(!gv80.longitudinal.profile.poll_live_tracks);
+        assert!(gv80.live_tracks(3));
         assert!(gv80.longitudinal.smooth_lead_stop_car);
 
         for name in ["KIA_K8_HEV_1ST_GEN", "KIA_K8_HEV_PE"] {

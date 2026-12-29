@@ -50,6 +50,8 @@ pub struct SteeringHandover {
     pub direction_time: f64,
     /// Where the plain 110/s return would be.
     pub slow_return: f64,
+    /// The slow return deadline if handback occurred at the minimum.
+    pub floor_return_until: Option<f64>,
 }
 impl Default for SteeringHandover {
     fn default() -> Self {
@@ -76,6 +78,7 @@ impl Default for SteeringHandover {
             previous_driver: 0.,
             direction_time: 0.,
             slow_return: 0.,
+            floor_return_until: None,
         }
     }
 }
@@ -252,6 +255,20 @@ impl SteeringHandover {
             self.armed_at = None;
             self.release_qualify = 0.;
         }
+        // A handback at the floor can precede the first baseline increase.
+        // Keep that ramp unchanged unless a stable press is confirmed again.
+        let watch_speed = (0. ..40.).contains(&(i.speed * 3.6));
+        if let Some(until) = self.floor_return_until {
+            if self.state == Waiting {
+                if i.now > until || !watch_speed || i.baseline >= i.maximum {
+                    self.floor_return_until = None;
+                } else if i.pressed && raw > 1. && magnitude > 1. && self.direction_time >= 0.1 {
+                    self.state = Blocked;
+                }
+            } else if self.state != Blocked {
+                self.floor_return_until = None;
+            }
+        }
         if matches!(self.state, Capture | Recover) {
             let renewed = i.pressed
                 || raw
@@ -349,6 +366,10 @@ impl SteeringHandover {
             }
             Blocked => {
                 self.cap = approach(self.cap, i.minimum, 2000. * dt);
+                if self.floor_return_until.is_some() {
+                    // The fixed baseline step can be faster on a short tick.
+                    self.cap = self.cap.min(i.baseline);
+                }
                 if self.release >= 0.2 && self.cap == i.minimum {
                     self.state = Returning;
                     self.slow_return = self.cap;
@@ -378,6 +399,9 @@ impl SteeringHandover {
                     self.cap = self.slow_return.max(i.baseline.min(self.cap + rate * dt));
                     // Even at full authority, a renewed lean must still yield.
                     if self.slow_return == i.baseline {
+                        if mode == 2 && watch_speed && i.baseline == i.minimum {
+                            self.floor_return_until = Some(i.now + (i.maximum - i.minimum) / 110.);
+                        }
                         self.state = Waiting;
                     }
                 }
@@ -666,6 +690,132 @@ mod tests {
             assert!(h.state == State::Waiting && h.armed_at.is_none());
             i.now = 0.05;
             assert_eq!(h.update(i), 60.);
+        }
+    }
+
+    fn floor_handback(mode: i32, kph: f64) -> (SteeringHandover, Input) {
+        let (mut h, mut i) = released(mode, kph, 1.);
+        i.baseline = i.minimum;
+        for _ in 0..23 {
+            i.now += 0.01;
+            assert_eq!(h.update(i), 25.);
+        }
+        assert_eq!(h.state, State::Waiting);
+        (h, i)
+    }
+
+    #[test]
+    fn repress_after_minimum_handback_yields_only_when_confirmed() {
+        for sign in [-1., 1.] {
+            for command in [-6., 6.] {
+                let (mut h, mut i) = floor_handback(2, 18.);
+                (i.target_error, i.command_error) = (command, command);
+                for k in 1..=20 {
+                    i.now += 0.01;
+                    i.driver = sign * if k <= 17 { 110. } else { 270. };
+                    i.baseline = 25. + f64::from(k) * 4.5;
+                    assert_eq!(h.update(i), i.baseline);
+                }
+                // Short tick, legacy already fell by 20.
+                i.now += 0.006;
+                (i.pressed, i.driver, i.baseline) = (true, sign * 275., 95.);
+                assert_eq!(h.update(i), 95.);
+                assert_eq!(h.state, State::Blocked);
+                (i.pressed, i.driver) = (false, sign * 190.);
+                for expected in [75., 55., 35., 25.] {
+                    i.now += 0.01;
+                    assert!((h.update(i) - expected).abs() < 1e-9);
+                }
+                i.driver = 0.;
+                for _ in 0..19 {
+                    i.now += 0.01;
+                    assert_eq!(h.update(i), 25.);
+                }
+                i.baseline = 250.;
+                for _ in 0..240 {
+                    i.now += 0.01;
+                    h.update(i);
+                }
+                assert_eq!(h.cap, 250.);
+            }
+        }
+    }
+
+    #[test]
+    fn floor_handback_never_reduces_normal_recovery() {
+        for case in [
+            "ordinary",
+            "weak",
+            "one_spike",
+            "reversal",
+            "unconfirmed",
+            "high",
+            "cross",
+            "full",
+            "timeout",
+            "invalid",
+            "gap",
+            "inactive",
+            "mode",
+            "offer",
+        ] {
+            let (mut h, mut i) = floor_handback(
+                if case == "offer" { 3 } else { 2 },
+                if case == "high" { 42. } else { 18. },
+            );
+            let mut tick = |mut sample: Input| {
+                sample.now += 0.01;
+                h.update(sample);
+            };
+            match case {
+                "ordinary" => h.reset(2, Some(i.now)),
+                "timeout" => {
+                    for _ in 0..210 {
+                        tick(i);
+                        i.now += 0.01;
+                    }
+                }
+                "gap" => i.now += 0.1,
+                "cross" => tick(Input {
+                    speed: 40. / 3.6,
+                    ..i
+                }),
+                "full" => tick(Input {
+                    baseline: 250.,
+                    ..i
+                }),
+                "inactive" => tick(Input { active: false, ..i }),
+                "invalid" => tick(Input { valid: false, ..i }),
+                "mode" => tick(Input { mode: 3, ..i }),
+                _ => {}
+            }
+            i.now += 0.01;
+            for k in 0..20 {
+                i.now += 0.01;
+                i.driver = if k >= 16 && case != "one_spike" {
+                    270.
+                } else {
+                    100.
+                };
+                i.baseline = 100.;
+                assert_eq!(h.update(i), 100., "{case}");
+            }
+            if case == "weak" {
+                for torque in [-204., -227., -161., 51., 213., 65.] {
+                    i.now += 0.01;
+                    (i.driver, i.baseline) = (torque, 105.);
+                    assert_eq!(h.update(i), 105.);
+                }
+            } else {
+                i.now += 0.01;
+                i.driver = if case == "reversal" { -275. } else { 275. };
+                (i.pressed, i.baseline) = (case != "unconfirmed", 80.);
+                assert_eq!(h.update(i), 80., "{case}");
+            }
+            i.now += 0.01;
+            (i.pressed, i.driver, i.baseline) = (false, 130., 85.);
+            assert_eq!(h.update(i), 85., "{case}");
+            assert_eq!(h.state, State::Waiting, "{case}");
         }
     }
 }

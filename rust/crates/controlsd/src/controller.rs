@@ -545,7 +545,12 @@ impl Controls {
         // A confirmed controller fault also inhibits AlwaysLateral, even if
         // the last selfdriveState still reports enabled.
         let impact_reboot = params.boolean("ImpactDashcamReboot")?;
-        let controls_allowed = !input.vehicle_fault && !impact_reboot;
+        // Inhibit the current cycle even if selfdriveState still carries the
+        // last enabled state from before an unconfirmed shift.
+        let gear_allowed = cs.drive
+            || !openpilot_drive_profiles::drive_profile(&self.config.fingerprint)
+                .require_drive_gear;
+        let controls_allowed = !input.vehicle_fault && !impact_reboot && gear_allowed;
         let enabled = input.selfdrive.enabled && controls_allowed;
         // HyundaiExtFlags.EV4_GT is a manual profile, not a Panda flag.
         let recovered = self.config.fingerprint != "KIA_EV4"

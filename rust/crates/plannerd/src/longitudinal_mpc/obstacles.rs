@@ -152,9 +152,9 @@ impl LongitudinalMpc {
                     MpcSource::Cruise,
                     MpcSource::E2e,
                 ][trajectory::argmin(&result.rows[0])];
-                if cruise == 0. && self.source == MpcSource::Cruise {
+                if let Some(limit) = input.navigation_brake_limit(cruise, self.source) {
                     for row in &mut self.parameters {
-                        row[0] = -input.carrot.config.navigation_decel;
+                        row[0] = limit;
                     }
                 }
                 input.reference.x.fill(0.);

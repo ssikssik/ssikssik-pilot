@@ -53,6 +53,10 @@ pub struct Navigation {
     pub x_dist_to_turn: f64,
     pub desired_speed: f64,
     pub desired_source: String,
+    #[serde(skip)]
+    pub stamp_ns: u64,
+    #[serde(skip)]
+    pub selected_goal: Option<(f64, f64)>,
     pub vehicle_navi_junction_type: u8,
     pub vehicle_navi_junction_distance: i32,
 }
@@ -119,6 +123,7 @@ pub struct CarrotPlanner {
     pub lane_change_accel_boost: bool,
     pub lane_change_restore_follow: bool,
     pub lane_change_closing: bool,
+    pub(crate) lane_change_follow_margin: Option<f64>,
     lane_change_closing_track: Option<(i32, u64)>,
     lane_change_boost_hold: f64,
     lane_change_accel_scale: f64,
@@ -200,7 +205,7 @@ impl CarrotPlanner {
             user_stop_distance: -1.,
             start_sign_count: 0,
             stop_sign_count: 0,
-            comfort_brake: 2.5,
+            comfort_brake: crate::following::FOLLOW_BRAKE,
             soft_hold_active: 0,
             lane_change_active: false,
             lane_change_gap: Plan::default(),
@@ -215,6 +220,7 @@ impl CarrotPlanner {
             lane_change_accel_boost: false,
             lane_change_restore_follow: false,
             lane_change_closing: false,
+            lane_change_follow_margin: None,
             lane_change_closing_track: None,
             lane_change_boost_hold: 0.,
             lane_change_accel_scale: 1.,
@@ -275,6 +281,7 @@ impl CarrotPlanner {
         self.lane_change_accel_boost = false;
         self.lane_change_restore_follow = false;
         self.lane_change_closing = false;
+        self.lane_change_follow_margin = None;
         self.lane_change_closing_track = None;
         self.lane_change_boost_hold = 0.;
         self.lane_change_accel_scale = 1.;
@@ -639,6 +646,164 @@ mod stop_release_tests {
             } else {
                 assert_eq!(planner.paint_stop.target, None, "{veto}");
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn indicated_bend_can_cross_velocity_before_lateral_threshold() -> Result<(), Error> {
+        for case in [
+            "right",
+            "bridge_opposite",
+            "bridge_hazards",
+            "bridge_flip",
+            "bridge_cancel",
+            "left",
+            "opposite",
+            "unmarked",
+            "hazards",
+            "straight",
+            "speed",
+            "mismatch",
+            "gas",
+            "brake",
+            "green",
+            "weak",
+            "changed",
+            "elapsed",
+            "unconfirmed",
+            "two_templates",
+            "side_green",
+            "second_head",
+            "jump",
+            "poor_match",
+            "stale",
+            "turning",
+            "observe",
+        ] {
+            let mut p = CarrotPlanner::new(&mut Settings)?;
+            let radar = Radar::default();
+            let mut car = CarState {
+                v_ego: 4.8,
+                v_ego_cluster: 4.8,
+                left_blinker: matches!(case, "left" | "opposite" | "hazards"),
+                right_blinker: !matches!(case, "left" | "opposite" | "unmarked"),
+                ..CarState::default()
+            };
+            let mut model = Model::default();
+            let sign = if case == "left" { -1. } else { 1. };
+            for k in 0..36 {
+                let bend = k >= 13;
+                if bend && case == "mismatch" {
+                    p.actual_stop_distance = 12.;
+                }
+                car.gas_pressed = bend && case == "gas";
+                car.brake_pressed = bend && case == "brake";
+                if k >= 27 {
+                    if matches!(case, "bridge_opposite" | "bridge_hazards") {
+                        car.left_blinker = true;
+                    }
+                    if matches!(case, "bridge_opposite" | "bridge_cancel") {
+                        car.right_blinker = false;
+                    }
+                }
+                let y = if k >= 27 && case == "bridge_flip" {
+                    -5.6
+                } else if !bend {
+                    3.9
+                } else if case == "straight" {
+                    1.
+                } else if k < 25 || k == 30 || case == "elapsed" {
+                    4.1
+                } else {
+                    5.6
+                };
+                model.position.x = vec![28.; 33];
+                if bend {
+                    model.position.x[32] = 27.5 - (k - 13) as f64 * 0.24;
+                }
+                model.position.y = vec![sign * y; 33];
+                model.velocity.x = vec![
+                    4.8,
+                    if !bend {
+                        3.3
+                    } else if case == "speed" {
+                        5.2
+                    } else {
+                        3.8
+                    },
+                ];
+                let mut input = observation(&car, &model, &radar);
+                input.model_ns = (k + 1) as u64 * 50_000_000;
+                let mut o = red_frame(k);
+                let t = &mut o["tracks"][0];
+                if k == 20 || k == 30 || (k == 21 && case == "two_templates") {
+                    t["evidence"]["source"] = serde_json::json!("causal_template");
+                    t["evidence"]["match_score"] =
+                        serde_json::json!(if case == "poor_match" { 0.90 } else { 0.98 });
+                    if case == "jump" {
+                        t["box"] = serde_json::json!([678, 260, 718, 270]);
+                    }
+                }
+                if bend {
+                    match case {
+                        "green" => t["evidence"]["raw"] = serde_json::json!("green"),
+                        "weak" => t["evidence"]["quality"] = serde_json::json!(0.5),
+                        "changed" => t["id"] = serde_json::json!(k),
+                        _ => {}
+                    }
+                } else if case == "unconfirmed" {
+                    t["id"] = serde_json::json!(k);
+                }
+                if bend && matches!(case, "side_green" | "second_head") {
+                    let mut other = t.clone();
+                    other["id"] = serde_json::json!(9);
+                    other["box"] = serde_json::json!([100, 260, 140, 270]);
+                    if case == "side_green" {
+                        other["state"] = serde_json::json!("green");
+                    }
+                    o["tracks"].as_array_mut().unwrap().push(other);
+                }
+                let before = p.stop_distance;
+                let delay = if case == "stale" && k == 20 {
+                    0.18
+                } else {
+                    0.1
+                };
+                signal_step(
+                    &mut p,
+                    &input,
+                    k as f64 * 0.05 + delay,
+                    o,
+                    case != "observe",
+                    bend && case == "turning",
+                )?;
+                if k == 12 {
+                    assert!((20. ..30.).contains(&p.stop_distance));
+                }
+                if matches!(case, "right" | "left") && k >= 15 {
+                    assert_eq!(p.traffic_state, TrafficState::Red);
+                    assert!(
+                        (p.stop_distance - (before - 0.24)).abs() < 1e-6,
+                        "{case} {k}"
+                    );
+                }
+                if case.starts_with("bridge_") && k == 26 {
+                    assert!(p.red_stop.retaining && p.stop_distance < 30., "{case}");
+                }
+                if case.starts_with("bridge_") && k == 27 {
+                    assert_eq!(p.red_stop.retaining, case == "bridge_cancel", "{case}");
+                    break;
+                }
+                if bend && p.stop_distance >= 1000. {
+                    break;
+                }
+            }
+            assert_eq!(
+                p.stop_distance < 1000.,
+                matches!(case, "right" | "left" | "bridge_cancel"),
+                "{case}"
+            );
         }
         Ok(())
     }

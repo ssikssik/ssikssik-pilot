@@ -341,13 +341,14 @@ impl CarrotServ {
                     .is_some_and(|at| (0. ..0.35).contains(&(input.now - at)))
             })
             .map(|c| c.steering_angle_deg);
-        let nav_blocked = self.stock_turn_resume.blocked(
+        let held_only = requires_long && self.stock_turn_continuation_only(car, input.now);
+        let nav_blocked = self.stock_turn_resume.blocked_with_hold(
             input.now,
             requires_long,
             steering.is_some(),
-            self.nav.turn_info,
-            self.nav.x_turn_distance,
+            (self.nav.turn_info, self.nav.x_turn_distance),
             steering.unwrap_or(0.),
+            held_only,
         );
         if !matches!(atc_mode, 1 | 2) || nav_blocked {
             atc.kind = "none".into();
@@ -1721,7 +1722,7 @@ mod tick_tests {
             |c: &mut CarState| c.navi_roundabout = true,
             |c: &mut CarState| c.vehicle_navi_controlled_access_road = true,
             |c: &mut CarState| c.vehicle_navi_curve_road_allowed = true,
-            |c: &mut CarState| c.vehicle_navi_turn_display_type = 0x45,
+            |c: &mut crate::serv::CarState| c.vehicle_navi_turn_display_type = 0x45,
             |c: &mut CarState| c.vehicle_navi_turn_source = 2,
             |c: &mut CarState| c.vehicle_navi_turn_distance = f64::NAN,
             |c: &mut CarState| c.vehicle_navi_turn_distance = 101.,
@@ -1839,6 +1840,220 @@ mod tick_tests {
             long_active_at,
             v2_motorway: None,
         })
+    }
+
+    #[test]
+    fn city_turn_probe_diagnostics_never_create_a_curve() {
+        let path = std::env::temp_dir().join(format!("turn-probe-{}.json", std::process::id()));
+        let mut s = stock_vnavi_serv();
+        s.settings.auto_turn_speed = 25.;
+        s.turn_status_reader.status_override = None;
+        s.turn_status_reader.path_override = Some(path.clone());
+        let _ = std::fs::remove_file(&path);
+        for (data, expected) in [
+            ("", (1, 1, 0.)),
+            ("{}", (1, 2, 0.)),
+            ("{", (1, 3, 0.)),
+            (r#"{"curveReason":12}"#, (1, 12, 0.)),
+            (
+                r#"{"type":"turn","modifier":"right","distance":22,"mono":100,"angle":90,"curveReason":17}"#,
+                (3, 17, 0.),
+            ),
+            (
+                r#"{"type":"turn","modifier":"right","distance":22,"mono":100,"angle":90}"#,
+                (3, 4, 0.),
+            ),
+            (
+                r#"{"type":"turn","modifier":"right","distance":22,"mono":100,"angle":90,"curve":[22]}"#,
+                (3, 3, 0.),
+            ),
+            (
+                r#"{"type":"turn","modifier":"right","distance":22,"mono":100,"angle":90,"curve":[22,16]}"#,
+                (6, 0, 16.),
+            ),
+        ] {
+            if !data.is_empty() {
+                std::fs::write(&path, data).unwrap();
+            }
+            s.turn_status_reader.last_read = None;
+            let d = stock_turn_tick(&mut s, 100., 2, 22., Some(100.), |_| {}, None);
+            let reader = &s.turn_status_reader;
+            assert_eq!(
+                (reader.city_status, reader.city_reason, reader.city_radius_m),
+                expected,
+                "{data}"
+            );
+            let c = d
+                .deceleration_candidates
+                .iter()
+                .find(|c| c.source == "hda_atc")
+                .unwrap();
+            assert_eq!(c.target_kph, if expected.2 == 0. { 25. } else { 20. });
+        }
+        std::fs::remove_file(&path).unwrap();
+        stock_turn_tick(
+            &mut s,
+            101.,
+            -1,
+            0.,
+            None,
+            |c| c.vehicle_navi_turn_display_type = 0,
+            None,
+        );
+        let reader = &s.turn_status_reader;
+        assert_eq!(
+            (reader.city_status, reader.city_reason, reader.city_radius_m),
+            (0, 0, 0.)
+        );
+    }
+
+    #[test]
+    fn passed_stock_turn_may_continue_but_cannot_restart() {
+        for (side, angle) in [(1, 39.), (2, -0.5)] {
+            let mut s = stock_vnavi_serv();
+            let tick = |s: &mut CarrotServ, now: f64, dist: f64, active: bool| {
+                stock_turn_tick(
+                    s,
+                    now,
+                    side,
+                    dist,
+                    active.then_some(now),
+                    |c| {
+                        c.vehicle_navi_turn_source = 2;
+                        c.steering_angle_deg = angle;
+                    },
+                    None,
+                )
+            };
+            assert!(!tick(&mut s, 100., 4., true).vehicle_navi_atc_blocked);
+            assert!(!tick(&mut s, 100.1, -1., true).vehicle_navi_atc_blocked);
+            assert!(tick(&mut s, 100.2, -10., false).vehicle_navi_atc_blocked);
+            for (now, dist) in [(100.3, -24.), (100.4, -27.), (100.5, -34.)] {
+                let d = tick(&mut s, now, dist, true);
+                assert_eq!(s.nav.turn_info, side);
+                assert!(d.vehicle_navi_atc_blocked && d.atc_type == "none");
+            }
+            assert!(!tick(&mut s, 100.6, 16., true).vehicle_navi_atc_blocked);
+        }
+    }
+
+    #[test]
+    fn left_notice_replaces_only_a_spent_interrupted_turn() {
+        for active in [false, true] {
+            let mut s = stock_vnavi_serv();
+            stock_turn_tick(&mut s, 100., 1, 0., active.then_some(100.), |_| {}, None);
+            s.vehicle_navi_tbt_hold.as_mut().unwrap().dist_m = -12.;
+            let d = stock_turn_tick(
+                &mut s,
+                100.1,
+                -1,
+                0.,
+                active.then_some(100.1),
+                |c| {
+                    c.vehicle_navi_turn_display_type = 0x45;
+                    c.vehicle_navi_turn_notice_distance = 568.;
+                },
+                None,
+            );
+            assert_eq!(s.vehicle_navi_tbt_hold.is_some(), active);
+            if !active {
+                assert_eq!(s.vehicle_navi_guidance.unwrap().modifier, "slight left");
+                assert_eq!(d.atc_type, "none");
+                assert_ne!(d.source, "hda_atc");
+            }
+        }
+    }
+
+    fn retained_turn_tick(
+        s: &mut CarrotServ,
+        now: f64,
+        distance_traveled: f64,
+        side: i8,
+        distance: f64,
+        active: bool,
+    ) -> crate::serv::Decision {
+        s.tick(crate::serv::TickInput {
+            now,
+            distance_traveled,
+            car: Some(crate::serv::CarState {
+                v_ego: 7.,
+                can_valid: true,
+                vehicle_navi_available: true,
+                vehicle_navi_turn_source: 1,
+                vehicle_navi_turn_info: side,
+                vehicle_navi_turn_display_type: if side == 1 { 0x47 } else { 0x42 },
+                vehicle_navi_turn_distance: distance,
+                ..Default::default()
+            }),
+            selfdrive_alive: true,
+            vision_speed: 250.,
+            route_speed: 250.,
+            gps: Default::default(),
+            nav_instruction: None,
+            lane_change_wait: 0,
+            long_active_at: active.then_some(now),
+            v2_motorway: None,
+        })
+    }
+
+    #[test]
+    fn held_positive_turn_is_not_a_fresh_turn_after_long_resume() {
+        for (interrupted, allow) in [(true, false), (false, false), (true, true)] {
+            let mut s = stock_vnavi_serv();
+            s.settings.vehicle_navi_allow_without_long = allow;
+            retained_turn_tick(&mut s, 100., 0., 1, 15., true);
+            retained_turn_tick(&mut s, 100.1, 0., 1, 15., !interrupted);
+            for now in [100.7, 100.8, 100.9] {
+                let d = retained_turn_tick(&mut s, now, 12., 2, 5288., true);
+                assert_eq!((s.nav.turn_info, s.nav.x_turn_distance), (1, 3.));
+                assert_eq!(d.vehicle_navi_atc_blocked, interrupted && !allow);
+                assert_eq!(d.atc_type == "none", d.vehicle_navi_atc_blocked);
+            }
+            let d = retained_turn_tick(&mut s, 103., 52., 2, 5248., true);
+            assert!(!d.vehicle_navi_atc_blocked && s.nav.turn_info == 2);
+        }
+    }
+
+    #[test]
+    fn stale_zero_turn_requires_time_and_forward_motion() {
+        for (seconds, travel, interrupted, blocked) in [
+            (1.5, 9.8, true, true),
+            (1.5, 9.8, false, false),
+            (12., 0., true, false),
+            (1.5, 7., true, false),
+            (0.4, 9.8, true, false),
+        ] {
+            let mut s = stock_vnavi_serv();
+            for step in 0..=30 {
+                let fraction = f64::from(step) / 30.;
+                retained_turn_tick(
+                    &mut s,
+                    100. + seconds * fraction,
+                    travel * fraction,
+                    2,
+                    0.,
+                    !interrupted,
+                );
+            }
+            let now = 100. + seconds;
+            for t in [now, now + 0.05] {
+                let d = retained_turn_tick(&mut s, t, travel, 2, 0., true);
+                assert_eq!(d.vehicle_navi_atc_blocked, blocked);
+                assert_eq!(d.atc_type == "none", blocked);
+            }
+            assert!(
+                !retained_turn_tick(&mut s, now + 0.1, travel, 2, 7., true)
+                    .vehicle_navi_atc_blocked
+            );
+        }
+    }
+
+    #[test]
+    fn first_zero_excludes_travel_before_the_zero() {
+        let mut s = stock_vnavi_serv();
+        retained_turn_tick(&mut s, 100., 0., 2, 10., false);
+        let d = retained_turn_tick(&mut s, 101.5, 10., 2, 0., true);
+        assert!(!d.vehicle_navi_atc_blocked);
     }
 
     #[test]

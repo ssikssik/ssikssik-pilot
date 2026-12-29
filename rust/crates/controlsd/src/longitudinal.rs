@@ -7,6 +7,7 @@ use openpilot_control_policy::{
 use openpilot_messaging::lead_entry::MAX_ENTRY_BRAKE;
 
 mod ev4_transition;
+mod turn_decel;
 
 const LANE_HOLD_FRAMES: u8 = 150;
 
@@ -38,6 +39,7 @@ pub struct Longitudinal {
     pub recent_gas_time: f64,
     propulsion: Propulsion,
     response: ev4_transition::Response,
+    turn_decel: turn_decel::TurnDecel,
 }
 /// carrot `is_ray_pedal_control`: the Ray EV Comma Pedal keeps adjustable
 /// speed PID gains instead of Hyundai's fixed longitudinal tuning.
@@ -101,6 +103,7 @@ impl Longitudinal {
             recent_gas_time: 0.,
             propulsion: Propulsion::default(),
             response: ev4_transition::Response::default(),
+            turn_decel: turn_decel::TurnDecel::default(),
         };
         out.refresh_stop(params)?;
         if ray {
@@ -117,6 +120,7 @@ impl Longitudinal {
     pub fn reset(&mut self) {
         self.pid.reset();
         self.response.reset();
+        self.turn_decel = turn_decel::TurnDecel::default();
         self.correction = 0.;
         self.parallax_trim = 0.;
     }
@@ -216,9 +220,9 @@ impl Longitudinal {
             plan.speed,
             plan.stop,
         );
-        let guard = config.openpilot_long
-            && openpilot_drive_profiles::drive_profile(&config.fingerprint).propulsion_guard;
-        let (cap, held) = self.propulsion.limit_for(guard, active, input, self.last);
+        let profile = openpilot_drive_profiles::drive_profile(&config.fingerprint);
+        let guard = config.openpilot_long && profile.propulsion_guard;
+        let (mut cap, held) = self.propulsion.limit_for(guard, active, input, self.last);
         let previous = self.state;
         self.transition(config, active, input, should_stop);
         // A preview may replace stale propulsion, never soften an MPC braking request.
@@ -239,6 +243,29 @@ impl Longitudinal {
         );
         if should_stop {
             self.response.reset();
+        }
+        if profile.turn_brake_guard {
+            let available =
+                response_ready && self.state == State::Pid && parallax.is_none() && !should_stop;
+            cap = cap.min(self.turn_decel.limit(input, available, self.last));
+        }
+        // A warning can overlap a pass even after the planner discarded
+        // its history. Keep the PID inputs and all stronger braking intact.
+        if guard && profile.accel_transitions && profile.lane_change_rise_mps3 > 0. {
+            let cs = &input.car;
+            self.propulsion.fcw_cap = if active && plan.fcw {
+                Some(0.)
+            } else if active && !cs.gas && !cs.brake && !cs.standstill && !should_stop {
+                self.propulsion
+                    .fcw_cap
+                    .map(|value| value + profile.lane_change_rise_mps3 * 0.01)
+                    .filter(|value| *value < limits[1])
+            } else {
+                None
+            };
+            if let Some(limit) = self.propulsion.fcw_cap {
+                cap = cap.min(limit);
+            }
         }
         self.smooth_lead = false;
         if active
@@ -355,14 +382,21 @@ impl Longitudinal {
             0.
         };
         let accel = limit_accel(output - self.parallax_trim, limits, &mut self.last);
-        if cap.is_finite() && accel.is_finite() && a_target.is_finite() && plan.jerk.is_finite() {
-            let jerk = if held || accel.max(a_target) > cap {
+        let complete = accel.is_finite() && a_target.is_finite() && plan.jerk.is_finite();
+        if cap.is_finite() && (complete || self.propulsion.fcw_cap.is_some()) {
+            // Keep malformed fields visible to sanitize::apply without letting
+            // one bad field (e.g. jerk) bypass a collision warning on the others.
+            let jerk = if plan.jerk.is_finite() && (held || accel.max(a_target) > cap) {
                 plan.jerk.min(0.)
             } else {
                 plan.jerk
             };
-            self.last = accel.min(cap);
-            return Ok([self.last, a_target.min(cap), jerk]);
+            let limited = |v: f64| if v.is_finite() { v.min(cap) } else { v };
+            let accel = limited(accel);
+            if accel.is_finite() {
+                self.last = accel;
+            }
+            return Ok([accel, limited(a_target), jerk]);
         }
         Ok([accel, a_target, plan.jerk])
     }
@@ -373,6 +407,7 @@ impl Longitudinal {
 // use DT_CTRL.
 #[derive(Default)]
 struct Propulsion {
+    fcw_cap: Option<f64>,
     arm: u8,
     clear: u8,
     blocked: bool,
@@ -698,6 +733,108 @@ mod tests {
         long.reborrow().init_ki_v(1).set(0, 0.5);
         long.set_kf(0.5);
         Config::decode(&capnp::serialize::write_message_to_words(&message)).unwrap()
+    }
+
+    #[test]
+    fn collision_warning_caps_positive_output_without_rewriting_pid_error_or_braking() {
+        for (car, guarded) in [("KIA_EV4", true), ("GENESIS_GV80", false)] {
+            let config = make_config("hyundai", car, true);
+            let mut params = StubParams {
+                kp: 0.,
+                ki: 0.,
+                kf: 0.,
+            };
+            let mut control = Longitudinal::new(&config, &mut params).unwrap();
+            let mut input = turn_decel::approach();
+            input.transition.current = false;
+            input.model.lane_change = true;
+            input.longitudinal.fcw = true;
+            input.longitudinal.acceleration = 0.95;
+            input.longitudinal.speed = input.car.speed + 0.05;
+            let mut tick = |s: &Inputs, active| {
+                control
+                    .update(&config, &mut params, active, s, [-3., 2.])
+                    .unwrap()
+            };
+            let initial = tick(&input, true);
+            if !guarded {
+                assert!((initial[0] - 1.).abs() < 1e-6);
+                assert_eq!(initial[1], 0.95);
+                continue;
+            }
+            assert_eq!(initial, [0.; 3]);
+            for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                input.longitudinal.jerk = invalid;
+                let [accel, target, jerk] = tick(&input, true);
+                assert_eq!([accel, target], [0., 0.]);
+                assert!(!jerk.is_finite());
+            }
+            input.longitudinal.jerk = 0.35;
+            input.longitudinal.speed = input.car.speed - 1.2;
+            let braking = tick(&input, true);
+            assert!((braking[0] + 0.25).abs() < 1e-6);
+            assert_eq!(&braking[1..], &[0., 0.]);
+            input.longitudinal.speed = input.car.speed;
+            input.longitudinal.acceleration = -2.5;
+            assert_eq!(tick(&input, true)[0], -2.5);
+            input.longitudinal.fcw = false;
+            input.longitudinal.acceleration = 0.95;
+            for n in 1..=50 {
+                let released = tick(&input, true);
+                assert!((released[0] - f64::from(n) * 0.009).abs() < 1e-6);
+                assert_eq!(released[1], released[0]);
+                assert_eq!(released[2], 0.);
+            }
+            input.longitudinal.fcw = true;
+            assert_eq!(tick(&input, true), [0.; 3]);
+            input.longitudinal.fcw = false;
+            tick(&input, false);
+            assert_eq!(tick(&input, true)[0], 0.95);
+        }
+    }
+
+    #[test]
+    fn a_recent_turn_stop_limits_propulsion_only_for_registered_vehicles() {
+        for (fingerprint, guarded) in [("KIA_EV4", true), ("GENESIS_GV80", false)] {
+            let config = make_config("hyundai", fingerprint, true);
+            let mut params = StubParams {
+                kp: 0.,
+                ki: 0.,
+                kf: 0.,
+            };
+            let mut control = Longitudinal::new(&config, &mut params).unwrap();
+            let mut input = turn_decel::approach();
+            let mut step = |s: &mut Inputs, n: usize| {
+                let mut result = [0.; 3];
+                for _ in 0..n {
+                    s.now += 0.01;
+                    s.times.car = (s.now * 1e9).round() as u64;
+                    s.times.nav = s.times.car;
+                    result = control
+                        .update(&config, &mut params, true, s, [-3., 2.])
+                        .unwrap();
+                }
+                result
+            };
+            assert_eq!(step(&mut input, 25)[0], -0.5);
+            input.longitudinal.x_state = 2;
+            input.longitudinal.traffic_state = 2;
+            input.longitudinal.acceleration = -0.122;
+            input.longitudinal.speed = 5.413;
+            let [a, target, jerk] = step(&mut input, 78);
+            assert!((a - if guarded { 0. } else { 0.135 }).abs() < 1e-6);
+            assert_eq!(target, -0.122);
+            assert_eq!(jerk, if guarded { 0. } else { 0.35 });
+            input.longitudinal.acceleration = 0.08;
+            let a = step(&mut input, 44)[0];
+            assert!((a - if guarded { 0. } else { 0.337 }).abs() < 1e-6);
+            input.longitudinal.acceleration = -2.5;
+            input.longitudinal.speed = input.car.speed;
+            assert_eq!(step(&mut input, 1)[0], -2.5);
+            input.longitudinal.signal_observation_color = 2;
+            input.longitudinal.acceleration = 0.5;
+            assert_eq!(step(&mut input, 1)[0], 0.5);
+        }
     }
 
     #[test]

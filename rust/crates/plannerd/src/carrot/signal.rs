@@ -216,8 +216,21 @@ impl CarrotPlanner {
         let y = m.position.y.last().copied().unwrap_or(f64::NAN);
         let v = m.velocity.x.last().copied().unwrap_or(f64::NAN);
         let first = m.velocity.x.first().copied().unwrap_or(f64::NAN);
+        let model_stop =
+            self.traffic_state == TrafficState::Red && y.abs() < 5. && v < 3_f64.max(0.7 * first);
+        // Only constrain a stop carried through the indicated bend.
+        // Allow ordinary cancellation, but reject the opposite lamp or path.
+        let agrees = self.red_stop.bridge_right.is_none_or(|right| {
+            (y > 0.) == right
+                && !(if right {
+                    car.left_blinker
+                } else {
+                    car.right_blinker
+                })
+        });
         let accepted = read.filter(|s| {
-            self.x_state == XState::E2eStop
+            (model_stop || agrees)
+                && self.x_state == XState::E2eStop
                 && self.actual_stop_distance > 0.
                 && self.actual_stop_distance <= 60.
                 && (0.3..82. / 3.6).contains(&car.v_ego)
@@ -247,12 +260,30 @@ impl CarrotPlanner {
                 && v.is_finite()
                 && first.is_finite()
         });
-        self.red_stop.update(
+        // A slow, indicated bend can cross the velocity threshold just before
+        // 5 m lateral displacement. Keep only an already consistent endpoint.
+        let transition = self.traffic_state != TrafficState::Green
+            && (3. ..25. / 3.6).contains(&car.v_ego)
+            && self.actual_stop_distance > 10.
+            && self.actual_stop_distance <= 40.
+            && (x - self.actual_stop_distance).abs() <= 4.
+            && (3. ..5.).contains(&y.abs())
+            && (0. ..5.).contains(&v)
+            && v < first
+            && car.left_blinker != car.right_blinker
+            && car.right_blinker == (y > 0.);
+        let retain = self.red_stop.update(
             accepted.and_then(|s| s.observation.as_ref()),
             accepted.map_or(0., |s| s.context.now),
-            self.traffic_state == TrafficState::Red && y.abs() < 5. && v < 3_f64.max(0.7 * first),
-            self.traffic_state == TrafficState::Off && y.abs() >= 5. && v < 5_f64.max(0.7 * first),
-        )
+            model_stop,
+            self.traffic_state == TrafficState::Off
+                && (transition || (y.abs() >= 5. && v < 5_f64.max(0.7 * first))),
+            transition,
+        );
+        if retain && transition {
+            self.red_stop.bridge_right = Some(y > 0.);
+        }
+        retain
     }
 
     pub(super) fn signal_prepare(&mut self, input: &Input<'_>, signals: Option<PrepareRead<'_>>) {

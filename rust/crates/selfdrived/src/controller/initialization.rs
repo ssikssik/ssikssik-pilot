@@ -97,7 +97,7 @@ impl Controller {
             events.add(EventName::DashcamMode, true);
         }
         Ok(Self {
-            car_events: CarSpecificEvents::new(config.car.clone()),
+            car_events: CarSpecificEvents::for_vehicle(config.car.clone(), &config.car_fingerprint),
             jetlink_swaps,
             route_notice,
             route_notice_distance: None,

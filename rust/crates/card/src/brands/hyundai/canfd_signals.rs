@@ -79,6 +79,23 @@ pub fn ev4_stop_motion(inputs: &Inputs, now: u64) -> Option<Ev4StopMotion> {
     })
 }
 
+/// Until the accelerator is captured, EV4 gear zero is only a default.
+/// Require an accepted ECAN 0x35 with P in the last two 50 Hz periods.
+pub fn ev4_park_sample(inputs: &Inputs, now: u64) -> Option<(u64, u8)> {
+    let stamp = inputs.captured_stamp("accelerator");
+    if stamp == 0
+        || inputs.pt.bus != 0
+        || inputs.pt.dbc.names.get("ACCELERATOR") != Some(&0x35)
+        || !inputs.message_fresh(Channel::Pt, "ACCELERATOR", 32, now, 40_000_000)
+        || inputs.stamp(Channel::Pt, "ACCELERATOR") != stamp
+    {
+        return None;
+    }
+    let data = inputs.pt.raw.get(&0x35)?;
+    // EV4 uses bits 17..23, not the generic DBC's full byte.
+    (data[24] & 7 == 0).then_some((stamp, data[2] >> 1))
+}
+
 /// Front-corner BSD (0x1E5): `None` while the channel was never admitted; an
 /// admitted channel that goes stale blocks both sides (loss is not clearance).
 pub fn front_bsd(inputs: &Inputs, now: u64) -> Result<Option<[bool; 2]>, Error> {
@@ -187,6 +204,46 @@ mod tests {
             kick_no_stock: false,
             classic_cgw: false,
         }
+    }
+
+    #[test]
+    fn ev4_park_sample_needs_captured_fresh_physical_p() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc");
+        let mut inputs = Inputs::new(&path, &ev4_config(), 0).unwrap();
+        inputs.pt.add("ACCELERATOR", None, true, 0).unwrap();
+        let mut now = 1_000_000_000_u64;
+        for (gear, captured) in [(0, false), (5, true), (4, true), (0, true)] {
+            now += 20_000_000;
+            if captured {
+                inputs
+                    .captures
+                    .insert("accelerator", (Channel::Pt, "ACCELERATOR"));
+            }
+            let mut data = vec![0_u8; 32];
+            data[24] = gear;
+            data[2] = 254;
+            let crc = checksum(0x35, &data);
+            data[..2].copy_from_slice(&crc.to_le_bytes());
+            let frame = Frame {
+                address: 0x35,
+                bus: 0,
+                data,
+            };
+            inputs
+                .update(&[Packet {
+                    mono_time: now,
+                    frames: vec![frame],
+                }])
+                .unwrap();
+            let expected = (gear == 0 && captured).then_some((now, 127));
+            assert_eq!(ev4_park_sample(&inputs, now), expected);
+        }
+        assert_eq!(ev4_park_sample(&inputs, now + 40_000_000), Some((now, 127)));
+        assert_eq!(ev4_park_sample(&inputs, now + 40_000_001), None);
+        assert_eq!(ev4_park_sample(&inputs, now - 1), None);
+        inputs.pt.raw.get_mut(&0x35).unwrap().truncate(16);
+        assert_eq!(ev4_park_sample(&inputs, now), None);
     }
 
     #[test]

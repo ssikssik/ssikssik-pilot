@@ -7,6 +7,10 @@ const TABLE: &str = include_str!("../../../../opendbc_repo/opendbc/car/drive_pro
 #[derive(Default, Debug, Clone, Copy, PartialEq, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Profile {
+    pub require_drive_gear: bool,
+    pub turn_brake_guard: bool,
+    pub accel_transitions: bool,
+    pub poll_live_tracks: bool,
     pub early_route_turn: bool,
     pub narrow_curve: bool,
     pub lead_margin: bool,
@@ -74,6 +78,9 @@ mod tests {
         assert!(p.early_route_turn && p.narrow_curve && p.lead_margin && p.propulsion_guard);
         assert!(p.prefer_second_lane && p.hyundai_wrapped_nav && p.hyundai_angle_damping);
         assert!(p.hyundai_steering_release_only);
+        assert!(p.require_drive_gear);
+        assert!(!drive_profile("KIA_EV6").require_drive_gear);
+        assert!(!drive_profile("GENESIS_GV80").require_drive_gear);
         assert!(!drive_profile("KIA_EV6").hyundai_steering_release_only);
         assert!(!drive_profile("GENESIS_GV80").hyundai_steering_release_only);
         assert_eq!(

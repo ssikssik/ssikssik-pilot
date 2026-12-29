@@ -85,6 +85,18 @@ impl CruiseCarrot {
                 .map(|b| Ok((b.get_type()?, b.get_pressed())))
                 .collect::<Result<_, Error>>()?
         };
+        // Discard the pending LFA tap before its release is processed. A
+        // switch to CANCEL or MAIN produces the release and press together.
+        if self.ev4_alt2
+            && self.s.button_cnt > 0
+            && self.s.button_prev == u16::from(Button::LfaButton)
+            && events
+                .iter()
+                .any(|&(kind, down)| down && matches!(kind, Button::Cancel | Button::MainCruise))
+        {
+            self.s.button_cnt = 0;
+            self.s.long_pressed = false;
+        }
         if self.s.button_cnt > 0 {
             self.s.button_cnt += 1;
             if [
@@ -869,6 +881,41 @@ mod tests {
             .unwrap();
         assert_eq!(speed.value, 85.);
         assert_eq!(c.s._v_cruise_kph_at_brake.value, 0.);
+    }
+
+    #[test]
+    fn cruise_off_interrupts_alt2_lfa_without_toggling_assist() {
+        for off in [Button::Cancel, Button::MainCruise] {
+            for (ev4, cancel_mode) in [(true, 0), (true, 1), (false, 0)] {
+                let mut c = super::super::pedals::tests::cruise();
+                c.ev4_alt2 = ev4;
+                c.s._cancel_button_mode = cancel_mode;
+                c.s._lfa_button_mode = 0;
+                c.s._lat_enabled = true;
+                let mut tick = |edges: &[(Button, bool)]| {
+                    let mut msg = cs_with_button(None);
+                    let mut cs = msg.get_root::<car_state::Builder>().unwrap();
+                    let mut list = cs
+                        .reborrow()
+                        .init_button_events(u32::try_from(edges.len()).unwrap());
+                    for (index, &(kind, pressed)) in edges.iter().enumerate() {
+                        let mut ev = list.reborrow().get(u32::try_from(index).unwrap());
+                        ev.set_type(kind);
+                        ev.set_pressed(pressed);
+                    }
+                    c.update_buttons(cs.into_reader(), true, Number::int(80.), 1.)
+                        .unwrap();
+                    (c.s._lat_enabled, c.s._cruise_cancel_state)
+                };
+                tick(&[(Button::LfaButton, true)]);
+                assert_eq!(tick(&[(Button::LfaButton, false), (off, true)]).0, ev4);
+                let cancel = off == Button::Cancel;
+                let lat = ev4 && !(cancel && cancel_mode == 1);
+                assert_eq!(tick(&[(off, false)]), (lat, cancel));
+                tick(&[(Button::LfaButton, true)]);
+                assert_eq!(tick(&[(Button::LfaButton, false)]), (!lat, cancel));
+            }
+        }
     }
 
     #[test]

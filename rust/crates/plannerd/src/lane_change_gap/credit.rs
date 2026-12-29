@@ -117,8 +117,15 @@ impl Plan {
                     let own_x =
                         obstacle.distance + obstacle.speed * own_t + 0.5 * own * own_t.powi(2);
                     let own_v = maximum(0., obstacle.speed + own * time);
-                    let follow_gap = own_x - ego_x
-                        + (own_v.powi(2) - ego_speed.powi(2)) / (2. * super::FAST_COMFORT_BRAKE);
+                    // Keep the stricter of the previous and normal MPC gaps at every sample.
+                    // Ego can catch up with an initially faster target during the manoeuvre.
+                    let brake = if own_v > ego_speed {
+                        super::FAST_OPENING_COMFORT_BRAKE
+                    } else {
+                        super::FAST_COMFORT_BRAKE
+                    };
+                    let follow_gap =
+                        own_x - ego_x + (own_v.powi(2) - ego_speed.powi(2)) / (2. * brake);
                     follow_gap <= stop_distance + follow * ego_speed
                         || own_x - ego_x <= stop_distance
                 } else {
@@ -258,6 +265,48 @@ mod tests {
                 .zip([0., 9.75, 19.5, 19.5, 19.5, 19.5])
             {
                 assert!((got - want).abs() < 1e-12, "got {got} want {want}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fast_credit_keeps_the_stricter_gap_at_each_predicted_speed() -> Result<(), Error> {
+        let primary = Lead {
+            status: true,
+            radar: true,
+            radar_track_id: 1,
+            d_rel: 50.,
+            v_lead: 21.,
+            ..Lead::default()
+        };
+        let input = CreditInput {
+            speed: 25.,
+            max_accel: 0.8,
+            follow: 0.7,
+            stop_distance: 5.,
+            ratio: 1.,
+        };
+        // At 3 s ego reaches 27.4 m/s. A target initially pulling away can become slower.
+        for (speed, blocked, clear) in [(28., 12., 12.2), (26., 40., 40.4), (23., 79., 80.)] {
+            for (distance, expected) in [(blocked, 0.), (clear, 17.5)] {
+                let plan = Plan {
+                    active: true,
+                    primary_id: 1,
+                    targets: vec![GapLead {
+                        id: 2,
+                        distance,
+                        lateral: 3.5,
+                        relative_speed: speed - input.speed,
+                        speed,
+                        acceleration: 0.,
+                    }],
+                    confidence: 1.,
+                    fast: true,
+                    ..Plan::default()
+                };
+                let out = plan.credit(Some(&primary), &[0., 0.65], input)?;
+                assert_eq!(out, [0., expected], "speed={speed} distance={distance}");
             }
         }
         Ok(())

@@ -15,6 +15,8 @@ use std::path::Path;
 mod coasting;
 mod lead_margin;
 mod target;
+mod transitions;
+pub use transitions::selected_goal;
 mod update;
 
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
@@ -85,8 +87,10 @@ pub struct Input<'a> {
     pub live_tracks: Option<&'a [crate::radar::RadarPoint]>,
     /// `liveTracks` logMonoTime ns when `live_tracks` is Some, else 0.
     pub live_tracks_ns: u64,
-    /// carState `logMonoTime`-domain now (boot time ns).
+    /// BOOTTIME in ns for native sensor samples. Cereal publications use MONOTONIC.
     pub boot_ns: u64,
+    /// Closely sampled (MONOTONIC, BOOTTIME) pair in ns for acceleration transitions.
+    pub transition_time: (u64, u64),
 }
 
 // Camera and live radar wakeups may share one radarState selection.
@@ -182,6 +186,8 @@ pub struct LongitudinalPlanner {
     pub target_acceleration: f64,
     pub base_acceleration: f64,
     lane_change_accel_releasing: bool,
+    transitions: transitions::Transitions,
+    transition_clock: openpilot_control_policy::transition_clock::TransitionClock,
     pub smooth_lead_stop: bool,
     pub smooth_lead_track_id: i32,
     pub smooth_lead_min_range: f64,
@@ -264,6 +270,8 @@ impl LongitudinalPlanner {
             target_acceleration: 0.,
             base_acceleration: 0.,
             lane_change_accel_releasing: false,
+            transitions: Default::default(),
+            transition_clock: Default::default(),
             smooth_lead_stop: false,
             smooth_lead_track_id: -1,
             smooth_lead_min_range: 0.,

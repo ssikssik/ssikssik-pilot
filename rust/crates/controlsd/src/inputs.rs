@@ -45,6 +45,11 @@ pub struct CarState {
     pub navi_mainline: bool,
     pub navi_turn_display_type: u8,
     pub navi_turn_distance_unconfirmed: bool,
+    pub navi_available: bool,
+    pub navi_notice_distance: f64,
+    pub navi_notice_speed_valid: bool,
+    pub navi_tunnel: bool,
+    pub navi_roundabout: bool,
 }
 pub use openpilot_control_policy::lateral_readiness::LiveParameters;
 #[derive(Default)]
@@ -192,6 +197,7 @@ pub struct Carrot {
     pub desired_source: String,
     pub external_route_active: bool,
     pub vehicle_navi_atc_active: bool,
+    pub vehicle_navi_atc_blocked: bool,
 }
 #[derive(Default)]
 pub struct Pose {

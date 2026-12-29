@@ -1,6 +1,6 @@
 use super::{
     canfd_acc::{AccInput, SccState},
-    stopping::{CanfdStopping, StopInput, MOVING_SPEED, STOP_LOWER_BAND},
+    stopping::{CanfdStopping, StopInput, EV4_BRAKE_HANDOVER_SPEED, MOVING_SPEED, STOP_LOWER_BAND},
     wire::{get, set, Values},
     Error,
 };
@@ -49,7 +49,12 @@ pub fn apply_stopping(
     let mode = get(data, "ACCMode")?;
     let previous_phase = controller.phase;
     let smooth_lead_stop = controller.smooth_lead && !soft_hold;
-    let ev4_motion = if soft_hold {
+    // Do not carry rolling-entry permission across a timeout or a paddle
+    // intervention. The existing near-stop and rollback paths are separate.
+    let ev4_motion = if soft_hold
+        || (speed > EV4_BRAKE_HANDOVER_SPEED
+            && (state.can_timeout || state.regen_braking || state.paddle != 0))
+    {
         None
     } else {
         controller.ev4_motion
@@ -160,9 +165,8 @@ mod tests {
         wire::values,
     };
 
-    #[test]
-    fn ev4_extra_brake_release_sets_scc_stop_jerk_upper() {
-        let mut controller = CanfdStopping {
+    fn ev4_stop_inputs() -> (CanfdStopping, SccState<'static>, Values, AccInput) {
+        let controller = CanfdStopping {
             final_taper: true,
             ev4_motion: Some(Ev4StopMotion {
                 wheel_stamp: 1_000_000_000,
@@ -174,6 +178,8 @@ mod tests {
         };
         let state = SccState {
             original: None,
+            alt2_buttons: None,
+            cruise_cancelled: false,
             wheels: [0.03; 4],
             v_ego: 0.03,
             v_ego_raw: 0.03,
@@ -192,7 +198,7 @@ mod tests {
             soft_hold: false,
             scc_hold: false,
         };
-        let mut data = values(&[
+        let data = values(&[
             ("ACCMode", 1.),
             ("StopReq", 1.),
             ("aReqRaw", -0.5),
@@ -220,6 +226,39 @@ mod tests {
             ev4_alt2: false,
             ev4_keep_on_gas: true,
         };
+        (controller, state, data, stop_input)
+    }
+
+    #[test]
+    fn rolling_brake_needs_clean_inputs() {
+        for guard in ["timeout", "regen", "paddle", "none"] {
+            let (mut controller, mut state, mut data, mut input) = ev4_stop_inputs();
+            state.can_timeout = guard == "timeout";
+            state.regen_braking = guard == "regen";
+            state.paddle = u8::from(guard == "paddle");
+            state.standstill = false;
+            state.v_ego = 0.42;
+            state.v_ego_raw = 0.42;
+            state.wheels = [0.42; 4];
+            input.value_last = 0.;
+            input.accel_last = 0.;
+            let motion = controller.ev4_motion.as_mut().unwrap();
+            motion.stationary = false;
+            motion.forward = true;
+            apply_stopping(
+                &mut data,
+                &state,
+                (Some(&mut controller), &input, 2., false, true),
+            )
+            .unwrap();
+            assert_eq!(data["StopReq"], 0.);
+            assert_eq!(data["aReqValue"], if guard == "none" { -0.02 } else { 0. });
+        }
+    }
+
+    #[test]
+    fn ev4_extra_brake_release_sets_scc_stop_jerk_upper() {
+        let (mut controller, state, mut data, stop_input) = ev4_stop_inputs();
         apply_stopping(
             &mut data,
             &state,

@@ -980,6 +980,36 @@ impl LocalRoadGraph {
         best.is_some_and(|i| self.edges[i].is_link)
     }
 
+    // Three actual map points define a circle. Verify both independent tangents
+    // and only tighten the speed. Never split a sharp corner to create a radius.
+    fn short_city_radius(
+        chords: &[(f64, f64)],
+        incoming: &Edge,
+        outgoing: f64,
+        side: f64,
+    ) -> Option<f64> {
+        let &[(a, first), (b, last)] = chords else {
+            return None;
+        };
+        let bend = side * angle_diff_deg(first, last);
+        let entry = side * angle_diff_deg(incoming.heading, first);
+        let exit = side * angle_diff_deg(last, outgoing);
+        if a.min(b).min(incoming.length) < 6.
+            || !(10. ..=76.).contains(&bend)
+            || !(4. ..=38.).contains(&entry)
+            || !(4. ..=38.).contains(&exit)
+            || (entry + exit - bend).abs() > 5.
+        {
+            return None;
+        }
+        let angle = bend.to_radians();
+        let radius = (a * a + b * b + 2. * a * b * angle.cos()).sqrt() / (2. * angle.sin());
+        ((5. ..=20.).contains(&radius)
+            && (2. * radius * entry.to_radians().sin() - a).abs() <= 0.15 * a
+            && (2. * radius * exit.to_radians().sin() - b).abs() <= 0.15 * b)
+            .then_some(radius)
+    }
+
     /// Tightest sustained curvature on the first unbranched arc of a city turn.
     fn city_curve_radius(
         &self,
@@ -999,6 +1029,7 @@ impl LocalRoadGraph {
         let mut chords: Vec<(f64, f64)> = Vec::new();
         let mut length = 0.;
         let mut tighten_only = false;
+        let mut short = None;
         let mut exit_heading = incoming.heading;
         while length < 120.
             && visited.insert(cur.idx)
@@ -1008,7 +1039,16 @@ impl LocalRoadGraph {
             let chord = (cur.p1[0] - origin[0]).hypot(cur.p1[1] - origin[1]);
             let heading = segment_heading_deg(origin, cur.p1);
             if chord > 20. {
-                // A long tangent can confirm the exit heading, never the radius.
+                // Require two original edges and the exit tangent. Skipping a
+                // vertex can hide a reversal or a tighter result from the 3 m pass.
+                if chords.len() == 2 && visited.len() == 3 && cur.length > 20. && origin == cur.p0 {
+                    if let Some(r) = Self::short_city_radius(&chords, incoming, heading, side) {
+                        short = Some(r);
+                        exit_heading = heading;
+                        tighten_only = true;
+                    }
+                }
+                // The tangent itself never contributes to a measured arc length.
                 if !chords.is_empty() && angle_diff_deg(exit_heading, heading).abs() <= 15. {
                     exit_heading = heading;
                 }
@@ -1043,7 +1083,7 @@ impl LocalRoadGraph {
                 _ => break,
             }
         }
-        let mut radius = f64::INFINITY;
+        let mut radius = short.unwrap_or(f64::INFINITY);
         for (i, span) in chords.windows(3).enumerate() {
             // Midpoint spacing / signed heading change, supported by two consecutive bends.
             let (a, b, c) = (span[0], span[1], span[2]);
@@ -1314,6 +1354,22 @@ pub fn write_turn_status(status: Option<&TurnStatus>, path: &Path) -> io::Result
     write_json_atomic(path, &bytes)
 }
 
+/// Publish diagnostics in the same atomic write. An absent angle stays absent.
+pub fn write_turn_probe(status: Option<&TurnStatus>, reason: u8, path: &Path) -> io::Result<()> {
+    if reason == 0 {
+        return write_turn_status(status, path);
+    }
+    #[derive(Serialize)]
+    struct Probe<'a> {
+        #[serde(flatten)]
+        status: Option<&'a TurnStatus>,
+        #[serde(rename = "curveReason")]
+        reason: u8,
+    }
+    let bytes = serde_json::to_vec(&Probe { status, reason }).map_err(io::Error::other)?;
+    write_json_atomic(path, &bytes)
+}
+
 pub fn read_turn_status(path: &Path) -> Option<TurnStatus> {
     let bytes = std::fs::read(path).ok()?;
     let status: TurnStatus = serde_json::from_slice(&bytes).ok()?;
@@ -1472,6 +1528,7 @@ pub struct VehicleNaviRouteSynthesizer {
     locked: Option<LockedRoute>,
     straight: Option<StraightCache>,
     turn_status: Option<TurnStatus>,
+    city_reason: u8, // CarrotMan.atcCityCurveReason, observational only
     city_fix: Option<(f64, f64, f64)>,
     ramp_status: Option<RampStatus>,
     last_failure: Option<&'static str>,
@@ -1488,6 +1545,7 @@ impl VehicleNaviRouteSynthesizer {
         self.straight = None;
         self.turn_status = None;
         self.city_fix = None;
+        self.city_reason = 0;
         self.ramp_status = None;
         self.last_failure = None;
         self.missing_branch = 0;
@@ -1495,6 +1553,25 @@ impl VehicleNaviRouteSynthesizer {
 
     pub fn turn_status(&self) -> Option<&TurnStatus> {
         self.turn_status.as_ref()
+    }
+
+    pub fn turn_probe(
+        &self,
+        enabled: bool,
+        has_fix: bool,
+        retrying: bool,
+    ) -> (Option<TurnStatus>, u8) {
+        if !enabled || !has_fix {
+            return (None, if !enabled { 10 } else { 11 });
+        }
+        let reason = if retrying && self.turn_status.as_ref().is_none_or(|s| s.curve.is_none()) {
+            26
+        } else if self.turn_status.is_none() && self.city_reason == 0 {
+            27
+        } else {
+            self.city_reason
+        };
+        (self.turn_status.clone(), reason)
     }
 
     pub fn ramp_status(&self) -> Option<&RampStatus> {
@@ -1595,6 +1672,14 @@ impl VehicleNaviRouteSynthesizer {
         Some((route, pose))
     }
 
+    fn branch_reason(angle: Option<f64>, branch: Option<usize>) -> u8 {
+        match (angle, branch) {
+            (None, _) => 15,
+            (Some(_), None) => 16,
+            (Some(_), Some(_)) => 17,
+        }
+    }
+
     fn publish_city_curve(
         &mut self,
         entry: f64,
@@ -1605,17 +1690,23 @@ impl VehicleNaviRouteSynthesizer {
         bearing_error: f64,
     ) {
         if let Some(status) = self.turn_status.as_mut() {
-            if status.distance > 0.
-                && status.distance <= TURN_LOOKAHEAD_M
-                && (0. ..=CITY_CURVE_MAX_FIX_AGE_S).contains(&(now - gps.fix_time))
-                && lateral_error <= CITY_CURVE_MAX_MATCH_M
-                && bearing_error.abs() <= CITY_CURVE_MAX_BEARING_DEG
-                && entry >= 0.
-                && (entry - status.distance).abs() <= CITY_CURVE_MAX_ALIGNMENT_M
+            self.city_reason = if !(status.distance > 0. && status.distance <= TURN_LOOKAHEAD_M) {
+                25
+            } else if !(0. ..=CITY_CURVE_MAX_FIX_AGE_S).contains(&(now - gps.fix_time)) {
+                18
+            } else if !(..=CITY_CURVE_MAX_MATCH_M).contains(&lateral_error) {
+                19
+            } else if !(..=CITY_CURVE_MAX_BEARING_DEG).contains(&bearing_error.abs()) {
+                20
+            } else if !(entry >= 0.
+                && (entry - status.distance).abs() <= CITY_CURVE_MAX_ALIGNMENT_M)
             {
+                21
+            } else {
                 status.curve = Some([round_tenth(entry), round_tenth(radius)]);
                 self.city_fix = Some((gps.longitude, gps.latitude, gps.bearing));
-            }
+                0
+            };
         }
     }
 
@@ -1648,6 +1739,7 @@ impl VehicleNaviRouteSynthesizer {
             && angle_diff_deg(heading, gps.bearing).abs() <= CITY_CURVE_MAX_BEARING_DEG
         {
             status.curve = Some([entry, radius]);
+            self.city_reason = 0;
         }
     }
 
@@ -1729,6 +1821,7 @@ impl VehicleNaviRouteSynthesizer {
         };
         let (merc_roads, complete) = view.view_roads(gps.longitude, gps.latitude)?;
         if !complete || merc_roads.is_empty() {
+            self.city_reason = if !complete { 12 } else { 13 };
             return Ok(None);
         }
         let origin_merc = mercator(gps.longitude, gps.latitude);
@@ -1739,15 +1832,18 @@ impl VehicleNaviRouteSynthesizer {
             .collect();
         let mut graph = LocalRoadGraph::new(&enu_roads);
         let Some((edge_idx, t_ego, ego_proj)) = graph.match_ego(gps.bearing) else {
+            self.city_reason = 14;
             return Ok(None);
         };
         let remaining = (1.0 - t_ego) * graph.edges[edge_idx].length;
-        let (angle, curve, _) =
+        let (angle, curve, branch) =
             graph.measure_city_turn(edge_idx, remaining, mdist, side, turn_spec("turn", mmod));
+        self.city_reason = Self::branch_reason(angle, branch);
         // Without a radius nothing tells which junction the angle belongs to.
         let (Some(curve), Some(angle)) = (curve, angle) else {
             return Ok(None);
         };
+        self.city_reason = 22;
         // Compare positions: a parallel road can have a junction at the same distance.
         let locked = mercator_to_enu(&[mercator(junction[0], junction[1])], origin_merc, scale)[0];
         let found = graph.edges[curve.branch].p0;
@@ -1769,7 +1865,12 @@ impl VehicleNaviRouteSynthesizer {
         }
         // The angle of another junction must not touch the one measured for this maneuver.
         self.update_turn_status(mtype, mmod, mdist, Some(angle), now);
-        if self.turn_status.as_ref().is_none_or(|s| s.angle > angle + 5.) {
+        if self
+            .turn_status
+            .as_ref()
+            .is_none_or(|s| s.angle > angle + 5.)
+        {
+            self.city_reason = 23;
             return Ok(None);
         }
         self.publish_city_curve(
@@ -1805,6 +1906,7 @@ impl VehicleNaviRouteSynthesizer {
     ) -> Result<Option<SynthesizedRoute>, Error> {
         self.missing_branch = 0;
         self.last_failure = None;
+        self.city_reason = 0;
         // Only the angle is latched. A failed fix/match must never renew a radius.
         let previous = self.turn_status.as_mut().and_then(|s| s.curve.take());
         let Some(gps) = gps else {
@@ -1827,6 +1929,7 @@ impl VehicleNaviRouteSynthesizer {
 
         let (lon, lat, bearing) = (gps.longitude, gps.latitude, gps.bearing);
         if !lon.is_finite() || !lat.is_finite() || !bearing.is_finite() {
+            self.city_reason = 11;
             return Ok(None);
         }
 
@@ -1834,6 +1937,8 @@ impl VehicleNaviRouteSynthesizer {
         let side = turn_side(if notice { "turn" } else { mtype }, mmod);
         if side == 0 {
             self.turn_status = None;
+        } else {
+            self.city_reason = 25;
         }
         let spec = turn_spec(mtype, mmod);
         if let Some(spec) = spec {
@@ -1841,6 +1946,7 @@ impl VehicleNaviRouteSynthesizer {
                 self.straight = None;
                 if side != 0 {
                     self.update_turn_status(mtype, mmod, mdist, None, now);
+                    self.city_reason = 24;
                     if let Some((entry, curve)) = self.locked.as_ref().and_then(|lock| {
                         Some((
                             lock.junction_progress - lock.tracker.progress(),
@@ -1918,6 +2024,7 @@ impl VehicleNaviRouteSynthesizer {
         let (merc_roads, complete) = view.view_roads(lon, lat)?;
         if !complete || merc_roads.is_empty() {
             self.last_failure = Some(if !complete { "tiles" } else { "no_roads" });
+            self.city_reason = if !complete { 12 } else { 13 };
             return Ok(None);
         }
 
@@ -1930,6 +2037,7 @@ impl VehicleNaviRouteSynthesizer {
         let mut graph = LocalRoadGraph::new(&enu_roads);
         let Some((edge_idx, t_ego, ego_proj)) = graph.match_ego(bearing) else {
             self.last_failure = Some("match_ego");
+            self.city_reason = 14;
             self.keep_final_curve(previous, gps, now, (mtype, mmod, mdist));
             return Ok(None);
         };
@@ -1951,6 +2059,9 @@ impl VehicleNaviRouteSynthesizer {
                 (None, None, None)
             };
             unique_branch = branch;
+            if mdist > 0. && mdist <= TURN_LOOKAHEAD_M {
+                self.city_reason = Self::branch_reason(angle, branch);
+            }
             measured_angle = angle;
             self.update_turn_status(mtype, mmod, mdist, angle, now);
             if let (Some(candidate), Some(angle)) = (measured, angle) {
@@ -1968,6 +2079,8 @@ impl VehicleNaviRouteSynthesizer {
                         angle_diff_deg(bearing, graph.edges[edge_idx].heading),
                     );
                     curve = Some(candidate);
+                } else {
+                    self.city_reason = 23;
                 }
             }
         }
@@ -1992,6 +2105,7 @@ impl VehicleNaviRouteSynthesizer {
             {
                 if let Some(status) = self.turn_status.as_mut() {
                     status.curve = None;
+                    self.city_reason = 22;
                 }
                 curve = None;
             }
@@ -3252,6 +3366,10 @@ mod tests {
 
     fn city_arc(radius: f64, degrees: f64, side: f64) -> Vec<RoadSpec> {
         let steps = ((radius * degrees.to_radians() / 7.).round() as i32).max(3);
+        city_arc_steps(radius, degrees, side, steps)
+    }
+
+    fn city_arc_steps(radius: f64, degrees: f64, side: f64, steps: i32) -> Vec<RoadSpec> {
         let mut pts: Vec<_> = (0..=steps)
             .map(|n| {
                 let a = degrees.to_radians() * f64::from(n) / f64::from(steps);
@@ -3264,6 +3382,110 @@ mod tests {
             end[1] + 130. * degrees.to_radians().cos(),
         ]);
         vec![cross_roads().remove(0), (pts, "secondary", "none", 1)]
+    }
+
+    #[test]
+    fn short_city_arc_never_skips_an_intermediate_map_vertex() {
+        for offset in [-2.5, 2.5] {
+            let mut roads = city_arc_steps(12., 90., 1., 2);
+            let pts = &mut roads[1].0;
+            let (a, b) = (pts[1], pts[2]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let scale = offset / dx.hypot(dy);
+            pts.insert(
+                2,
+                [
+                    (a[0] + b[0]) / 2. - scale * dy,
+                    (a[1] + b[1]) / 2. + scale * dx,
+                ],
+            );
+            let mut synth = VehicleNaviRouteSynthesizer::new();
+            synth
+                .synthesize_with_renderer(
+                    Some(&gps_origin()),
+                    Some(&inst("turn", "right", 80.)),
+                    &mut MapRenderer::default(),
+                    &mut FakeMapboxSource::new(roads),
+                    10.,
+                )
+                .unwrap();
+            let curve = synth.turn_status().and_then(|s| s.curve);
+            if offset < 0. {
+                assert!(curve.is_none()); // intervening edge reverses the bend
+            } else {
+                // Keep the tighter result from the 3 m pass, not the joined 12 m estimate.
+                assert!((curve.unwrap()[1] - 9.6).abs() < 0.6);
+            }
+        }
+    }
+
+    #[test]
+    fn short_city_arc_needs_both_tangents() {
+        for (kind, modifier, side, degrees, radius) in [
+            ("turn", "right", 1., 90., 15.),
+            ("notification", "slight left", -1., 60., 16.),
+            ("notification", "sharp right", 1., 120., 12.),
+        ] {
+            for edit in [
+                "full",
+                "no exit",
+                "wrong exit",
+                "single",
+                "wide",
+                "ambiguous",
+            ] {
+                let mut roads = city_arc_steps(
+                    if edit == "wide" { 32. } else { radius },
+                    degrees,
+                    side,
+                    if edit == "single" { 1 } else { 2 },
+                );
+                let pts = &mut roads[1].0;
+                match edit {
+                    "no exit" => {
+                        pts.pop();
+                    }
+                    "wrong exit" => {
+                        let end = pts[pts.len() - 2];
+                        *pts.last_mut().unwrap() = [end[0] + side * 120., end[1] - 120.];
+                    }
+                    "ambiguous" => {
+                        roads.push((vec![[0., 80.], [side * 100., 100.]], "secondary", "none", 1))
+                    }
+                    _ => {}
+                }
+                let mut synth = VehicleNaviRouteSynthesizer::new();
+                let result = synth
+                    .synthesize_with_renderer(
+                        Some(&gps_origin()),
+                        Some(&inst(kind, modifier, 80.)),
+                        &mut MapRenderer::default(),
+                        &mut FakeMapboxSource::new(roads),
+                        10.,
+                    )
+                    .unwrap();
+                if kind == "notification" {
+                    assert!(result.is_none());
+                }
+                let curve = synth.turn_status().and_then(|s| s.curve);
+                let expected = match edit {
+                    "full" => 0,
+                    "ambiguous" => 16,
+                    _ => 17,
+                };
+                assert_eq!(
+                    synth.turn_probe(true, true, false).1,
+                    expected,
+                    "{modifier} {edit}"
+                );
+                if edit == "full" {
+                    let [entry, r] = curve.unwrap_or_else(|| panic!("{modifier}"));
+                    assert!((entry - 80.).abs() < 1. && (r / radius - 1.).abs() < 0.15);
+                } else {
+                    assert!(curve.is_none(), "{modifier} {edit}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -3654,6 +3876,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mapsd-turn-status-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("turn.json");
+        let synth = VehicleNaviRouteSynthesizer::new();
+        for (enabled, fix, retry, expected) in [
+            (false, true, false, 10),
+            (true, false, false, 11),
+            (true, true, true, 26),
+            (true, true, false, 27),
+        ] {
+            let (status, reason) = synth.turn_probe(enabled, fix, retry);
+            assert_eq!((status, reason), (None, expected));
+            write_turn_probe(None, reason, &path).unwrap();
+            assert_eq!(read_turn_status(&path), None);
+            let data: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(data, serde_json::json!({"curveReason": expected}));
+        }
         for (roads, mtype, mmod, mdist, expected) in cases {
             let mut renderer = MapRenderer::default();
             let mut source = FakeMapboxSource::new(roads);
@@ -3677,6 +3914,12 @@ mod tests {
             );
             write_turn_status(Some(status), &path).unwrap();
             assert_eq!(read_turn_status(&path).as_ref(), Some(status));
+            assert_eq!(synth.turn_probe(true, true, false).1, 17);
+            write_turn_probe(Some(status), 17, &path).unwrap();
+            assert_eq!(read_turn_status(&path).as_ref(), Some(status));
+            let data: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(data["curveReason"], 17);
             write_turn_status(None, &path).unwrap();
             assert_eq!(read_turn_status(&path), None);
         }

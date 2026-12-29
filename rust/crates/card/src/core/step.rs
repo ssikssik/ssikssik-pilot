@@ -2,6 +2,29 @@ use super::{input, publication, readiness, ApplyInput, Card, Error, StateTail, S
 use crate::{can_wire, toggle::Button, xiaoge};
 use openpilot_cereal::car_capnp::{car_params, car_state};
 
+// pandad stamps in BOOTTIME, card receives/applies in MONOTONIC. Never
+// measure age across those clocks or assume a queued packet is current.
+fn park_can_time(
+    state: car_state::Reader<'_>,
+    previous: car_state::Reader<'_>,
+    apply_ns: u64,
+    can_now_ns: u64,
+) -> Option<u64> {
+    let packet = state.get_radar_input().ok()?;
+    let last = previous.get_radar_input().ok()?;
+    let stamp = packet.get_last_can_mono_time();
+    let received = packet.get_receive_mono_time();
+    (packet.get_can_packet_count() == 1
+        && packet.get_first_can_mono_time() == stamp
+        && last.get_last_can_mono_time() > 0
+        && last.get_receive_mono_time() > 0
+        && (1..=40_000_000).contains(&stamp.checked_sub(last.get_last_can_mono_time())?)
+        && (1..=40_000_000).contains(&received.checked_sub(last.get_receive_mono_time())?)
+        && apply_ns.checked_sub(received)? <= 40_000_000
+        && can_now_ns.checked_sub(stamp)? <= 40_000_000)
+        .then_some(can_now_ns)
+}
+
 impl Card {
     pub fn step(
         &mut self,
@@ -251,9 +274,27 @@ impl Card {
                 } else {
                     None
                 };
+                let state = message.get_root_as_reader::<car_state::Reader>()?;
+                let park_can_ns = if state.get_standstill()
+                    && matches!(state.get_gear_shifter(), Ok(car_state::GearShifter::Park))
+                {
+                    // Replay retains first-packet time, never a live clock.
+                    let can_now = if self.replay {
+                        Some(now_ns)
+                    } else {
+                        io.can_boottime_ns()
+                    };
+                    let previous = self
+                        .previous_state
+                        .get_root_as_reader::<car_state::Reader>()?;
+                    can_now.and_then(|now| park_can_time(state, previous, now_ns, now))
+                } else {
+                    None
+                };
                 let result = vehicle.apply(ApplyInput {
                     control,
                     now_ns,
+                    park_can_ns,
                     subscribers: Some(io.subscribers()),
                     initialized: self.initialized_previous,
                     lateral_ready,
@@ -309,5 +350,69 @@ impl Card {
         let cpu_end = io.thread_cpu_ns();
         io.diagnostics(&self.diagnostics.values(end, cpu_start, cpu_end)?)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod park_clock_tests {
+    use super::{car_state, park_can_time};
+    use capnp::message::Builder;
+
+    fn check(
+        stamp: u64,
+        received: u64,
+        count: u32,
+        previous: (u64, u64),
+        apply: u64,
+        can_now: u64,
+    ) -> Option<u64> {
+        let mut current = Builder::new_default();
+        let mut cs = current.init_root::<car_state::Builder>();
+        let mut packet = cs.reborrow().init_radar_input();
+        packet.set_first_can_mono_time(stamp);
+        packet.set_last_can_mono_time(stamp);
+        packet.set_can_packet_count(count);
+        packet.set_receive_mono_time(received);
+        let mut last = Builder::new_default();
+        let mut cs_last = last.init_root::<car_state::Builder>();
+        let mut prior = cs_last.reborrow().init_radar_input();
+        prior.set_last_can_mono_time(previous.0);
+        prior.set_receive_mono_time(previous.1);
+        park_can_time(cs.into_reader(), cs_last.into_reader(), apply, can_now)
+    }
+
+    #[test]
+    fn ev4_park_clock_separates_suspend_from_staleness() {
+        let apply = 1_000_000_000;
+        for offset in [0, 15_000_000, 36_000_000_000_000] {
+            let boot = apply + offset;
+            let prior = (boot - 10_000_000, apply - 10_000_000);
+            assert_eq!(
+                check(boot - 2_000_000, apply - 1_000_000, 1, prior, apply, boot),
+                Some(boot)
+            );
+            assert_eq!(
+                check(boot, apply, 1, prior, apply + 40_000_000, boot + 40_000_000),
+                Some(boot + 40_000_000)
+            );
+            assert_eq!(check(boot, apply, 1, prior, apply - 1, boot), None);
+            assert_eq!(check(boot, apply, 1, prior, apply, boot - 1), None);
+            assert_eq!(check(boot, apply, 1, prior, apply + 40_000_001, boot), None);
+            assert_eq!(check(boot, apply, 1, prior, apply, boot + 40_000_001), None);
+        }
+    }
+
+    #[test]
+    fn ev4_park_clock_rejects_backlog_and_stalled_or_discontinuous_replay() {
+        let t = 1_000_000_000;
+        let prior = (t - 10_000_000, t - 10_000_000);
+        assert_eq!(check(t, t, 1, prior, t, t), Some(t));
+        for count in [0, 2] {
+            assert_eq!(check(t, t, count, prior, t, t), None);
+        }
+        for bad in [0, t - 40_000_001, t, t + 1] {
+            assert_eq!(check(t, t, 1, (bad, prior.1), t, t), None);
+            assert_eq!(check(t, t, 1, (prior.0, bad), t, t), None);
+        }
     }
 }

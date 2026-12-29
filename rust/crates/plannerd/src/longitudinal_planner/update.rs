@@ -328,6 +328,17 @@ fn apply_closing_merge_coast_step(ctx: ClosingMergeContext, state: &mut ClosingM
     }
 }
 
+fn fresh_recovery_sample(stamp_ns: u64, now_ns: u64, speed: f64, accel: f64) -> bool {
+    // A queued publication may be marked updated even after a scheduling delay.
+    stamp_ns != 0
+        && now_ns
+            .checked_sub(stamp_ns)
+            .is_some_and(|age| age < 100_000_000)
+        && speed.is_finite()
+        && speed > 0.
+        && accel.is_finite()
+}
+
 impl LongitudinalPlanner {
     pub fn update(
         &mut self,
@@ -350,7 +361,11 @@ impl LongitudinalPlanner {
         mono_clock: &mut impl FnMut() -> f64,
         mut signals: Option<&mut (dyn crate::carrot::SignalSource + '_)>,
     ) -> Result<Option<i32>, Error> {
-        let previous_a_target = self.target_acceleration;
+        let previous_a_target = self
+            .transitions
+            .unshaped
+            .take()
+            .unwrap_or(self.target_acceleration);
         if self.slow_params.refresh_if_due(self.dt, parameters)? {
             self.coasting_percent = self.slow_params.coasting_percent;
         }
@@ -361,7 +376,15 @@ impl LongitudinalPlanner {
         };
         let car = input.carrot.car;
         let speed = car.v_ego;
-        let cruise_kph = minimum(car.v_cruise, 145.);
+        // Zero at speed requests a paddle stop. Keep invalid measurements
+        // out of stateful planner inputs without synthesizing that request.
+        let invalid_set_speed = !car.v_cruise.is_finite() || car.v_cruise < 0.;
+        let invalid_cruise = invalid_set_speed || !car.v_clu_ratio.is_finite();
+        let cruise_kph = if invalid_set_speed {
+            (speed.max(0.) * 3.6).min(145.)
+        } else {
+            minimum(car.v_cruise, 145.)
+        };
         self.cruise_kph = carrot.update_with_signals(
             &input.carrot,
             cruise_kph,
@@ -373,7 +396,7 @@ impl LongitudinalPlanner {
         )?;
         self.mpc.mode = carrot.mode;
         let mut cruise = self.cruise_kph * (1. / 3.6);
-        if car.v_clu_ratio > 0.5 {
+        if car.v_clu_ratio.is_finite() && car.v_clu_ratio > 0.5 {
             self.cluster_ratio = car.v_clu_ratio;
             cruise *= car.v_clu_ratio;
         }
@@ -534,6 +557,33 @@ impl LongitudinalPlanner {
             let ramped = soft * time + turn_limits[0] * (1. - time);
             turn_limits[0] = maximum(turn_limits[0], minimum(0., ramped));
         }
+        // A failed solve has zero trajectories. Re-anchor the next solve to
+        // current motion instead of carrying accumulated positive speed error.
+        if self.mpc.solution_status != 0
+            && !mpc_reset
+            && input.long_active_checks
+            && input.car_updated_valid
+            && input.tesla.can_valid
+            && !input.tesla.sensors_invalid
+            && input.tesla.drive
+            && !car.standstill
+            && !car.brake_pressed
+            && !car.gas_pressed
+            && !car.paddle_pause
+            && !car.paddle_stop_active
+            && fresh_recovery_sample(
+                input.carrot.car_ns,
+                input.transition_time.0,
+                speed,
+                car.a_ego,
+            )
+        {
+            self.set_speed_filter(speed);
+            self.desired_acceleration = car.a_ego.clamp(-4., 0.);
+            self.mpc
+                .previous_acceleration
+                .fill(self.desired_acceleration);
+        }
         let filtered = self.desired_speed.update(speed);
         self.set_speed_filter(maximum(0., filtered));
         let reference = Self::parse_model(input.carrot.model)?;
@@ -626,6 +676,16 @@ impl LongitudinalPlanner {
                 radar: input.carrot.radar,
                 reset: mpc_reset,
                 cruise,
+                force_deceleration: input.force_deceleration,
+                // A substituted speed is never evidence for the additional navigation cost.
+                navi_boundary_allowed: !invalid_cruise
+                    && input.carrot.sensors_valid
+                    && car.v_cruise > 0.
+                    && car.v_cruise != 255.
+                    && input.long_active
+                    && !car.standstill
+                    && !car.paddle_pause
+                    && !car.paddle_stop_active,
                 reference,
                 personality: input.carrot.personality,
                 previous_accel_constraint: previous_constraint,
@@ -733,7 +793,7 @@ impl LongitudinalPlanner {
         } else {
             self.smooth_lead_stop = false;
         }
-        self.apply_stop_go_assist(input, carrot, reset, turn_limits[1], cruise);
+        self.apply_stop_go_assist(input, carrot, reset, turn_limits[1], cruise, invalid_cruise);
         self.update_coasting(
             input,
             carrot,
@@ -857,6 +917,28 @@ impl LongitudinalPlanner {
                 self.target_speed = 0.;
             }
         }
+        if input.force_deceleration || invalid_cruise {
+            self.target_acceleration = self.target_acceleration.min(0.);
+            self.target_speed = self.target_speed.min(speed.max(0.));
+            self.should_stop |= car.standstill && speed <= 0.1;
+            self.coasting_target = 0.;
+        }
+        let (mono_ns, boot_ns) = input.transition_time;
+        let transition_ns = self.transition_clock.sample(mono_ns, boot_ns);
+        self.limit_transitions(
+            input,
+            carrot,
+            transition_ns,
+            reset
+                || carrot.paint_stop.target.is_some()
+                || self.stop_line_decision.as_ref().is_some_and(|d| d.active),
+            // Keep a verified limit through a one-frame zero request. All
+            // driver, freshness and stopping overrides still clear it.
+            input.force_deceleration
+                || invalid_cruise
+                || cutin.is_some()
+                || self.lead2_predecel_decision.accel_limit.is_some(),
+        );
         Ok(warning)
     }
 
@@ -953,6 +1035,7 @@ impl LongitudinalPlanner {
         reset: bool,
         accel_max: f64,
         v_cruise: f64,
+        invalid_cruise: bool,
     ) {
         let car = input.carrot.car;
         self.since_standstill = if car.standstill {
@@ -973,6 +1056,7 @@ impl LongitudinalPlanner {
         }
         let lead = &input.carrot.radar.lead_one;
         let allow_relax = !input.force_deceleration
+            && !invalid_cruise
             && self.mpc.source == MpcSource::Lead0
             && !input.carrot.radar.lead_two.status;
         let stop_strength = carrot.config.stop_go_stop_strength.clamp(0, 10);
@@ -1029,6 +1113,18 @@ impl LongitudinalPlanner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_uses_only_recent_car_state() {
+        assert!(fresh_recovery_sample(1, 1, 10., -1.));
+        assert!(!fresh_recovery_sample(0, 1, 10., -1.));
+        assert!(!fresh_recovery_sample(2, 1, 10., -1.));
+        assert!(fresh_recovery_sample(1, 100_000_000, 10., -1.));
+        assert!(!fresh_recovery_sample(1, 100_000_001, 10., -1.));
+        assert!(!fresh_recovery_sample(1, 1, 0., -1.));
+        assert!(!fresh_recovery_sample(1, 1, f64::INFINITY, -1.));
+        assert!(!fresh_recovery_sample(1, 1, 10., f64::NAN));
+    }
 
     fn active_context() -> ClosingMergeContext {
         ClosingMergeContext {

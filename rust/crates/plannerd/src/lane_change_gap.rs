@@ -7,6 +7,7 @@ mod tracker;
 pub use tracker::{Input, Tracker};
 
 pub(crate) const FAST_COMFORT_BRAKE: f64 = 2.4;
+pub(crate) const FAST_OPENING_COMFORT_BRAKE: f64 = crate::following::FOLLOW_BRAKE;
 pub(crate) const FAST_CONFIDENCE_RISE_S: f64 = 0.20;
 pub(crate) const FAST_MIN_OFFSET_M: f64 = 0.15;
 pub(crate) const FAST_MIN_PROGRESS_M: f64 = 0.05;

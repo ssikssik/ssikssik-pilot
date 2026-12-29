@@ -6,6 +6,8 @@
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct StockTurnResumeGuard {
     was_active: bool,
+    #[serde(skip)]
+    continuing_side: i64,
     blocked_side: i64,
     last_seen: f64,
 }
@@ -14,6 +16,7 @@ impl Default for StockTurnResumeGuard {
     fn default() -> Self {
         Self {
             was_active: false,
+            continuing_side: 0,
             blocked_side: 0,
             last_seen: f64::NEG_INFINITY,
         }
@@ -35,8 +38,22 @@ impl StockTurnResumeGuard {
         distance: f64,
         angle: f64,
     ) -> bool {
+        self.blocked_with_hold(now, required, active, (side, distance), angle, false)
+    }
+
+    pub(super) fn blocked_with_hold(
+        &mut self,
+        now: f64,
+        required: bool,
+        active: bool,
+        turn: (i64, f64),
+        angle: f64,
+        held_only: bool,
+    ) -> bool {
+        let (side, distance) = turn;
         if !required {
             self.was_active = false;
+            self.continuing_side = 0;
             self.blocked_side = 0;
             return false;
         }
@@ -52,10 +69,26 @@ impl StockTurnResumeGuard {
             self.blocked_side = side;
         }
         self.was_active = active;
-        if self.blocked_side != 0 && side == self.blocked_side {
+        // A retained turn can only continue an uninterrupted maneuver.
+        let city = matches!(side, 1 | 2);
+        let continuing =
+            self.continuing_side == side && (0. ..=Self::GAP_S).contains(&(now - self.last_seen));
+        let blocked = !active
+            || self.blocked_side != 0
+            || (city && (held_only || distance < 0.) && !continuing);
+        self.continuing_side = if city && !blocked && -35. < distance && distance <= 35. {
+            side
+        } else {
+            0
+        };
+        if self.continuing_side != 0 || self.blocked_side != 0 && side == self.blocked_side {
             self.last_seen = now;
         }
-        !active || self.blocked_side != 0
+        blocked
+    }
+
+    pub(super) fn interrupted(&self, side: i64) -> bool {
+        self.continuing_side != side
     }
 }
 

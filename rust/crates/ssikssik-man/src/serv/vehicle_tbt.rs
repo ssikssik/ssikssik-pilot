@@ -69,6 +69,7 @@ pub const fn is_cancel_display_type(display_type: u8) -> bool {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct VehicleNaviTbtHold {
+    pub(super) zero_at: Option<(f64, f64)>, // (time, remaining distance) at the first explicit zero
     pub turn_info: i64,
     pub display_type: u8,
     pub dist_m: f64,
@@ -162,6 +163,8 @@ pub struct TurnStatusReader {
     city_cue: Option<(i8, u8, f64)>,
     // Same-tick observations only. Codes follow CarrotMan.atcCityCurveStatus.
     pub city_status: u8,
+    pub city_reason: u8,
+    cached_reason: u8,
     pub city_radius_m: f32,
     city_since: f64,
     city_approach: f64,
@@ -170,8 +173,12 @@ pub struct TurnStatusReader {
 
 impl TurnStatusReader {
     pub fn read_status(&self) -> Option<TurnStatus> {
+        self.read_probe().0
+    }
+
+    fn read_probe(&self) -> (Option<TurnStatus>, u8) {
         if let Some(override_val) = &self.status_override {
-            return override_val.clone();
+            return (override_val.clone(), 0);
         }
         let path = self.path_override.clone().unwrap_or_else(|| {
             std::env::var_os("CARROT_NAVI_TURN_STATUS")
@@ -179,8 +186,10 @@ impl TurnStatusReader {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("/dev/shm/carrot_navi_turn.json"))
         });
-        let bytes = std::fs::read(path).ok()?;
-        parse_turn_status(&bytes)
+        match std::fs::read(path) {
+            Ok(bytes) => parse_turn_probe(&bytes),
+            Err(_) => (None, 1),
+        }
     }
 }
 
@@ -229,11 +238,32 @@ fn json_f64(value: &serde_json::Value) -> Option<f64> {
 }
 
 pub fn parse_turn_status(bytes: &[u8]) -> Option<TurnStatus> {
-    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    let obj = value.as_object()?;
+    parse_turn_probe(bytes).0
+}
+
+// One read and parse for the angle, optional radius and diagnostic detail.
+// Never derive a measurement from a reason code.
+fn parse_turn_probe(bytes: &[u8]) -> (Option<TurnStatus>, u8) {
+    let Ok(serde_json::Value::Object(obj)) = serde_json::from_slice(bytes) else {
+        return (None, 3);
+    };
     if obj.is_empty() {
-        return None;
+        return (None, 2);
     }
+    let reason = match obj.get("curveReason") {
+        None => 0,
+        Some(v) => match v.as_u64() {
+            Some(n @ 10..=27) => n as u8,
+            _ => 3,
+        },
+    };
+    let status = parse_turn_value(&obj);
+    let invalid = (status.is_none() && !(obj.len() == 1 && reason != 0))
+        || (obj.contains_key("curve") && status.as_ref().is_none_or(|s| s.curve.is_none()));
+    (status, if invalid { 3 } else { reason })
+}
+
+fn parse_turn_value(obj: &serde_json::Map<String, serde_json::Value>) -> Option<TurnStatus> {
     let nav_type = obj.get("type")?.as_str()?.to_owned();
     let modifier = obj.get("modifier")?.as_str()?.to_owned();
     let distance = json_f64(obj.get("distance")?)?;
@@ -520,6 +550,25 @@ impl CarrotServ {
             .then_some((turn_info, distance))
     }
 
+    pub(super) fn stock_turn_continuation_only(&self, car: Option<&CarState>, now: f64) -> bool {
+        let (Some(hold), Some(car)) = (self.vehicle_navi_tbt_hold.as_ref(), car) else {
+            return false;
+        };
+        if !self.vehicle_navi_tbt_active
+            || self.nav.turn_info != hold.turn_info
+            || car.vehicle_navi_turn_source != 1
+        {
+            return false;
+        }
+        // A retained near turn and a live far instruction are different maneuvers.
+        // Zero alone is common at a stop line. Measure time and forward travel
+        // strictly from the first zero sample, excluding the approach to the line.
+        (car.vehicle_navi_turn_info > 0 && car.vehicle_navi_turn_distance > 45.)
+            || hold
+                .zero_at
+                .is_some_and(|(t, d)| now - t >= 1. && d - hold.dist_m >= 8.)
+    }
+
     pub fn apply_vehicle_navi_tbt(&mut self, car: Option<&CarState>, delta_dist: f64, now: f64) {
         self.vehicle_navi_tbt_distance_unconfirmed = false;
         self.vehicle_navi_guidance = None;
@@ -579,10 +628,18 @@ impl CarrotServ {
                 && turn_dist <= 60.0;
             let advanced_same_route = !is_cancel_display_type(display_type)
                 && (turn_info != hold.turn_info || turn_dist > 45.0_f64.max(hold.dist_m + 40.0));
-            // Retire a spent turn, but never acquire a new city hold for the notice.
-            let sharp_ready =
-                projected_notice && sharp_right && (hold.dist_m <= 0. || turn_dist <= 60.);
-            if advanced_same_route && !stock_roundabout_near && !sharp_ready {
+            // Hand off a spent, interrupted turn. Keep an uninterrupted turn
+            // through the intersection and never acquire a hold for a notice.
+            let notice_ready = projected_notice
+                && (sharp_right && (hold.dist_m <= 0. || turn_dist <= 60.)
+                    || left_notice
+                        && notice_dist > 0.
+                        && hold.dist_m < 0.
+                        && !self.settings.vehicle_navi_allow_without_long
+                        && self.stock_turn_resume.interrupted(hold.turn_info)
+                        && !car.vehicle_navi_turn_distance_unconfirmed);
+            if advanced_same_route && !stock_roundabout_near && !notice_ready {
+                hold.zero_at = None;
                 hold.dist_m -= delta_dist.max(0.0);
                 if hold.dist_m > -35.0 && now < hold.expires {
                     self.nav.turn_info = hold.turn_info;
@@ -624,6 +681,7 @@ impl CarrotServ {
                     // Do not re-arm dist_m=0 / expires=+8s while CAN stays stuck at 0 m.
                     // Keep counting down from 0 m so switching to a new maneuver releases immediately.
                     hold.dist_m = hold.dist_m.min(0.0) - delta_dist.max(0.0);
+                    hold.zero_at.get_or_insert((now, hold.dist_m));
                     hold.distance_unconfirmed = self.vehicle_navi_tbt_distance_unconfirmed;
                     self.vehicle_navi_tbt_hold = Some(hold);
                 } else {
@@ -633,6 +691,7 @@ impl CarrotServ {
                         dist_m: turn_dist,
                         distance_unconfirmed: self.vehicle_navi_tbt_distance_unconfirmed,
                         expires: now + 8.0,
+                        zero_at: (turn_dist == 0.).then_some((now, 0.)),
                     });
                 }
             }
@@ -725,7 +784,8 @@ impl CarrotServ {
             now - last >= ATC_TURN_STATUS_READ_INTERVAL_S || now < last
         });
         if should_read {
-            self.turn_status_reader.cached = self.turn_status_reader.read_status();
+            let reader = &mut self.turn_status_reader;
+            (reader.cached, reader.cached_reason) = reader.read_probe();
             self.turn_status_reader.last_read = Some(now);
         }
     }
@@ -804,6 +864,7 @@ impl CarrotServ {
         }
         reader.city_cue = cue;
         reader.city_status = 0;
+        reader.city_reason = 0;
         reader.city_radius_m = 0.;
     }
 
@@ -836,17 +897,32 @@ impl CarrotServ {
         }
         let now = self.speed.tick_now;
         self.read_atc_turn_status(now);
-        self.turn_status_reader.city_status = 1;
-        let status = self.turn_status_reader.cached.as_ref()?;
+        let reader = &mut self.turn_status_reader;
+        reader.city_status = 1;
+        let Some(status) = reader.cached.as_ref() else {
+            reader.city_reason = if reader.cached_reason == 0 {
+                2
+            } else {
+                reader.cached_reason
+            };
+            return None;
+        };
         if (status.nav_type.as_str(), status.modifier.as_str()) != maneuver {
-            self.turn_status_reader.city_status = 2;
+            reader.city_status = 2;
             return None;
         }
-        self.turn_status_reader.city_status = 3;
-        let [entry, radius] = status.curve?;
-        self.turn_status_reader.city_status = 4;
+        reader.city_status = 3;
+        let Some([entry, radius]) = status.curve else {
+            reader.city_reason = if reader.cached_reason == 0 {
+                4
+            } else {
+                reader.cached_reason
+            };
+            return None;
+        };
+        reader.city_status = 4;
         let measured = status.distance;
-        if status.mono < self.turn_status_reader.city_since
+        if status.mono < reader.city_since
             || !(0. ..=1.5).contains(&(now - status.mono))
             || !(measured > 0. && measured <= CITY_CURVE_LOOKAHEAD_M)
             || !(status.angle > 0. && status.angle < 180.)
@@ -864,28 +940,23 @@ impl CarrotServ {
             -3. ..=CITY_CURVE_MAX_ALIGNMENT_M
         };
         if !alignment.contains(&(measured - distance)) {
-            self.turn_status_reader.city_status = 5;
+            reader.city_status = 5;
             return None;
         }
-        self.turn_status_reader.city_status = 6;
-        self.turn_status_reader.city_radius_m = radius as f32;
+        reader.city_status = 6;
+        reader.city_radius_m = radius as f32;
         let mut road = stock_road_limit(car);
         if road <= 0. {
             // Some city approaches never carry a limit. Bound relief to +5 km/h and 30 km/h.
             // A lost sign cannot grant relief, and a retained lower limit still wins.
-            let fallback = if self.turn_status_reader.city_had_limit {
+            let fallback = if reader.city_had_limit {
                 configured
             } else {
                 30_f64.min(configured + 5.)
             };
             road = self.nav.road_limit.min(fallback);
         }
-        let target = atc_city_curve_speed(
-            radius,
-            configured,
-            road,
-            self.turn_status_reader.city_approach,
-        );
+        let target = atc_city_curve_speed(radius, configured, road, reader.city_approach);
         // Include the 2 s response once at the configured speed. Changing the radius must
         // not move the completion point, even with a 0 or 1 s end setting.
         let lead = (self.settings.auto_turn_end + 2.) * configured / 3.6;

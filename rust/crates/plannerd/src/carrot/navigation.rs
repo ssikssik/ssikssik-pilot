@@ -71,7 +71,7 @@ impl CarrotPlanner {
     /// before a tight curve. Fast, gentle curves keep the ordinary response.
     fn curve_decel(&self, input: &Input<'_>, navigation: &Navigation, cruise: f64) -> bool {
         // The planner converts displayed targets with the same ratio.
-        let ratio = if input.car.v_clu_ratio > 0.5 {
+        let ratio = if input.car.v_clu_ratio.is_finite() && input.car.v_clu_ratio > 0.5 {
             input.car.v_clu_ratio
         } else {
             1.

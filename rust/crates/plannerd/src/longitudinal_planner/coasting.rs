@@ -30,7 +30,7 @@ impl LongitudinalPlanner {
         let radar = input.carrot.radar;
         let navigation = input.carrot.current_navigation(clock);
         let current = !input.navigation_seen || navigation.is_some();
-        let ratio = if car.v_clu_ratio > 0.5 {
+        let ratio = if car.v_clu_ratio.is_finite() && car.v_clu_ratio > 0.5 {
             car.v_clu_ratio
         } else {
             1.

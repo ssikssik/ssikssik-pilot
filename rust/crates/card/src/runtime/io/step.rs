@@ -46,6 +46,10 @@ impl StepIo for NativeIo {
     fn monotonic_ns(&mut self) -> u64 {
         monotonic_ns()
     }
+    #[cfg(target_os = "linux")]
+    fn can_boottime_ns(&self) -> Option<u64> {
+        Some(clock_ns(rustix::time::ClockId::Boottime))
+    }
     fn thread_cpu_ns(&mut self) -> u64 {
         clock_ns(rustix::time::ClockId::ThreadCPUTime)
     }

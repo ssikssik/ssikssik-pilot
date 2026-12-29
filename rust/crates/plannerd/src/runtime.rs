@@ -54,6 +54,7 @@ pub struct Planner {
     model_frame: u64,
     last_model_ns: u64,
     last_longitudinal_ns: u64,
+    handoff: process::ModelHandoff,
     signals: signals::RuntimeSignals,
     signal_shadow: crate::signal::shadow::SignalModelShadow,
 }
@@ -100,6 +101,7 @@ impl Planner {
                 model_frame: 0,
                 last_model_ns: 0,
                 last_longitudinal_ns: 0,
+                handoff: process::ModelHandoff::default(),
                 signals: signals::RuntimeSignals::new_at(signal_mode, signal_constructed_at),
                 signal_shadow: crate::signal::shadow::SignalModelShadow::new(),
             },

@@ -58,6 +58,12 @@ pub struct DesireHelper {
     #[serde(skip)]
     pub ev4_cancel_reason: u8,
     #[serde(skip)]
+    pub ev4_change_end: u8,
+    #[serde(skip)]
+    pub ev4_manual_bsd_start: bool,
+    #[serde(skip)]
+    atc_crossing: crate::ev4::route::AtcCrossing,
+    #[serde(skip)]
     ev4_lamp: crate::ev4::turn_signal::TurnSignal,
     #[serde(skip)]
     ev4: crate::ev4::Policy,
@@ -282,6 +288,9 @@ impl Default for DesireHelper {
             city_no_line_frames: 0,
             city_recovery: [0; 2],
             ev4_cancel_reason: 0,
+            ev4_change_end: 0,
+            ev4_manual_bsd_start: false,
+            atc_crossing: Default::default(),
             ev4_lamp: Default::default(),
             ev4: Default::default(),
             display_position: Default::default(),
@@ -361,6 +370,9 @@ impl DesireHelper {
     }
     pub fn ev4_return_pending(&self) -> bool {
         self.ev4.return_pending
+    }
+    pub fn ev4_return_progress(&self) -> (u8, f32, f32) {
+        self.ev4.return_progress
     }
     pub fn lane_crossed(&self) -> bool {
         self.crossing.since >= 0.
@@ -1393,6 +1405,15 @@ impl DesireHelper {
             lamp
         };
         let previous_state = self.lane_change_state;
+        let previous_direction = self.lane_change_direction;
+        let mut normal_finish = false;
+        self.ev4_change_end = 0;
+        self.ev4_manual_bsd_start = false;
+        let unconfirmed_side = if self.ev4_enabled {
+            self.atc_crossing.observe(input)
+        } else {
+            0
+        };
         let mut wait_reason = WaitReason::None;
         let crossing = matches!(previous_state, State::Starting | State::Finishing);
         let auto_allowed = self.has_rear_bsm
@@ -2461,8 +2482,12 @@ impl DesireHelper {
                                 // lane_change_available through line_release. Only gate entry.
                                 // Steering into the first change can outlast Finishing.
                                 // A second ATC request still needs a confirmed crossing.
-                                let unconfirmed_repeat =
-                                    atc_only && self.next_lane_change && !self.atc_repeat_crossed;
+                                let unconfirmed_repeat = atc_only
+                                    && self.next_lane_change
+                                    && !self.atc_repeat_crossed
+                                    || unconfirmed_side == blinker
+                                        && !physical_driver
+                                        && (atc_only || atc_pre_lane_move || self.tbt_lane_input);
                                 let mut can_start = vehicle_ready
                                     && !unconfirmed_repeat
                                     && gate
@@ -2818,6 +2843,13 @@ impl DesireHelper {
                                             };
                                         }
                                     }
+                                    self.ev4_manual_bsd_start = driver_enabled
+                                        && driver == blinker
+                                        && !self.tbt_lane_input
+                                        && torque
+                                        && (bsd_active
+                                            || [car.left_blindspot, car.right_blindspot]
+                                                [target_idx]);
                                     self.ev4.watch = self.ev4_enabled
                                         && !torque
                                         && crate::ev4::Policy::inside_lane(input);
@@ -2870,6 +2902,7 @@ impl DesireHelper {
                         }
                         self.lane_change_ll_prob = minimum(self.lane_change_ll_prob + DT, 1.0);
                         if self.lane_change_ll_prob > 0.99 {
+                            normal_finish = true;
                             self.display_position.completed(self.lane_change_direction);
                             if self.ev4_enabled {
                                 self.ev4
@@ -3035,11 +3068,26 @@ impl DesireHelper {
         // Origin is latched before injected lamps can look like driver input.
         // preLaneChange is excluded: indicate only actual lane changes.
         let changing = matches!(self.lane_change_state, State::Starting | State::Finishing);
+        if crossing && !changing {
+            let completed = normal_finish && self.ev4_cancel_reason == 0;
+            self.ev4_change_end = match (completed, previously_crossed) {
+                (false, _) => 3,
+                (true, false) => 2,
+                (true, true) => 1,
+            };
+            self.atc_crossing.finish(
+                self.atc_lane_change,
+                previous_direction,
+                completed,
+                previously_crossed,
+            );
+        }
         // Record the initiator once: a matching route or releasing the driver's
         // lever during a manual change must not make it an ATC announcement
         // (carrot 1aebc9dc4).
         if !changing {
             self.atc_lane_change = false;
+            self.ev4_manual_bsd_start = false;
             self.auto_overtake_direction = 0;
             self.keep_right_lane_change = false;
         } else if !matches!(previous_state, State::Starting | State::Finishing) {
@@ -3063,6 +3111,9 @@ impl DesireHelper {
                 && self.carrot_lane_change_count == 0
                 && ((atc_enabled && !driver_enabled && (atc_only || atc_pre_lane_move))
                     || (self.tbt_lane_input && driver_enabled && physical_stalk_press == 0));
+            if self.ev4_enabled && self.atc_lane_change {
+                self.atc_crossing.start(self.lane_change_direction, input);
+            }
         }
         let turning = matches!(self.desire, 1 | 2);
         let city_waiting =
@@ -4666,6 +4717,7 @@ mod atc_lane_line_check_tests {
             assert_eq!(self.helper.desire, 0);
             assert!(self.helper.next_lane_change);
             assert_eq!(self.helper.atc_repeat_crossed, crossed);
+            assert_eq!(self.helper.ev4_change_end, if crossed { 1 } else { 2 });
             assert!(!self.helper.atc_lane_change);
         }
     }
@@ -4768,6 +4820,183 @@ mod atc_lane_line_check_tests {
         for _ in 0..12 {
             assert_eq!(drive.step(1), State::PreLaneChange);
             assert!(!drive.helper.atc_lane_change);
+        }
+    }
+
+    #[test]
+    fn unconfirmed_atc_cannot_restart_after_a_short_cue_gap() {
+        for valid in [true, false] {
+            let mut d = AtcDrive::new(true);
+            d.input.navigation.x_turn_info = 4;
+            d.input.navigation.x_dist_to_turn = 150.;
+            d.input.ev4.as_mut().unwrap().controlled = true;
+            d.input.car.right_lane_line = 10;
+            assert_eq!(
+                d.step(36),
+                State::Starting,
+                "{:?}",
+                d.helper.lane_change_wait_reason
+            );
+            d.finish_right_atc(false);
+            d.input.navigation.atc_type = "none".into();
+            d.input.indicator.navigation_valid = valid;
+            d.input.navigation.x_turn_info = -1;
+            d.input.navigation.x_dist_to_turn = 0.;
+            d.step(3);
+            d.input.indicator.navigation_valid = true;
+            d.input.navigation.x_turn_info = 4;
+            d.input.navigation.x_dist_to_turn = 130.;
+            d.input.navigation.atc_type = "fork right".into();
+            for _ in 0..24 {
+                assert!(!matches!(d.step(1), State::Starting | State::Finishing));
+            }
+            assert_eq!(
+                d.helper.lane_change_wait_reason,
+                super::WaitReason::Crossing
+            );
+            d.input.navigation.atc_type = "none".into();
+            d.step(3);
+            d.input.navigation.atc_type = "fork right".into();
+            d.input.navigation.x_dist_to_turn = 400.;
+            assert_eq!(d.step(20), State::Starting);
+        }
+    }
+
+    #[test]
+    fn unconfirmed_atc_uses_published_turn_codes_and_empty_timeout() {
+        let mut guard = crate::ev4::route::AtcCrossing::default();
+        let mut input = AtcDrive::new(true).input;
+        input.navigation.x_turn_info = 4;
+        input.navigation.x_dist_to_turn = 150.;
+        input.indicator.now = 1.;
+        guard.start(2, &input);
+        guard.finish(true, 2, true, false);
+        input.navigation.x_dist_to_turn = 250.;
+        input.indicator.now = 1.05;
+        assert_eq!(guard.observe(&input), 2);
+        input.navigation.x_turn_info = -1;
+        input.navigation.x_dist_to_turn = 0.;
+        for i in 0..25 {
+            input.indicator.now = 1.1 + f64::from(i) * 0.05;
+            assert_eq!(guard.observe(&input), 2); // Contradictory direction.
+        }
+        input.navigation.atc_type = "none".into();
+        for i in 0..=20 {
+            input.indicator.now = 4. + f64::from(i) * 0.05;
+            assert_eq!(guard.observe(&input), 2);
+        }
+        input.indicator.now = 5.05;
+        assert_eq!(guard.observe(&input), 0);
+        input.navigation.x_turn_info = 4;
+        input.navigation.x_dist_to_turn = 150.;
+        guard.start(2, &input);
+        guard.finish(true, 2, true, false);
+        for turn in [9, 10, 12, 255, 11] {
+            input.navigation.x_turn_info = turn;
+            input.indicator.now += 0.05;
+            assert_eq!(guard.observe(&input), if turn == 11 { 0 } else { 2 });
+        }
+    }
+
+    #[test]
+    fn unconfirmed_atc_needs_continuous_valid_absence() {
+        for gap in [
+            "invalid",
+            "clock",
+            "unsupported",
+            "contradictory",
+            "held",
+            "continuous",
+        ] {
+            let mut d = AtcDrive::new(true);
+            d.input.navigation.x_turn_info = 4;
+            d.input.navigation.x_dist_to_turn = 150.;
+            d.input.ev4.as_mut().unwrap().controlled = true;
+            d.input.car.right_lane_line = 10;
+            assert_eq!(d.step(36), State::Starting);
+            d.finish_right_atc(false);
+            d.input.navigation.atc_type = "none".into();
+            d.input.navigation.x_turn_info = -1;
+            d.input.navigation.x_dist_to_turn = 0.;
+            d.step(5);
+            match gap {
+                "invalid" => {
+                    d.input.indicator.navigation_valid = false;
+                    d.step(22);
+                    d.input.indicator.navigation_valid = true;
+                }
+                "clock" => d.now += 1.,
+                "unsupported" => {
+                    d.input.navigation.x_turn_info = 255;
+                    d.input.navigation.x_dist_to_turn = 65535.;
+                    d.step(22);
+                }
+                "contradictory" => {
+                    d.input.navigation.x_dist_to_turn = 900.;
+                    d.step(22);
+                }
+                "held" => {
+                    d.input.navigation.x_turn_info = 4;
+                    d.input.navigation.x_dist_to_turn = 0.;
+                    d.step(12);
+                    d.input.navigation.x_dist_to_turn = -50.;
+                    d.step(12);
+                }
+                _ => {
+                    d.step(18);
+                }
+            }
+            d.input.navigation.x_turn_info = -1;
+            d.input.navigation.x_dist_to_turn = 0.;
+            d.step(1);
+            d.input.navigation.atc_type = "fork right".into();
+            d.input.navigation.x_turn_info = 4;
+            d.input.navigation.x_dist_to_turn = 130.;
+            if gap == "continuous" {
+                assert_eq!(d.step(20), State::Starting);
+            } else {
+                for _ in 0..24 {
+                    assert!(
+                        !matches!(d.step(1), State::Starting | State::Finishing),
+                        "{gap}"
+                    );
+                }
+                assert_eq!(
+                    d.helper.lane_change_wait_reason,
+                    super::WaitReason::Crossing
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn new_driver_request_after_unconfirmed_atc_keeps_bsd_policy() {
+        for (mode, blind, allowed) in [(0, false, true), (0, true, true), (1, true, false)] {
+            let mut d = AtcDrive::new(true);
+            d.config.bsd = mode;
+            d.helper.config.bsd = mode;
+            d.input.navigation.x_turn_info = 4;
+            d.input.navigation.x_dist_to_turn = 150.;
+            d.input.car.right_lane_line = 10;
+            d.input.ev4.as_mut().unwrap().controlled = true;
+            assert_eq!(d.step(36), State::Starting);
+            d.finish_right_atc(false);
+            d.input.navigation.atc_type = "none".into();
+            d.step(3);
+            d.input.navigation.atc_type = "fork right".into();
+            d.input.car.right_blindspot = blind;
+            assert_eq!(d.step(12), State::PreLaneChange);
+            d.input.car.turn_signal_driver_valid = true;
+            d.input.car.blinker_lever = 2;
+            d.input.car.turn_signal_driver_direction = 2;
+            d.input.car.right_blinker = true;
+            d.input.car.stalk_counts[1] = 1;
+            d.input.car.steering_pressed = true;
+            d.input.car.steering_torque = -300.;
+            assert_eq!((0..10).any(|_| d.step(1) == State::Starting), allowed);
+            assert_eq!(d.helper.ev4_manual_bsd_start, blind && allowed);
+            d.step(1);
+            assert!(!d.helper.ev4_manual_bsd_start);
         }
     }
 

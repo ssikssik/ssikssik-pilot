@@ -14,6 +14,7 @@ pub mod numpy_exp;
 pub mod pid;
 pub mod similarity;
 pub mod stopping;
+pub mod transition_clock;
 pub mod vehicle;
 
 #[derive(Debug, thiserror::Error)]

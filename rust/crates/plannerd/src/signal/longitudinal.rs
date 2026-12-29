@@ -44,7 +44,7 @@ pub struct Constraints {
     time: Option<f64>,
     previous: Option<f64>,
     accel: PrepareAccel,
-    easing: bool,
+    pub(crate) easing: bool,
 }
 impl Constraints {
     pub fn apply(&mut self, input: &Input, output: &mut Output) {

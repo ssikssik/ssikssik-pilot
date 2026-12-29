@@ -55,6 +55,8 @@ pub enum Error<E> {
 pub struct CarSpecificEvents {
     #[serde(rename = "CP")]
     cp: CarParams,
+    #[serde(skip)]
+    require_drive_gear: bool,
     steering_unpressed: u64,
     low_speed_alert: bool,
     no_steer_warning: bool,
@@ -74,9 +76,18 @@ pub struct CarSpecificEvents {
 }
 
 impl CarSpecificEvents {
+    pub(crate) fn for_vehicle(cp: CarParams, fingerprint: &str) -> Self {
+        Self {
+            require_drive_gear: openpilot_drive_profiles::drive_profile(fingerprint)
+                .require_drive_gear,
+            ..Self::new(cp)
+        }
+    }
+
     pub fn new(cp: CarParams) -> Self {
         Self {
             cp,
+            require_drive_gear: false,
             steering_unpressed: 0,
             low_speed_alert: false,
             no_steer_warning: false,
@@ -282,6 +293,38 @@ mod tests {
         }
         assert!(last.contains(&EventName::DoorOpen));
         assert!(last.contains(&EventName::SeatbeltNotLatched));
+    }
+
+    #[test]
+    fn strict_gear_matches_output_gate_without_reclassifying_reverse() {
+        let catalog = Catalog::load(false).unwrap();
+        for model in ["KIA_EV4", "KIA_EV6", ""] {
+            let mut car = CarSpecificEvents::for_vehicle(base_cp(Brand::Hyundai, false), model);
+            for gear in [
+                GearShifter::Unknown,
+                GearShifter::Sport,
+                GearShifter::Manumatic,
+                GearShifter::Reverse,
+                GearShifter::Park,
+                GearShifter::Neutral,
+                GearShifter::Drive,
+            ] {
+                let mut cs = base_cs();
+                cs.gear_shifter = gear;
+                let mut params = MockParams::default();
+                let ev = car
+                    .update(&inputs(cs, base_cs()), &mut params, &catalog)
+                    .unwrap();
+                let wrong = matches!(gear, GearShifter::Park | GearShifter::Neutral)
+                    || (model == "KIA_EV4"
+                        && !matches!(gear, GearShifter::Drive | GearShifter::Reverse));
+                assert_eq!(ev.contains(&EventName::WrongGear), wrong);
+                assert_eq!(
+                    ev.contains(&EventName::ReverseGear),
+                    gear == GearShifter::Reverse
+                );
+            }
+        }
     }
 
     #[test]

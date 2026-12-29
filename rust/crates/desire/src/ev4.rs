@@ -373,6 +373,28 @@ fn rear_gap_clear(distance: f64, display_active: bool, receded_out: bool, far_cl
     display_active && (receded_out || far_clear)
 }
 
+/// Ev4LaneDecision.returnWaitReason. Keep admission and diagnostics on the same checks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum ReturnGate {
+    Clear = 0,
+    Minimum = 1,
+    Dwell = 2,
+    Route = 3,
+    Hold = 4,
+    Lane = 5,
+    Line = 6,
+    Blindspot = 7,
+    Rear = 8,
+    Front = 9,
+    Changed = 10,
+    Repass = 11,
+    Last = 12,
+    Invalid = 13,
+    Side = 14,
+    Queued = 15,
+}
+
 #[derive(Default)]
 pub struct Policy {
     pub(crate) rear_gap_blocked: u8,
@@ -396,6 +418,7 @@ pub struct Policy {
     pass_start: Option<(u8, u8)>,
     cooldown_after_loss: Option<Move>,
     pub(crate) return_pending: bool,
+    pub(crate) return_progress: (u8, f32, f32),
     wait: f64,
     clear: f64,
     slow: f64,
@@ -967,6 +990,7 @@ impl Policy {
     ) -> Request {
         let cfg = &config.ev4;
         self.pass_diagnostic = 1;
+        self.return_progress = (0, 0., 0.);
         // Any early return interrupts the diagnostic window, even if the real policy is queued.
         let previous_diagnostic = std::mem::take(&mut self.diagnostic_clear);
         self.prepare_direction = 0;
@@ -1192,14 +1216,16 @@ impl Policy {
             self.cancel();
             return Request::default();
         }
-        if self.auto_hold > 0.
-            || r.pedal
-            || i.car.steering_pressed
-            || turning
-            || r.prohibited
-            || junction_blocks
-            || route_blocks
-        {
+        let hold = self.auto_hold > 0. || r.pedal || i.car.steering_pressed || turning;
+        if hold || r.prohibited || junction_blocks || route_blocks {
+            if self.return_pending || self.pass == 2 {
+                let reason = if hold {
+                    ReturnGate::Hold
+                } else {
+                    ReturnGate::Route
+                };
+                self.return_progress = (reason as u8, self.wait as f32, 0.);
+            }
             self.keep_right.reset();
             self.pass = 0;
             self.fast_triggered = false;
@@ -1222,9 +1248,15 @@ impl Policy {
                 self.cancel();
                 return Request::default();
             }
-            let clear = !(known && lane == count)
-                && self.clear_side(i, r, sides[1], 1, Move::Overtake, true);
+            let gate = if known && lane == count {
+                ReturnGate::Last
+            } else {
+                self.clear_side_gate(i, r, sides[1], 1, Move::Overtake, true)
+            };
+            let clear = gate == ReturnGate::Clear;
             if self.pass == 2 {
+                let reason = if clear { ReturnGate::Queued } else { gate };
+                self.return_progress = (reason as u8, 0., 0.);
                 if !clear {
                     self.pass = 0;
                     self.return_pending = true;
@@ -1234,7 +1266,18 @@ impl Policy {
             } else {
                 self.wait += DT;
                 self.clear = if clear { self.clear + DT } else { 0. };
-                if self.wait >= 5. && self.clear >= 3. {
+                let ready = self.wait >= 5. && self.clear >= 3.;
+                let reason = if !clear {
+                    gate
+                } else if ready {
+                    ReturnGate::Queued
+                } else if self.wait < 5. {
+                    ReturnGate::Minimum
+                } else {
+                    ReturnGate::Dwell
+                };
+                self.return_progress = (reason as u8, self.wait as f32, self.clear as f32);
+                if ready {
                     self.pass = 2;
                     self.return_pending = false;
                     self.wait = 0.;
@@ -1843,9 +1886,23 @@ impl Policy {
         purpose: Move,
         ev4_strict: bool,
     ) -> bool {
+        self.clear_side_gate(i, r, side, s, purpose, ev4_strict) == ReturnGate::Clear
+    }
+
+    fn clear_side_gate(
+        &self,
+        i: &Input,
+        r: &Road,
+        side: &SideState,
+        s: usize,
+        purpose: Move,
+        ev4_strict: bool,
+    ) -> ReturnGate {
         let passing = matches!(purpose, Move::Overtake | Move::KeepRight);
-        if self.rear_gap_blocked & (1 << s) != 0 || ev4_strict && passing && !r.object_gap_ready(1 << s) {
-            return false;
+        if self.rear_gap_blocked & (1 << s) != 0
+            || ev4_strict && passing && !r.object_gap_ready(1 << s)
+        {
+            return ReturnGate::Rear;
         }
         let far_clear = r.far_clear(1 << s);
         // The HDA-off fallback applies only to zero slots and the observed side.
@@ -1855,9 +1912,9 @@ impl Policy {
             && !(r.rear[s] == 0. && r.rear_object_clear <= 3 && r.rear_object_clear & (1 << s) != 0)
             && !rear_gap_clear(r.rear[s], r.rear_display_active, side.rear.receded_out, far_clear)
         {
-            return false;
+            return ReturnGate::Rear;
         }
-        self.side_traffic_clear(i, r, side, s, purpose, ev4_strict)
+        self.side_traffic_clear_gate(i, r, side, s, purpose, ev4_strict)
     }
     fn side_traffic_clear(
         &self,
@@ -1868,39 +1925,65 @@ impl Policy {
         purpose: Move,
         ev4_strict: bool,
     ) -> bool {
+        self.side_traffic_clear_gate(i, r, side, s, purpose, ev4_strict) == ReturnGate::Clear
+    }
+
+    fn side_traffic_clear_gate(
+        &self,
+        i: &Input,
+        r: &Road,
+        side: &SideState,
+        s: usize,
+        purpose: Move,
+        ev4_strict: bool,
+    ) -> ReturnGate {
         let passing = matches!(purpose, Move::Overtake | Move::KeepRight);
         let now = i.indicator.now;
         let check_approach = ev4_strict || purpose == Move::Overtake;
-        if (!side.lane_change_available && !matches!(purpose, Move::RampOpening(_)))
-            || (purpose == Move::Opening && !side.lane_change_available_geom)
-            || passing && !side.lane_available
-            || passing && r.prohibited
-            || ev4_strict
-                && passing
-                && s == 1
-                && (self.traffic.changed
-                    || r.known() && r.lane == r.count
-                    || r.return_would_repass(i.car.v_ego))
-            || side.side_object_detected
-            || side.bsd_hold_counter > 0
-            || i.car.steering_pressed
-            || (ev4_strict && !r.rear_available)
-            || (r.rear_available && r.rear_block[s])
+        if ev4_strict && passing && s == 1 {
+            if self.traffic.changed {
+                return ReturnGate::Changed;
+            }
+            if r.known() && r.lane == r.count {
+                return ReturnGate::Last;
+            }
+            if r.return_would_repass(i.car.v_ego) {
+                return ReturnGate::Repass;
+            }
+        }
+        if side.bsd_hold_counter > 0
             || r.legacy_blind[s]
             || r.vision_blind[s]
             || (passing || !side.rear.receding) && [i.car.left_blindspot, i.car.right_blindspot][s]
             || (ev4_strict && r.oem_blind[s])
-            || !r.radar_valid
             || !passing && now < self.oem_until[s]
+        {
+            return ReturnGate::Blindspot;
+        }
+        if side.side_object_detected {
+            return ReturnGate::Side;
+        }
+        if i.car.steering_pressed {
+            return ReturnGate::Hold;
+        }
+        if (ev4_strict && !r.rear_available) || !r.radar_valid {
+            return ReturnGate::Invalid;
+        }
+        if (r.rear_available && r.rear_block[s])
             || side.rear.far_blocked()
             || side.rear.ttc_blocked()
             || passing
                 && ((r.rear[s] > 0. && r.rear[s] < 20.)
                     || (check_approach && now < self.approach[s].until)
                     || (r.rear[s] >= 24.85 && !side.rear.receded_out && !r.far_clear(1 << s)))
-            || r.front[s] > 0. && r.front[s] < if passing { 15. } else { 7. }
         {
-            return false;
+            return ReturnGate::Rear;
+        }
+        if r.front[s] > 0. && r.front[s] < if passing { 15. } else { 7. } {
+            return ReturnGate::Front;
+        }
+        if passing && r.prohibited {
+            return ReturnGate::Route;
         }
         let line = side.lane_line_info_raw;
         if ev4_strict {
@@ -1913,20 +1996,31 @@ impl Policy {
                         && !(purpose == Move::Navigation && self.exit_ready(i, s)))
                         || s == 0 && line / 10 == 3))
             {
-                return false;
+                return ReturnGate::Line;
             }
         } else if !matches!(side.lane_line_info_mod, 0 | 5) {
-            return false;
+            return ReturnGate::Line;
+        }
+        if (!side.lane_change_available && !matches!(purpose, Move::RampOpening(_)))
+            || (purpose == Move::Opening && !side.lane_change_available_geom)
+            || passing && !side.lane_available
+        {
+            return ReturnGate::Lane;
         }
         // ATC uses target_front_clearance and the executing lane veto.
         // The longer passing/return headways belong to voluntary overtakes.
         if !passing {
-            return r.tracks[s].iter().filter(|t| !t.cut_in).all(|t| {
+            let clear = r.tracks[s].iter().filter(|t| !t.cut_in).all(|t| {
                 t.distance.is_finite()
                     && t.relative.is_finite()
                     && t.path.is_finite()
                     && (t.distance < 0. || t.distance + t.relative.min(0.) * 3. >= 5.)
             });
+            return if clear {
+                ReturnGate::Clear
+            } else {
+                ReturnGate::Front
+            };
         }
         let ego = i.car.v_ego.max(0.);
         let return_gap = |d: f64, v: f64| d + v.min(0.) * 10. >= (ego * 2.75).max(25.);
@@ -1934,30 +2028,32 @@ impl Policy {
         let front = |d: f64, v: f64| {
             d >= min_gap && d + 3. * v >= min_gap && !(v < -0.5 && d < 65. && d / (-v) < 5.)
         };
-        if r.tracks[s].iter().any(|t| {
-            !t.distance.is_finite()
-                || !t.relative.is_finite()
-                || !t.path.is_finite()
-                || (t.path.abs() <= 5.2
-                    && ((-15. ..=5.).contains(&t.distance)
-                        || (-25. ..-15.).contains(&t.distance) && t.relative > -1.
-                        || ev4_strict && t.distance < -25. && t.distance + t.relative * 3. >= -15.
-                        || ev4_strict
-                            && s == 0
-                            && t.distance > 5.
-                            && t.distance + (t.relative * 3.).min(self.traffic.left_margin(t))
-                                < ego * 1.7
-                        || ev4_strict
-                            && s == 1
-                            && t.distance > 5.
-                            && !self.traffic.right_gap(t, ego)
-                        || t.distance > 5. && !front(t.distance, t.relative)))
-        }) {
-            return false;
+        for t in &r.tracks[s] {
+            if !t.distance.is_finite() || !t.relative.is_finite() || !t.path.is_finite() {
+                return ReturnGate::Invalid;
+            }
+            if t.path.abs() > 5.2 {
+                continue;
+            }
+            if (-15. ..=5.).contains(&t.distance)
+                || (-25. ..-15.).contains(&t.distance) && t.relative > -1.
+                || ev4_strict && t.distance < -25. && t.distance + t.relative * 3. >= -15.
+            {
+                return ReturnGate::Side;
+            }
+            if t.distance > 5.
+                && (ev4_strict
+                    && s == 0
+                    && t.distance + (t.relative * 3.).min(self.traffic.left_margin(t)) < ego * 1.7
+                    || ev4_strict && s == 1 && !self.traffic.right_gap(t, ego)
+                    || !front(t.distance, t.relative))
+            {
+                return ReturnGate::Front;
+            }
         }
         let (a, b) = if s == 0 { (0, 1) } else { (2, 3) };
         if !(i.model.lane_line_probs[a] >= 0.5 && i.model.lane_line_probs[b] >= 0.5) {
-            return false;
+            return ReturnGate::Line;
         }
         let (lo, hi) = if let (Some(&a), Some(&b)) =
             (i.model.lane_lines[a].first(), i.model.lane_lines[b].first())
@@ -1971,20 +2067,20 @@ impl Policy {
                     (lo, (b + 0.8).max(lo + 2.5))
                 }
             } else if ev4_strict {
-                return false;
+                return ReturnGate::Line;
             } else if s == 0 {
                 (-5.5, -1.2)
             } else {
                 (1.2, 5.5)
             }
         } else if ev4_strict {
-            return false;
+            return ReturnGate::Line;
         } else if s == 0 {
             (-5.5, -1.2)
         } else {
             (1.2, 5.5)
         };
-        r.vision.iter().all(|&[d, y, v]| {
+        let clear = r.vision.iter().all(|&[d, y, v]| {
             d.is_finite()
                 && y.is_finite()
                 && v.is_finite()
@@ -1995,7 +2091,12 @@ impl Policy {
                             || s == 0
                             || return_gap(d, v - ego)
                             || r.vision_matches_lead(i, d, y)))
-        })
+        });
+        if clear {
+            ReturnGate::Clear
+        } else {
+            ReturnGate::Front
+        }
     }
 }
 
@@ -2951,6 +3052,58 @@ mod tests {
     }
 
     #[test]
+    fn return_wait_reports_first_live_gate_and_consecutive_clearance() {
+        let (mut i, mut cfg, mut sides) = scene();
+        cfg.ev4.return_after_pass = true;
+        i.ev4.as_mut().unwrap().lane = 1;
+        let mut p = Policy {
+            return_pending: true,
+            ..Default::default()
+        };
+        let step = |p: &mut Policy, i: &mut Input, sides: &[SideState; 2]| {
+            i.indicator.now += DT;
+            p.update(i, &cfg, [&sides[0], &sides[1]], State::Off, false, false);
+            p.return_progress
+        };
+        assert_eq!(step(&mut p, &mut i, &sides), (1, 0.05, 0.05));
+        p.wait = 8.;
+        p.clear = 2.95;
+        i.car.right_blindspot = true;
+        assert_eq!(step(&mut p, &mut i, &sides), (7, 8.05, 0.));
+        i.car.right_blindspot = false;
+        assert_eq!(step(&mut p, &mut i, &sides), (2, 8.1, 0.05));
+        sides[1].update_line(11);
+        assert_eq!(step(&mut p, &mut i, &sides), (6, 8.15, 0.));
+        sides[1].update_line(10);
+        i.ev4.as_mut().unwrap().rear_block[1] = true;
+        assert_eq!(step(&mut p, &mut i, &sides).0, 8);
+        i.ev4.as_mut().unwrap().rear_block[1] = false;
+        p.traffic.changed = true;
+        assert!(
+            p.clear_side_gate(
+                &i,
+                i.ev4.as_ref().unwrap(),
+                &sides[1],
+                1,
+                Move::Overtake,
+                true
+            ) == ReturnGate::Changed
+        );
+        p.traffic.changed = false;
+        i.ev4.as_mut().unwrap().return_lead = Some(Track {
+            radar: true,
+            radar_track_id: 34,
+            distance: 137.,
+            relative: -6.,
+            path: -3.,
+            ..Default::default()
+        });
+        assert_eq!(step(&mut p, &mut i, &sides).0, 11);
+        i.ev4.as_mut().unwrap().cruise = false;
+        assert_eq!(step(&mut p, &mut i, &sides), (0, 0., 0.));
+    }
+
+    #[test]
     fn aborted_return_resets_wait_and_clear_timers() {
         let (mut i, mut cfg, sides) = scene();
         cfg.ev4.return_after_pass = true;
@@ -2986,6 +3139,7 @@ mod tests {
         assert_eq!(step(&mut policy, &mut i, State::PreLaneChange), 0);
         assert_eq!(policy.pass, 0);
         assert!(policy.return_pending);
+        assert_eq!(policy.return_progress, (9, 0., 0.));
         assert_eq!(policy.wait, 0.);
         assert_eq!(policy.clear, 0.);
 
