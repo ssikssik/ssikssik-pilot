@@ -86,6 +86,18 @@ class TestDesireHelperDriverIntent:
     self.update(left_blinker=True)
     assert self.helper.lane_change_state == log.LaneChangeState.laneChangeStarting
 
+  def test_cached_lamp_cannot_start_lane_change_but_does_not_abort_crossing(self):
+    def step(fresh):
+      self.helper.update(make_car_state(True), SimpleNamespace(), True, .1, self.ssikssik_man, SimpleNamespace(),
+                         indicator_valid=True, carstate_updated=fresh)
+      return self.helper.lane_change_state
+
+    self.update()
+    assert step(True) == log.LaneChangeState.preLaneChange
+    assert step(False) == log.LaneChangeState.preLaneChange
+    assert step(True) == log.LaneChangeState.laneChangeStarting
+    assert step(False) == log.LaneChangeState.laneChangeStarting
+
   def test_atc_desire_alone_does_not_rearm_lane_change(self):
     self.update()
     self.update(lateral_active=False)

@@ -89,6 +89,12 @@ def _limited_items(items: Any, max_items: int):
     return (items[index] for index in indices)
 
 
+# C3 sidebar uses five dots. Unknown strength is not a disconnected network.
+NETWORK_TYPES = {"none": "OFF", "wifi": "Wi-Fi", "ethernet": "LAN", "cell2G": "2G",
+                 "cell3G": "3G", "cell4G": "4G", "cell5G": "5G"}
+NETWORK_STRENGTH = {"poor": 2, "moderate": 3, "good": 4, "great": 5}
+
+
 LIVE_SERVICES_BASE = (
     "carState",
     "carParams",
@@ -102,6 +108,7 @@ LIVE_SERVICES_BASE = (
     "carControl",
     "carOutput",
     "deviceState",
+    "gpsLocationExternal",
     "roadCameraState",
     "cameraOdometry",
     "liveCalibration",
@@ -428,6 +435,9 @@ class OpenpilotLiveSource:
             self._next_egpu_param_read_t = now + 1.0
 
         device_state = self._service_data("deviceState")
+        network = device_state if self._service_alive("deviceState") and self._service_valid("deviceState") else None
+        gps_fix = (self._service_alive("gpsLocationExternal") and self._service_valid("gpsLocationExternal")
+                   and bool(safe_get(self._service_data("gpsLocationExternal"), "hasFix", False)))
         onroad = self._service_alive("deviceState") and bool(safe_get(device_state, "started", False))
         car_state = self._service_data("carState")
         fuel_gauge = safe_optional_float(car_state, "fuelGauge")
@@ -488,6 +498,7 @@ class OpenpilotLiveSource:
             steering_output_kind = "torque"
 
         ssikssik_man = self._service_data("carrotMan")
+        link = ssikssik_man if self._service_alive("carrotMan") and self._service_valid("carrotMan") else None
         desired_source = str(safe_get(ssikssik_man, "desiredSource", "") or "").strip()
         navi_live = self._current_ssikssik_navi(time.monotonic())
         navi_dashboard = (
@@ -572,8 +583,19 @@ class OpenpilotLiveSource:
             sent_accel_mps2=state.sent_accel_mps2 if output_fresh else None,
             alert=self._live_cluster_alert(state.alert, onroad),
             corner_blocked=self._corner_blocked(now) if onroad else (False, False),
+            blindspot_confirmed=(
+                bool(safe_get(car_state, "leftBlindspotOem", False) and safe_get(car_state, "leftBlindspotOnnx", False)),
+                bool(safe_get(car_state, "rightBlindspotOem", False) and safe_get(car_state, "rightBlindspotOnnx", False)),
+            ) if safe_get(car_state, "blindspotSplitSourcesValid", False) else (False, False),
+            driver_override=bool(safe_get(car_state, "steeringPressed", False)
+                                 or str(safe_get(self._service_data("selfdriveState"), "state", "")) in ("preEnabled", "overriding")),
             egpu_active=getattr(self, "_egpu_active", False),
             external_compute_label=getattr(self, '_external_compute_label', ''),
+            network_type=NETWORK_TYPES.get(str(safe_get(network, "networkType", "")), "?"),
+            network_strength=NETWORK_STRENGTH.get(str(safe_get(network, "networkStrength", "")), 0),
+            gps_fix=gps_fix,
+            external_route_active=bool(safe_get(link, "externalRouteActive", False)),
+            active_carrot=int(safe_get(link, "activeCarrot", 0) or 0),
             external_nav_active=external_nav_active,
             stock_lanes=state.stock_lanes if lanes_fresh else None,
             stock_turn=state.stock_turn if stock_fresh else None,

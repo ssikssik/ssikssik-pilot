@@ -1739,6 +1739,7 @@ def planned_path_strips(
     blockers: tuple[PathBlocker, ...],
     theme: ClusterTheme = LIGHT_CLUSTER_THEME,
     profile_add: ProfileAdd | None = None,
+    *, usb_drive: bool = False,
 ) -> tuple[MeshStrip, ...]:
     if clean_ui_enabled():
         return clean_planned_path_strips(state, lane_width_m, blockers, theme)  # EV6 HUD patch v8
@@ -1762,6 +1763,16 @@ def planned_path_strips(
     profile_scene_add(profile_add, "scene.build.planned_path.centerline", profile_stage)
 
     profile_stage = profile_scene_start(profile_add)
+    if usb_drive:
+        # C4 PathSurface uses a 0.98 m band scaled by camera lift. No legacy
+        # confidence band, speed bars or center stripe on top of this path.
+        width = 2.0 * (1.22 / 3.0 + 0.5) * 0.98
+        tint = (245, 138, 69) if state.lfa_active else (212, 207, 197)
+        body, = cached_strips_from_centerline_width_specs(
+            points, ((width, (*tint, 46 if state.lfa_active else 23), PATH_BODY_LAYER_M),))
+        rail = (*tint, 215 if state.lfa_active else 155)
+        return (body, strip_from_centerline(body.left, 0.045, rail), strip_from_centerline(body.right, 0.045, rail))
+
     path_specs: list[tuple[float, Color, float]] = [(0.86, theme.path_shadow, PATH_SHADOW_LAYER_M)]
     if model_driven:
         uncertainty_width = model_path_uncertainty_width(state)
@@ -3994,6 +4005,7 @@ SCENE_STATE_FIELDS = (
     "left_blindspot",
     "right_blindspot",
     "corner_blocked",
+    "lfa_active",
     "model_path",
     "route_overlay",
     "detected_vehicles",
@@ -4050,6 +4062,7 @@ def build_cluster_scene(
     *,
     surround: bool = False,
     road_frame: cluster_road.SurroundFrame | None = None,
+    usb_drive: bool = False,
 ) -> ClusterScene:
     profile_stage = profile_scene_start(profile_add)
     lane_width_m = max(2.4, min(4.6, state.lane_width_m or DEFAULT_LANE_WIDTH_M))
@@ -4150,8 +4163,10 @@ def build_cluster_scene(
     lane_model_ms = 0.0
     lane_offset_ms = 0.0
     lane_collect_ms = 0.0
-    bsd_marking_offsets = () if surround else bsd_lane_marking_offsets(state)
-    corner_offsets = () if surround else _blocked_offsets(state, *state.corner_blocked)
+    bsd_marking_offsets = () if surround or usb_drive else bsd_lane_marking_offsets(state)
+    left, right = state.corner_blocked
+    corner_offsets = () if surround else _blocked_offsets(
+        state, left and not (usb_drive and state.left_blindspot), right and not (usb_drive and state.right_blindspot))
     frozen = road_frame.reusable if surround and road_frame is not None else None
     if frozen is not None and not _can_reuse_stopped_lines(state, frozen, road_start_m, road_end_m, longitudinal_scale):
         frozen = None
@@ -4372,7 +4387,7 @@ def build_cluster_scene(
             road_frame.layout(lane_markings, road_edges)
         planned_path = surround_path_strips(state, lane_width_m, blockers, theme, road_frame)
     else:
-        planned_path = planned_path_strips(state, lane_width_m, blockers, theme, profile_add)
+        planned_path = planned_path_strips(state, lane_width_m, blockers, theme, profile_add, usb_drive=usb_drive)
     profile_scene_add(profile_add, "scene.build.planned_path", profile_stage)
 
     profile_stage = profile_scene_start(profile_add)

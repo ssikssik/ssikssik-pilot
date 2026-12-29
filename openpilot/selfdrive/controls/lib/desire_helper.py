@@ -2552,10 +2552,14 @@ class DesireHelper:
 
   def update(self, carstate, modeldata, lateral_active, lane_change_prob, carrotMan, radarState, *,
              indicator_valid=False, indicator_curvature=None, assistant_valid=False, turn_hold_allowed=False, turn_pose=None,
-             indicator_yaw_rate=None, atc_valid=False, commanded_lamps=0, long_active=False):
+             indicator_yaw_rate=None, atc_valid=False, commanded_lamps=0, long_active=False, carstate_updated=True):
     self.frame += 1
     self.ev4_cancel_reason = 0
     self._update_params_periodic()
+    # Keep masking our lamps, but never promote cached lamp feedback to a new driver request.
+    if not carstate_updated or not indicator_valid:
+      self.tbt_lane_signal = False
+      self.bluetooth_lane_signal = BLINKER_NONE
     self._update_rear_gaps(carstate, radarState)
     # A transient BSD loss inhibits new requests, without interrupting an ongoing crossing.
     crossing = self.lane_change_state in (LaneChangeState.laneChangeStarting, LaneChangeState.laneChangeFinishing)
@@ -3397,7 +3401,9 @@ class DesireHelper:
                                getattr(carstate, "autoTurnSignalReadyRequestId", 0) == self.auto_signal_request_id))
               can_start = False
               steering_wait = False
-              if start_gate and not lever_undecided and signal_ready:
+              # Admission needs a new vehicle sample. A missed frame must not
+              # interrupt a crossing that has already started.
+              if carstate_updated and start_gate and not lever_undecided and signal_ready:
                 if solid_line_blocked:
                   if atc_line_release or (torque_applied and not (bsd_active and block_lanechange_bsd)):
                     can_start = True
