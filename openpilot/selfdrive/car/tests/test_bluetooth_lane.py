@@ -130,7 +130,7 @@ def test_bluetooth_journal_permission_fails_closed(fault):
 
 @pytest.mark.parametrize('direction', [1, 2])
 @pytest.mark.parametrize('fault', [None, 'bsd', 'geometry', 'torque_required', 'torque_confirmed', 'opposite_torque', 'inactive', 'slow', 'stale',
-                                  'no_permission', 'wrong_direction', 'driver_invalid', 'hazard', 'no_lamp'])
+                                  'no_permission', 'wrong_direction', 'driver_invalid', 'hazard', 'no_lamp', 'cached_carstate', 'invalid_feedback'])
 def test_remote_lamp_uses_normal_lane_change_gates(monkeypatch, direction, fault):
   import sys
   monkeypatch.setitem(sys.modules, 'openpilot.system.hardware', NS(PC=True, TICI=False))
@@ -176,7 +176,8 @@ def test_remote_lamp_uses_normal_lane_change_gates(monkeypatch, direction, fault
   for i in range(4):
     cs.leftBlinker = i > 0 and fault != 'no_lamp' and (direction == 1 or fault == 'hazard')
     cs.rightBlinker = i > 0 and fault != 'no_lamp' and (direction == 2 or fault == 'hazard')
-    h.update(cs, s['model'], fault != 'inactive', .1, s['nav'], NS(), indicator_valid=True)
+    h.update(cs, s['model'], fault != 'inactive', .1, s['nav'], NS(), indicator_valid=fault != 'invalid_feedback',
+             carstate_updated=fault != 'cached_carstate')
   expected = log.Desire.laneChangeLeft if direction == 1 else log.Desire.laneChangeRight
   assert (h.desire == expected) == (fault in (None, 'torque_confirmed'))
   assert h.boundary_indicator.blocked == 3

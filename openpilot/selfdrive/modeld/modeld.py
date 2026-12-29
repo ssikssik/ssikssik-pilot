@@ -812,6 +812,8 @@ def main(demo=False):
       assistant_valid = (indicator_valid and sm.valid['radarState'] and sm.alive['radarState'] and
                          0 <= indicator_now-sm.recv_time['radarState'] < .35)
       DH.update(sm['carState'], modelv2_send.modelV2, sm['carControl'].latActive, lane_change_prob, sm['carrotMan'], sm['radarState'],
+                carstate_updated=(sm.updated['carState'] and sm.valid['carState'] and sm.alive['carState'] and
+                                  sm.logMonoTime['carState'] > 0 and 0 <= int(indicator_now * 1e9) - sm.logMonoTime['carState'] < 200_000_000),
                 commanded_lamps=int(sm['carControl'].leftBlinker) | (int(sm['carControl'].rightBlinker) << 1),
                 indicator_valid=indicator_valid, long_active=sm['carControl'].longActive, indicator_curvature=sm['carControl'].actuators.curvature,
                 indicator_yaw_rate=indicator_yaw_rate,

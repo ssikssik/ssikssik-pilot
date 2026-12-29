@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from opendbc.car.carlog import carlog
-from opendbc.can.dbc import DBC, Signal
+from opendbc.can.dbc import DBC, Signal, SignalType
 from opendbc.can import native
 
 
@@ -48,6 +48,11 @@ class MessageState:
   counter_fail: int = 0
   first_seen_nanos: int = 0
   last_warning_log_nanos: int = 0
+  decoder: object | None = field(default=None, init=False, repr=False, compare=False)
+
+  # Registered messages share the parser's address/name views.
+  outputs: tuple[list[str], dict, dict, dict] | None = field(default=None, init=False, repr=False, compare=False)
+
   # (signals, count, layout) cache for native.raw_values_layout; layout is None when it cannot be used.
   # Signals are treated as immutable once registered; a replaced or resized list is recompiled.
   _native_layout: tuple | None = field(default=None, repr=False, compare=False)
@@ -66,16 +71,11 @@ class MessageState:
       carlog.warning(f"CANParser: {hex(self.address)} {self.name} {msg}")
       self.last_warning_log_nanos = last_update_nanos
 
-  def parse(self, nanos: int, dat: bytes) -> bool:
-    if self.enforce_size and len(dat) != self.size:
-      return False
-    tmp_vals: list[float] = [0.0] * len(self.signals)
-    checksum_failed = False
-    counter_failed = False
+  def _decode(self, dat: bytes):
+    if self.decoder is not None:
+      return self.decoder.decode(bytes(dat))
 
-    if self.first_seen_nanos == 0:
-      self.first_seen_nanos = nanos
-
+    values, checks = [], []
     decoded = None
     layout = self.native_layout()  # cached; filled the same way whichever decoder runs
     if native.raw_values is not None:
@@ -89,31 +89,58 @@ class MessageState:
       else:
         tmp = get_raw_value(dat, sig)
         if sig.is_signed:
-          tmp -= ((tmp >> (sig.size - 1)) & 0x1) * (1 << sig.size)
+          tmp -= ((tmp >> (sig.size - 1)) & 1) * (1 << sig.size)
+      if sig.calc_checksum is not None or sig.type == SignalType.COUNTER:
+        checks.append((sig, tmp))
+      values.append(tmp * sig.factor + sig.offset)
+    return values, checks
 
+  def parse(self, nanos: int, dat: bytes) -> bool:
+    if self.enforce_size and len(dat) != self.size:
+      return False
+    checksum_failed = False
+    counter_failed = False
+
+    if self.first_seen_nanos == 0:
+      self.first_seen_nanos = nanos
+
+    tmp_vals, checks = self._decode(dat)
+    for sig, tmp in checks:
       if not self.ignore_checksum and sig.calc_checksum is not None:
         expected_checksum = sig.calc_checksum(self.address, sig, bytearray(dat))
         if tmp != expected_checksum:
           checksum_failed = True
           self.rate_limited_log(nanos, f"checksum failed: received {hex(tmp)}, calculated {hex(expected_checksum)}")
 
-      if not self.ignore_counter and sig.type == 1:  # COUNTER
+      if not self.ignore_counter and sig.type == SignalType.COUNTER:
         if not self.update_counter(tmp, sig.size):
           counter_failed = True
-
-      tmp_vals[i] = tmp * sig.factor + sig.offset
 
     # must have good counter and checksum to update data
     if checksum_failed or counter_failed:
       return False
 
     if not self.vals:
-      self.vals = [0.0] * len(self.signals)
       self.all_vals = [[] for _ in self.signals]
+      # Bind history only after the first accepted frame. update() clears
+      # the lists in place, so subsequent samples need no dictionary rebinding.
+      if self.outputs is not None:
+        names, _, history, _ = self.outputs
+        history.update(zip(names, self.all_vals, strict=True))
 
-    for i, v in enumerate(tmp_vals):
-      self.vals[i] = v
-      self.all_vals[i].append(v)
+    self.vals[:] = tmp_vals
+    if self.outputs is None:
+      for samples, value in zip(self.all_vals, tmp_vals, strict=True):
+        samples.append(value)
+    else:
+      names, latest, _, timestamps = self.outputs
+      if native.publish is not None:
+        native.publish(names, tmp_vals, self.all_vals, latest, timestamps, nanos)
+      else:
+        for name, value, samples in zip(names, tmp_vals, self.all_vals, strict=True):
+          samples.append(value)
+          latest[name] = value
+          timestamps[name] = nanos
 
     self.timestamps.append(nanos)
 
@@ -229,6 +256,7 @@ class CANParser:
       ignore_alive=freq is not None and math.isnan(freq),
       ignore_counter=ignore_counter or self.ignore_counter,
     )
+    state.outputs = (signal_names, signals_dict, self.vl_all[msg.address], self.ts_nanos[msg.address])
     state.first_seen_nanos = self._last_update_nanos if self._last_update_nanos > 0 else time.monotonic_ns()
     if freq is not None and freq > 0:
       state.frequency = freq
@@ -237,11 +265,18 @@ class CANParser:
       freq = 1
     state.timeout_threshold = (1_000_000_000 / freq) * 10
 
+    # Wide signals keep the existing arbitrary-precision conversion and rounding.
+    if native.Decoder is not None and all(1 <= sig.size <= 53 for sig in state.signals):
+      state.decoder = native.Decoder(state.signals)
     self.message_states[msg.address] = state
     self._bus_timeout_limits = None
 
   @property
   def bus_timeout(self) -> bool:
+    # A nonempty bus in this update has zero elapsed time for every possible timeout.
+    if self._last_update_nanos == self.last_nonempty_nanos:
+      return False
+
     limits = getattr(self, "_bus_timeout_limits", None)
     if limits is None or limits[0] != len(self.message_states):
       ignore_alive = all(s.ignore_alive for s in self.message_states.values())
@@ -308,20 +343,11 @@ class CANParser:
         if state.parse(t, dat):
           if address not in updated_addrs:
             self._updated_lists.extend(state.all_vals)
-          updated_addrs.add(address)
+            updated_addrs.add(address)
           self.dat[address] = bytes(dat)
 
-          vl_addr = self.vl[address]
-          vl_all_addr = self.vl_all[address]
-          ts_addr = self.ts_nanos[address]
-
-          for i, sig in enumerate(state.signals):
-            vl_addr[sig.name] = state.vals[i]
-            vl_all_addr[sig.name] = state.all_vals[i]
-            ts_addr[sig.name] = state.timestamps[-1]
-
           if observers and address in observers:
-            observers[address](batch_time, t, address, dat, vl_addr)
+            observers[address](batch_time, t, address, dat, self.vl[address])
         elif observers and address in self.frame_rejections:
           self.frame_rejections[address]()
 

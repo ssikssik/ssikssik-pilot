@@ -2955,6 +2955,8 @@ class ClusterUiRenderer:
             self._draw_scene(scene, state, surround_theme=theme if surround else None)
             self._profile_add("render_world.draw_scene", profile_stage)
 
+    _usb_drive = False
+
     def _scene_for_state(
         self,
         state: ClusterUiState,
@@ -2963,7 +2965,7 @@ class ClusterUiRenderer:
         *,
         surround: bool = False,
     ) -> ClusterScene:
-        cache_key = (*cluster_scene_state_key(state), highlight_lane_lit, theme, clean_ui_enabled())
+        cache_key = (*cluster_scene_state_key(state), highlight_lane_lit, theme, clean_ui_enabled(), self._usb_drive)
         if surround:
             # A stationary snapshot must not be returned on the first live frame.
             held = self._road_frame.reusable if self._road_frame is not None else None
@@ -2987,6 +2989,7 @@ class ClusterUiRenderer:
             theme=theme,
             surround=surround,
             road_frame=self._road_frame,
+            usb_drive=self._usb_drive,
         )
         self._scene_cache_key = cache_key
         self._scene_cache = scene

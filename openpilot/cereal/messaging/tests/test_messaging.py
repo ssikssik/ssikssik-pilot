@@ -80,6 +80,45 @@ class TestMessaging:
   def test_sub_sock(self, evt):
     messaging.sub_sock(evt)
 
+  def test_inline_recv(self):
+    names = ["livePose", "selfdriveState", "carState"]
+    pubs = {s: messaging.pub_sock(s) for s in names}
+    legacy = messaging.SubMaster(names, poll=names[:2])
+    inline = messaging.SubMaster(names, poll=names[:2], inline_recv=True)
+    assert inline.inline_recv and not legacy.inline_recv
+    for timeout, batch in [(0, []), (0, names[::-1]), (0, names[2:]), (20, names[:1]), (0, names), (0, [])]:
+      for s in batch:
+        for valid in (False, True):
+          pubs[s].send(messaging.new_message(s, valid=valid).to_bytes())
+      legacy.update(timeout)
+      inline.update(timeout)
+      assert inline.frame == legacy.frame
+      for attr in ("updated", "seen", "valid", "recv_frame", "logMonoTime"):
+        assert getattr(inline, attr) == getattr(legacy, attr)
+      assert {s for s in names if inline.updated[s]} == set(batch)
+
+  def test_inline_cancel_and_invalid_update(self):
+    pub = messaging.pub_sock("carControl")
+    legacy = messaging.SubMaster(["carControl"])
+    inline = messaging.SubMaster(["carControl"], inline_recv=True)
+    request = messaging.new_message("carControl", valid=True)
+    request.carControl.assistantLaneSignalId = "lane1"
+    cancel = messaging.new_message("carControl", valid=True)
+    cancel.carControl.cruiseControl.cancel = True
+    pub.send(request.to_bytes())
+    pub.send(cancel.to_bytes())
+    for sm in (legacy, inline):
+      sm.update(0)
+      assert sm["carControl"].cruiseControl.cancel
+      assert not sm["carControl"].assistantLaneSignalId
+      sm.update(0)
+      assert not sm.updated["carControl"]
+    pub.send(messaging.new_message("carControl", valid=False).to_bytes())
+    for sm in (legacy, inline):
+      sm.update(0)
+      assert sm.updated["carControl"] and not sm.valid["carControl"]
+      assert not sm["carControl"].cruiseControl.cancel
+
   def test_submaster_multiple_poll_services(self):
     sm = messaging.SubMaster(
       ["modelV2", "liveTracks", "carState"],

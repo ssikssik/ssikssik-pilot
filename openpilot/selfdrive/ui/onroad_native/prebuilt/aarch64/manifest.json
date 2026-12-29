@@ -3,8 +3,8 @@
   "abi": 3,
   "arch": "aarch64",
   "rust": "1.94.1",
-  "inputs": "cd05df96462cd41dfb9e19c137514d329e926e9fb6935d946c346204207e5925",
-  "shared": "74ffa9789c8fbc6aef3f606f8e8fc2e21fe285d4982b5af8ddba3aa10cd4f603",
+  "inputs": "ddf1fe24e3a0118af4eef18b5e143315f9152f90548804ec246ab1d3bf56b72f",
+  "shared": "6f10c9a57730e82cc94546729b8d6c5a2672e2d0fabe394378b0e3096c126162",
   "host": "d46cb7ab9bcf9754c804d430630d015aac553784ebf498d77b8e79aebeb4b93c",
   "assets": [
     "fonts/OFL.txt",
@@ -16,7 +16,7 @@
     "images/experimental.png"
   ],
   "files": {
-    "libcarrot_onroad.so": "2d67e98c2773fd00db59ed694e1bd5d7f64e9b3ea9b2ceb37ae939ffb4e5bd79"
+    "libcarrot_onroad.so": "4c490e4e94943466f928d78fff6031dc4b7305cfab0ff2e8103e13b74975a3b5"
   },
   "messages": {
     "Event": [
@@ -1178,7 +1178,8 @@
       "vehicleNaviAtcRequiresLong @58:Bool",
       "vehicleNaviAtcBlocked @59:Bool",
       "atcCityCurveStatus @60:UInt8",
-      "atcCityRadiusM @61:Float32"
+      "atcCityRadiusM @61:Float32",
+      "atcCityCurveReason @62:UInt8"
     ],
     "custom.capnp/struct CarrotMan @0x81c2f05a394cf4af/struct DecelerationCandidate": [
       "source @0:Text",
@@ -3009,7 +3010,12 @@
       "blinkerLever @27:UInt8",
       "rearDisplayActive @28:Bool",
       "rearDiagnostic @29:UInt8",
-      "rearObservationMonoTime @30:UInt64"
+      "rearObservationMonoTime @30:UInt64",
+      "returnWaitReason @31:UInt8",
+      "returnWaitSec @32:Float32",
+      "returnClearSec @33:Float32",
+      "laneChangeEnd @34:UInt8",
+      "manualBsdStart @35:Bool"
     ],
     "log.capnp/struct ModelDataV2/struct DisengagePredictions": [
       "t @0:List(Float32)",

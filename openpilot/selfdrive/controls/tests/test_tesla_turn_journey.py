@@ -164,7 +164,9 @@ def modeld_turn_context():
   sm['livePose'].angularVelocityDevice.valid = True
   sm['livePose'].angularVelocityDevice.z = -.2
   sm['carrotMan'], sm['radarState'] = None, None
-  for service in ('carrotMan', 'radarState'):
+  sm.updated = dict.fromkeys(sm, True)
+  sm.logMonoTime['carState'] = N
+  for service in ('carrotMan', 'radarState', 'carState'):
     sm.valid[service] = sm.alive[service] = True
     sm.recv_time[service] = 10.
   received = []
@@ -175,6 +177,23 @@ def modeld_turn_context():
   block = next(node.body for node in ast.walk(tree) if isinstance(getattr(node, 'body', None), list) and init in node.body)
   code = compile(ast.Module(body=block[block.index(init):block.index(call) + 1], type_ignores=[]), str(path), "exec")
   return code, namespace, sm, received
+
+
+@pytest.mark.parametrize("updated, age_ns, fresh", [
+  (True, 0, True), (True, 199_999_999, True), (True, 200_000_000, False),
+  (True, -1, False), (False, 0, False), (True, N, False),
+])
+def test_modeld_lane_admission_uses_current_car_state(updated, age_ns, fresh):
+  code, namespace, sm, received = modeld_turn_context()
+  sm.updated["carState"] = updated
+  sm.logMonoTime["carState"] = N - age_ns
+  exec(code, namespace)
+  assert received[-1]["carstate_updated"] is fresh
+  for flag in (sm.valid, sm.alive):
+    flag["carState"] = False
+    exec(code, namespace)
+    assert not received[-1]["carstate_updated"]
+    flag["carState"] = True
 
 
 def test_modeld_kick_hold_requires_live_turn_and_control_permission():
