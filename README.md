@@ -20,11 +20,11 @@ ssikssik.github.io/install/main
 
 **첫 부팅을 실기기에서 검증하기 전인 시험판입니다.** 지원하는 시작 OS는 AGNOS `20.8`과 `20.8-carrot-bt1`입니다. 설치기가 끝난 뒤 앱을 처음 실행할 때 OS가 바뀔 수 있습니다.
 
-| 기기 | 실행 전에 알아둘 점 |
-| --- | --- |
-| 콤마&nbsp;4 | **주차·시동 OFF 상태에서 별도 확인 없이** `20.8-ssikssik-bt2` 시험판을 설치할 수 있습니다. 비활성 슬롯의 이전 OS를 교체하고 다음 부팅에 적용합니다. [설치 조건과 복귀 방법](tools/agnos/c4_bluetooth/README.md) |
-| 콤마&nbsp;3X | `20.8-carrot-bt1`을 사용합니다. 다른 지원 버전에서 처음 실행하면 OS 갱신 절차가 시작됩니다. |
-| 콤마&nbsp;3 | 위 통합 설치기는 콤마 3에서 시작하지 않습니다. 기존 설치의 OS 선택은 [기기별 실행 설정](launch_env.sh)을 참고하세요. |
+- **콤마 4**는 주차·시동 OFF 상태에서 **별도 확인 없이** `20.8-ssikssik-bt2` 시험판을 설치할 수 있습니다. 비활성 슬롯의 이전 OS를 교체하고 다음 부팅에 적용합니다. [설치 조건과 복귀 방법](tools/agnos/c4_bluetooth/README.md)
+- **콤마 3X**는 `20.8-carrot-bt1`을 사용합니다. 다른 지원 버전에서 처음 실행하면 OS 갱신 절차가 시작됩니다.
+- **콤마 3**에서는 통합 설치기가 시작되지 않습니다. 기존 설치의 OS 선택은 [기기별 실행 설정](launch_env.sh)을 참고하세요.
+
+콤마 4용 bt2 이미지는 3·3X에 설치하지 마세요. 3X Lite를 사용한다면 [기기 하드웨어 설정](docs/user/ko/settings.md)에서 `HardwareC3xLite`도 확인하세요.
 
 [통합 설치기 안내](tools/ssikssik_installer/README.md)에서 기기와 OS를 먼저 확인하세요. `installer.comma.ai/ssikssik/…`는 [별도 저장소](https://github.com/ssikssik/openpilot)에 연결됩니다.
 
@@ -54,10 +54,12 @@ ssikssik.github.io/install/main
 
 **주행 제어 → 크루즈·차간**에서 배율로 1단계 시간을 정하고, 증가폭으로 2~4단계를 조절합니다. 배율이 100%일 때의 예입니다.
 
-| 단계별 증가폭 | 1단계 | 2단계 | 3단계 | 4단계 |
-| --- | --- | --- | --- | --- |
-| 기본간격 | 1.10초 | 1.20초 | 1.40초 | 1.60초 |
-| +10% | 1.10초 | 1.21초 | 1.32초 | 1.43초 |
+| 차간 단계 | 기본간격 | 증가폭 +10% |
+| :--- | ---: | ---: |
+| 1단계 | 1.10초 | 1.10초 |
+| 2단계 | 1.20초 | 1.21초 |
+| 3단계 | 1.40초 | 1.32초 |
+| 4단계 | 1.60초 | 1.43초 |
 
 변경값은 다음 주행부터 적용합니다. 실제 목표 시간에는 속도·주행 모드·감속 보정도 반영됩니다. [차간거리 계산](docs/user/ko/cruise-gap.md) · [차로 변경 조건과 취소](docs/user/ko/lane-change.md) · [차로 중앙 유지](docs/user/ko/lane-centering.md)
 
@@ -86,6 +88,10 @@ ssikssik.github.io/install/main
 **콤마만 쓸 때**는 씩씩웹 **도구 → 모델 변경**에서 다음 부팅에 사용할 모델을 고릅니다. 기본은 Scarab (1.0)입니다. CD210, Cheddar, DTR6, K-model Nav는 [내부 모델 목록](openpilot/common/internal_model_catalog.py)과 기기별 지원 조건을 확인하세요.
 
 **젯슨을 쓸 때**는 [ssikssik-jetson 서버](https://github.com/ssikssik/ssikssik-jetson)를 젯슨에 준비한 뒤 콤마에서 JetLink USB를 켭니다. 모델을 선택하고 엔진 준비가 끝났는지 확인하세요. 콤마의 브랜치를 바꾸는 것만으로 젯슨 서버가 설치되지는 않습니다.
+
+![씩씩웹의 젯슨 서버 0.9.4a에서 0.9.8a로 자동 업데이트 대기 예시](docs/overview/jetlink-update.png)
+
+화살표 왼쪽은 콤마가 마지막으로 확인한 서버 버전, 오른쪽은 받을 버전입니다. 위 화면은 `0.9.4a`에서 `0.9.8a`로 업데이트를 기다리는 예시입니다.
 
 <details>
 <summary>JetLink V3 업데이트와 선택 기능</summary>
