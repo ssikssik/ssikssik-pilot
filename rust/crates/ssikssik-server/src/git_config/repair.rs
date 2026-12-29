@@ -224,7 +224,7 @@ pub(super) fn run(
     } else {
         let mut args = vec!["git", "fetch", "--no-tags", "--no-recurse-submodules"];
         // A shallow checkout may otherwise download the merged branch's entire
-        // model history. Keep small source deltas in this same request.
+        // model history. Match the filter used by the download cache.
         if options.allow_onroad
             && repository.directory.join(".git/shallow").is_file()
             && crate::git_status::is_prebuilt_runtime_repo(repository.directory)
@@ -235,7 +235,18 @@ pub(super) fn run(
                 Options::default(),
             )?;
             if url.starts_with("https://github.com/") || url.starts_with("file:///") {
-                args.push("--filter=blob:limit=256k");
+                // Before the first merge even small files can carry thousands
+                // of old revisions. Once warm, take small deltas in one trip.
+                let merge = git(
+                    repository,
+                    &["rev-list", "--first-parent", "--merges", "-1", "HEAD", "--"],
+                    Options::default(),
+                )?;
+                args.push(if merge.trim().is_empty() {
+                    "--filter=blob:none"
+                } else {
+                    "--filter=blob:limit=256k"
+                });
             }
         }
         args.extend(["--", selected, &reference]);

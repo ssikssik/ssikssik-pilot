@@ -852,7 +852,12 @@ mod tests {
         assert_eq!(missing(&ready), 2);
         assert_eq!(missing(&tip), 3);
 
-        // 4. Direct manual git_pull also succeeds while confirmed onroad.
+        // 4. A new tip invalidates the cache and exercises the direct fetch.
+        // Before the first merge, even this small unbuilt file stays remote.
+        fs::write(source.join("pending.txt"), b"not yet built").unwrap();
+        git(&["add", "--", "pending.txt"]);
+        git(&["commit", "-m", "another pending change"]);
+        let pending = git(&["rev-parse", "HEAD"]);
         params.put_bool("DoReboot", false).unwrap();
         let pull_reply = run_action(
             Value::object([("action", Value::text("git_pull"))]),
@@ -864,6 +869,7 @@ mod tests {
         assert_eq!(pull_reply.value.get("staged"), &Value::Bool(true));
         assert_eq!(pull_reply.value.get("reboot_required"), &Value::Bool(true));
 
+        assert_eq!(missing(&pending), 4);
         assert_eq!(missing(&tip), 3);
         assert_eq!(run_git(&device, &["rev-parse", "HEAD"]), base);
 
