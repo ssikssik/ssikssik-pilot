@@ -3,12 +3,35 @@ use crate::{base::Base, data::Data, integer_set::IntegerSet, Error};
 use openpilot_can::Packet;
 
 pub(super) const OPTIONAL_TRACK_WAIT_FRAMES: u32 = 3;
+const MANDO_UPPER_WAIT_NS: u64 = 25_000_000;
 
 impl Hyundai {
-    fn update_optional_track_trigger(&mut self, vls_t: &IntegerSet) -> bool {
+    fn update_optional_track_trigger(
+        &mut self,
+        mut vls_t: IntegerSet,
+        now_ns: Option<u64>,
+    ) -> bool {
         let lower_trigger = self.trigger_msg_tracks;
         let upper_start = self.radar_start_addr + self.radar_required_msg_count;
         let upper_trigger = self.radar_start_addr + self.radar_msg_count - 1;
+        let states = &self
+            .rcp_tracks
+            .as_ref()
+            .expect("front radar reader")
+            .parser
+            .states;
+        if vls_t.contains(self.radar_start_addr) {
+            if let Some(&scan_start_ns) = states[&self.radar_start_addr].timestamps.back() {
+                self.updated_tracks.clear();
+                // One delivery can include both the previous tail and this scan's start.
+                vls_t.retain(|addr| {
+                    states[&addr]
+                        .timestamps
+                        .back()
+                        .is_some_and(|&t| t >= scan_start_ns)
+                });
+            }
+        }
         let already_waiting = self.optional_tracks_wait > 0;
         if vls_t.contains(lower_trigger) && (already_waiting || self.optional_tracks_active) {
             self.updated_tracks.retain(|addr| addr < upper_start);
@@ -17,7 +40,7 @@ impl Hyundai {
         if vls_t.contains(upper_trigger) {
             self.optional_tracks_active = true;
         }
-        self.updated_tracks.merge(vls_t);
+        self.updated_tracks.merge(&vls_t);
         if !self.optional_tracks_active {
             return self.updated_tracks.contains(lower_trigger);
         }
@@ -41,7 +64,10 @@ impl Hyundai {
             return true;
         }
         self.optional_tracks_wait += 1;
-        if self.optional_tracks_wait > OPTIONAL_TRACK_WAIT_FRAMES {
+        let timed_out = now_ns
+            .zip(states[&lower_trigger].timestamps.back())
+            .is_some_and(|(now, &lower_end)| now.saturating_sub(lower_end) >= MANDO_UPPER_WAIT_NS);
+        if timed_out || self.optional_tracks_wait > OPTIONAL_TRACK_WAIT_FRAMES {
             self.optional_tracks_wait = 0;
             if !self.updated_tracks.iter().any(|addr| addr >= upper_start) {
                 self.optional_tracks_active = false;
@@ -77,7 +103,10 @@ impl Hyundai {
             if let Some(reader) = &mut self.rcp_tracks {
                 let vls_t = reader.parse(packets)?;
                 if self.has_optional_tracks {
-                    track_ready = self.update_optional_track_trigger(&vls_t);
+                    track_ready = self.update_optional_track_trigger(
+                        vls_t,
+                        packets.last().map(|packet| packet.mono_time),
+                    );
                 } else {
                     self.updated_tracks.merge(&vls_t);
                     track_ready = self.updated_tracks.contains(self.trigger_msg_tracks);
@@ -317,6 +346,91 @@ mod tests {
 
     fn packet(mono_time: u64, frames: Vec<Frame>) -> [Packet; 1] {
         [Packet { mono_time, frames }]
+    }
+
+    #[test]
+    fn malformed_mando_tail_does_not_enable_upper_bank() -> Result<(), Error> {
+        for size in [7, 9] {
+            let (mut hyundai, mut base, mut packer) = make_mando()?;
+            let mut tail = pack_mando_track(&mut packer, 0x53f, 25., -1., -0.5);
+            tail.data.resize(size, 0);
+            let mut bank = build_bank(0x500, 0x53f, &BTreeMap::new());
+            bank.push(tail);
+            let frame = hyundai
+                .update(&mut base, &packet(1_000_000_000, bank))?
+                .unwrap();
+            assert!(!frame.errors.can_error && frame.points.is_empty());
+            assert!(!hyundai.optional_tracks_active);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn old_mando_tail_cannot_complete_the_next_scan() -> Result<(), Error> {
+        let (mut hyundai, mut base, mut packer) = make_mando()?;
+        let lower = build_bank(0x500, 0x520, &BTreeMap::new());
+        let upper = build_bank(0x520, 0x540, &BTreeMap::new());
+        let full = lower.iter().chain(&upper).cloned().collect();
+        assert!(hyundai
+            .update(&mut base, &packet(1_000_000_000, full))?
+            .is_some());
+        let old_tail = pack_mando_track(&mut packer, 0x53f, 25., -1., -0.5);
+        let mixed = [
+            Packet {
+                mono_time: 1_010_000_000,
+                frames: vec![old_tail],
+            },
+            Packet {
+                mono_time: 1_050_000_000,
+                frames: lower,
+            },
+        ];
+        assert!(hyundai.update(&mut base, &mixed)?.is_none());
+        let frame = hyundai
+            .update(&mut base, &packet(1_060_000_000, upper))?
+            .unwrap();
+        assert!(!frame.errors.can_error && frame.points.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn lost_mando_lower_slot_does_not_repeat_the_previous_track() -> Result<(), Error> {
+        let (mut hyundai, mut base, mut packer) = make_mando()?;
+        let point = pack_mando_track(&mut packer, 0x505, 25., -1., -0.5);
+        let mut lower = build_bank(0x500, 0x520, &BTreeMap::from([(0x505, point)]));
+        let frame = hyundai
+            .update(&mut base, &packet(1_000_000_000, lower.clone()))?
+            .unwrap();
+        assert_eq!(frame.points[0].track_id, 37);
+        lower.retain(|frame| frame.address != 0x505);
+        let frame = hyundai
+            .update(&mut base, &packet(1_050_000_000, lower))?
+            .unwrap();
+        assert!(!frame.errors.can_error && frame.points.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn late_mando_update_flushes_missing_upper_bank_without_counting_calls() -> Result<(), Error> {
+        let (mut hyundai, mut base, mut packer) = make_mando()?;
+        let point = pack_mando_track(&mut packer, 0x52f, 25., -1., -0.5);
+        let full = build_bank(0x500, 0x540, &BTreeMap::from([(0x52f, point)]));
+        let lower = build_bank(0x500, 0x520, &BTreeMap::new());
+        assert!(hyundai
+            .update(&mut base, &packet(1_000_000_000, full))?
+            .is_some());
+        assert!(hyundai
+            .update(&mut base, &packet(1_050_000_000, lower.clone()))?
+            .is_none());
+        let frame = hyundai
+            .update(&mut base, &packet(1_080_000_000, Vec::new()))?
+            .unwrap();
+        assert!(!frame.errors.can_error && frame.points.is_empty());
+        assert!(!hyundai.optional_tracks_active);
+        assert!(hyundai
+            .update(&mut base, &packet(1_100_000_000, lower))?
+            .is_some());
+        Ok(())
     }
 
     #[test]

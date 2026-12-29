@@ -143,7 +143,11 @@ impl Hyundai {
             } else {
                 ("hyundai_kia_mando_front_radar_generated", 1)
             };
-            Some(environment.reader(name, first, count, required, bus, 20., false)?)
+            let mut reader = environment.reader(name, first, count, required, bus, 20., false)?;
+            if !canfd && !group4 {
+                reader.parser.set_enforce_size(true);
+            }
+            Some(reader)
         } else {
             None
         };
