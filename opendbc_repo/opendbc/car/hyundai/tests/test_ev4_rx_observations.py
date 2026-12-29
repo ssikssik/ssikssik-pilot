@@ -1058,3 +1058,74 @@ def test_update_byte_repeats_and_skips_do_not_generate_a_counter_fault(address, 
       assert parser.update([(tick * 10_000_000, [(address, bytes(data), bus)])]) == {address}
       assert parser.vl[address]['UPDATE_SEQUENCE'] == value
       assert parser.can_valid
+
+
+@pytest.mark.parametrize('bus', [0, 2])
+def test_park_bits_describe_indications_not_a_gear_selection(bus):
+  enums = CANDefine(f'kia_ev4_rx_bus{bus}').dv[0x3E1]
+  flags = ('GEAR_PARK_INDICATION_RAW', 'GEAR_NOT_IN_PARK')
+  for name in flags:
+    assert enums[name] == {0: 'INACTIVE', 1: 'ACTIVE'}
+  for pair in range(4):
+    result = decode(bus, 0x3E1, (pair << 66).to_bytes(24, 'little'))
+    assert [result[name] for name in flags] == [pair & 1, pair >> 1]
+
+
+@pytest.mark.parametrize('bus', [0, 2])
+def test_charge_time_energy_and_speed_unavailable_codes(bus):
+  enums = CANDefine(f'kia_ev4_rx_bus{bus}').dv
+  for address, name, code, meaning in (
+    (0x1AA, 'CLU_SPEED_HALF_UNIT', 511, 'NO_SPEED_VALUE'),
+    (0x401, 'DELAYED_SPEED_RAW', 255, 'NO_SPEED_VALUE'),
+    (0x25A, 'ENERGY_REMAINING_RELATED_RAW', 65535, 'UNAVAILABLE'),
+    (0x1F5, 'CHARGE_TIME_REMAINING_ESTIMATE', 0, 'NO_ESTIMATE'),
+    *((0x325, f'CHARGE_TIME_ESTIMATE_{slot}', 0, 'NO_ESTIMATE') for slot in range(1, 5)),
+  ):
+    assert enums[address][name] == {code: meaning}
+  # Raw numeric extraction stays separate from display choices.
+  for code in (510, 511):
+    data = ((255 << 64) | (code << 48)).to_bytes(16, 'little')
+    assert decode(bus, 0x1AA, data)['CLU_SPEED_HALF_UNIT'] == code * 0.5
+
+
+@pytest.mark.parametrize('bus', [0, 2])
+def test_empty_object_choice_is_on_status_not_position(bus):
+  enums = CANDefine(f'kia_ev4_rx_bus{bus}').dv
+  for address in range(0x1DB, 0x1DF):
+    for slot in range(1, 5):
+      assert enums[address][f'OBJECT_{slot}_STATUS_RAW'] == {0: 'NO_REPORT'}
+      assert f'OBJECT_{slot}_REL_X' not in enums[address]
+    empty = decode(bus, address, (2047 << 31).to_bytes(32, 'little'))
+    assert empty['OBJECT_1_STATUS_RAW'] == 0
+    assert empty['OBJECT_1_REL_X'] == pytest.approx(204.7)
+
+
+def test_corner_empty_track_and_unknown_length_are_different():
+  enums = CANDefine('kia_ev4_rx_bus1').dv
+  for address in range(0x235, 0x249):
+    assert enums[address]['TRACK_ID'] == {0: 'EMPTY_SLOT'}
+    assert enums[address]['OBJECT_LENGTH_ESTIMATE'] == {255: 'UNAVAILABLE'}
+    radar = decode(1, address, ((255 << 40) | (255 << 168)).to_bytes(32, 'little'))
+    assert radar['TRACK_ID'] == 255
+    assert radar['OBJECT_LENGTH_ESTIMATE'] == pytest.approx(12.75)
+
+
+def test_lane_and_sector_missing_codes_are_local_to_each_field():
+  enums = CANDefine('kia_ev4_rx_bus1').dv
+  for address, name in ((0x360, 'LANE'), (0x361, 'BOUNDARY')):
+    for side in ('LEFT', 'RIGHT'):
+      assert enums[address][f'{side}_{name}_HEADING'] == {4094: 'UNAVAILABLE'}
+      assert f'{side}_{name}_OFFSET' not in enums[address]
+  for address in (0x363, 0x364):
+    assert enums[address]['EDGE_HEADING_RAW'] == {4094: 'UNAVAILABLE'}
+  for slot in range(1, 7):
+    assert enums[0x3A0][f'SECTOR_{slot}_DISTANCE_ESTIMATE'] == {0: 'UNAVAILABLE', 422: 'EMPTY_SLOT'}
+  assert 'SLOT1_DISTANCE' not in enums[0x3D0]  # 0 m can be occupied.
+
+
+def test_request_and_saturated_radius_choices_do_not_mark_zero_speed_invalid():
+  enums = CANDefine('kia_ev4_rx_bus1').dv
+  assert enums[0x2F0]['aReqValue'] == {0: 'UNAVAILABLE'}
+  assert enums[0x2F0]['VSetDis'] == {255: 'NO_SPEED_VALUE'}
+  assert enums[0x110]['TURN_RADIUS_ESTIMATE'] == {-8192: 'LOWER_LIMIT', 8191: 'UPPER_LIMIT'}
+  assert 'EGO_SPEED_SIGNED' not in enums[0x110]
