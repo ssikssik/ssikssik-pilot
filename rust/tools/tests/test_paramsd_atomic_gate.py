@@ -20,17 +20,26 @@ def gate_for_cursor(tmp_path: Path, cursor: int) -> StartupGate:
   return StartupGate(tmp_path / 'position', queue, tmp_path)
 
 
-@pytest.mark.parametrize('previous,committed', [(0, 232), (255896, 4294967528), (0xFFFFFFFF0003E798, 232)])
-def test_release_accepts_complete_pose_commit(tmp_path: Path, previous: int, committed: int) -> None:
-  # Given a complete 224-byte pose payload committed to a normal or wrapped queue.
+@pytest.mark.parametrize('previous,size,committed', [
+  (0, 224, 232),
+  (0, 225, 240),  # Include the size tag and padding to the next 8-byte boundary.
+  (255752, 224, 255984),
+  (255760, 224, (1 << 32) + 232),  # Exactly one wrap tag left, so msgq wraps before writing.
+  (255896, 224, 4294967528),
+  (0xFFFFFFFF0003E798, 224, 232),
+])
+def test_release_accepts_complete_pose_commit(tmp_path: Path, previous: int, size: int, committed: int) -> None:
+  # Given a complete pose payload committed to a normal or wrapped queue.
   gate = gate_for_cursor(tmp_path, committed)
   try:
     # When the fixture releases the input barrier.
-    gate.release(previous, 224)
+    gate.release(previous, size)
     # Then one release token and a verified batch are recorded.
     assert select.select([gate.release_read], [], [], 0)[0]
     assert os.read(gate.release_read, 1) == b'R'
     assert gate.report['batches_queued_before_release'] == 1
+    assert gate.report['input_queued_before_release']
+    assert gate.report['exact_committed_pose_cursor']
   finally:
     gate.close()
 
