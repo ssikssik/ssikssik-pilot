@@ -282,7 +282,11 @@ pub fn serve(
         match command[0] {
             b'q' => break,
             b'z' => {
+                let started = std::time::Instant::now();
+                crate::worker_progress::mark("reset_state");
                 runtime.reset()?;
+                let cleared = started.elapsed();
+                crate::worker_progress::mark("reset_shared");
                 last_good = None;
                 packed.fill(0);
                 output.fill(0);
@@ -290,6 +294,12 @@ pub fn serve(
                 file.write_all_at(&output, info.input_bytes as u64)?;
                 control_out.write_all(b"1\n")?;
                 control_out.flush()?;
+                crate::worker_progress::mark("idle");
+                eprintln!(
+                    "eGPU probe reset state_ms={:.2} shared_ack_ms={:.2}",
+                    cleared.as_secs_f64() * 1000.,
+                    (started.elapsed() - cleared).as_secs_f64() * 1000.
+                );
             }
             b'r' | b'p' => {
                 crate::worker_progress::next_frame();

@@ -224,7 +224,7 @@ impl CruiseCarrot {
                     speed = ego;
                 }
             } else {
-                speed = self.desired(speed)?;
+                speed = self.desired(speed);
             }
         } else if self.s._gas_pressed_count == -1 {
             if 0. < self.s.d_rel && self.s.d_rel < v * 0.8 {
@@ -657,25 +657,23 @@ impl CruiseCarrot {
         }
         speed
     }
-    pub(super) fn desired(&self, mut speed: Number) -> Result<Number, Error> {
-        if speed.value < 30. {
-            speed = Number::int(30.);
-        } else {
-            if self.s._cruise_speed_unit == 0 {
-                return Err(Error::Numeric);
-            }
-            if self.s._cruise_speed_unit > 0 {
-                let mut next = 40;
-                while next < 160 {
-                    if speed.value < f64::from(next) {
-                        speed = Number::int(f64::from(next));
-                        break;
-                    }
-                    next += self.s._cruise_speed_unit;
-                }
-            }
+    fn desired(&mut self, speed: Number) -> Number {
+        let unit = self.s._cruise_speed_unit;
+        if !(1..=100).contains(&unit) {
+            self.add_log(&format!("Invalid CruiseSpeedUnit={unit}"));
+            return speed;
         }
-        Ok(speed)
+        if speed.value < 30. {
+            return Number::int(30.);
+        }
+        let mut next = 40;
+        while next < 160 {
+            if speed.value < f64::from(next) {
+                return Number::int(f64::from(next));
+            }
+            next += unit;
+        }
+        speed
     }
 }
 
@@ -708,6 +706,19 @@ pub(super) mod tests {
             long_active: false,
             writes: Vec::new(),
             prints: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn invalid_gas_tap_step_preserves_speed_until_a_valid_setting() {
+        let mut c = cruise();
+        for (speed, next) in [(29., 30.), (30., 40.), (55.5, 60.)] {
+            for unit in [0, -1, 101, i32::MAX] {
+                c.s._cruise_speed_unit = unit;
+                assert_eq!(c.desired(Number::float(speed)).value, speed);
+            }
+            c.s._cruise_speed_unit = 10;
+            assert_eq!(c.desired(Number::float(speed)).value, next);
         }
     }
 
@@ -1009,13 +1020,21 @@ pub(super) mod tests {
                 speed.value
             })
             .collect();
-        assert_eq!([seen[0], seen[39], seen[40], seen[80]], [92., 92., 91., 90.]);
+        assert_eq!(
+            [seen[0], seen[39], seen[40], seen[80]],
+            [92., 92., 91., 90.]
+        );
         assert_eq!(seen[seen.len() - 2..], [71., 70.]);
         for _ in 0..200 {
             assert_eq!(c.auto_speed_up(Number::int(70.)).value, 70.);
         }
         assert_eq!(c.auto_speed_up(Number::int(85.)).value, 85.);
-        for (ego, set, expected) in [(60., 93., 70.), (70., 93., 70.), (92., 65., 70.), (92., 72., 72.)] {
+        for (ego, set, expected) in [
+            (60., 93., 70.),
+            (70., 93., 70.),
+            (92., 65., 70.),
+            (92., 72., 72.),
+        ] {
             let mut c = easing_cruise(ego);
             assert_eq!(c.auto_speed_up(Number::int(set)).value, expected);
         }
@@ -1035,7 +1054,9 @@ pub(super) mod tests {
         c.auto_speed_up(Number::int(93.));
         // A lost limit does not leave the set speed halfway.
         c.s.n_road_limit_speed = 0.;
-        let last = (0..40).map(|_| c.auto_speed_up(Number::int(92.)).value).last();
+        let last = (0..40)
+            .map(|_| c.auto_speed_up(Number::int(92.)).value)
+            .last();
         assert_eq!(last, Some(91.));
         c.s.n_road_limit_speed = 80.;
         assert_eq!(c.auto_speed_up(Number::int(91.)).value, 91.);

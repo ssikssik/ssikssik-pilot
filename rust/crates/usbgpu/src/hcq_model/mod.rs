@@ -228,8 +228,14 @@ impl<D: Device> Model<D> {
         self.attempt(|model| {
             let lock = model.device.bus_lock();
             let _guard = lock.as_ref().map(|lock| lock.enter()).transpose()?;
+            crate::worker_progress::mark("reset_sync");
+            let started = std::time::Instant::now();
             model.device.synchronize()?;
+            let sync = started.elapsed();
+            crate::worker_progress::mark("reset_state");
             let zeroes = vec![0; 256 << 10];
+            let mut staged = 0u64;
+            let mut total = 0u64;
             for (binding, allocation) in model.manifest.bindings.iter().zip(&model.bindings) {
                 if binding.output || !binding.name.starts_with("state_") {
                     continue;
@@ -237,10 +243,28 @@ impl<D: Device> Model<D> {
                 let mut offset = 0;
                 while offset < binding.bytes {
                     let count = (binding.bytes - offset).min(zeroes.len() as u64) as usize;
-                    model.device.write(*allocation, offset, &zeroes[..count])?;
+                    let data = &zeroes[..count];
+                    // Use the loader's verified staging buffers for large chunks.
+                    // False means no queue. A submission error must abort reset.
+                    if count > 64 << 10 && model.device.try_upload_weight(*allocation, offset, data)? {
+                        staged += count as u64;
+                    } else {
+                        model.device.write(*allocation, offset, data)?;
+                    }
+                    total += count as u64;
                     offset += count as u64;
                 }
             }
+            if staged != 0 {
+                // The last DMA may still be in flight. Never acknowledge it early.
+                crate::worker_progress::mark("reset_drain");
+                model.device.synchronize()?;
+            }
+            eprintln!(
+                "eGPU recurrent reset sync_ms={:.2} clear_ms={:.2} bytes={total} sdma_bytes={staged}",
+                sync.as_secs_f64() * 1000.,
+                (started.elapsed() - sync).as_secs_f64() * 1000.
+            );
             Ok(())
         })
     }

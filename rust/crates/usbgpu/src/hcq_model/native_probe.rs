@@ -151,6 +151,7 @@ struct UploadProbe {
     queue: bool,
     fail_submit: bool,
     fail_wait: bool,
+    fail_drain: bool,
     events: Vec<(&'static str, u64, usize)>,
 }
 impl Host for UploadProbe {
@@ -195,7 +196,7 @@ impl Device for UploadProbe {
         Ok(())
     }
     fn synchronize(&mut self) -> Result<(), Error> {
-        if self.fail_wait {
+        if self.fail_wait || (self.fail_drain && self.events.iter().any(|e| e.0 == "dma")) {
             return Err(Error::Contract("wait failed"));
         }
         self.events.push(("sync", 0, 0));
@@ -263,4 +264,56 @@ fn mapped_weights_use_dma_and_finish_before_patch() {
         }),
         Err(Error::Contract("wait failed"))
     ));
+}
+
+#[test]
+fn reset_drains_staged_zeroes_and_never_retries_a_failed_copy() {
+    use sha2::{Digest, Sha256};
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), b"x").unwrap();
+    let chunk = 256 << 10;
+    let bytes = chunk + 4;
+    let descriptor = serde_json::json!({
+        "version":2, "model_sha256":format!("{:x}", Sha256::digest(b"x")), "model_bytes":1,
+        "kernel_count":1, "arguments":[], "argument_values":[], "parameters":[], "patches":[],
+        "dispatcher":[{"op":{"kind":"noop"}, "src":[]}], "buffers":[],
+        "bindings":[
+            {"name":"state_feat_q","shape":[bytes],"bytes":bytes,"dtype":"uint8","output":false},
+            {"name":"next_state_feat_q","shape":[bytes],"bytes":bytes,"dtype":"uint8","output":true,"alias":0},
+            {"name":"new_img","shape":[8],"bytes":8,"dtype":"uint8","output":false},
+            {"name":"state_output","shape":[8],"bytes":8,"dtype":"uint8","output":true}
+        ]
+    });
+    let load = |queue| {
+        let mut model = Model::load(
+            &serde_json::to_vec(&descriptor).unwrap(),
+            file.path(),
+            UploadProbe::default(),
+        )
+        .unwrap();
+        model.device.queue = queue;
+        model.device.events.clear();
+        model
+    };
+    let mut direct = load(false);
+    direct.reset_recurrent().unwrap();
+    let sync = ("sync", 0, 0);
+    let tail = ("write", chunk as u64, 4);
+    assert_eq!(direct.device.events, [sync, ("write", 0, chunk), tail]);
+
+    let mut queued = load(true);
+    queued.reset_recurrent().unwrap();
+    assert_eq!(queued.device.events, [sync, ("dma", 0, chunk), tail, sync]);
+
+    let mut failed = load(true);
+    failed.device.fail_submit = true;
+    assert!(failed.reset_recurrent().is_err());
+    assert_eq!(failed.device.events, [sync]);
+    assert!(failed.failed);
+
+    let mut drain = load(true);
+    drain.device.fail_drain = true;
+    assert!(drain.reset_recurrent().is_err());
+    assert!(drain.failed);
+    assert_eq!(drain.device.events, [sync, ("dma", 0, chunk), tail]);
 }

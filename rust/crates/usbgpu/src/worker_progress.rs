@@ -16,7 +16,7 @@ use std::{
 mod watchdog;
 pub(crate) use watchdog::Watchdog;
 
-pub const STAGES: [&str; 16] = [
+pub const STAGES: [&str; 20] = [
     "starting",
     "verify_model",
     "load_model",
@@ -33,6 +33,10 @@ pub const STAGES: [&str; 16] = [
     "upload_weights",
     "bind_model",
     "create_queues",
+    "reset_state",
+    "reset_sync",
+    "reset_drain",
+    "reset_shared",
 ];
 const SIZE: usize = 48;
 

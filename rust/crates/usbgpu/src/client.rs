@@ -210,6 +210,9 @@ fn worker_command_with_fallback(
 }
 
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(110);
+// Recurrent buffers are cleared once, while the internal model is still live.
+// Keep this budget separate from load, probe and live-frame deadlines.
+const RESET_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Launch<'a> {
     pub worker: &'a Path,
@@ -338,7 +341,7 @@ impl Client {
                 .as_mut()
                 .ok_or(Error::Contract("missing worker output"))?;
             let expected: &[u8] = if self.python { b"Z\n" } else { b"1\n" };
-            if receive(stdout, Duration::from_secs(1), &self.cancelled)? != expected {
+            if receive(stdout, RESET_TIMEOUT, &self.cancelled)? != expected {
                 return Err(Error::Contract("invalid worker reset response"));
             }
             self.last_good = None;
@@ -351,7 +354,13 @@ impl Client {
             Ok(())
         })();
         let result = result.map_err(|error| self.capture_failure(error));
-        if result.is_err() {
+        if let Err(error) = &result {
+            if let Some(progress) = error.worker_snapshot() {
+                eprintln!(
+                    "eGPU probe reset failed stage={} age_ms={}",
+                    progress["stage"], progress["stage_age_ms"]
+                );
+            }
             self.abort();
         }
         result
@@ -757,6 +766,9 @@ while True:
     if not cmd or cmd == b'q':
         break
     if cmd == b'z':
+        if os.environ.get('MOCK_REPLY') == 'delayed':
+            time.sleep(1.1)
+            os.environ['MOCK_REPLY'] = '1\n'
         sys.stdout.buffer.write(os.environ['MOCK_REPLY'].encode())
         sys.stdout.buffer.flush()
 "#;
@@ -811,6 +823,12 @@ while True:
         assert_eq!(native_ok.native_worker_pid().unwrap(), Some(pid));
         native_ok.abort();
         assert!(native_ok.native_worker_pid().is_err());
+
+        // A reset that outlasts the former one-second deadline is still
+        // accepted only after a full acknowledgement from the same worker.
+        let mut slow = spawn_mock(false, "delayed", false).unwrap();
+        slow.reset().unwrap();
+        slow.abort();
 
         let mut native_bad = spawn_mock(false, "Z\n", false).unwrap();
         assert!(native_bad.reset().is_err());

@@ -235,6 +235,7 @@ pub fn run(
     let mut px_strips = openpilot_driving_modeld::parallax_sensors::SideStrips::default();
     let mut next_wide_fov_poll = 0.0_f64;
     let mut drops = DropTracker::default();
+    let mut first_camera_frame = true;
     let fingerprint = car_params
         .get_root::<car_params::Reader>()?
         .get_car_fingerprint()?
@@ -379,15 +380,20 @@ pub fn run(
             extra.is_some(),
         )?;
         let dropped = drops.observe(frame.metadata.frame_id);
-        if dropped.prepare_only {
+        // Preserve history/pose validity on startup. Only gaps between two
+        // observed frames belong in diagnostics, even across a model switch.
+        let observed_gap = if std::mem::take(&mut first_camera_frame) {
+            eprintln!("first model camera frame={}", frame.metadata.frame_id);
+            0
+        } else {
+            dropped.dropped
+        };
+        if observed_gap > 0 {
             logger.emit(
                 log_site!(),
                 Record::text(
                     Level::Error,
-                    format!(
-                        "camera dropped {} frames; advancing model history",
-                        dropped.dropped
-                    ),
+                    format!("camera dropped {observed_gap} frames; advancing model history"),
                 ),
             )?;
         }
@@ -1006,7 +1012,7 @@ pub fn run(
                 logger,
                 now,
                 frame.metadata.frame_id,
-                dropped.dropped,
+                observed_gap,
                 backend,
                 &[
                     ("camera_wait", (camera_ready - loop_start) * 1000.0),
@@ -1032,7 +1038,7 @@ pub fn run(
             postprocess_end: process::monotonic(),
             loop_end: process::monotonic(),
             cpu_end: thread_cpu(),
-            dropped: dropped.dropped,
+            dropped: observed_gap,
             published,
             jetlink: external.frame_stages_ms(),
         }
