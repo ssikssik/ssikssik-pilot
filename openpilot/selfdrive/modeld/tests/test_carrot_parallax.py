@@ -35,7 +35,7 @@ def test_parallax_release_identity():
   assert card['id'] == digest[:12]
   assert card['name'] == V4Head.name
   # The comma runs the head of this tree. CarrotPilot's signed packages keep their own version until new ones are published.
-  assert parallax.HEAD == card['name'] == 'V4.4.4'
+  assert parallax.HEAD == card['name'] == 'V4.4.6'
   assert parallax.SIGNED_HEAD == px.HEAD == 'V4.2.14' and px.WEIGHTS_SHA == '9d7d0728e778b81c0b0a1ace2e61c86081c672a3d770d14cda9a0bacfca98fe6'
   version = px.HEAD[1:].replace('.', '')
   assert px.STANDARD_CAPABILITY == f'carrot_parallax_v{version}_bsd'
@@ -338,7 +338,7 @@ def test_sensor_history_and_reply():
   for section in card['sections']:
     assert 1 <= len(section['items']) <= 4 and all(0 < len(line) <= 34 for line in section['items'])
   assert not host.runner.heads.motion_mask.any() and host.runner.context.lamp_width == 160
-  assert host.runner.heads.name == 'V4.4.4' and host.runner.heads.has_read
+  assert host.runner.heads.name == 'V4.4.6' and host.runner.heads.has_read
   assert host.runner.heads.has_nav and host.runner.nav is None
   assert host.runner.heads.has_audio and host.runner.heads.side is not None
   rng = np.random.default_rng(43)

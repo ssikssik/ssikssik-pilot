@@ -2005,7 +2005,7 @@ window.SsikssikTranslations.register("zh", {
     model_library_v8_warning: "⚠ 注意", model_library_v8_confirm: "此选项为已签名的 JetLink V2 实验模型。使用 V3 时，请在 Jetson 模型中选择 Springbok 并在 ssikssik 巡航中开启 V3 选项。eGPU 运行标准 Springbok。转向和加减速可能发生变化，尚未验证道路表现。请仅在停车时切换。",
     model_library_internal_failed: "所选内部模型启动失败，本次启动使用 CD210。",
     model_library_px_changes: "训练方式变化",
-    model_library_px_summary: "从 V4.3.1 重新开始，在 539 个场景进行了 3,391 次模拟器练习训练，均衡混合较难路况，并增加了夜间行人、停车场和车距样本。JetLink V3 使用更宽的前方广角画面，不使用驾驶员摄像头图像。 ssikssik 中的 Parallax 不读取地图，NOO v8 保留原有的独立路线输入。转向和加减速预测可能发生变化。已签名的 JetLink V2 软件包仍使用 V4.2.14。",
+    model_library_px_summary: "基于截至 2026-12-28 的 143 次行驶与两轮模拟器练习（第 1 轮 598 个场景 1,287 次，第 2 轮 587 个场景 657 次）训练得到 V4.4.5，并在相同练习上继续训练 500 步（共 1,904 步）。JetLink V3 使用更宽的前方广角画面，不使用驾驶员摄像头图像。 ssikssik 中的 Parallax 不读取地图，NOO v8 保留原有的独立路线输入。转向和加减速预测可能发生变化。已签名的 JetLink V2 软件包仍使用 V4.2.14。",
     model_library_px_watch: "注意 · 红灯时可能提前起步，打转向灯后也可能不变道，出口和掉头仍可能失败。高速弯道中仍可能向外偏移、自行转弯或在高速上偏离车道中心，请勿依赖模型为行人停车。",
     model_library_unknown: "Jetson 存储空间：等待 offroad 检测",
     report_analyzing: "正在设备上分析行车数据…",

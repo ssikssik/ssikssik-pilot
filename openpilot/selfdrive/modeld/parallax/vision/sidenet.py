@@ -1,4 +1,4 @@
-"""V4.4.4 reads a calibrated 80 x 304 picture at three times for the newest slot, and the original
+"""V4.4.6 reads a calibrated 80 x 304 picture at three times for the newest slot, and the original
 side strips for the older slots. The local worker receives both in one fixed-size message.
 
 SideNet runs in the calling thread (offline replay, tests, a Jetson host). SideProcess runs the same NumPy net in a process of its own on
