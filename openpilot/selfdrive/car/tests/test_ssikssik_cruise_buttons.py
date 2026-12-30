@@ -79,6 +79,16 @@ def test_gas_tap_ignores_old_threshold_and_keeps_selected_step(metric):
   assert helper._update_cruise_state(CS, CC, 42) == 45
 
 
+@pytest.mark.parametrize("unit", [0, -1, 101, 2**31 - 1])
+@pytest.mark.parametrize("speed,valid_target", [(29, 30), (30, 40), (55.5, 60)])
+def test_invalid_gas_tap_step_keeps_cruise_speed(unit, speed, valid_target):
+  helper, _, _ = make_cruise_helper(speed, False, True)
+  helper._gas_tap_unit = unit
+  assert helper._gas_tap_speed(speed) == speed
+  helper._gas_tap_unit = 10
+  assert helper._gas_tap_speed(speed) == valid_target
+
+
 def test_accel_exits_ssikssik_cruise_without_increasing_speed():
   helper, CS, CC = make_cruise_helper(
     81,

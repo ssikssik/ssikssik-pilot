@@ -29,3 +29,33 @@ def configure_usb_wait(manifest):
   AMDDevice.sleep_timeout_ms = SPIN_MS
   USBIface.sleep = usb_sleep
   return True
+
+
+# These isolated runtimes check LTSSM only once after F3. Keep their own
+# constructor and final readiness check, including all transport failures.
+PCIE_POLL_RUNTIMES = frozenset((LIGHT_SPEED_2_RUNTIME_SHA, SPRINGBOCK_RUNTIME_SHA, RUNTIME_SHA))
+PCIE_TRAIN_SECONDS = 2.
+
+
+def configure_pcie_wait(manifest):
+  runtime = manifest.get('runtime')
+  if not isinstance(runtime, dict) or runtime.get('sha256') not in PCIE_POLL_RUNTIMES:
+    return False
+  from tinygrad.runtime.support.usb import CustomASM24Controller
+  if getattr(CustomASM24Controller, '_ssikssik_pcie_wait', False):
+    return True
+  power = CustomASM24Controller.set_pcie_power
+
+  def wait_after_power(self, enabled, timeout=10000):
+    power(self, enabled, timeout)
+    if enabled:
+      deadline = time.monotonic() + PCIE_TRAIN_SECONDS
+      while self.read(0xB450, 1)[0] != 0x78:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+          break
+        time.sleep(min(.05, remaining))
+
+  CustomASM24Controller.set_pcie_power = wait_after_power
+  CustomASM24Controller._ssikssik_pcie_wait = True
+  return True

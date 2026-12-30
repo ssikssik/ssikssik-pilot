@@ -7,7 +7,8 @@ import threading
 import time
 
 STAGES = ('starting', 'verify_model', 'load_model', 'prepare_runtime', 'bind_buffers', 'idle',
-          'input_upload', 'warp', 'model_call', 'output_read', 'publish', 'local_prepare', 'gpu_wait', 'host_copy')
+          'input_upload', 'warp', 'model_call', 'output_read', 'publish', 'local_prepare', 'gpu_wait', 'host_copy',
+          'bind_model', 'create_queues', 'reset_state')
 RECORD = struct.Struct('<QQQddQ')  # generation, stage, frame, monotonic, CPU, thread id
 
 

@@ -26,8 +26,11 @@ def test_select_vision_streams(available, use_wide_camera, main, use_extra):
   assert select_vision_streams(available, "road", "wide", use_wide_camera) == (main, use_extra)
 
 
-def test_usbgpu_artifact_uses_checked_in_model_name():
-  assert modeld_pkl_path(False).name == "driving_tinygrad.pkl"
+@pytest.mark.parametrize("standby,filename", [("cheddar", "driving_tinygrad.pkl"), ("cd210", "driving_cd210_tinygrad.pkl")])
+def test_usbgpu_artifact_uses_checked_in_model_name(monkeypatch, standby, filename):
+  # Standby follows the per-boot selection independently of the eGPU artifact.
+  monkeypatch.setattr("openpilot.common.internal_model_catalog.effective_id", lambda: standby)
+  assert modeld_pkl_path(False).name == filename
   assert modeld_pkl_path(True, "a" * 64).name == "big_driving_aaaaaaaaaaaaaaaa_tinygrad.pkl"
 
 

@@ -350,10 +350,12 @@ def main(demo=False):
     def load_usbgpu_model():
       nonlocal usbgpu_model, usbgpu_load_error
       for attempt in range(1, init_attempts + 1):
+        attempt_started = time.monotonic()
         try:
           if precompiled:
             from openpilot.selfdrive.modeld.precompiled_runner import PrecompiledModelState
-            usbgpu_model = PrecompiledModelState(vipc_client_main.width, vipc_client_main.height, usbgpu_pkl_path)
+            usbgpu_model = PrecompiledModelState(vipc_client_main.width, vipc_client_main.height, usbgpu_pkl_path,
+                                                  startup_warmup=True)
           else:
             usbgpu_model = ModelState(vipc_client_main.width, vipc_client_main.height, True, usbgpu_pkl_path)
           return
@@ -363,7 +365,10 @@ def main(demo=False):
           delay = None
           if precompiled:
             if gpu_pcie_link_down(failure) and attempt < init_attempts:
-              delay = USBGPU_PCIE_LINK_RETRY_DELAYS[attempt - 1]
+              # Credit at most the in-worker training window, preserving later backoffs.
+              from openpilot.selfdrive.modeld.egpu_usb_wait import PCIE_TRAIN_SECONDS
+              waited = min(PCIE_TRAIN_SECONDS, time.monotonic() - attempt_started)
+              delay = max(0., USBGPU_PCIE_LINK_RETRY_DELAYS[attempt - 1] - waited)
             elif attempt == 1 and usbgpu_pcie_not_ready(detail):
               delay = USBGPU_INIT_RETRY_INTERVAL
           elif attempt < init_attempts and usbgpu_pcie_not_ready(exc):
@@ -398,7 +403,6 @@ def main(demo=False):
     if model is None:
       params.put_bool("UsbGpuStartupFailed", True)
     usbgpu_model_loaded = model is not None
-    params.put_bool("UsbGpuActive", usbgpu_model_loaded)
 
   # Keep the internal-GPU model ready so a USB disconnect or runtime error does
   # not take modeld down while driving.
@@ -412,6 +416,18 @@ def main(demo=False):
     from openpilot.selfdrive.modeld.internal_model_warmup import warm_internal_model_from_camera
     warm_internal_model_from_camera(small_model, vipc_client_main)
   cloudlog.warning("model startup internal model: %.3fs, loaded=%s", time.monotonic() - phase_start, small_model is not None)
+  if usbgpu_model_loaded and precompiled:
+    try:
+      model.finish_startup_warmup()
+    except Exception as exc:
+      cloudlog.exception("eGPU startup warmup failed, falling back to internal GPU")
+      usbgpu_load_error = exc.with_traceback(None)
+      model = None
+      usbgpu_model_loaded = False
+      params.put_bool("UsbGpuStartupFailed", True)
+      queue_usbgpu_error_tmux(params, "startup warmup failed")
+  if USBGPU:
+    params.put_bool("UsbGpuActive", usbgpu_model_loaded)
   if model is None:
     model = small_model
   # Keep the existing eGPU selection unchanged. A separate USB owner handles
@@ -472,7 +488,7 @@ def main(demo=False):
   # setup filter to track dropped frames
   frame_dropped_filter = FirstOrderFilter(0., 10., 1. / ModelConstants.MODEL_RUN_FREQ)
   frame_id = 0
-  last_vipc_frame_id = 0
+  last_vipc_frame_id = None
   run_count = 0
 
   model_transform_main = np.zeros((3, 3), dtype=np.float32)
@@ -606,7 +622,10 @@ def main(demo=False):
       vec_desire[desire] = 1
 
     # tracked dropped frames
-    vipc_dropped_frames = max(0, meta_main.frame_id - last_vipc_frame_id - 1)
+    # Keep the initial history advance and pose guards. Only a gap between
+    # two received frames is a measured loss, even across a model switch.
+    vipc_dropped_frames = max(0, meta_main.frame_id - (last_vipc_frame_id or 0) - 1)
+    observed_gap = 0 if last_vipc_frame_id is None else vipc_dropped_frames
     frames_dropped = frame_dropped_filter.update(min(vipc_dropped_frames, 10))
     if run_count < 10: # let frame drops warm up
       frame_dropped_filter.x = 0.
@@ -615,8 +634,10 @@ def main(demo=False):
 
     frame_drop_ratio = frames_dropped / (1 + frames_dropped)
     prepare_only = vipc_dropped_frames > 0
-    if prepare_only:
-      cloudlog.error(f"camera dropped {vipc_dropped_frames} frames; advancing model history")
+    if observed_gap:
+      cloudlog.error(f"camera dropped {observed_gap} frames; advancing model history")
+    elif last_vipc_frame_id is None:
+      cloudlog.warning(f"first model camera frame={meta_main.frame_id}")
 
     bufs = {name: buf_extra if 'big' in name else buf_main for name in model.vision_input_names}
     transforms = {name: model_transform_extra if 'big' in name else model_transform_main for name in model.vision_input_names}
@@ -945,7 +966,7 @@ def main(demo=False):
         if egpu_recovery.task is not None:
           egpu_recovery.task.cancel.set()
         egpu_recovery = None
-    camera_gap.record(meta_main.frame_id, vipc_dropped_frames, inference_backend,
+    camera_gap.record(meta_main.frame_id, observed_gap, inference_backend,
                       camera_wait=(camera_ready - loop_start) * 1000,
                       before_inference=(inference_started - camera_ready) * 1000,
                       inference=model_execution_time * 1000,
@@ -958,7 +979,7 @@ def main(demo=False):
       inference_ms=model_execution_time * 1000, inference_thread_cpu_ms=inference_cpu_ms,
       postprocess_ms=(time.perf_counter() - mt2) * 1000,
       loop_ms=(time.monotonic() - loop_start) * 1000, thread_cpu_ms=(time.thread_time() - cpu_start) * 1000,
-      dropped_frames=vipc_dropped_frames, published=int(model_output is not None),
+      dropped_frames=observed_gap, published=int(model_output is not None),
       **(getattr(getattr(model, 'warp', None), 'stage_timings', {}) if getattr(model, 'active', False) else {}),
     )
 

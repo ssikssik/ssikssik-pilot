@@ -17,6 +17,7 @@ LINK_DOWN = 'Traceback (most recent call last):\n  File "usb.py"\nRuntimeError: 
 
 
 @pytest.mark.parametrize('precompiled,failures,message,start,expected_calls,expected_waits', [
+  (True, 10, 'PCIe link not up (LTSSM=0x4C), custom firmware not ready', 0., 5, [0., 1., 3., 3.]),
   (True, 10, 'PCIe link not up (LTSSM=0x48), custom firmware not ready', 0., 5, [2., 3., 5., 5.]),
   (True, 3, 'RuntimeError: PCIe link not up (LTSSM=0x01), custom firmware not ready', 0., 4, [2., 3., 5.]),
   (True, 10, 'PCIe link not up (LTSSM=0x52)', 117., 2, [2.]),
@@ -45,7 +46,8 @@ def test_link_retry_stops_then_preserves_internal_fallback(
                    and any(isinstance(t, ast.Name) and t.id == 'init_attempts' for t in n.targets))
   calls, queued, sleeps, refreshes = [], [], [], []
   sentinel = object()
-  def construct(*args):
+  def construct(*args, **kwargs):
+    assert kwargs == ({'startup_warmup': True} if precompiled else {})
     calls.append(args)
     if len(calls) <= failures:
       raise RuntimeError(message)
@@ -56,7 +58,7 @@ def test_link_retry_stops_then_preserves_internal_fallback(
     'vipc_client_main': SimpleNamespace(width=1928, height=1208), 'ModelState': construct,
     'usbgpu_pcie_not_ready': usbgpu_pcie_not_ready, 'device_open_failure_detail': device_open_failure_detail,
     'gpu_pcie_link_down': gpu_pcie_link_down, 'load_deadline': 120.,
-    'time': SimpleNamespace(sleep=sleeps.append, monotonic=lambda: start + sum(sleeps)),
+    'time': SimpleNamespace(sleep=sleeps.append, monotonic=lambda: start + sum(sleeps) + (2 * len(calls) if '0x4C' in message else 0)),
     'refresh_usbgpu_device_cache': lambda: refreshes.append(True),
     'cloudlog': SimpleNamespace(warning=lambda *a: None, exception=lambda *a: None),
     'queue_usbgpu_error_tmux': lambda *a: queued.append(a), 'params': object(),
