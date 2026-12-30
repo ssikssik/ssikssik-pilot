@@ -43,6 +43,29 @@ def watch_parent(parent, progress):
   os._exit(1)
 
 
+def warm_startup_model(adapter, packed, count, progress):
+  """Link the first dispatch while modeld prepares its standby model."""
+  import numpy as np
+  from openpilot.selfdrive.modeld.output_validation import validate_compiled_output
+
+  started = time.monotonic()
+  # The shared input was zeroed before the handshake. Only the transforms
+  # and policy constants need non-zero values for a synthetic camera frame.
+  for key, value in (('tfm', np.eye(3)), ('big_tfm', np.eye(3)), ('traffic_convention', [1., 0.]), ('action_t', [.2, .2])):
+    view = adapter.views[key]
+    offset = view.ctypes.data - adapter.packed.ctypes.data
+    np.ndarray(view.shape, view.dtype, buffer=packed, offset=offset)[:] = value
+  # Bypass OutputRecovery: synthetic outputs must never become a checkpoint,
+  # a held prediction, a publication, or a live frame in the timing statistics.
+  validate_compiled_output(adapter.run(), count)
+  ran = time.monotonic()
+  progress.mark('reset_state')
+  adapter.reset_state()
+  packed.fill(0)
+  finished = time.monotonic()
+  print(f'eGPU startup warmup run_ms={(ran-started)*1000:.1f} reset_ms={(finished-ran)*1000:.1f}', file=sys.stderr, flush=True)
+
+
 def main():
   # Release the exclusive USB GPU when modeld exits, including a crash/SIGKILL.
   parent = os.getppid()
@@ -84,7 +107,8 @@ def main():
   if not generic:
     import model_runtime
   from tinygrad import Device, Tensor
-  from openpilot.selfdrive.modeld.egpu_usb_wait import configure_usb_wait
+  from openpilot.selfdrive.modeld.egpu_usb_wait import configure_pcie_wait, configure_usb_wait
+  configure_pcie_wait(manifest)
   configure_usb_wait(manifest)
   from openpilot.selfdrive.modeld.egpu_usb_wrap import configure_usb_wrap
   configure_usb_wrap(manifest)
@@ -182,10 +206,23 @@ def main():
       while command := sys.stdin.buffer.read(1):
         if command == b'q':
           break
+        if command == b'w' and not background_recovery and progress.frame == 0:
+          # Only use the reviewed AMD-only generic runtimes. Other workers
+          # keep the original first-frame path, including SPT and local warp.
+          from openpilot.selfdrive.modeld.egpu_usb_wait import LIGHT_SPEED_2_RUNTIME_SHA, SPRINGBOCK_RUNTIME_SHA
+          if (generic and not spt and not isinstance(adapter, LocalWarpRuntime)
+              and manifest['runtime']['sha256'] in (LIGHT_SPEED_2_RUNTIME_SHA, SPRINGBOCK_RUNTIME_SHA)):
+            warm_startup_model(adapter, packed_shared, count, progress)
+          progress.mark('idle')
+          control.write(b'W\n')
+          control.flush()
+          continue
         if command == b'z' and background_recovery:
+          progress.mark('reset_state')
           adapter.reset_state()
           if not spt:
             recovery.last_good, recovery.failures = None, 0
+          progress.mark('idle')
           control.write(b'Z\n')
           control.flush()
           continue

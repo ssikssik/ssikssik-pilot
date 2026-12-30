@@ -19,6 +19,7 @@ from openpilot.selfdrive.modeld.egpu_output_recovery import MAX_HOLD_SECONDS
 
 FIRST_RUN_TIMEOUT = 20.0
 FIRST_WARP_TIMEOUT = 5.0
+RESET_TIMEOUT = 5.0  # Background probe cleanup only. Never used for live inference.
 INFERENCE_TIMEOUT = .15  # three 20 Hz periods; first-use initialization has its own budget
 
 _retiring_workers = []
@@ -34,7 +35,7 @@ def _reap_worker(process):
 
 
 class PrecompiledModelState:
-  def __init__(self, cam_w: int, cam_h: int, pkl_path: Path, *, recovery_cancel=None):
+  def __init__(self, cam_w: int, cam_h: int, pkl_path: Path, *, recovery_cancel=None, startup_warmup=False):
     self.pkl_path = pkl_path
     self.process = None
     with _retiring_lock:
@@ -45,6 +46,7 @@ class PrecompiledModelState:
     self.output = None
     self.usbgpu = True
     self.first_run = True
+    self.warmup_started = None
     self.last_good_time = None
     self.held_output = False
     self.recovery_cancel = recovery_cancel
@@ -72,6 +74,10 @@ class PrecompiledModelState:
       self.n16 = info.get('n16', False)
       self.live_frame_time = None
       self.last_late = None
+      if startup_warmup and recovery_cancel is None and (cam_w, cam_h) == (1344, 760):
+        # The worker owns the shared inputs until it acknowledges the reset.
+        self.warmup_started = time.monotonic()
+        self.process.stdin.write(b'w')
     except BaseException as exc:
       self.failed = True
       self.close()
@@ -85,7 +91,10 @@ class PrecompiledModelState:
       selector.register(self.process.stdout, selectors.EVENT_READ)
       start = time.monotonic()
       deadline, ready, value = start + timeout, False, b''
+      warming = getattr(self, 'warmup_started', None)
       check_warp = start + FIRST_WARP_TIMEOUT if timeout == FIRST_RUN_TIMEOUT and self.first_run else None
+      if warming is not None:
+        check_warp = warming + FIRST_WARP_TIMEOUT
       stalled = None
       while not ready and time.monotonic() < deadline:
         if self.recovery_cancel is not None and self.recovery_cancel.is_set():
@@ -103,7 +112,7 @@ class PrecompiledModelState:
           # progress and later frames retain their original deadlines.
           check_warp = time.monotonic() + .25
           progress = worker_snapshot(Path(self.file.name + '.progress'), self.process.pid)
-          if (progress.get('frame') == 1 and progress.get('stage') == 'warp' and
+          if (progress.get('frame') == (0 if warming is not None else 1) and progress.get('stage') == 'warp' and
               progress.get('stage_age_ms', 0) >= FIRST_WARP_TIMEOUT * 1000):
             stalled = progress
             break
@@ -117,9 +126,25 @@ class PrecompiledModelState:
       raise RuntimeError(json.loads(value[6:]))
     return value
 
+  def finish_startup_warmup(self):
+    if self.warmup_started is None:
+      return
+    try:
+      remaining = FIRST_RUN_TIMEOUT - (time.monotonic() - self.warmup_started)
+      if self._receive(max(0., remaining)) != b'W\n':
+        raise RuntimeError('invalid eGPU startup warmup response')
+      self.warmup_started = None
+    except BaseException as exc:
+      self.failed = True
+      self.close()
+      if isinstance(exc, Exception):
+        from openpilot.selfdrive.modeld.precompiled_model import record_failure
+        record_failure(self.pkl_path, exc, 'load')
+      raise
+
   def reset_after_probe(self):
     self.process.stdin.write(b'z')
-    if self._receive(1) != b'Z\n':
+    if self._receive(RESET_TIMEOUT) != b'Z\n':
       raise RuntimeError('invalid eGPU recovery reset response')
     self.prev_desire[:] = 0
     self.last_good_time = None
@@ -145,6 +170,8 @@ class PrecompiledModelState:
     return True
 
   def run(self, bufs, transforms, inputs, prepare_only):
+    if getattr(self, 'warmup_started', None) is not None:
+      raise RuntimeError('eGPU startup warmup still owns the input buffer')
     started = time.monotonic()
     for name in ('img', 'big_img'):
       data = np.frombuffer(bufs[name].data, dtype=np.uint8, count=self.frame_size)

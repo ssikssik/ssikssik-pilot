@@ -84,7 +84,10 @@ def test_nav_inputs_keep_pixel_range_and_clear_when_missing(map_dtype, command_s
   assert not model.views['nav_map'].any() and not model.views['navigation'].any()
 
 
-def test_precompiled_state_exposes_camera_inputs_required_by_modeld(tmp_path, monkeypatch):
+@pytest.mark.parametrize('width,height,warmup,command', [
+  (1344, 760, False, b''), (1344, 760, True, b'w'), (1928, 1208, True, b''),
+])
+def test_precompiled_state_exposes_camera_inputs_required_by_modeld(tmp_path, monkeypatch, width, height, warmup, command):
   info = {'size': 48, 'input_bytes': 32, 'output_count': 4,
           'layout': {'img': {'offset': 0, 'shape': [16], 'dtype': 'uint8'},
                      'big_img': {'offset': 16, 'shape': [16], 'dtype': 'uint8'}},
@@ -96,8 +99,14 @@ def test_precompiled_state_exposes_camera_inputs_required_by_modeld(tmp_path, mo
     return SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(), poll=lambda: 0)
   monkeypatch.setattr(runner.subprocess, 'Popen', start)
   monkeypatch.setattr(runner.PrecompiledModelState, '_receive', lambda self, timeout: json.dumps(info).encode())
-  model = runner.PrecompiledModelState(1344, 760, tmp_path / 'model.pkl')
+  model = runner.PrecompiledModelState(width, height, tmp_path / 'model.pkl', startup_warmup=warmup)
   try:
+    assert model.process.stdin.getvalue() == command
+    if command:
+      with pytest.raises(RuntimeError, match='still owns'):
+        model.run({}, {}, {}, False)
+      model._receive = lambda timeout: b'W\n'
+    model.finish_startup_warmup()
     # modeld uses this contract to select camera buffers before calling run().
     buffers = {'img': object(), 'big_img': object()}
     assert {name: buffers[name] for name in model.vision_input_names} == buffers
@@ -335,7 +344,7 @@ def test_hold_protocol_keeps_old_timestamp_and_desire_without_parsing(monkeypatc
 
 
 @pytest.mark.parametrize('stage,frame,delay,expected', [
-  ('warp', 1, 0., 5.), ('warp', 1, 3., 8.), ('warp', 2, 0., 20.), ('model_call', 1, 0., 20.), (None, 1, 0., 20.),
+  ('warp', 0, 0., 5.), ('warp', 1, 0., 5.), ('warp', 1, 3., 8.), ('warp', 2, 0., 20.), ('model_call', 1, 0., 20.), (None, 1, 0., 20.),
 ])
 def test_first_frame_timeout_requires_confirmed_warp_stall(tmp_path, monkeypatch, stage, frame, delay, expected):
   from openpilot.selfdrive.modeld.egpu_worker_progress import WorkerProgress
@@ -346,6 +355,7 @@ def test_first_frame_timeout_requires_confirmed_warp_stall(tmp_path, monkeypatch
   model.process = SimpleNamespace(stdout=io.BytesIO(), pid=987654321)
   model.recovery_cancel = None
   model.first_run = True
+  model.warmup_started = 0. if frame == 0 else None
   def mark_stage():
     progress = WorkerProgress(Path(model.file.name + '.progress'))
     progress.frame = frame
@@ -368,7 +378,7 @@ def test_first_frame_timeout_requires_confirmed_warp_stall(tmp_path, monkeypatch
   monkeypatch.setattr(runner.selectors, 'DefaultSelector', Selector)
   try:
     with pytest.raises(TimeoutError, match='precompiled eGPU worker timed out') as exc:
-      model._receive(20)
+      model._receive(17.7 if frame == 0 else 20)
     assert exc.value.worker_diagnostics.get('stage') == stage
     assert expected <= clock[0] < expected + .3
   finally:

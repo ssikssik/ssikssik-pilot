@@ -895,6 +895,9 @@ class VCruiseSsikssik:
   #   nRoadLimitSpeed, vTurnSpeed
   #   gasPressed, brakePressed, standstill
   def _gas_tap_speed(self, v_cruise_kph):
+    if not 1 <= self._gas_tap_unit <= 100:
+      self._add_log(f"Invalid CruiseSpeedUnit={self._gas_tap_unit}")
+      return v_cruise_kph
     if v_cruise_kph < 30:
       v_cruise_kph = 30 #self.nRoadLimitSpeed
     else:
