@@ -15,7 +15,7 @@ const EN = {
   host_running: "Jetlink host running", app_pick: "Sent to Jetlink host",
   noo: "NOO supported", no_noo: "NOO not supported", shared: "N16 models, LS2 Nav and the internal K-model Nav accept navigation inputs. LS2 Nav requires a Jetson server with N16 support. NOO v8 needs a signed JetLink V2 host. V3 keeps the Orin selection. eGPU runs standard Springbok.",
   px_changes: "Training changes",
-  px_summary: "Trained fresh from V4.3.1 with 3,391 simulator practice drives across 539 places, mixing harder moments evenly and adding more nighttime pedestrians, parking lots and gaps. JetLink V3 reads a wider view of the road without using driver camera images. ssikssik runs Parallax without a map. NOO v8 keeps its separate route input. Steering and speed predictions may change. Signed JetLink V2 packages keep V4.2.14.",
+  px_summary: "Trained on 143 drives through 2026-12-28 plus two rounds of simulator practice (1,287 drives at 598 places and 657 drives at 587 places), then continued for 500 more steps (1,904 total) on the same practice. JetLink V3 reads a wider view of the road without using driver camera images. ssikssik runs Parallax without a map. NOO v8 keeps its separate route input. Steering and speed predictions may change. Signed JetLink V2 packages keep V4.2.14.",
   px_watch: "Watch for · The model may start early at red lights and may not change lanes with the blinker on. Exits and U-turns still fail. It can still run wide in fast bends, may turn by itself, may drift on highways and does not reliably stop for pedestrians.",
   v8_warning: "⚠ Caution", v8_confirm: "Experimental Jetson choice for signed JetLink V2 hosts. For V3, choose Springbok in Jetson models and enable the V3 option under ssikssik Cruise. eGPU runs standard Springbok. Steering and speed changes are unverified on the road. Change only while parked.",
   orin_v8_active: "NOO v8 running",
@@ -304,7 +304,7 @@ export function renderLibrary(library, force = false, host = null) {
   if (orinParallax || [library.selected, library.effective].some(id => id === V8_ID || id === "springbock")) {
     const card = part("details", "model-parallax");
     card.open = opened.has(card.className);
-    card.append(text("summary", "Jetson Parallax V4.4.4 · abd67d55d1fc · " + t("px_changes")),
+    card.append(text("summary", "Jetson Parallax V4.4.6 · b339df9b9a14 · " + t("px_changes")),
       text("p", t("px_summary")));
     editor.append(card, text("p", t("px_watch")));
   }
