@@ -155,6 +155,9 @@ impl Backend for MobileBackend {
             client.set_source_sof(source_sof);
         }
     }
+    fn last_map_valid(&self) -> bool {
+        self.client.as_ref().is_some_and(Backend::last_map_valid)
+    }
     fn last_usb_io(&self) -> Option<[Duration; 2]> {
         self.client.as_ref().and_then(Backend::last_usb_io)
     }

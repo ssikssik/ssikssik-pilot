@@ -46,6 +46,10 @@ pub trait Backend: Send + 'static {
     fn last_usb_io(&self) -> Option<[Duration; 2]> {
         None
     }
+    /// A nonblank route image was used for the last answered frame.
+    fn last_map_valid(&self) -> bool {
+        false
+    }
     fn session_contract(&self) -> &crate::session_contract::SessionContract {
         crate::session_contract::SessionContract::native_default()
     }
@@ -387,6 +391,7 @@ fn serve(
                 protocol: backend.session_contract().version as u16,
                 identity: identity.clone(),
                 shared_input: true,
+                map_status_v1: backend.session_contract().navigation_model(),
                 parallax: (backend.session_contract().spec.is_parallax()
                     && !backend.session_contract().noo_v8)
                     .then(|| crate::parallax::PARALLAX_SPEC_SHA.to_owned()),
@@ -409,6 +414,7 @@ fn serve(
             {
                 let mut shared: Option<crate::shared_input::Reader> = None;
                 let mut first_request = true;
+                let mut report_map = false;
                 while !stop.load(Ordering::Acquire) {
                     scheduling.update(onroad);
                     let loop_started = Instant::now();
@@ -420,6 +426,15 @@ fn serve(
                         Ok(payload) => payload,
                         Err(_) => break,
                     };
+                    // A connection option, before the optional RAM slot or first frame.
+                    if first_request
+                        && !report_map
+                        && info.map_status_v1
+                        && payload == rpc::MAP_STATUS_V1
+                    {
+                        report_map = true;
+                        continue;
+                    }
                     // As carrot's daemon.py: the slot is offered only as the
                     // first request of a connection.
                     if first_request && payload == crate::shared_input::SETUP {
@@ -446,12 +461,15 @@ fn serve(
                         payload
                     };
                     let received = Instant::now();
-                    let (reply, deadline, exchange) =
+                    let (mut reply, deadline, exchange) =
                         match infer_request(backend, generation, &payload) {
                             Ok(result) => result,
                             Err(error) if backend.dead() => return Err(error),
                             Err(_) => break,
                         };
+                    if report_map && backend.last_map_valid() {
+                        reply[0] = rpc::MAP_REPLY;
+                    }
                     let answered = Instant::now();
                     if rpc::send_packet(&mut stream, &reply, deadline).is_err() {
                         break;

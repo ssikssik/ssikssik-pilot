@@ -8,6 +8,13 @@ use std::{cell::RefCell, path::Path, time::Duration};
 pub const SEND: u32 = 1 << 4;
 pub const REUSE: u32 = 1 << 5;
 
+/// A zero image can be sent or reused to clear the route, but is never a
+/// valid route for modelV2. Compare in bulk without allocating a new image.
+pub fn nonblank(image: &[u8]) -> bool {
+    static BLANK: [u8; output::MAP_BYTES] = [0; output::MAP_BYTES];
+    image.len() == BLANK.len() && image != BLANK.as_slice()
+}
+
 pub fn flags(previous: Option<&[u8]>, current: Option<&[u8]>, reset: bool) -> u32 {
     match current {
         None => 0,
@@ -105,6 +112,15 @@ mod tests {
         let mut invalid = map();
         invalid.valid = false;
         assert!(current(invalid, 7, 0., 1, 100).is_none());
+    }
+    #[test]
+    fn nonblank_requires_a_complete_map_with_at_least_one_nonzero_pixel() {
+        let mut image = vec![0; output::MAP_BYTES];
+        assert!(!nonblank(&image));
+        image[output::MAP_BYTES - 1] = 1;
+        assert!(nonblank(&image));
+        assert!(!nonblank(&image[1..]));
+        assert!(!nonblank(&[]));
     }
     #[test]
     fn reset_resends_repeated_pixels_and_missing_map_is_not_a_blank_map() {

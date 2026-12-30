@@ -77,6 +77,7 @@ pub struct Client<T: Transport> {
     /// session or a reset), so the next frame sends the current map.
     map_sent: Option<u64>,
     last_n16_map: Option<Vec<u8>>,
+    last_map_valid: bool,
     n16_image: fn() -> Option<Vec<u8>>,
     ssikssik_n16: bool,
     prefer_noo_s2b: bool,
@@ -236,6 +237,7 @@ impl<T: Transport> Client<T> {
             telemetry_at: 0,
             map_sent: None,
             last_n16_map: None,
+            last_map_valid: false,
             n16_image: route_map::image,
             ssikssik_n16: false,
             prefer_noo_s2b: false,
@@ -1156,6 +1158,7 @@ impl<T: Transport> Client<T> {
             None => None,
         };
         self.last_n16_map = None;
+        self.last_map_valid = false;
         self.ssikssik_n16 = n16_v3 && orin.is_some();
         if let Some(entry) = &orin_id {
             if orin.is_some() && self.transport.version() == wire::Version::V3 && !n16_v3 {
@@ -1636,6 +1639,15 @@ impl<T: Transport> Client<T> {
             .then(|| crate::noo_v8::compact_map(packed))
             .transpose()?;
         let image = compact.as_deref().unwrap_or(image);
+        // An unchanged V3 image stays on the peer. Negotiated N16 is
+        // different: absence explicitly clears it, even without pixel bytes.
+        let nonblank = if compact.is_some() || map_sent {
+            route_map::nonblank(image)
+        } else if self.ssikssik_n16 {
+            map_flags == route_map::REUSE && self.last_map_valid
+        } else {
+            self.session_contract().spec.navigation() && self.last_map_valid
+        };
         // V3 explicitly clears a stale route with a full zero map. V2 omits it.
         let image: &[u8] = if orin_noo && image.is_empty() {
             &[0; 65536]
@@ -1672,6 +1684,7 @@ impl<T: Transport> Client<T> {
         let send_started = is_usb.then(Instant::now);
         self.transport.send(&self.tx_frame, deadline)?;
         let send_elapsed = send_started.map(|start| start.elapsed());
+        self.last_map_valid = nonblank;
         if self.ssikssik_n16 {
             self.last_n16_map = map;
         }
@@ -1913,6 +1926,9 @@ impl<T: Transport> Backend for Client<T> {
     }
     fn source_sof(&mut self, source_sof: u64) {
         self.set_source_sof(source_sof);
+    }
+    fn last_map_valid(&self) -> bool {
+        self.last_map_valid
     }
     fn last_usb_io(&self) -> Option<[Duration; 2]> {
         self.last_usb_io
@@ -2816,9 +2832,7 @@ mod tests {
         assert_eq!(client.transport.sent.len(), 16);
     }
 
-    #[test]
-    fn t6w5_v3_negotiates_map_and_restores_aux_after_hidden_state() {
-        let cache = tempfile::tempdir().unwrap();
+    fn t6w5_client(cache: &tempfile::TempDir, last_frame: u32) -> Client<AppWire> {
         crate::jetson_pick::save(cache.path(), "n16-kr-t6w5").unwrap();
         let spec = crate::jetson_pick::resolve(cache.path())
             .unwrap()
@@ -2838,10 +2852,81 @@ mod tests {
         };
         let mut output = vec![0.; 2213];
         output[2212] = 7.;
-        for frame in 0..=11 {
+        for frame in 0..=last_frame {
             wire.replies.push_back(reply(3 + frame, frame, 0, &output));
         }
-        let mut client = Client::app(wire, cache.path().to_owned());
+        Client::app(wire, cache.path().to_owned())
+    }
+
+    #[test]
+    fn t6w5_map_status_follows_the_answer_over_the_owner_socket() {
+        use crate::rpc::{self, ProxyClient};
+        use std::os::unix::net::UnixStream;
+        use std::sync::atomic::{AtomicU8, Ordering};
+        static PIXEL: AtomicU8 = AtomicU8::new(1);
+        let cache = tempfile::tempdir().unwrap();
+        let mut client = t6w5_client(&cache, 16);
+        client.n16_image = || match PIXEL.load(Ordering::Acquire) {
+            255 => None,
+            pixel => Some(vec![pixel; 65536]),
+        };
+        let path = cache.path().join("owner.sock");
+        let mut server = crate::owner::Server::spawn(client, &path).unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        while !server.ready.load(Ordering::Acquire) {
+            assert!(Instant::now() < until, "{}", server.error.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let warped = vec![0; contract::WARPED_BYTES];
+        let deadline =
+            || Deadline::after(Duration::from_nanos(crate::runtime::FRAME_BUDGET_NS)).unwrap();
+
+        // An older modeld does not opt in. Its response must remain byte
+        // compatible even though this frame used a nonblank N16 image.
+        let mut legacy = UnixStream::connect(&path).unwrap();
+        rpc::send_packet(&mut legacy, b"H", deadline()).unwrap();
+        let reply = rpc::recv_packet(&mut legacy, deadline()).unwrap();
+        assert_eq!(reply[0], b'J');
+        let hello: rpc::Hello = serde_json::from_slice(&reply[1..]).unwrap();
+        assert!(hello.map_status_v1);
+        let request =
+            rpc::encode_request(server.generation, 10, deadline(), true, &warped, &[0.; 59]);
+        rpc::send_packet(&mut legacy, &request, deadline()).unwrap();
+        let answer = rpc::recv_packet(&mut legacy, deadline()).unwrap();
+        assert_eq!(answer[0], b'R');
+        assert_eq!(answer.len(), 21 + 18597 * 4);
+        drop(legacy);
+
+        let mut proxy = ProxyClient::connect(&path).unwrap();
+        assert_eq!(proxy.navigation_map(), Some(false));
+        // Reuse of a blank image, an explicit clear, then a new route.
+        for (frame, pixel, expected) in [
+            (11, 1, true),
+            (12, 1, true),
+            (13, 0, false),
+            (14, 0, false),
+            (15, 255, false),
+            (16, 3, true),
+        ] {
+            PIXEL.store(pixel, Ordering::Release);
+            let out = proxy
+                .infer(frame, &warped, &[0.; 59], deadline(), frame == 11)
+                .unwrap();
+            assert_eq!(out[18596], 7.);
+            assert_eq!(proxy.navigation_map(), Some(expected), "frame {frame}");
+        }
+        proxy.close();
+        server.stop(Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn t6w5_v3_negotiates_map_and_restores_aux_after_hidden_state() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut client = t6w5_client(&cache, 11);
+        let spec = crate::jetson_pick::resolve(cache.path())
+            .unwrap()
+            .unwrap()
+            .spec;
         client.n16_image = || Some(vec![7; 65536]);
         client.connect().unwrap();
         let packet = &client.transport.sent[0];
@@ -2876,6 +2961,7 @@ mod tests {
             .unwrap();
         let last = &client.transport.sent.last().unwrap()[32..];
         assert_eq!(wire::word(last, 4) & 56, 32);
+        assert!(client.last_map_valid());
         assert_eq!(
             payload_len(client.transport.sent.last().unwrap()),
             map_offset
@@ -2897,6 +2983,7 @@ mod tests {
             map_offset
         );
         assert!(client.last_n16_map.is_none());
+        assert!(!client.last_map_valid());
     }
 
     #[test]
@@ -4112,6 +4199,7 @@ mod tests {
                 assert_eq!(wire::word(packet, controls + 16 * 4), 77f32.to_bits());
                 assert_eq!(wire::word(packet, controls + 27 * 4), 1f32.to_bits());
                 assert_eq!(&packet[pixels..pixels + 2], &[0xab, 0x12]);
+                assert!(client.last_map_valid());
                 let expected = independent.reply_wide(
                     &row[..FULL_OUTPUTS],
                     &packed[12..SPEED],
@@ -4695,6 +4783,7 @@ mod tests {
                 .unwrap();
             let request = client.transport.sent.last().unwrap();
             assert_eq!(size_of(request), size + 65536);
+            assert!(client.last_map_valid());
             assert_eq!(&request[size..size + 2], &[0xab, 0x12]);
         }
     }
@@ -4842,6 +4931,7 @@ mod tests {
                 identity: Identity::new(),
                 protocol: 3,
                 shared_input: false,
+                map_status_v1: false,
                 parallax: None,
                 noo_v8: None,
                 ssikssik_noo_v8: None,

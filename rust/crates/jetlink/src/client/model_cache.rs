@@ -297,7 +297,12 @@ fn lfs_resolve(
             return None;
         }
         let mut byte = [0u8; 1];
-        response.into_parts().1.into_reader().read(&mut byte).ok()?;
+        response
+            .into_parts()
+            .1
+            .into_reader()
+            .read_exact(&mut byte)
+            .ok()?;
         return Some(url);
     }
     let body = serde_json::to_vec(&json!({
@@ -1120,6 +1125,46 @@ mod http_tests {
         let response = agent().get(url).call().unwrap();
         reply.join().unwrap();
         assert_eq!(response.status(), 302);
+    }
+
+    #[test]
+    fn bucket_probe_requires_an_actual_byte_for_full_and_partial_responses() {
+        use std::{net::TcpListener, thread};
+        let http = lfs_agent();
+        for status in ["200 OK", "206 Partial Content"] {
+            for body in ["", "x"] {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let endpoint = format!("http://{}/buckets/test", listener.local_addr().unwrap());
+                let worker = thread::spawn(move || {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        let mut byte = [0];
+                        stream.read_exact(&mut byte).unwrap();
+                        request.push(byte[0]);
+                    }
+                    assert!(String::from_utf8(request)
+                        .unwrap()
+                        .to_ascii_lowercase()
+                        .contains("range: bytes=0-0"));
+                    let range = if status.starts_with("206") {
+                        "Content-Range: bytes 0-0/1\r\n"
+                    } else {
+                        ""
+                    };
+                    write!(stream, "HTTP/1.1 {status}\r\n{range}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                });
+                let oid = "a".repeat(64);
+                let url = lfs_resolve(&http, &endpoint, &oid, 1, false);
+                worker.join().unwrap();
+                let expected =
+                    (!body.is_empty()).then(|| format!("{endpoint}/resolve/sha256/{oid}"));
+                assert_eq!(url, expected, "{status}, {} bytes", body.len());
+            }
+        }
     }
 
     #[test]

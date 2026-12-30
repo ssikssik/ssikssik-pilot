@@ -472,8 +472,7 @@ impl Runtime {
                 self.status.generation = crate::rpc::encode_generation(model.client.generation);
                 self.identity = Some(model.client.identity.clone());
                 self.selected_sha = model.client.session.spec.sha256.clone();
-                self.navigation_model =
-                    model.client.session.spec.navigation() || model.client.session.noo_v8;
+                self.navigation_model = model.client.session.navigation_model();
                 self.parallax_model = model.client.session.spec.is_parallax();
                 self.local_wide = model.client.session.wide_words() != 0;
                 self.speed.clear();
@@ -550,6 +549,13 @@ impl Runtime {
     /// Whether frames should carry N16 or NOO v8 navigation inputs.
     pub fn navigation_model(&self) -> bool {
         self.navigation_model
+    }
+    /// Unlike navigation_model(), a queued or shadow frame is never reported.
+    pub fn navigation_map(&self) -> Option<bool> {
+        if self.status.decision.source != Source::Jetlink || self.status.frame != self.frame {
+            return None;
+        }
+        self.model.as_ref()?.client.navigation_map()
     }
     /// Whether the pinned or connected Jetlink model is Parallax.
     pub fn parallax_selected(&self) -> bool {
@@ -986,6 +992,7 @@ mod tests {
                 identity: contract::Identity::new(),
                 protocol: 3,
                 shared_input: false,
+                map_status_v1: false,
                 parallax: None,
                 noo_v8: None,
                 ssikssik_noo_v8: None,

@@ -9,6 +9,10 @@ use std::{
 };
 pub const MAX_PACKET: usize = 1 << 20;
 pub const REQUEST_BYTES: usize = 29;
+/// Local owner socket only. Both ends must opt in before a reply can use
+/// the nonblank-map tag. USB, TCP and the model output layout are unchanged.
+pub(crate) const MAP_STATUS_V1: &[u8] = b"noo_map_status_v1";
+pub(crate) const MAP_REPLY: u8 = b'M';
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Hello {
     pub ready: bool,
@@ -20,6 +24,8 @@ pub struct Hello {
     /// The daemon offers a RAM input slot (`ram_input_v1`).
     #[serde(default)]
     pub shared_input: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub map_status_v1: bool,
     /// Negotiated Parallax V4.2.14 spec SHA (`carrot_parallax_v4214_bsd`).
     #[serde(
         default,
@@ -112,6 +118,8 @@ pub fn encode_generation(bytes: [u8; 16]) -> String {
 }
 
 pub struct ProxyClient {
+    report_map: bool,
+    map_valid: bool,
     source_sof: u64,
     stream: Option<UnixStream>,
     shared: Option<crate::shared_input::Writer>,
@@ -193,6 +201,10 @@ impl ProxyClient {
         {
             return Err(Error::Contract("Jetlink daemon lacks Parallax support"));
         }
+        let report_map = hello.map_status_v1 && session.navigation_model();
+        if report_map {
+            send_packet(&mut stream, MAP_STATUS_V1, deadline)?;
+        }
         let shared =
             if hello.shared_input && SHARED_INPUT.load(std::sync::atomic::Ordering::Relaxed) {
                 match crate::shared_input::Writer::request(
@@ -214,6 +226,8 @@ impl ProxyClient {
             };
         Ok(Self {
             stream: Some(stream),
+            report_map,
+            map_valid: false,
             shared,
             source_sof: 0,
             generation: generation(&hello.generation)?,
@@ -223,6 +237,11 @@ impl ProxyClient {
     }
     pub fn set_source_sof(&mut self, source_sof: u64) {
         self.source_sof = source_sof;
+    }
+    /// None means the selected graph has no map input. An older owner
+    /// cannot confirm any pixels, even if the model supports navigation.
+    pub(crate) fn navigation_map(&self) -> Option<bool> {
+        self.session.navigation_model().then_some(self.map_valid)
     }
     pub fn dead(&self) -> bool {
         self.stream.is_none()
@@ -238,6 +257,7 @@ impl ProxyClient {
         deadline: Deadline,
         reset: bool,
     ) -> Result<Vec<f32>, Error> {
+        self.map_valid = false;
         let result = self.infer_inner(frame, warped, packed, deadline, reset);
         if result.is_err() {
             self.close();
@@ -268,7 +288,7 @@ impl ProxyClient {
         send_packet(stream, &request, deadline)?;
         let reply = recv_packet(stream, deadline)?;
         if reply.len() != 21 + self.session.local_output_count()? * 4
-            || reply[0] != b'R'
+            || !(reply[0] == b'R' || (self.report_map && reply[0] == MAP_REPLY))
             || reply[1..17] != self.generation
             || reply[17..21] != frame.to_le_bytes()
         {
@@ -277,6 +297,7 @@ impl ProxyClient {
         let output = decode_floats(&reply[21..])?;
         self.session.check_output(&output)?;
         deadline.remaining()?;
+        self.map_valid = reply[0] == MAP_REPLY;
         Ok(output)
     }
     pub fn close(&mut self) {
@@ -341,6 +362,61 @@ pub(crate) fn float_values(bytes: &[u8]) -> Result<impl Iterator<Item = f32> + '
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_reply_needs_owner_support_and_the_matching_frame() {
+        let cache = tempfile::tempdir().unwrap();
+        crate::jetson_pick::save(cache.path(), "n16-kr-t6w5").unwrap();
+        let spec = crate::jetson_pick::resolve(cache.path())
+            .unwrap()
+            .unwrap()
+            .spec;
+        for negotiated in [false, true] {
+            let (mut owner, stream) = UnixStream::pair().unwrap();
+            let mut hello = serde_json::json!({
+                "ready": true, "generation": encode_generation([1; 16]),
+                "spec": spec, "identity": Identity::new(), "protocol": 3,
+            });
+            if negotiated {
+                hello["map_status_v1"] = true.into();
+            }
+            let server = std::thread::spawn(move || {
+                let deadline = Deadline::after(Duration::from_secs(2)).unwrap();
+                assert_eq!(recv_packet(&mut owner, deadline).unwrap(), b"H");
+                let mut reply = vec![b'J'];
+                reply.extend(serde_json::to_vec(&hello).unwrap());
+                send_packet(&mut owner, &reply, deadline).unwrap();
+                if negotiated {
+                    assert_eq!(recv_packet(&mut owner, deadline).unwrap(), MAP_STATUS_V1);
+                }
+                for frame in [7u32, 8] {
+                    let request = recv_packet(&mut owner, deadline).unwrap();
+                    assert_eq!(request[0], b'I');
+                    let mut reply = vec![if negotiated || frame == 8 {
+                        MAP_REPLY
+                    } else {
+                        b'R'
+                    }];
+                    reply.extend([1; 16]);
+                    // The new owner answers the wrong frame on the second
+                    // request. The old one sends an unnegotiated tag.
+                    let id = if negotiated { 7 } else { frame };
+                    reply.extend(id.to_le_bytes());
+                    reply.resize(21 + 18597 * 4, 0);
+                    send_packet(&mut owner, &reply, deadline).unwrap();
+                }
+            });
+            let mut proxy = ProxyClient::from_stream(stream).unwrap();
+            let warped = vec![0; crate::contract::WARPED_BYTES];
+            let deadline = Deadline::after(Duration::from_secs(2)).unwrap();
+            proxy.infer(7, &warped, &[0.; 59], deadline, false).unwrap();
+            assert_eq!(proxy.navigation_map(), Some(negotiated));
+            assert!(proxy.infer(8, &warped, &[0.; 59], deadline, false).is_err());
+            assert!(proxy.dead());
+            assert_eq!(proxy.navigation_map(), Some(false));
+            server.join().unwrap();
+        }
+    }
 
     #[test]
     fn optional_camera_timestamp_fits_without_growing_the_request() {

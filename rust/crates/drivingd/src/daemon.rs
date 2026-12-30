@@ -910,7 +910,17 @@ pub fn run(
                 }
             }
             jetlink::persist(&params, &mut external_stored, &external.status)?;
-            jetlink::publication(&mut messages, &external.status, fresh)?;
+            jetlink::publication(
+                &mut messages,
+                &external.status,
+                fresh,
+                jetlink::MapInputs {
+                    jetlink: external.navigation_map(),
+                    usb: runtime
+                        .usb_navigation_model()
+                        .map(|model| model.map_valid()),
+                },
+            )?;
             navigation_input.observe_camera(messages.model.get_root_as_reader::<event::Reader>()?);
             publishers.send(
                 "modelV2",

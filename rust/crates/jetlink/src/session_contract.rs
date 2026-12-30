@@ -65,6 +65,9 @@ impl SessionContract {
         self.packed = crate::noo_v8::PACKED;
         Ok(self)
     }
+    pub(crate) fn navigation_model(&self) -> bool {
+        self.spec.navigation() || self.noo_v8
+    }
     pub fn orin_noo_v8(&self) -> bool {
         self.version == Version::V3 && self.noo_v8
     }

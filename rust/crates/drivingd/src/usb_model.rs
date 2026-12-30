@@ -63,6 +63,7 @@ pub struct UsbModel {
     pub controls: Controls,
     previous_controls: Controls,
     last_map_render: Option<u64>,
+    map_valid: bool,
     inputs: PolicyInputs,
     artifact: Option<PathBuf>,
     drops_late_output: bool,
@@ -111,6 +112,7 @@ impl UsbModel {
     }
     pub fn reset_after_probe(&mut self) -> Result<(), Error> {
         self.client.reset()?;
+        self.map_valid = false;
         if let Some(cadence) = &mut self.cadence {
             *cadence = LiveCadence::default();
         }
@@ -141,6 +143,7 @@ impl UsbModel {
             controls: Controls::default(),
             previous_controls: Controls::default(),
             last_map_render: None,
+            map_valid: false,
             artifact: None,
             drops_late_output: false,
             cadence: None,
@@ -158,12 +161,20 @@ impl UsbModel {
         controls.apply(&mut self.inputs);
     }
 
+    pub fn map_valid(&self) -> bool {
+        self.map_valid && !self.client.held_output()
+    }
     pub fn set_navigation(&mut self, navigation: &[f32; 47]) -> Result<(), Error> {
         let map = openpilot_mapsd::output::changed_image(
             &mut self.last_map_render,
             openpilot_jetlink::now_ns(),
         );
         self.client.set_navigation(navigation, map.as_deref())?;
+        // No new pixels means the previous frame's image is still cached,
+        // including a blank sent to clear an expired route.
+        if let Some(image) = map {
+            self.map_valid = openpilot_jetlink::route_map::nonblank(&image);
+        }
         Ok(())
     }
     pub fn infer(

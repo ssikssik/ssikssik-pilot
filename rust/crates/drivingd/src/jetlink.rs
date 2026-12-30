@@ -52,7 +52,21 @@ fn fill(mut builder: jetlink_frame_status::Builder<'_>, status: &Status) {
     builder.set_execution_ms(status.execution_ms as f32);
     builder.set_validated(status.validated);
 }
-pub fn publication(messages: &mut Messages, status: &Status, fresh: bool) -> Result<(), Error> {
+
+/// None means no map input on that backend. Some(false) is a navigation
+/// model without a confirmed, nonblank map on this frame.
+#[derive(Default)]
+pub struct MapInputs {
+    pub jetlink: Option<bool>,
+    pub usb: Option<bool>,
+}
+
+pub fn publication(
+    messages: &mut Messages,
+    status: &Status,
+    fresh: bool,
+    maps: MapInputs,
+) -> Result<(), Error> {
     for message in [
         &mut messages.model,
         &mut messages.driving,
@@ -62,6 +76,7 @@ pub fn publication(messages: &mut Messages, status: &Status, fresh: bool) -> Res
         if !fresh {
             root.set_valid(false);
         }
+        let valid = root.reborrow_as_reader().get_valid();
         match root.which()? {
             event::ModelV2(value) => {
                 let mut model = value?;
@@ -69,6 +84,13 @@ pub fn publication(messages: &mut Messages, status: &Status, fresh: bool) -> Res
                 // The native UI consumes the nested status on the same frame.
                 let running = fresh && status.decision.source == Source::Jetlink;
                 model.set_jetlink_big(running);
+                // The selected model can fall back in this very frame.
+                let map = match status.decision.source {
+                    Source::Jetlink => maps.jetlink,
+                    Source::Native => maps.usb,
+                };
+                model.set_noo_model(valid && map.is_some());
+                model.set_noo_map_valid(valid && map == Some(true));
                 model.set_jetlink_state(match status.decision.phase {
                     Phase::Off => "",
                     Phase::Preparing => "joining",
@@ -90,6 +112,68 @@ pub fn publication(messages: &mut Messages, status: &Status, fresh: bool) -> Res
 mod tests {
     use super::*;
     use openpilot_jetlink::transition::Decision;
+
+    #[test]
+    fn noo_fields_describe_only_the_published_backend_and_frame() {
+        let mut messages = Messages {
+            model: capnp::message::Builder::new_default(),
+            driving: capnp::message::Builder::new_default(),
+            pose: capnp::message::Builder::new_default(),
+        };
+        messages.model.init_root::<event::Builder>().init_model_v2();
+        messages
+            .driving
+            .init_root::<event::Builder>()
+            .init_driving_model_data();
+        messages
+            .pose
+            .init_root::<event::Builder>()
+            .init_camera_odometry();
+        let mut status = Status {
+            decision: Decision {
+                source: Source::Jetlink,
+                phase: Phase::Active,
+                loss_latched: false,
+                reset_required: false,
+            },
+            generation: String::new(),
+            frame: 12,
+            execution_ms: 2.0,
+            validated: true,
+        };
+        use Source::{Jetlink, Native};
+        let map = Some(true);
+        let blank = Some(false);
+        for (source, fresh, valid, jetlink, usb, expected) in [
+            (Jetlink, true, true, map, None, (true, true)),
+            (Jetlink, true, true, blank, None, (true, false)),
+            (Jetlink, true, true, None, map, (false, false)),
+            (Native, true, true, map, None, (false, false)),
+            (Native, true, true, None, map, (true, true)),
+            (Native, true, true, map, blank, (true, false)),
+            (Jetlink, false, true, map, None, (false, false)),
+            (Jetlink, true, false, map, None, (false, false)),
+            (Native, true, true, None, None, (false, false)),
+        ] {
+            status.decision.source = source;
+            messages
+                .model
+                .get_root::<event::Builder>()
+                .unwrap()
+                .set_valid(valid);
+            publication(&mut messages, &status, fresh, MapInputs { jetlink, usb }).unwrap();
+            let root = messages
+                .model
+                .get_root_as_reader::<event::Reader>()
+                .unwrap();
+            let event::ModelV2(data) = root.which().unwrap() else {
+                panic!()
+            };
+            let data = data.unwrap();
+            assert_eq!((data.get_noo_model(), data.get_noo_map_valid()), expected);
+            assert_eq!(root.get_valid(), valid && fresh);
+        }
+    }
 
     #[test]
     fn python_consumers_see_jetlink_only_on_fresh_external_frames() {
@@ -134,7 +218,7 @@ mod tests {
                 execution_ms: 2.0,
                 validated: fresh,
             };
-            publication(&mut messages, &status, fresh).unwrap();
+            publication(&mut messages, &status, fresh, MapInputs::default()).unwrap();
             let event = messages
                 .model
                 .get_root_as_reader::<event::Reader>()
